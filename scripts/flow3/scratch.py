@@ -19,7 +19,7 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, TextIO, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Literal, Mapping, Optional, TextIO, Tuple
 
 from . import agents
 
@@ -129,6 +129,11 @@ def _common_dir(repo_root: Path) -> Optional[str]:
         return None
 
 
+def _repo_marker(repo_root: Path) -> Dict[str, Any]:
+    """The repo identity used for git runs: its path and its common dir (None when git cannot say)."""
+    return {"repo_root": str(Path(repo_root)), "common_dir": _common_dir(Path(repo_root))}
+
+
 def _new_marker(repo_root: Optional[Path]) -> Dict[str, Any]:
     if repo_root is None:
         return {"version": 1, "pid": os.getpid(), "repo_root": None, "common_dir": None}
@@ -176,7 +181,11 @@ def _repo_git(marker: Mapping[str, Any]) -> Optional[_GitRun]:
         repo = marker.get("repo_root")
         common = marker.get("common_dir")
         argv: Optional[List[str]] = None
-        if repo and Path(repo).is_dir() and _git_works(["git", "-C", str(repo)], ["rev-parse", "--git-common-dir"]):
+        # git walks up from a plain directory into any enclosing repo, so repo_root is accepted only when its common
+        # dir is the recorded one (when the marker recorded one).
+        same_repo = bool(repo) and Path(repo).is_dir() and _git_works(["git", "-C", str(repo)],
+                                                                      ["rev-parse", "--git-common-dir"])
+        if same_repo and (not common or _common_dir(Path(repo)) == common):
             argv = ["git", "-C", str(repo)]
         elif common and Path(common).exists() and _git_works(["git", "--git-dir=" + str(common)],
                                                              ["rev-parse", "--git-dir"]):
@@ -372,12 +381,41 @@ def _unknown_entries(path: Path) -> List[str]:
         return ["<unreadable>"]
 
 
+def _lock_problem(raw: str, lines: List[str]) -> Optional[str]:
+    """Why a registered worktree's lock keeps its folder, or None. A lock reason of 'initializing' is git's own
+    interrupted-add lock and does not block. The porcelain line is checked first; the admin dir's `locked` file is
+    read too, so a git that does not print locks is still covered."""
+    for ln in lines:
+        if ln == "locked" or ln.startswith("locked "):
+            if ln[len("locked"):].strip() != "initializing":
+                return "has a locked worktree %s (git worktree unlock %s)" % (raw, raw)
+    if not os.path.isdir(raw):
+        return None
+    try:
+        probe = subprocess.run(["git", "-C", raw, "rev-parse", "--absolute-git-dir"], stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True)
+    except Exception:  # noqa: BLE001
+        return None
+    if probe.returncode != 0 or not probe.stdout.strip():
+        return None  # the status check reports a broken checkout
+    try:
+        reason = (Path(probe.stdout.strip()) / "locked").read_text().strip()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return "has a worktree whose lock cannot be read: %s" % raw
+    if reason == "initializing":
+        return None
+    return "has a locked worktree %s (git worktree unlock %s)" % (raw, raw)
+
+
 def _outside_risk(folder: Path, repo_root: Optional[Path]) -> Optional[str]:
     """Why an aged unmarked folder outside the sweep root must be kept: a worktree registered in it is locked or has
-    uncommitted changes, or git cannot say. None when every registration is unlocked and clean, or there is none."""
+    uncommitted changes, or git cannot say. None when every registration is unlocked and clean, or there is none.
+    Untracked files always count (--untracked-files=normal), whatever status.showUntrackedFiles says."""
     if repo_root is None:
         return "has no repo to check its worktrees"
-    run = _repo_git({"repo_root": str(Path(repo_root))})
+    run = _repo_git(_repo_marker(Path(repo_root)))
     if run is None:
         return "could not check its worktrees"
     listed = _listed_inside(run, folder)
@@ -393,11 +431,14 @@ def _outside_risk(folder: Path, repo_root: Optional[Path]) -> Optional[str]:
         raw = next((ln[len("worktree "):] for ln in lines if ln.startswith("worktree ")), None)
         if raw is None or raw not in listed:
             continue
-        if any(ln == "locked" or ln.startswith("locked ") for ln in lines):
-            return "has a locked worktree %s" % raw
+        problem = _lock_problem(raw, lines)
+        if problem is not None:
+            return problem
+        if not os.path.isdir(raw):
+            continue  # the checkout is gone, so no uncommitted work can be in it; _deregister_inside prunes it
         try:
-            st = subprocess.run(["git", "-C", raw, "status", "--porcelain"], stdin=subprocess.DEVNULL,
-                                capture_output=True, text=True)
+            st = subprocess.run(["git", "-C", raw, "status", "--porcelain", "--untracked-files=normal"],
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True)
         except Exception:  # noqa: BLE001
             return "could not check worktree %s" % raw
         if st.returncode != 0:
@@ -407,12 +448,22 @@ def _outside_risk(folder: Path, repo_root: Optional[Path]) -> Optional[str]:
     return None
 
 
-def _sweep_unmarked(path: Path, repo_root: Optional[Path], now: float, result: SweepResult, base: Path) -> None:
+def _note_unmarked(path: Path, result: SweepResult, now: float) -> Leftover:
+    """Measure an unmarked folder and record it in the report, whether or not it is later deleted."""
     size, newest = _tree_stats(path)
     age = max(0.0, now - newest) if newest is not None else 0.0
     entry = Leftover(path=path, size_bytes=size, age_secs=age, deleted=False)
     result.unmarked.append(entry)
-    if age < UNMARKED_MAX_AGE_SECS:
+    return entry
+
+
+def _sweep_unmarked(path: Path, repo_root: Optional[Path], now: float, result: SweepResult, base: Path,
+                    hold: bool) -> None:
+    entry = _note_unmarked(path, result, now)
+    if hold:
+        result.kept.append(path)  # the repo's worktrees could not be listed, so this folder's registrations are unknown
+        return
+    if entry.age_secs < UNMARKED_MAX_AGE_SECS:
         return  # younger than the limit: kept, reported, not deleted
     if _outside(path, base):
         extra = _unknown_entries(path)
@@ -424,14 +475,15 @@ def _sweep_unmarked(path: Path, repo_root: Optional[Path], now: float, result: S
         risk = _outside_risk(path, repo_root)
         if risk is not None:
             result.kept.append(path)
-            result.warnings.append("leftover %s is outside %s and %s; not deleted" % (path, base, risk))
+            result.warnings.append("leftover %s is outside %s and %s; not deleted; %s"
+                                   % (path, base, risk, _remedy(path)))
             return
     reason: Optional[str] = None
     vanished = False  # a FileNotFoundError means an entry vanished during removal, from another sweeper or process
     try:
         common = _common_dir(Path(repo_root)) if repo_root is not None else None
         if common is not None and repo_root is not None:
-            run = _repo_git({"repo_root": str(Path(repo_root))})
+            run = _repo_git(_repo_marker(Path(repo_root)))
             if run is not None:
                 reason = _deregister_inside(run, path, common)
         if reason is None:
@@ -535,13 +587,16 @@ def _sweep_marked(path: Path, lock_fd: int, now: float, result: SweepResult) -> 
         result.failed.append((path, reason))
 
 
-def _setup_state(path: Path) -> Tuple[str, Optional[OSError]]:
+def _setup_state(path: Path) -> Tuple[Literal["busy", "free", "error"], Optional[OSError]]:
     """Probe owner.lock.tmp: 'busy' when another process holds its flock (the folder is being created), 'free' when
-    nothing holds it or there is no such file, and 'error' with the cause when the probe itself fails."""
+    nothing holds it or there is no such file, and 'error' with the cause when the probe itself fails (the open or
+    the flock). A probe that fails is never read as 'free'."""
     try:
         fd = os.open(str(path / _TMP_LOCK), os.O_RDONLY | _NOFOLLOW | _CLOEXEC)
-    except OSError:
+    except FileNotFoundError:
         return "free", None
+    except OSError as e:
+        return "error", e
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -554,7 +609,8 @@ def _setup_state(path: Path) -> Tuple[str, Optional[OSError]]:
         os.close(fd)
 
 
-def _sweep_one(path: Path, repo_root: Optional[Path], now: float, result: SweepResult, base: Path) -> None:
+def _sweep_one(path: Path, repo_root: Optional[Path], now: float, result: SweepResult, base: Path,
+               hold: bool) -> None:
     lock = path / LOCK_NAME
     try:
         fd = os.open(str(lock), os.O_RDONLY | _NOFOLLOW | _CLOEXEC)
@@ -565,11 +621,12 @@ def _sweep_one(path: Path, repo_root: Optional[Path], now: float, result: SweepR
         if state == "busy":
             return  # a new folder whose owner is still creating it
         if state == "error":
+            _note_unmarked(path, result, now)  # counted in the unmarked report, with its size and age
             result.kept.append(path)
             result.warnings.append("%s: could not probe its setup lock (%s); kept; %s"
                                    % (path, probe_err, _remedy(path)))
             return
-        _sweep_unmarked(path, repo_root, now, result, base)
+        _sweep_unmarked(path, repo_root, now, result, base, hold)
         return
     try:
         _sweep_marked(path, fd, now, result)
@@ -581,7 +638,7 @@ def _forget_missing(folder: Path, repo_root: Path, result: SweepResult) -> None:
     """A worktree the repo lists under a folder that no longer exists: no live owner can exist without its folder,
     so unlock and force-remove the registrations and drop their admin dirs. The folder is reported as removed only
     when its registrations are verifiably gone; otherwise it is a failure."""
-    run = _repo_git({"repo_root": str(repo_root)})
+    run = _repo_git(_repo_marker(repo_root))
     if run is None:
         result.failed.append((folder, "recorded repo is gone"))
         return
@@ -607,7 +664,8 @@ def _worktree_candidate(raw: str, repo_root: Path, common: Optional[str], result
     shape = (_LEAF_FOR_PREFIX.get(prefix) == Path(raw).name
              and re.fullmatch(re.escape(prefix) + _SHAPE_TAIL, parent.name) is not None)
     if not shape:
-        result.warnings.append("%s has a flow3 name but not the flow3 layout; not touched" % parent)
+        result.warnings.append("%s has a flow3 name but not the flow3 layout; not touched; %s"
+                               % (parent, _remedy(parent)))
         return None
     parent_r = parent.resolve()
     if _inside(repo_root.resolve(), parent_r) or (common is not None and _inside(Path(common), parent_r)):
@@ -616,7 +674,7 @@ def _worktree_candidate(raw: str, repo_root: Path, common: Optional[str], result
 
 
 def _sweep_candidate(path: Path, repo_root: Optional[Path], wts: List[str], now: float, result: SweepResult,
-                     base: Path) -> None:
+                     base: Path, hold: bool) -> None:
     try:
         st = os.lstat(str(path))
     except FileNotFoundError:
@@ -628,7 +686,11 @@ def _sweep_candidate(path: Path, repo_root: Optional[Path], wts: List[str], now:
     if not (stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode) and st.st_uid == os.getuid()):
         result.kept.append(path)
         return
-    _sweep_one(path, repo_root, now, result, base)
+    _sweep_one(path, repo_root, now, result, base, hold)
+
+
+def _has_marker(path: Path) -> bool:
+    return os.path.lexists(str(path / LOCK_NAME)) or os.path.lexists(str(path / _TMP_LOCK))
 
 
 def _sweep(repo_root: Optional[Path], root: Optional[Path], now: float, result: SweepResult) -> None:
@@ -644,17 +706,24 @@ def _sweep(repo_root: Optional[Path], root: Optional[Path], now: float, result: 
         if name.startswith(PREFIXES):
             path = base / name
             candidates.setdefault(_key(path), path)
+    hold = False  # set when the repo's worktrees cannot be listed: unmarked leftovers are kept this sweep
     if repo_root is not None:
         repo = Path(repo_root)
+        marker = _repo_marker(repo)
+        common = marker["common_dir"]
+        run: Optional[_GitRun] = None
+        out: Optional[str] = None
         try:
-            run = _repo_git({"repo_root": str(repo)})
+            run = _repo_git(marker)
             out = run(["worktree", "list", "--porcelain"]) if run is not None else None
         except Exception as e:  # noqa: BLE001
             out = None
             result.warnings.append("could not list git worktrees: %s" % e)
-        common = _common_dir(repo)
+        if run is not None and out is None:
+            hold = True
+            result.warnings.append("could not list worktrees for %s; unmarked leftovers kept this sweep" % repo)
         seen_main = False
-        rejected = set()  # parents judged not ours, by name or by containing the repo: never candidates
+        rejected: List[Path] = []  # resolved paths of worktrees judged not ours
         for line in (out or "").splitlines():
             if not line.startswith("worktree "):
                 continue
@@ -664,17 +733,25 @@ def _sweep(repo_root: Optional[Path], root: Optional[Path], now: float, result: 
                 continue
             parent = _worktree_candidate(raw, repo, common, result)
             if parent is None:
-                rejected.add(_key(Path(raw).parent))
+                rejected.append(Path(_key(Path(raw))))
                 continue
             key = _key(parent)
             candidates.setdefault(key, parent)
             worktrees.setdefault(key, []).append(raw)
-        # A folder under the temp root with the same name must not be deleted as an unmarked leftover either.
-        for key in rejected:
-            candidates.pop(key, None)
+        # A folder that holds the repo or its common dir is never swept. A folder that holds a rejected worktree (the
+        # worktree itself, or anything under it) is left out only when unmarked: owner.lock proves flow3 made a marked
+        # folder, and _sweep_marked checks its lock and commands before removing it.
+        repo_r = Path(_key(repo))
+        common_p = Path(common) if common else None
+        for key, path in list(candidates.items()):
+            holder = Path(key)
+            holds_repo = _inside(repo_r, holder) or (common_p is not None and _inside(common_p, holder))
+            holds_rejected = any(_inside(p, holder) for p in rejected)
+            if holds_repo or (holds_rejected and not _has_marker(path)):
+                candidates.pop(key, None)
     for key, path in candidates.items():
         try:
-            _sweep_candidate(path, repo_root, worktrees.get(key, []), now, result, base)
+            _sweep_candidate(path, repo_root, worktrees.get(key, []), now, result, base, hold)
         except Exception as e:  # noqa: BLE001 - one folder must not stop the others
             if os.path.lexists(str(path)):
                 result.failed.append((path, str(e) or type(e).__name__))
@@ -713,7 +790,8 @@ def report_lines(result: SweepResult) -> List[str]:
         total = sum(u.size_bytes for u in unmarked) / _MB
         oldest = max(u.age_secs for u in unmarked) / _DAY
         lines.append("found %d unmarked leftover temp folder(s) from older flow3 runs, %.1f MB in total, "
-                     "oldest untouched for %.1f days; unmarked folders are deleted once untouched for 7 days"
+                     "oldest untouched for %.1f days; unmarked folders are deleted once untouched for 7 days "
+                     "unless kept with a warning"
                      % (len(unmarked), total, oldest))
     for u in unmarked:
         if u.deleted:

@@ -549,13 +549,19 @@ def test_main_checkout_survives(h: Harness, tmp: Path) -> None:
     h.test_result("T21 main checkout git dir kept", (repo / ".git").exists())
     h.test_result("T21 parent kept", parent.exists())
     # Case 2: a linked worktree elsewhere is repo_root, and the main checkout sits in a correctly shaped parent.
-    # The main checkout is then the first listed entry, so the skip of that entry is what keeps it safe.
+    # The main checkout is then the first listed entry, so the skip of that entry is what keeps it safe. The
+    # common-dir guard is stubbed out for this sweep, so only the first-entry skip can protect main2.
     parent2 = new_dir(elsewhere, "flow3-doctor-b1c2d3e4").resolve()
     main2 = make_repo(parent2, "base")
     linked = tmp / "linked-wt"
     add_worktree(main2, linked)
     set_age(parent2, now, 8)
-    sweep(linked, new_dir(tmp, "root2"), now=now)
+    real_common = scratch._common_dir
+    scratch._common_dir = lambda repo_root: None
+    try:
+        sweep(linked, new_dir(tmp, "root2"), now=now)
+    finally:
+        scratch._common_dir = real_common
     h.test_result("T21 main checkout kept when a linked worktree is repo_root", (main2 / "README").exists())
     h.test_result("T21 main checkout git dir kept when a linked worktree is repo_root", (main2 / ".git").exists())
     h.test_result("T21 parent kept when a linked worktree is repo_root", parent2.exists())
@@ -787,6 +793,11 @@ def test_setup_probe_error(h: Harness, tmp: Path) -> None:
     h.test_result("T33 warning names the probe error and the remedy",
                   any("could not probe its setup lock" in w and "delete" in w for w in result.warnings),
                   repr(result.warnings))
+    entries = [u for u in result.unmarked if Path(u.path).resolve() == folder]
+    h.test_result("T33 counted as an unmarked leftover, not deleted", len(entries) == 1 and entries[0].deleted is False,
+                  repr(result.unmarked))
+    h.test_result("T33 report line counts it", "found 1 unmarked leftover" in "\n".join(scratch.report_lines(result)),
+                  repr(scratch.report_lines(result)))
 
 
 def test_rmtree_vanished(h: Harness, tmp: Path) -> None:
@@ -883,6 +894,200 @@ def test_locked_worktree_outside_root(h: Harness, tmp: Path) -> None:
     h.test_result("T38 warning says locked", any("locked" in w for w in result.warnings), repr(result.warnings))
 
 
+def test_setup_open_denied(h: Harness, tmp: Path) -> None:
+    root = new_dir(tmp, "root")
+    now = time.time()
+    folder = unmarked_folder(root, "flow3-merge-denied", now, 8)
+    (folder / "owner.lock.tmp").write_text("")
+    set_age(folder, now, 8)
+    real_open = os.open
+
+    def denying(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        if str(path).endswith("owner.lock.tmp"):
+            raise PermissionError(errno.EACCES, "denied", str(path))
+        return real_open(path, flags, *args, **kwargs)
+
+    os.open = denying
+    try:
+        result = sweep(None, root, now=now)
+    finally:
+        os.open = real_open
+    h.test_result("T39 folder kept when the probe cannot open the tmp lock",
+                  folder.exists() and folder in resolved(result.kept), repr(result))
+    h.test_result("T39 warning emitted", any("could not probe its setup lock" in w for w in result.warnings),
+                  repr(result.warnings))
+
+
+def test_marked_with_extra_worktree(h: Harness, tmp: Path) -> None:
+    repo = make_repo(tmp, "repo")
+    root = new_dir(tmp, "root")
+    dead = dead_folder(tmp, root, repo, "flow3-doctor-")
+    add_worktree(repo, dead / "x")
+    result = sweep(repo, root)
+    h.test_result("T41 dead marked folder removed", not dead.exists(), repr(result))
+    h.test_result("T41 no registration inside it", registered(repo, dead) == [], repr(registered(repo, dead)))
+
+
+def test_marked_merge_with_worktree(h: Harness, tmp: Path) -> None:
+    repo = make_repo(tmp, "repo")
+    root = new_dir(tmp, "root")
+    dead = dead_folder(tmp, root, repo, "flow3-merge-")
+    result = sweep(repo, root)
+    h.test_result("T42 dead marked merge folder removed", not dead.exists(), repr(result))
+    h.test_result("T42 no registration inside it", registered(repo, dead) == [], repr(registered(repo, dead)))
+
+
+def test_plain_dir_inside_other_repo(h: Harness, tmp: Path) -> None:
+    store = tmp / "store"  # the common dir, which stays valid
+    root = new_dir(tmp, "root")
+    repo = make_repo(tmp, "repo", store=store)
+    dead = dead_folder(tmp, root, repo, "flow3-doctor-")
+    shutil.rmtree(repo)
+    git(tmp, "init", "-q")  # tmp becomes an enclosing repo, which git finds by walking up from the plain repo_root
+    new_dir(tmp, "repo")
+    result = sweep(None, root)
+    h.test_result("T43 dead folder removed", not dead.exists(), repr(result))
+    listed = subprocess.run(["git", "--git-dir", str(store.resolve()), "worktree", "list", "--porcelain"],
+                            capture_output=True, text=True).stdout
+    h.test_result("T43 registration pruned in the recorded repo", str(dead.resolve()) not in listed, repr(listed))
+
+
+def test_listing_unavailable(h: Harness, tmp: Path) -> None:
+    repo = make_repo(tmp, "repo")
+    root = new_dir(tmp, "root")
+    now = time.time()
+    folder = unmarked_folder(root, "flow3-merge-unlisted", now, 8)
+    real = scratch._repo_git
+
+    def stub(marker: Any) -> Any:
+        run = real(marker)
+        if run is None:
+            return None
+
+        def wrapped(args: List[str]) -> Optional[str]:
+            if args[:2] == ["worktree", "list"]:
+                return None  # the listing fails
+            return run(args)
+
+        return wrapped
+
+    scratch._repo_git = stub
+    try:
+        result = sweep(repo, root, now=now)
+    finally:
+        scratch._repo_git = real
+    entries = [u for u in result.unmarked if Path(u.path).resolve() == folder]
+    h.test_result("T40 folder kept", folder.exists() and folder in resolved(result.kept), repr(result))
+    h.test_result("T40 reported as unmarked and not deleted", len(entries) == 1 and entries[0].deleted is False,
+                  repr(result.unmarked))
+    h.test_result("T40 warning says the listing failed",
+                  any("could not list worktrees" in w for w in result.warnings), repr(result.warnings))
+
+
+def test_user_worktree_nested_in_root(h: Harness, tmp: Path) -> None:
+    repo = make_repo(tmp, "repo")
+    root = new_dir(tmp, "root")
+    now = time.time()
+    queue = new_dir(root, "flow3-merge-queue")
+    new_dir(queue, "sub")
+    wt = queue / "sub" / "wt"
+    add_worktree(repo, wt)
+    (queue / "sibling.txt").write_text("keep")
+    set_age(queue, now, 8)
+    result = sweep(repo, root, now=now)
+    h.test_result("T44 folder kept", queue.exists(), repr(result))
+    h.test_result("T44 nested user worktree kept on disk", (wt / "README").exists(), repr(result))
+    h.test_result("T44 sibling file kept", (queue / "sibling.txt").exists())
+    h.test_result("T44 registration kept", len(registered(repo, queue)) == 1, repr(registered(repo, queue)))
+
+
+def test_user_worktree_is_root_folder(h: Harness, tmp: Path) -> None:
+    repo = make_repo(tmp, "repo")
+    root = new_dir(tmp, "root")
+    now = time.time()
+    queue = root / "flow3-merge-queue"
+    add_worktree(repo, queue)  # the folder itself is the user's worktree
+    (queue / "sibling.txt").write_text("keep")
+    set_age(queue, now, 8)
+    result = sweep(repo, root, now=now)
+    listed = git(repo, "worktree", "list", "--porcelain")
+    h.test_result("T45 folder kept", queue.exists(), repr(result))
+    h.test_result("T45 user worktree kept on disk", (queue / "README").exists(), repr(result))
+    h.test_result("T45 registration kept", str(queue.resolve()) in listed, repr(listed))
+
+
+def test_group_problem_pid_one(h: Harness, tmp: Path) -> None:
+    for p in (1, 0, -5):
+        h.test_result("T46 pid %d with pgid %d is not a valid group" % (p, p),
+                      scratch._group_problem({"pid": p, "pgid": p}) is not None)
+
+
+def check_outside_dirty(h: Harness, tmp: Path, label: str, config: bool, mutate: Any) -> None:
+    repo = make_repo(tmp, "repo")
+    root = new_dir(tmp, "root")
+    now = time.time()
+    other = new_dir(tmp, "elsewhere")
+    folder = new_dir(other, "flow3-doctor-a1b2c3d4").resolve()
+    add_worktree(repo, folder / "base")
+    if config:
+        git(repo, "config", "status.showUntrackedFiles", "no")
+    work = mutate(folder / "base")
+    set_age(folder, now, 8)
+    result = sweep(repo, root, now=now)
+    h.test_result(label + " folder kept", folder.exists() and folder in resolved(result.kept), repr(result))
+    h.test_result(label + " work survives", work.exists(), repr(work))
+    h.test_result(label + " registration kept", len(registered(repo, folder)) == 1, repr(registered(repo, folder)))
+    h.test_result(label + " warning says uncommitted changes",
+                  any("uncommitted changes" in w for w in result.warnings), repr(result.warnings))
+
+
+def write_untracked(base: Path) -> Path:
+    path = base / "new.txt"
+    path.write_text("work")
+    return path
+
+
+def edit_tracked(base: Path) -> Path:
+    path = base / "README"
+    path.write_text("changed\n")
+    return path
+
+
+def test_dirty_outside_root(h: Harness, tmp: Path) -> None:
+    check_outside_dirty(h, new_dir(tmp, "untracked-config"), "T47 untracked file, showUntrackedFiles=no", True,
+                        write_untracked)
+    check_outside_dirty(h, new_dir(tmp, "untracked"), "T48 untracked file", False, write_untracked)
+    check_outside_dirty(h, new_dir(tmp, "modified"), "T49 modified tracked README", False, edit_tracked)
+
+
+def test_outside_initializing_lock(h: Harness, tmp: Path) -> None:
+    repo = make_repo(tmp, "repo")
+    root = new_dir(tmp, "root")
+    now = time.time()
+    other = new_dir(tmp, "elsewhere")
+    folder = new_dir(other, "flow3-doctor-a1b2c3d4").resolve()
+    add_worktree(repo, folder / "base")
+    git(repo, "worktree", "lock", "--reason", "initializing", str(folder / "base"))
+    set_age(folder, now, 8)
+    result = sweep(repo, root, now=now)
+    h.test_result("T50 folder with an initializing lock removed", not folder.exists(), repr(result))
+    h.test_result("T50 registration gone", registered(repo, folder) == [], repr(registered(repo, folder)))
+
+
+def test_outside_missing_checkout(h: Harness, tmp: Path) -> None:
+    repo = make_repo(tmp, "repo")
+    root = new_dir(tmp, "root")
+    now = time.time()
+    other = new_dir(tmp, "elsewhere")
+    folder = new_dir(other, "flow3-doctor-a1b2c3d4").resolve()
+    add_worktree(repo, folder / "base")
+    shutil.rmtree(str(folder / "base"))  # the registration remains, its checkout is gone
+    set_age(folder, now, 8)
+    result = sweep(repo, root, now=now)
+    h.test_result("T51 folder removed", not folder.exists(), repr(result))
+    h.test_result("T51 registration pruned", registered(repo, folder) == [], repr(registered(repo, folder)))
+
+
 def main() -> None:
     h = Harness("Flow v3 scratch folders")
     tmp = Path(temp_dir(prefix="scratch-suite-")).resolve()
@@ -896,7 +1101,10 @@ def main() -> None:
         test_teardown_keeps_going, test_failed_deregistration, test_being_created,
         test_non_git_repo_root, test_marked_plain_repo_root, test_setup_lock_contention, test_setup_probe_error,
         test_rmtree_vanished, test_user_worktree_in_root, test_checkout_guards, test_shaped_outside_with_extra_file,
-        test_locked_worktree_outside_root,
+        test_locked_worktree_outside_root, test_setup_open_denied, test_marked_with_extra_worktree,
+        test_marked_merge_with_worktree, test_plain_dir_inside_other_repo, test_listing_unavailable,
+        test_user_worktree_nested_in_root, test_user_worktree_is_root_folder, test_group_problem_pid_one,
+        test_dirty_outside_root, test_outside_initializing_lock, test_outside_missing_checkout,
     )
     for test in tests:
         try:
