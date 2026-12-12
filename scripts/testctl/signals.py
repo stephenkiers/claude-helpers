@@ -14,7 +14,7 @@ import sys
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-from scripts.testctl.inventory import FileInfo, FuncNode, Source, Unit, call_name, check_of, parse_file
+from scripts.testctl.inventory import FileInfo, Source, Unit, call_name, check_of, parse_file
 
 STDLIB = frozenset(sys.stdlib_module_names)
 
@@ -124,8 +124,10 @@ class Analyzer:
                 for m in self.markers:
                     if m == n.id or (n.id in info.module_aliases and m in info.module_aliases[n.id]):
                         return "uses %s" % m, []
-                if isinstance(n.ctx, ast.Load) and n.id in info.funcs:
-                    callees.append((info.path, n.id))  # a function passed by name (callbacks, case tables)
+                if isinstance(n.ctx, ast.Load) and (n.id in info.funcs or n.id in info.fixtures):
+                    callees.append((info.path, n.id))  # a function passed by name, or a module-level fixture
+                elif isinstance(n.ctx, ast.Load) and n.id in info.from_imports:
+                    callees.extend(self._resolve_name(info, n.id))  # the same, imported from a tests/ helper
         return marker, (callees if marker is None else [])
 
     def _call_marker(self, info: FileInfo, call: ast.Call) -> Optional[str]:
@@ -215,14 +217,14 @@ class Analyzer:
                 return [(target, attr)]
         return []
 
-    def _lookup(self, path: str, qual: str) -> Tuple[Optional[FileInfo], Optional[FuncNode], Optional[str]]:
+    def _lookup(self, path: str, qual: str) -> Tuple[Optional[FileInfo], Optional[ast.AST], Optional[str]]:
         info = self.file(path)
         if info is None:
             return None, None, None
         if "." in qual:
             cname, mname = qual.split(".", 1)
             return info, info.classes.get(cname, {}).get(mname), cname
-        return info, info.funcs.get(qual), None
+        return info, info.funcs.get(qual) or info.fixtures.get(qual), None
 
     def _function_facts(self, key: Key) -> Tuple[Optional[str], List[Key]]:
         if key not in self._fn_facts:

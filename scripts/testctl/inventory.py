@@ -217,6 +217,9 @@ class FileInfo:
     module_aliases: Dict[str, str] = field(default_factory=dict)
     entry: List[ast.AST] = field(default_factory=list)
     lines: List[str] = field(default_factory=list)
+    # module-level `NAME = <call>`: a fixture built from a function (RepoTemplate(build)) runs that function
+    # when a test uses NAME, so the size rule follows the call
+    fixtures: Dict[str, ast.Call] = field(default_factory=dict)
 
     @property
     def methods(self) -> Dict[str, List[Tuple[str, FuncNode]]]:
@@ -247,6 +250,10 @@ def parse_file(path: str, text: str) -> Optional[FileInfo]:
             pass
         else:
             info.entry.append(node)
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        info.fixtures[target.id] = node.value
     for stmt in _statements(tree.body):
         if isinstance(stmt, ast.Import):
             for a in stmt.names:
