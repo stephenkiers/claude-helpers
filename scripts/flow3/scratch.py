@@ -359,6 +359,7 @@ def _sweep_unmarked(path: Path, repo_root: Optional[Path], now: float, result: S
                                    "not deleted" % (path, base, ", ".join(extra)))
             return
     reason: Optional[str] = None
+    vanished = False  # a FileNotFoundError means another sweeper is removing entries under the folder
     try:
         if repo_root is not None:
             run = _repo_git({"repo_root": str(Path(repo_root))})
@@ -366,13 +367,15 @@ def _sweep_unmarked(path: Path, repo_root: Optional[Path], now: float, result: S
                 reason = _deregister_inside(run, path, _common_dir(Path(repo_root)))
         if reason is None:
             shutil.rmtree(str(path))
+    except FileNotFoundError:
+        vanished = True
     except Exception as e:  # noqa: BLE001 - one folder must not stop the others
         reason = str(e) or type(e).__name__
-    if not os.path.lexists(str(path)):
-        if reason is None:
-            entry.deleted = True
-        else:
-            result.unmarked.remove(entry)  # another sweeper removed it first: not a failure, not reported
+    gone = not os.path.lexists(str(path))
+    if gone and reason is None:
+        entry.deleted = True
+    elif gone or vanished:
+        result.unmarked.remove(entry)  # another sweeper removed it, or is removing it: not a failure, not reported
     else:
         result.failed.append((path, reason or "folder still exists"))
 
@@ -588,7 +591,8 @@ def _sweep(repo_root: Optional[Path], root: Optional[Path], now: float, result: 
         try:
             _sweep_candidate(path, repo_root, worktrees.get(key, []), now, result, base)
         except Exception as e:  # noqa: BLE001 - one folder must not stop the others
-            result.failed.append((path, str(e) or type(e).__name__))
+            if os.path.lexists(str(path)):
+                result.failed.append((path, str(e) or type(e).__name__))
 
 
 def sweep(repo_root: Optional[Path] = None, *, root: Optional[Path] = None, now: Optional[float] = None,
