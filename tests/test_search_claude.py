@@ -353,6 +353,21 @@ try:
             f"stderr: {err[:100]}",
         )
 
+        # Test 8b: an invalid SEARCH_CLAUDE_LIMIT is rejected, not silently empty (#955)
+        for bad_limit in ["abc", "0", "00", "-3", "5 ", "99999999999999999999999"]:
+            code, out, err = run(
+                interpreter,
+                ["bulk"],
+                {"CLAUDE_PROJECTS_DIR": str(g_bulk.root), "SEARCH_CLAUDE_LIMIT": bad_limit},
+            )
+            t(
+                f"{interpreter}: SEARCH_CLAUDE_LIMIT={bad_limit} exits 1 with a clear error",
+                code == 1
+                and "SEARCH_CLAUDE_LIMIT must be a positive integer" in err
+                and out == "",
+                f"exit={code} stderr: {err[:100]} stdout: {out[:100]}",
+            )
+
         # Test 10: Limit truncation (5 bulk files, limit 3)
         code, out, err = run(
             interpreter,
