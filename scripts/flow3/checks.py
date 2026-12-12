@@ -190,7 +190,8 @@ def run(command: str, cwd: Path, mode: str, timeout_secs: int, out_path: Path,
                                     start_new_session=True)
             try:
                 if agents_dir is not None:
-                    agents.record(agents_dir, proc.pid, role=mode, label=command[:80])
+                    agents.record(agents_dir, proc.pid, role=mode, label=command[:80],
+                                  timeout_secs=timeout_secs)
                 if held:
                     check_queue.attach_child(held, proc.pid)
                 try:

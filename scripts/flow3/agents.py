@@ -14,7 +14,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 # The `started` text written by this code: ps output under TZ=UTC and LC_ALL=C. A record without this marker
 # was written by an earlier version in local time, so its mismatch proves nothing about a reused pid.
@@ -136,9 +136,10 @@ def _boot() -> Tuple[str, str]:
     return "", ""
 
 
-def record(agents_dir: Path, pid: int, role: str, label: str) -> AgentRecord:
+def record(agents_dir: Path, pid: int, role: str, label: str, *, timeout_secs: Optional[int] = None) -> AgentRecord:
     """Record a newly started agent. Never raises; an OSError is printed to stderr. The JSON also carries
-    `started_fmt` (the UTC/C-locale start text), `boot` and `boot_fmt` (see _boot); AgentRecord does not."""
+    `started_fmt` (the UTC/C-locale start text), `boot` and `boot_fmt` (see _boot), `started_at` (epoch when this
+    is called) and `timeout_secs`; AgentRecord does not."""
     rec = AgentRecord(pid=pid, pgid=pid, role=role, label=label, started=_lstart(pid))
     try:
         agents_dir.mkdir(parents=True, exist_ok=True)
@@ -149,6 +150,7 @@ def record(agents_dir: Path, pid: int, role: str, label: str) -> AgentRecord:
             "pid": rec.pid, "pgid": rec.pgid, "role": rec.role,
             "label": rec.label, "started": rec.started,
             "started_fmt": STARTED_FMT, "boot": boot, "boot_fmt": boot_fmt,
+            "started_at": time.time(), "timeout_secs": timeout_secs,
         }))
         os.replace(tmp, target)
     except OSError as e:
@@ -191,6 +193,63 @@ def _raw(path: Path) -> Dict[str, Any]:
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def read_raw(agents_dir: Path) -> List[Tuple[Path, Optional[Dict[str, Any]]]]:
+    """One entry per record in agents_dir: (path, parsed JSON object), or (path, None) when the file cannot be
+    read or parsed, is not a JSON object, or is a half-written `.<pid>.json.tmp`. Never deletes; never raises;
+    a missing directory gives []."""
+    out: List[Tuple[Path, Optional[Dict[str, Any]]]] = []
+    try:
+        if not agents_dir.is_dir():
+            return out
+        paths = sorted(agents_dir.glob("*.json")) + sorted(agents_dir.glob(".*.json.tmp"))
+    except OSError:
+        return out
+    for path in paths:
+        if path.name.startswith(".") and path.name.endswith(".json.tmp"):
+            out.append((path, None))
+            continue
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            out.append((path, None))
+            continue
+        out.append((path, data if isinstance(data, dict) else None))
+    return out
+
+
+def strict_identity_problem(raw: Mapping[str, Any]) -> Optional[str]:
+    """None only when the record's leader is verifiably the same process: its current start time is non-empty and
+    equals the recorded one (both in STARTED_FMT), and the recorded and current boot ids are both non-empty, equal
+    and in the same format. Otherwise a short reason. Never raises; never deletes."""
+    try:
+        pid = raw.get("pid")
+        if not isinstance(pid, int) or isinstance(pid, bool):
+            return "record has no integer pid"
+        if raw.get("started_fmt") != STARTED_FMT:
+            return "start time was recorded in an older format"
+        started = str(raw.get("started") or "")
+        if not started:
+            return "record has no start time"
+        now = _lstart(pid)
+        if not now:
+            return "leader exited, start time cannot be re-checked"
+        if now != started:
+            return "leader's start time differs from the recorded one (pid reused?)"
+        boot = str(raw.get("boot") or "")
+        if not boot:
+            return "record has no boot id"
+        current_boot, current_fmt = _boot()
+        if not current_boot:
+            return "current boot id is unknown"
+        if boot != current_boot:
+            return "record is from another boot"
+        if str(raw.get("boot_fmt") or "") != current_fmt:
+            return "boot id was recorded in a different format"
+        return None
+    except Exception:  # noqa: BLE001 - the contract is never to raise
+        return "record could not be checked"
 
 
 def _scan(agents_dir: Path) -> Tuple[List[AgentRecord], List[AgentRecord]]:
