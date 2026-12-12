@@ -264,166 +264,183 @@ def _tree_stats(path: Path) -> Tuple[int, Optional[float]]:
     return size, newest
 
 
+def _key(path: Path) -> str:
+    try:
+        return str(path.resolve())
+    except OSError:
+        return str(path)
+
+
 def _sweep_unmarked(path: Path, repo_root: Optional[Path], now: float, result: SweepResult) -> None:
     size, newest = _tree_stats(path)
     age = max(0.0, now - newest) if newest is not None else 0.0
     entry = Leftover(path=path, size_bytes=size, age_secs=age, deleted=False)
     result.unmarked.append(entry)
     if age < UNMARKED_MAX_AGE_SECS:
-        return
-    marker = {"repo_root": str(Path(repo_root).resolve()) if repo_root is not None else None, "common_dir": None}
-    reason = _remove(path, marker)
+        return  # younger than the limit: kept, reported, not deleted
+    reason: Optional[str] = None
+    try:
+        if repo_root is not None:
+            run = _repo_git({"repo_root": str(Path(repo_root))})
+            if run is not None:
+                _deregister_inside(run, path)
+        shutil.rmtree(str(path))
+    except Exception as e:  # noqa: BLE001 - one folder must not stop the others
+        reason = str(e) or type(e).__name__
     if reason is None and not os.path.lexists(str(path)):
         entry.deleted = True
-        result.removed.append(path)
     else:
         result.failed.append((path, reason or "folder still exists"))
 
 
-def _agents_clear(folder: Path, now: float, result: SweepResult) -> bool:
-    """True when no agent recorded in folder is in use and every agent past its deadline was stopped.
+def _commands_state(folder: Path, t: float) -> Tuple[str, List[str], List[Dict[str, Any]]]:
+    """('idle' | 'busy' | 'expired', warnings, raw dicts of the live records) for the commands recorded in folder.
 
-    Unreadable or unverifiable records keep the folder and add a warning. Nothing is signalled unless every live
-    record past its deadline passes the strict re-check.
+    Unreadable or half-written records are busy. Liveness is group-wide (agents.live). A live record without a
+    recorded start time or timeout is busy. A live record still inside its deadline makes the folder busy; only
+    when every live record is past its deadline is the state expired.
     """
     adir = agents_dir(folder)
-    busy = False
-    blocked = False
-    overdue = False
-    for path, data in agents.read_raw(adir):
+    entries = agents.read_raw(adir)
+    if any(data is None for _path, data in entries):
+        return "busy", ["leftover %s: a command record is unreadable or half-written; kept" % folder], []
+    raw_by_pid: Dict[int, Dict[str, Any]] = {}
+    for _path, data in entries:
         if data is None:
-            result.warnings.append("agent record %s is unreadable; keeping %s" % (path, folder))
-            blocked = True
             continue
-        try:
-            pid = int(data.get("pid"))
-            group = int(data.get("pgid", pid))
-        except (TypeError, ValueError):
-            result.warnings.append("agent record %s has no usable pid; keeping %s" % (path, folder))
-            blocked = True
-            continue
-        if not agents._members_live(group):
-            continue
-        started_at = data.get("started_at")
-        timeout = data.get("timeout_secs")
-        if not (_is_num(started_at) and _is_num(timeout)):
-            result.warnings.append("could not verify agent pid %d (group %d): no start time or timeout recorded; "
-                                   "not signalled, keeping %s" % (pid, group, folder))
-            blocked = True
-            continue
-        if now <= started_at + timeout:
-            busy = True
-            continue
-        problem = agents.strict_identity_problem(data)
-        if problem is not None:
-            result.warnings.append("could not verify agent pid %d (group %d): %s; not signalled, keeping %s"
-                                   % (pid, group, problem, folder))
-            blocked = True
-            continue
-        overdue = True
-    if busy or blocked:
-        return False
-    if not overdue:
-        return True
-    _stopped, failures = agents.stop_all(adir)
-    result.warnings.extend(failures)
-    return not failures
+        pid = data.get("pid")
+        if isinstance(pid, int) and not isinstance(pid, bool):
+            raw_by_pid[pid] = data
+    live_recs = agents.live(adir)
+    if not live_recs:
+        return "idle", [], []
+    raws: List[Dict[str, Any]] = []
+    for rec in live_recs:
+        raw = raw_by_pid.get(rec.pid)
+        if raw is None or not (_is_num(raw.get("started_at")) and _is_num(raw.get("timeout_secs"))):
+            return "busy", ["leftover %s: command pid %d has no recorded start time or timeout; kept"
+                            % (folder, rec.pid)], []
+        raws.append(raw)
+    if any(t <= raw["started_at"] + raw["timeout_secs"] for raw in raws):
+        return "busy", [], []
+    return "expired", [], raws
 
 
-def _sweep_marked(path: Path, lock: Path, now: float, result: SweepResult) -> None:
+def _sweep_marked(path: Path, lock_fd: int, repo_root: Optional[Path], now: float, result: SweepResult) -> None:
+    """Sweep a folder whose owner.lock is open read-only at lock_fd. Caller closes lock_fd."""
     try:
-        fd = os.open(str(lock), os.O_RDONLY | _NOFOLLOW | _CLOEXEC)
-    except FileNotFoundError:
-        return  # the owner finished between the listing and now
-    try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            result.kept.append(path)  # a live owner holds the lock
-            return
-        st = os.lstat(str(path))
-        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        result.kept.append(path)  # a live owner holds the lock
+        return
+    marker = _read_marker(lock_fd)
+    state, warnings, raws = _commands_state(path, now)
+    result.warnings.extend(warnings)
+    if state == "busy":
+        result.kept.append(path)
+        return
+    if state == "expired":
+        problems: List[str] = []
+        for raw in raws:
+            problem = agents.strict_identity_problem(raw)
+            if problem is not None:
+                problems.append("leftover %s: command pid %s passed its timeout but could not be verified (%s); "
+                                "not signalled, kept" % (path, raw.get("pid"), problem))
+        if problems:
+            result.warnings.extend(problems)
             result.kept.append(path)
-            result.warnings.append("%s is not a directory owned by the current user; keeping it" % path)
             return
-        marker = _read_marker(fd)
-        if not _agents_clear(path, now, result):
+        _stopped, failures = agents.stop_all(agents_dir(path))
+        if failures:
+            result.warnings.extend(failures)
             result.kept.append(path)
             return
-        reason = _remove(path, marker)
-        if reason is None:
-            result.removed.append(path)
-        else:
-            result.failed.append((path, reason))
-    finally:
-        os.close(fd)
+    reason = _remove(path, marker)
+    if reason is None:
+        result.removed.append(path)
+    else:
+        result.failed.append((path, reason))
 
 
 def _sweep_one(path: Path, repo_root: Optional[Path], now: float, result: SweepResult) -> None:
     lock = path / LOCK_NAME
     try:
-        lst = os.lstat(str(lock))
+        fd = os.open(str(lock), os.O_RDONLY | _NOFOLLOW | _CLOEXEC)
     except FileNotFoundError:
         _sweep_unmarked(path, repo_root, now, result)
         return
-    if not stat.S_ISREG(lst.st_mode):
-        result.kept.append(path)
-        result.warnings.append("%s has an owner marker that is not a regular file; keeping it" % path)
-        return
-    _sweep_marked(path, lock, now, result)
+    try:
+        _sweep_marked(path, fd, repo_root, now, result)
+    finally:
+        os.close(fd)
 
 
-def _sweep_stale(repo_root: Path, result: SweepResult) -> None:
-    """Deregister worktrees the repo still lists under a flow3 prefix whose directory is gone (a folder removed
-    by hand or by a crash). Only those named entries are touched; the repo is never pruned."""
+def _forget_missing(folder: Path, wts: List[str], repo_root: Path, result: SweepResult) -> None:
+    """A worktree the repo lists under a folder that no longer exists: no live owner can exist without its folder,
+    so unlock and force-remove the registrations and drop their admin dirs."""
     run = _repo_git({"repo_root": str(repo_root)})
     if run is None:
+        result.failed.append((folder, "recorded repo is gone"))
         return
-    out = run(["worktree", "list", "--porcelain"])
-    if out is None:
+    for raw in wts:
+        run(["worktree", "unlock", raw])
+        run(["worktree", "remove", "--force", "--force", raw])
+    if _listed_inside(run, folder):
+        common = _common_dir(Path(repo_root))
+        if common is not None:
+            _drop_admin_dirs(Path(common), folder)
+    result.removed.append(folder)
+
+
+def _sweep_candidate(path: Path, repo_root: Optional[Path], wts: List[str], now: float,
+                     result: SweepResult) -> None:
+    try:
+        st = os.lstat(str(path))
+    except FileNotFoundError:
+        if wts and repo_root is not None:
+            _forget_missing(path, wts, Path(repo_root), result)
         return
-    stale = []
-    for line in out.splitlines():
-        if not line.startswith("worktree "):
-            continue
-        raw = line[len("worktree "):]
-        if Path(raw).name.startswith(PREFIXES) and not os.path.lexists(raw):
-            stale.append(Path(raw))
-    if not stale:
+    if not (stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode) and st.st_uid == os.getuid()):
+        result.kept.append(path)
         return
-    common = _common_dir(repo_root)
-    for path in stale:
-        _deregister_inside(run, path)
-        if common is not None and _listed_inside(run, path):
-            _drop_admin_dirs(Path(common), path)
+    _sweep_one(path, repo_root, now, result)
 
 
 def _sweep(repo_root: Optional[Path], root: Optional[Path], now: float, result: SweepResult) -> None:
     base = root if root is not None else Path(tempfile.gettempdir())
+    candidates: Dict[str, Path] = {}
+    worktrees: Dict[str, List[str]] = {}
     try:
         names = sorted(os.listdir(str(base)))
     except OSError as e:
         result.warnings.append("could not list %s: %s" % (base, e))
         names = []
     for name in names:
-        if not name.startswith(PREFIXES):
-            continue
-        path = base / name
-        try:
-            st = os.lstat(str(path))
-        except OSError:
-            continue
-        if not stat.S_ISDIR(st.st_mode):
-            continue  # symlinks and files are never touched
-        try:
-            _sweep_one(path, repo_root, now, result)
-        except Exception as e:  # noqa: BLE001 - one folder must not stop the others
-            result.failed.append((path, str(e) or type(e).__name__))
+        if name.startswith(PREFIXES):
+            path = base / name
+            candidates.setdefault(_key(path), path)
     if repo_root is not None:
         try:
-            _sweep_stale(Path(repo_root), result)
+            run = _repo_git({"repo_root": str(Path(repo_root))})
+            out = run(["worktree", "list", "--porcelain"]) if run is not None else None
         except Exception as e:  # noqa: BLE001
-            result.warnings.append("could not check stale worktrees: %s" % e)
+            out = None
+            result.warnings.append("could not list git worktrees: %s" % e)
+        for line in (out or "").splitlines():
+            if not line.startswith("worktree "):
+                continue
+            raw = line[len("worktree "):]
+            parent = Path(raw).parent
+            if not parent.name.startswith(PREFIXES):
+                continue
+            key = _key(parent)
+            candidates.setdefault(key, parent)
+            worktrees.setdefault(key, []).append(raw)
+    for key, path in candidates.items():
+        try:
+            _sweep_candidate(path, repo_root, worktrees.get(key, []), now, result)
+        except Exception as e:  # noqa: BLE001 - one folder must not stop the others
+            result.failed.append((path, str(e) or type(e).__name__))
 
 
 def sweep(repo_root: Optional[Path] = None, *, root: Optional[Path] = None, now: Optional[float] = None,
@@ -445,26 +462,23 @@ def sweep(repo_root: Optional[Path] = None, *, root: Optional[Path] = None, now:
 
 
 def report_lines(result: SweepResult) -> List[str]:
-    """Plain lines describing unmarked leftovers, deletions, failures and warnings (no 'flow3: ' prefix)."""
+    """Plain lines (no 'flow3: ' prefix): removals, unmarked leftovers, their deletions, failures and warnings."""
     lines: List[str] = []
+    if result.removed:
+        lines.append("removed %d temp folder(s) left by killed flow3 runs" % len(result.removed))
     unmarked = result.unmarked
     if unmarked:
         total = sum(u.size_bytes for u in unmarked) / _MB
         oldest = max(u.age_secs for u in unmarked) / _DAY
-        deleted = sum(1 for u in unmarked if u.deleted)
         lines.append("found %d unmarked leftover temp folder(s) from older flow3 runs, %.1f MB in total, "
-                     "oldest untouched for %.1f days; %d deleted, %d kept"
-                     % (len(unmarked), total, oldest, deleted, len(unmarked) - deleted))
+                     "oldest untouched for %.1f days; unmarked folders are deleted once untouched for 7 days"
+                     % (len(unmarked), total, oldest))
     for u in unmarked:
         if u.deleted:
             lines.append("deleted unmarked leftover %s (%.1f MB, untouched %.1f days)"
                          % (u.path, u.size_bytes / _MB, u.age_secs / _DAY))
-    unmarked_paths = {u.path for u in unmarked}
     for path, reason in result.failed:
-        if path in unmarked_paths:
-            lines.append("warning: could not remove leftover %s: %s" % (path, reason))
-        else:
-            lines.append("warning: could not remove scratch folder %s: %s" % (path, reason))
+        lines.append("warning: could not remove leftover %s: %s" % (path, reason))
     for warning in result.warnings:
         lines.append("warning: " + warning)
     return lines
