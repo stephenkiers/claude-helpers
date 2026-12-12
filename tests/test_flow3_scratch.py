@@ -1088,6 +1088,61 @@ def test_outside_missing_checkout(h: Harness, tmp: Path) -> None:
     h.test_result("T51 registration pruned", registered(repo, folder) == [], repr(registered(repo, folder)))
 
 
+def test_outside_half_built_checkout(h: Harness, tmp: Path) -> None:
+    repo = make_repo(tmp, "repo")
+    root = new_dir(tmp, "root")
+    now = time.time()
+    other = new_dir(tmp, "elsewhere")
+    folder = new_dir(other, "flow3-doctor-a1b2c3d4").resolve()
+    wt = folder / "base"
+    add_worktree(repo, wt)
+    git(repo, "worktree", "lock", "--reason", "initializing", str(wt))
+    admin = Path(git(wt, "rev-parse", "--absolute-git-dir").strip())
+    (admin / "index").unlink()  # a killed add never wrote a complete index, so git status reports changes
+    set_age(folder, now, 8)
+    result = sweep(repo, root, now=now)
+    h.test_result("T52 half-built folder with an initializing lock removed", not folder.exists(), repr(result))
+    h.test_result("T52 registration pruned", registered(repo, folder) == [], repr(registered(repo, folder)))
+
+
+def test_outside_git_file_removed(h: Harness, tmp: Path) -> None:
+    repo = make_repo(tmp, "repo")
+    root = new_dir(tmp, "root")
+    now = time.time()
+    other = new_dir(tmp, "elsewhere")
+    folder = new_dir(other, "flow3-doctor-a1b2c3d4").resolve()
+    wt = folder / "base"
+    add_worktree(repo, wt)
+    (wt / ".git").unlink()  # the checkout has lost its .git, so git status cannot read it
+    set_age(folder, now, 8)
+    result = sweep(repo, root, now=now)
+    h.test_result("T53 folder without a worktree .git removed", not folder.exists(), repr(result))
+    h.test_result("T53 registration pruned", registered(repo, folder) == [], repr(registered(repo, folder)))
+
+
+def test_listing_runner_unavailable(h: Harness, tmp: Path) -> None:
+    repo = make_repo(tmp, "repo")
+    root = new_dir(tmp, "root")
+    now = time.time()
+    folder = unmarked_folder(root, "flow3-merge-no-runner", now, 8)
+    real = scratch._repo_git
+
+    def stub(marker: Any) -> Any:
+        return None  # git cannot be run for the repo, so there is no listing at all
+
+    scratch._repo_git = stub
+    try:
+        result = sweep(repo, root, now=now)
+    finally:
+        scratch._repo_git = real
+    entries = [u for u in result.unmarked if Path(u.path).resolve() == folder]
+    h.test_result("T54 aged unmarked folder kept", folder.exists() and folder in resolved(result.kept), repr(result))
+    h.test_result("T54 reported as unmarked and not deleted", len(entries) == 1 and entries[0].deleted is False,
+                  repr(result.unmarked))
+    h.test_result("T54 warning says the listing failed",
+                  any("could not list worktrees" in w for w in result.warnings), repr(result.warnings))
+
+
 def main() -> None:
     h = Harness("Flow v3 scratch folders")
     tmp = Path(temp_dir(prefix="scratch-suite-")).resolve()
@@ -1105,6 +1160,7 @@ def main() -> None:
         test_marked_merge_with_worktree, test_plain_dir_inside_other_repo, test_listing_unavailable,
         test_user_worktree_nested_in_root, test_user_worktree_is_root_folder, test_group_problem_pid_one,
         test_dirty_outside_root, test_outside_initializing_lock, test_outside_missing_checkout,
+        test_outside_half_built_checkout, test_outside_git_file_removed, test_listing_runner_unavailable,
     )
     for test in tests:
         try:

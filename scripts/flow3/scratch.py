@@ -381,32 +381,36 @@ def _unknown_entries(path: Path) -> List[str]:
         return ["<unreadable>"]
 
 
-def _lock_problem(raw: str, lines: List[str]) -> Optional[str]:
-    """Why a registered worktree's lock keeps its folder, or None. A lock reason of 'initializing' is git's own
-    interrupted-add lock and does not block. The porcelain line is checked first; the admin dir's `locked` file is
-    read too, so a git that does not print locks is still covered."""
+def _lock_problem(raw: str, lines: List[str]) -> Tuple[Optional[str], bool]:
+    """(why a registered worktree's lock keeps its folder or None, whether its lock is git's own 'initializing' lock).
+    An 'initializing' lock does not block, but is reported so the caller can skip the checkout's status: a killed
+    add leaves a partial checkout that git status would call dirty forever. The porcelain line is checked first; the
+    admin dir's `locked` file is read too, so a git that does not print locks is still covered."""
+    initializing = False
     for ln in lines:
         if ln == "locked" or ln.startswith("locked "):
-            if ln[len("locked"):].strip() != "initializing":
-                return "has a locked worktree %s (git worktree unlock %s)" % (raw, raw)
+            if ln[len("locked"):].strip() == "initializing":
+                initializing = True
+            else:
+                return "has a locked worktree %s (git worktree unlock %s)" % (raw, raw), False
     if not os.path.isdir(raw):
-        return None
+        return None, initializing
     try:
         probe = subprocess.run(["git", "-C", raw, "rev-parse", "--absolute-git-dir"], stdin=subprocess.DEVNULL,
                                capture_output=True, text=True)
     except Exception:  # noqa: BLE001
-        return None
+        return None, initializing
     if probe.returncode != 0 or not probe.stdout.strip():
-        return None  # the status check reports a broken checkout
+        return None, initializing  # the status check reports a broken checkout
     try:
         reason = (Path(probe.stdout.strip()) / "locked").read_text().strip()
     except FileNotFoundError:
-        return None
+        return None, initializing
     except OSError:
-        return "has a worktree whose lock cannot be read: %s" % raw
+        return "has a worktree whose lock cannot be read: %s" % raw, False
     if reason == "initializing":
-        return None
-    return "has a locked worktree %s (git worktree unlock %s)" % (raw, raw)
+        return None, True
+    return "has a locked worktree %s (git worktree unlock %s)" % (raw, raw), False
 
 
 def _outside_risk(folder: Path, repo_root: Optional[Path]) -> Optional[str]:
@@ -431,11 +435,15 @@ def _outside_risk(folder: Path, repo_root: Optional[Path]) -> Optional[str]:
         raw = next((ln[len("worktree "):] for ln in lines if ln.startswith("worktree ")), None)
         if raw is None or raw not in listed:
             continue
-        problem = _lock_problem(raw, lines)
+        problem, initializing = _lock_problem(raw, lines)
         if problem is not None:
             return problem
+        if initializing:
+            continue  # git's interrupted add: its partial checkout is not user work; _deregister_inside unlocks and removes it
         if not os.path.isdir(raw):
             continue  # the checkout is gone, so no uncommitted work can be in it; _deregister_inside prunes it
+        if not os.path.lexists(os.path.join(raw, ".git")):
+            continue  # the checkout has no .git, so git status would answer for another repo; _deregister_inside prunes it
         try:
             st = subprocess.run(["git", "-C", raw, "status", "--porcelain", "--untracked-files=normal"],
                                 stdin=subprocess.DEVNULL, capture_output=True, text=True)
@@ -719,7 +727,9 @@ def _sweep(repo_root: Optional[Path], root: Optional[Path], now: float, result: 
         except Exception as e:  # noqa: BLE001
             out = None
             result.warnings.append("could not list git worktrees: %s" % e)
-        if run is not None and out is None:
+        # A failed listing holds unmarked leftovers. run is None with git working at repo_root is a real failure too;
+        # with no git at repo_root (a non-git repo_root) there are no registrations, so nothing is held.
+        if out is None and (run is not None or common is not None):
             hold = True
             result.warnings.append("could not list worktrees for %s; unmarked leftovers kept this sweep" % repo)
         seen_main = False
