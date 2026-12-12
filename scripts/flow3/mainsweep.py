@@ -18,15 +18,13 @@ trigger for a caller with only a repo root and a config (`main-check --start-if-
 """
 
 import json
-import shutil
 import subprocess
 import sys
-import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
-from scripts.flow3 import checks, detach, gitops, record
+from scripts.flow3 import checks, detach, gitops, record, scratch
 from scripts.flow3.paths import repo_dir
 from scripts.workflow import repo_identity
 from scripts.workflow.fsutil import LockHeld, atomic_write_text, nonblocking_flock, read_json_object
@@ -388,23 +386,18 @@ def _say(out: Any, text: str) -> None:
 
 def _check_tip(repo_root: Path, cfg: Any, tip: str, out_dir: Path, err: Any) -> Any:
     """Run the install (if any) and the full check on a throwaway detached worktree of the tip."""
-    tmp = Path(tempfile.mkdtemp(prefix="flow3-main-check-"))
-    wt = tmp / "tip"
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    try:
+    with scratch.scratch_dir("flow3-main-check-", repo_root, err=err) as tmp:
+        wt = tmp / "tip"
         gitops.git(["worktree", "add", "--detach", str(wt), tip], repo_root)
         if cfg.install:
-            inst = checks.run(cfg.install, wt, "install", cfg.check_timeout_secs, out_dir / ("%s-install.log" % stamp))
+            inst = checks.run(cfg.install, wt, "install", cfg.check_timeout_secs, out_dir / ("%s-install.log" % stamp),
+                              agents_dir=scratch.agents_dir(tmp))
             if not inst.ok:
                 raise SweepFault("the install command failed on the tip (exit %d); see %s"
                                  % (inst.exit_code, inst.output_path))
-        return checks.run(cfg.check_full, wt, MODE, cfg.check_timeout_secs, out_dir / ("%s-full.log" % stamp))
-    finally:
-        try:
-            gitops.remove_worktree(repo_root, wt)
-        except (gitops.GitError, OSError) as exc:
-            _say(err, "warning: could not remove the throwaway worktree %s: %s" % (wt, exc))
-        shutil.rmtree(str(tmp), ignore_errors=True)
+        return checks.run(cfg.check_full, wt, MODE, cfg.check_timeout_secs, out_dir / ("%s-full.log" % stamp),
+                          agents_dir=scratch.agents_dir(tmp))
 
 
 def run(repo_root: Path, cfg: Any, force: bool = False, out: Any = None, err: Any = None) -> int:

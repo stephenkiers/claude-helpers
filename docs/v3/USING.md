@@ -27,6 +27,14 @@ and `check.base: true` in `flow.yaml` runs the fast check on the base at the sta
 check runs at the merge gate. `principles init` asks for a goal and themes and writes
 the starter principles the experts read.
 
+**Throwaway folders and leftovers.** flow3's temporary folders (merge, doctor, tests-command and main-check runs) carry
+an owner lock. Each `doctor` run, and each `run`, `start` or `resume`, removes the ones whose owner has died, together
+with their worktree registration. An orphaned install or check command gets its check timeout and is then stopped, but
+only when flow3 can fully re-verify it as the process it recorded; otherwise it is left alone and a warning is printed.
+Unmarked folders left by older versions are listed on every sweep and `doctor` run (count, total size, oldest age) and
+are deleted once untouched for 7 days. Every flow3 temp folder in the current temp directory is checked, whichever repo made it. Folders under a different `TMPDIR` are found only if this repo has a worktree registered inside them.
+For those folders outside the current temp directory, the 7-day deletion does not apply while they hold user work. Such a folder is kept and warned about, not deleted, when a worktree registered in it is locked (git's own `initializing` lock from an interrupted `git worktree add` does not count), has uncommitted or untracked changes (checked even when `status.showUntrackedFiles` is off), or cannot be checked. A folder that holds entries flow3 does not make is kept the same way. A folder whose checkout is already gone is deleted, and its stale registration is pruned. A folder whose setup probe fails, or whose worktree listing fails during a sweep, is kept and reported. The warning names the remedy: unlock or commit the work first, or delete the folder by hand.
+
 The principles files can also be links into a private profile repo (`profile setup`, `profile check`).
 `profile add` writes a principle only after the human has accepted it, and nothing is added without that.
 

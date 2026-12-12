@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from scripts.flow3 import detach, driver as driver_mod, engine, epic, inbox, record, repoconfig, voice
-from scripts.flow3 import mainsweep, principles, questions, tickets, watch
+from scripts.flow3 import mainsweep, principles, questions, scratch, tickets, watch
 from scripts.flow3 import profile as profile_mod
 from scripts.flow3 import stages as stages_mod
 from scripts.flow3.engine import FlowBusy
@@ -1581,6 +1581,12 @@ def main(argv: Optional[List[str]] = None,
             return cmd_principles(args)
         if cmd == "profile":
             return cmd_profile(args)
+        if cmd in ("run", "start", "resume"):
+            # Remove leftover scratch folders from dead runs before work starts (never raises).
+            try:
+                scratch.sweep(_root(args) if getattr(args, "repo_root", None) else None)
+            except Exception:
+                pass
         if cmd in ("run", "start"):
             return cmd_run(args, stage_map, ctx_fn)
         if cmd == "resume":
