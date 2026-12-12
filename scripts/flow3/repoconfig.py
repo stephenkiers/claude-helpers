@@ -15,7 +15,6 @@ import posixpath
 import re
 import shlex
 import shutil
-import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,7 +22,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple, cast
 
 import yaml  # type: ignore[import-untyped]
 
-from scripts.flow3 import check_shape, checks, config, gitops
+from scripts.flow3 import check_shape, checks, config, gitops, scratch
 from scripts.flow3.paths import config_home, repo_dir
 from scripts.workflow import repo_identity
 from scripts.workflow.fsutil import atomic_write_text, read_json_object
@@ -970,7 +969,18 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
 
     The base is assumed green: the checks run on it only when `run_checks` is set (`doctor --checks`),
     because a full check can cost many minutes and the merge gate is where it is the authority.
+    Every report, including a config error, ends with the leftover-folder notes from the sweep.
     """
+    try:
+        sweep_result = scratch.sweep(repo_root, report=False)
+    except Exception:  # noqa: BLE001 - a broken sweep must not fail the doctor
+        sweep_result = scratch.SweepResult(removed=[], kept=[], failed=[], unmarked=[], warnings=[])
+    notes = tuple("note leftovers: " + line for line in scratch.report_lines(sweep_result))
+    rep = _doctor_body(repo_root, run_checks)
+    return dataclasses.replace(rep, lines=rep.lines + notes)
+
+
+def _doctor_body(repo_root: Path, run_checks: bool) -> DoctorReport:
     lines: List[str] = []
     try:
         cfg = load(repo_root)
@@ -994,10 +1004,9 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
     base_sha = gitops.git(["rev-parse", ref + "^{commit}"], repo_root)
     lines.append("ok   base: %s at %s" % (ref, base_sha[:10]))
 
-    tmp = Path(tempfile.mkdtemp(prefix="flow3-doctor-"))
-    wt = tmp / "base"
     ok = True
-    try:
+    with scratch.scratch_dir("flow3-doctor-", repo_root, sweep_first=False) as tmp:
+        wt = tmp / "base"
         try:
             gitops.git(["worktree", "add", "--detach", str(wt), ref], repo_root)
         except gitops.GitError as exc:
@@ -1019,7 +1028,8 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
                 steps.append(("fast", cfg.check_fast, "fast check"))
             steps.append(("full", cfg.check_full, "full check"))
         for mode, command, label in steps:
-            res = checks.run(command, wt, mode, cfg.check_timeout_secs, tmp / "logs" / (mode + ".log"))
+            res = checks.run(command, wt, mode, cfg.check_timeout_secs, tmp / "logs" / (mode + ".log"),
+                             agents_dir=scratch.agents_dir(tmp))
             if res.ok:
                 lines.append("ok   %s: `%s` passed in %.1fs" % (label, command, res.duration_secs))
             else:
@@ -1029,12 +1039,6 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
                              % (label, command, why, _last_line(res.trimmed)))
                 ok = False
                 break
-    finally:
-        try:
-            gitops.remove_worktree(repo_root, wt)
-        except gitops.GitError:
-            pass
-        shutil.rmtree(str(tmp), ignore_errors=True)
     if ok and not run_checks:
         lines.append("skip checks: the base is assumed green%s (run `doctor --checks` to prove it)"
                      % (", and check.tests is not run" if has_tests(cfg) else ""))
@@ -1144,10 +1148,10 @@ def check_tests_command(repo_root: Path, pattern: str) -> DoctorReport:
         return DoctorReport(False, ("FAIL base: branch %r not found (tried origin/%s and %s)"
                                     % (cfg.base, cfg.base, cfg.base),))
 
-    tmp = Path(tempfile.mkdtemp(prefix="flow3-testscheck-"))
-    wt = tmp / "base"
     ok = True
-    try:
+    sample: Optional[str] = None
+    with scratch.scratch_dir("flow3-testscheck-", repo_root) as tmp:
+        wt = tmp / "base"
         try:
             gitops.git(["worktree", "add", "--detach", str(wt), ref], repo_root)
         except gitops.GitError as exc:
@@ -1166,7 +1170,8 @@ def check_tests_command(repo_root: Path, pattern: str) -> DoctorReport:
         else:
             steps.append(("tests", fill_tests_command(command, wt, [sample]), "tests"))
         for mode, step_command, label in steps:
-            res = checks.run(step_command, wt, mode, cfg.check_timeout_secs, tmp / "logs" / (mode + ".log"))
+            res = checks.run(step_command, wt, mode, cfg.check_timeout_secs, tmp / "logs" / (mode + ".log"),
+                             agents_dir=scratch.agents_dir(tmp))
             if res.ok:
                 lines.append("ok   %s: `%s` passed in %.1fs" % (label, step_command, res.duration_secs))
             else:
@@ -1176,12 +1181,6 @@ def check_tests_command(repo_root: Path, pattern: str) -> DoctorReport:
                              % (label, step_command, why, _last_line(res.trimmed)))
                 ok = False
                 break
-    finally:
-        try:
-            gitops.remove_worktree(repo_root, wt)
-        except gitops.GitError:
-            pass
-        shutil.rmtree(str(tmp), ignore_errors=True)
     # A skip is only ok with no sample: a failed install (ok False) is a failure, never a skip.
     return DoctorReport(ok, tuple(lines), tests_skipped=ok and sample is None, sample=sample or "")
 
