@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from scripts.flow3 import gitops, state
-from scripts.flow3.types import STOP_CLASSES
 from scripts.testctl.inventory import is_test_file
 
 
