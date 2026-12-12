@@ -68,7 +68,6 @@ def resume_bookkeeping(ev: Mapping[str, Any]) -> bool:
     return ev.get("kind") == "error" and ev.get("stage") in (REFUSED_STAGE, COMMIT_FAILED_STAGE)
 
 
-
 class FlowStop(Exception):
     """
     A hard stop. It cannot be constructed without a known class and a non-empty reason, so a stop with
