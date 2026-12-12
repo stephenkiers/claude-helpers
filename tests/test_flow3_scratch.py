@@ -538,22 +538,26 @@ def test_user_worktrees_survive(h: Harness, tmp: Path) -> None:
 
 def test_main_checkout_survives(h: Harness, tmp: Path) -> None:
     now = time.time()
-    # Case 1: the main checkout has flow3's exact layout and is the repo_root.
-    parent = new_dir(tmp, "flow3-doctor-a1b2c3d4").resolve()
+    # Case 1: the main checkout has flow3's exact layout (<elsewhere>/flow3-doctor-XXXXXXXX/base), is aged 8 days,
+    # and is the repo_root. Its own parent must not be taken as a candidate.
+    elsewhere = new_dir(tmp, "elsewhere")
+    parent = new_dir(elsewhere, "flow3-doctor-a1b2c3d4").resolve()
     repo = make_repo(parent, "base")
     set_age(parent, now, 8)
     sweep(repo, new_dir(tmp, "root"), now=now)
     h.test_result("T21 main checkout kept", (repo / "README").exists())
+    h.test_result("T21 main checkout git dir kept", (repo / ".git").exists())
     h.test_result("T21 parent kept", parent.exists())
-    # Case 2: the main checkout (git dir outside the candidate) is listed, but repo_root is a linked worktree
-    # elsewhere, so only the skip of the main entry protects the checkout.
-    parent2 = new_dir(tmp, "flow3-doctor-b1c2d3e4").resolve()
-    main2 = make_repo(parent2, "base", store=tmp / "store2")
+    # Case 2: a linked worktree elsewhere is repo_root, and the main checkout sits in a correctly shaped parent.
+    # The main checkout is then the first listed entry, so the skip of that entry is what keeps it safe.
+    parent2 = new_dir(elsewhere, "flow3-doctor-b1c2d3e4").resolve()
+    main2 = make_repo(parent2, "base")
     linked = tmp / "linked-wt"
     add_worktree(main2, linked)
     set_age(parent2, now, 8)
     sweep(linked, new_dir(tmp, "root2"), now=now)
     h.test_result("T21 main checkout kept when a linked worktree is repo_root", (main2 / "README").exists())
+    h.test_result("T21 main checkout git dir kept when a linked worktree is repo_root", (main2 / ".git").exists())
     h.test_result("T21 parent kept when a linked worktree is repo_root", parent2.exists())
 
 
@@ -834,9 +838,11 @@ def test_checkout_guards(h: Harness, tmp: Path) -> None:
     sweep(linked, new_dir(tmp, "root"), now=now)
     h.test_result("T36 checkout kept", (linked / "README").exists())
     h.test_result("T36 checkout registration kept", len(registered(main, parent)) == 1, repr(registered(main, parent)))
-    # Case 2: the common dir lies inside a correctly shaped candidate parent.
+    # Case 2: the common dir lies inside a correctly shaped candidate parent. It sits under logs/, a name flow3
+    # makes, so the unknown-entry check does not catch it and only the common-dir guard keeps the parent.
     parent_b = new_dir(tmp, "flow3-doctor-b1c2d3e4").resolve()
-    store = parent_b / "store"
+    new_dir(parent_b, "logs")
+    store = parent_b / "logs" / "store"
     main_b = make_repo(tmp, "main-b", store=store)
     wt_b = parent_b / "base"
     add_worktree(main_b, wt_b)
