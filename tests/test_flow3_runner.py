@@ -192,6 +192,22 @@ def main() -> None:
                   and limit_waits[0].get("role") == spec(work).role, repr(sink.events))
     h.test_result("limit_wait is recorded before the sleep", limit_wait_before_sleep, repr(recorded_at_sleep))
 
+    # a failing limit_wait write is swallowed: the call still sleeps out the back-off and returns normally
+    class FailingSink(Sink):
+        def event(self, kind: str, **fields: Any) -> None:
+            if kind == "limit_wait":
+                raise OSError("disk full")
+            super().event(kind, **fields)
+
+    (home / "limit.json").unlink()
+    slept_flow.clear()
+    failing = FailingSink(tmp / "sink-failing")
+    runner.note_limit(time.time() + 5000)
+    script([{"output": {"status": "done", "n": 1}}])
+    r = runner.run(spec(work), flow=failing)  # type: ignore[arg-type]
+    h.test_result("a failing limit_wait write still sleeps and the call returns normally",
+                  r.ok and len(slept_flow) == 1 and 4900 < slept_flow[0] <= 5001, repr((r, slept_flow)))
+
     # no back-off active: no limit_wait event and no sleep
     (home / "limit.json").unlink()
     sink = Sink(tmp / "sink-no-backoff")
