@@ -762,7 +762,9 @@ def _record_dead_driver(flow: FlowDir) -> None:
     # and from any earlier refused or crashed resume, so `last` is the dead driver's last real event.
     while rows and _resume_bookkeeping(rows[-1]):
         rows.pop()
-    last = rows[-1] if rows else {}
+    # A dead driver that wrote only its own driver_start leaves nothing after the skip; its last event is that pin.
+    pins = [e for e in events if e.get("kind") == "driver_start"]
+    last = rows[-1] if rows else (pins[0] if pins else {})
     tail = dead_driver.log_tail(flow.path)
     reason = dead_driver.describe(last, tail)
     flow.event("driver_died", stage=st.stage, last_event=str(last.get("kind") or ""),
