@@ -1,9 +1,11 @@
 """Registry of agent processes that a flow has running.
 
 Each agent starts its own session, so its process group id equals its pid. A record is one JSON file,
-<agents_dir>/<pid>.json. A record counts as live only while its process group exists and the process
-still has the start time that was recorded; this guards against a reused pid. Nothing here raises
-on I/O trouble, except where noted: problems are printed to stderr or reported in the return value.
+<agents_dir>/<pid>.json. A `pending-*.json` file in the same directory is a placeholder written by checks.run
+before its command starts (see is_placeholder); it is never read as a record and never signalled. A record counts
+as live only while its process group exists and the process still has the start time that was recorded; this guards
+against a reused pid. Nothing here raises on I/O trouble, except where noted: problems are printed to stderr or
+reported in the return value.
 """
 import json
 import os
@@ -28,6 +30,15 @@ class AgentRecord:
     role: str
     label: str
     started: str
+
+
+PLACEHOLDER_PREFIX = "pending-"
+
+
+def is_placeholder(path: Path) -> bool:
+    """True for a placeholder file (`pending-<owner pid>-<hex>.json`, or its `.tmp` while being written). Every reader
+    of the registry skips these: they hold no pid to check or signal."""
+    return path.name.startswith(PLACEHOLDER_PREFIX)
 
 
 def _record_path(agents_dir: Path, pid: int) -> Path:
@@ -158,6 +169,14 @@ def record(agents_dir: Path, pid: int, role: str, label: str, *, timeout_secs: O
     return rec
 
 
+def has_record(agents_dir: Path, pid: int) -> bool:
+    """True when a record file for pid exists. Never raises."""
+    try:
+        return _record_path(agents_dir, pid).is_file()
+    except OSError:
+        return False
+
+
 def forget(agents_dir: Path, pid: int) -> None:
     """Remove an agent's record. A missing file is ignored; never raises."""
     try:
@@ -197,7 +216,7 @@ def _raw(path: Path) -> Dict[str, Any]:
 
 def read_raw(agents_dir: Path) -> List[Tuple[Path, Optional[Dict[str, Any]]]]:
     """One entry per record in agents_dir: (path, parsed JSON object), or (path, None) when the file cannot be
-    read or parsed, is not a JSON object, or is a half-written `.<pid>.json.tmp`. Never deletes; never raises;
+    read or parsed, is not a JSON object, or is a half-written `.<pid>.json.tmp`. Placeholders are skipped. Never deletes; never raises;
     a missing directory gives []."""
     out: List[Tuple[Path, Optional[Dict[str, Any]]]] = []
     try:
@@ -207,6 +226,8 @@ def read_raw(agents_dir: Path) -> List[Tuple[Path, Optional[Dict[str, Any]]]]:
     except OSError:
         return out
     for path in paths:
+        if is_placeholder(path):
+            continue
         if path.name.startswith(".") and path.name.endswith(".json.tmp"):
             out.append((path, None))
             continue
@@ -271,6 +292,8 @@ def _scan(agents_dir: Path) -> Tuple[List[AgentRecord], List[AgentRecord]]:
     unverified: List[AgentRecord] = []
     current_boot, current_fmt = _boot()
     for path in sorted(agents_dir.glob("*.json")):
+        if is_placeholder(path):
+            continue
         rec = _read(path)
         if rec is None:
             _drop(path)

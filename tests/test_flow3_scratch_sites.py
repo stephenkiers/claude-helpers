@@ -30,7 +30,7 @@ os.environ["CLAUDE_CHECK_MAX_CONCURRENT"] = "0"
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import scratch  # noqa: E402
+from scripts.flow3 import checks, scratch  # noqa: E402
 
 DAY = 86400
 
@@ -175,6 +175,12 @@ def check_killed_site(h: Harness, action: str, prefix: str) -> None:
     label = "T18 %s" % action
     proc, pgid, repo, root = start_slow("killed-" + action, action)
     try:
+        # Kill only once the install is recorded and its placeholder dropped. A kill before that lands in the
+        # Popen-to-record gap, where the placeholder rightly keeps the folder (covered in test_flow3_scratch.py).
+        def recorded() -> bool:
+            return any((f / "agents" / ("%d.json" % pgid)).is_file() and not list((f / "agents").glob("pending-*"))
+                       for f in root.glob(prefix + "*"))
+        h.test_result(label + " install recorded before the kill", wait_for(recorded, 30))
         proc.send_signal(signal.SIGKILL)
         proc.wait()
         kill_group(pgid)
@@ -335,12 +341,26 @@ def test_resume_sweeps(h: Harness) -> None:
     h.test_result("T21 the dead-owner folder is removed", not folder.exists(), done.stderr)
 
 
+def test_check_run_leaves_no_placeholder(h: Harness) -> None:
+    work = new_dir("placeholder-run")
+    adir = work / "agents"
+    seen = work / "seen"
+    run = checks.run("ls %s > %s" % (shlex.quote(str(adir)), shlex.quote(str(seen))), work, "install", 30,
+                     work / "out.log", agents_dir=adir)
+    h.test_result("T64 check.run succeeds", run.ok, run.trimmed)
+    left = sorted(p.name for p in adir.iterdir()) if adir.is_dir() else []
+    h.test_result("T64 no pending-*.json remains", [n for n in left if n.startswith("pending-")] == [], repr(left))
+    h.test_result("T64 no record remains", left == [], repr(left))
+    h.test_result("T64 the command saw its record or placeholder", seen.is_file() and seen.read_text().strip() != "",
+                  seen.read_text() if seen.is_file() else "no output")
+
+
 def main() -> None:
     h = Harness("Flow v3 scratch folder sites")
     tests = (
         test_killed_doctor, test_killed_testscheck, test_killed_maincheck, test_merge_leaves_nothing,
         test_interrupted_doctor, test_doctor_reports_leftovers, test_doctor_reports_leftovers_with_bad_config,
-        test_resume_sweeps,
+        test_resume_sweeps, test_check_run_leaves_no_placeholder,
     )
     for test in tests:
         try:

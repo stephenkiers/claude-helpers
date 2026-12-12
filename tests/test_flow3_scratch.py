@@ -27,7 +27,7 @@ from _test_harness import Harness, REPO_ROOT  # noqa: E402
 from _tempdirs import temp_dir  # noqa: E402
 
 sys.path.insert(0, str(REPO_ROOT))
-from scripts.flow3 import agents, scratch  # noqa: E402
+from scripts.flow3 import agents, checks, scratch  # noqa: E402
 
 DAY = 86400
 
@@ -1143,6 +1143,86 @@ def test_listing_runner_unavailable(h: Harness, tmp: Path) -> None:
                   any("could not list worktrees" in w for w in result.warnings), repr(result.warnings))
 
 
+def hand_marked_folder(root: Path) -> Path:
+    """A marked folder whose owner.lock nobody holds, made in this process (no owner child)."""
+    folder = Path(tempfile.mkdtemp(prefix="flow3-merge-", dir=str(root))).resolve()
+    (folder / scratch.LOCK_NAME).write_text(json.dumps(scratch._new_marker(None)) + "\n")
+    return folder
+
+
+def write_placeholder(folder: Path, body: str) -> Path:
+    adir = scratch.agents_dir(folder)
+    adir.mkdir(parents=True, exist_ok=True)
+    path = adir / ("%s%d-%s.json" % (agents.PLACEHOLDER_PREFIX, os.getpid(), os.urandom(4).hex()))
+    path.write_text(body)
+    return path
+
+
+def test_placeholder_unexpired(h: Harness, tmp: Path) -> None:
+    root = new_dir(tmp, "root")
+    folder = hand_marked_folder(root)
+    before = time.time()
+    path = checks._write_placeholder(scratch.agents_dir(folder), 30)
+    h.test_result("T60 placeholder written", path is not None and path.is_file() and agents.is_placeholder(path))
+    data = json.loads(path.read_text()) if path is not None else {}
+    h.test_result("T60 placeholder fields", data.get("placeholder") is True and data.get("owner_pid") == os.getpid()
+                  and data.get("timeout_secs") == 30
+                  and abs(data.get("expires_at", 0) - (data.get("started_at", 0) + 30 + checks.PLACEHOLDER_GRACE_SECS))
+                  < 1e-6 and before - 1 <= data.get("started_at", 0) <= time.time() + 1, repr(data))
+    h.test_result("T60 no tmp file left", [p.name for p in scratch.agents_dir(folder).iterdir()] == [path.name]
+                  if path is not None else False)
+    result = sweep(None, root, now=time.time())
+    h.test_result("T60 unexpired placeholder keeps the folder", folder.exists() and folder in resolved(result.kept),
+                  repr(result))
+    h.test_result("T60 no warning for a placeholder", result.warnings == [], repr(result.warnings))
+    nolimit = checks._write_placeholder(scratch.agents_dir(folder), None)
+    ndata = json.loads(nolimit.read_text()) if nolimit is not None else {}
+    h.test_result("T60 no timeout uses the fallback", ndata.get("expires_at", 0) - ndata.get("started_at", 0)
+                  == checks.PLACEHOLDER_NO_TIMEOUT_SECS + checks.PLACEHOLDER_GRACE_SECS, repr(ndata))
+    unwritable = tmp / "not-a-dir"
+    unwritable.write_text("")
+    h.test_result("T60 a placeholder that cannot be written gives None",
+                  checks._write_placeholder(unwritable / "agents", 30) is None)
+
+
+def test_placeholder_expired(h: Harness, tmp: Path) -> None:
+    root = new_dir(tmp, "root")
+    folder = hand_marked_folder(root)
+    now = time.time()
+    write_placeholder(folder, json.dumps({"placeholder": True, "owner_pid": os.getpid(), "started_at": now - 200,
+                                          "timeout_secs": 30, "expires_at": now - 110}))
+    result = sweep(None, root, now=now)
+    h.test_result("T61 expired placeholder is idle: folder removed", not folder.exists()
+                  and folder in resolved(result.removed), repr(result))
+
+
+def test_placeholder_unreadable(h: Harness, tmp: Path) -> None:
+    root = new_dir(tmp, "root")
+    folder = hand_marked_folder(root)
+    path = write_placeholder(folder, "{half")
+    mtime = os.lstat(str(path)).st_mtime
+    result = sweep(None, root, now=mtime + 60)
+    h.test_result("T62 fresh unreadable placeholder keeps the folder",
+                  folder.exists() and folder in resolved(result.kept), repr(result))
+    h.test_result("T62 fresh unreadable placeholder is not deleted", path.exists())
+    result = sweep(None, root, now=mtime + 3600 + 60 + 1)
+    h.test_result("T62 stale unreadable placeholder is ignored: folder removed", not folder.exists(), repr(result))
+
+
+def test_placeholder_not_a_record(h: Harness, tmp: Path) -> None:
+    adir = tmp / "agents"
+    adir.mkdir()
+    # Shaped like a record of a pid that does not exist: a reader that took it for one would delete it.
+    path = adir / ("%s%d-abcd.json" % (agents.PLACEHOLDER_PREFIX, os.getpid()))
+    path.write_text(json.dumps({"placeholder": True, "pid": 999999, "pgid": 999999, "role": "check", "label": "x",
+                                "started": "", "owner_pid": os.getpid(), "expires_at": time.time() + 60}))
+    h.test_result("T63 read_raw skips a placeholder", agents.read_raw(adir) == [], repr(agents.read_raw(adir)))
+    h.test_result("T63 live ignores a placeholder", agents.live(adir) == [] and path.exists())
+    stopped, failures = agents.stop_all(adir, grace=0.1)
+    h.test_result("T63 stop_all ignores a placeholder", stopped == [] and failures == [] and path.exists(),
+                  repr((stopped, failures)))
+
+
 def main() -> None:
     h = Harness("Flow v3 scratch folders")
     tmp = Path(temp_dir(prefix="scratch-suite-")).resolve()
@@ -1161,6 +1241,8 @@ def main() -> None:
         test_user_worktree_nested_in_root, test_user_worktree_is_root_folder, test_group_problem_pid_one,
         test_dirty_outside_root, test_outside_initializing_lock, test_outside_missing_checkout,
         test_outside_half_built_checkout, test_outside_git_file_removed, test_listing_runner_unavailable,
+        test_placeholder_unexpired, test_placeholder_expired, test_placeholder_unreadable,
+        test_placeholder_not_a_record,
     )
     for test in tests:
         try:

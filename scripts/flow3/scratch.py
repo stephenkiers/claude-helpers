@@ -511,6 +511,39 @@ def _sweep_unmarked(path: Path, repo_root: Optional[Path], now: float, result: S
         result.failed.append((path, reason or "folder still exists"))
 
 
+# An unreadable placeholder counts as busy until its mtime plus this many seconds (checks.py's no-timeout fallback
+# plus its grace), then is ignored.
+PLACEHOLDER_UNREADABLE_SECS = 3600 + 60
+
+
+def _placeholder_busy(adir: Path, t: float) -> bool:
+    """True when adir holds a placeholder that still covers a starting command: its expires_at is after t, or it
+    cannot be read and its mtime is within PLACEHOLDER_UNREADABLE_SECS of t. Expired ones are ignored. Never raises."""
+    try:
+        paths = sorted(adir.glob(agents.PLACEHOLDER_PREFIX + "*.json")) if adir.is_dir() else []
+    except OSError:
+        return False
+    for path in paths:
+        try:
+            data = json.loads(path.read_text())
+            if not isinstance(data, dict) or not _is_num(data.get("expires_at")):
+                raise ValueError("no expires_at")
+            expires = float(data["expires_at"])
+        except FileNotFoundError:
+            continue  # its command was recorded or ended while we looked
+        except (OSError, ValueError):
+            try:
+                mtime = os.lstat(str(path)).st_mtime
+            except OSError:
+                continue
+            if t < mtime + PLACEHOLDER_UNREADABLE_SECS:
+                return True
+            continue
+        if expires > t:
+            return True
+    return False
+
+
 def _commands_state(folder: Path, t: float) -> Tuple[str, List[str], List[Dict[str, Any]]]:
     """('idle' | 'busy' | 'expired', warnings, raw dicts of the live records) for the commands recorded in folder.
 
@@ -518,8 +551,12 @@ def _commands_state(folder: Path, t: float) -> Tuple[str, List[str], List[Dict[s
     nothing is dropped. Liveness is group-wide (agents.live). A live record without a recorded start time or timeout
     is busy. A live record still inside its deadline makes the folder busy; only when every live record is past its
     deadline is the state expired.
+    A placeholder (agents.is_placeholder) not yet past its expires_at makes the folder busy before anything else is
+    read; see _placeholder_busy. Nothing is ever signalled on account of a placeholder.
     """
     adir = agents_dir(folder)
+    if _placeholder_busy(adir, t):
+        return "busy", [], []
     entries = agents.read_raw(adir)
     for _path, data in entries:
         if data is None or not _valid_record(data):
