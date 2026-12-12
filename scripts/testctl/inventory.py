@@ -7,8 +7,8 @@ A test unit is:
   other module-level statements) that takes no required argument and holds checks itself;
 - `<path>::main`, when the entry code itself holds checks (inline checks in `main()` or at module level).
 
-A check is an `assert`, a `<x>.test_result(name, cond, ...)` call, a unittest `self.assert*` call, or a call to a
-`check`/`expect`/`ok`/`eq` helper.
+A check is an `assert`, a `<x>.test_result(name, cond, ...)` call, a unittest `self.assert*` call, a
+`pytest.raises(...)` call, or a call to a `check`/`expect`/`ok`/`eq` helper.
 """
 import ast
 import hashlib
@@ -146,6 +146,9 @@ def check_of(n: ast.AST) -> Optional[ast.AST]:
         if nm.startswith("assert") and isinstance(n.func, ast.Attribute) and (n.args or n.keywords):
             return ast.Tuple(elts=list(n.args) + [k.value for k in n.keywords], ctx=ast.Load())
         if nm in CHECK_HELPERS and n.args:
+            return ast.Tuple(elts=list(n.args), ctx=ast.Load())
+        if nm == "raises" and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name) \
+                and n.func.value.id == "pytest" and n.args:
             return ast.Tuple(elts=list(n.args), ctx=ast.Load())
     return None
 

@@ -239,7 +239,7 @@ h.test_result("an agent's reason renders with (written by the agent)",
               guard.cap_line("large", report["caps"]["large"]).endswith("(written by the agent)"),
               guard.cap_line("large", report["caps"]["large"]))
 h.test_result("render stays short: one count line, one line per cap",
-              len(guard.render(guard.evaluate([], [], 0, 0, [], guard.GuardConfig(), {}))) == 6)
+              len(guard.render(guard.evaluate([], [], 0, 0, [], guard.GuardConfig(), {}))) == 1 + len(guard.CAP_IDS))
 
 # -- config -------------------------------------------------------------------------------------
 
@@ -318,8 +318,11 @@ h.test_result("diff: a renamed file with identical units adds nothing new",
 h.test_result("diff: the report holds the merge base, head and a scan time",
               report["base"] == base and report["head"] == git("rev-parse", "HEAD") and report["scan_seconds"] >= 0)
 
+# three large units with distinct bodies, so only the large cap is over (not dup or shape)
 write("tests/test_foo.py", (REPO / "tests/test_foo.py").read_text() + "".join(
-    "\n\ndef test_p%d():\n    assert subprocess.run(['true'])\n" % i for i in range(3)))
+    "\n\ndef test_p%d():\n    assert %s\n" % (i, call) for i, call in enumerate(
+        ("subprocess.call(['true']) == 0", "subprocess.check_call(['true']) == 0",
+         "not subprocess.check_output(['true'])"))))
 git("add", "-A")
 git("commit", "-q", "-m", "three large")
 
@@ -343,10 +346,131 @@ data = json.loads(out)
 h.test_result("cli: a counted reason makes the run exit 0; --json carries every key",
               rc == 0 and data["caps"]["large"]["status"] == "reasoned"
               and all(k in data for k in ("caps", "new_units", "changed_units", "large", "added_test_lines",
-                                          "added_code_lines", "misplaced", "doc_only", "patch_heavy", "reasons")),
+                                          "added_code_lines", "misplaced", "doc_only", "patch_heavy", "reasons",
+                                          "nocheck", "roulette", "dup", "shape"))
+              and all(data["caps"][c]["status"] == "ok" for c in ("nocheck", "roulette", "dup", "shape")),
               out[:400])
 rc, out = run_cli("--inform", "--head", "no-such-rev")
 h.test_result("cli: a bad revision under --inform is a one-line error and exit 0", rc == 0)
+
+# -- assertion quality (#1096) ------------------------------------------------------------------
+
+
+def checks_of(path: str, text: str) -> Dict[str, Dict[str, Any]]:
+    """{unit name: {checks, unlabelled, nocheck}} for the units of one file."""
+    return {k: {"checks": v["checks"], "unlabelled": v["unlabelled"], "nocheck": v["nocheck"]}
+            for k, v in classify({path: text}, path).items()}
+
+
+got = checks_of("tests/test_a.py", "def test_empty():\n    x = 1\n\n\ndef test_full():\n    assert 1 == 1\n")
+h.test_result("nocheck: a unit with no check is flagged; one with an assert is not",
+              got["test_empty"]["nocheck"] and not got["test_full"]["nocheck"], repr(got))
+reported = '''
+from _test_harness import Harness
+h = Harness("x")
+t = h.test_result
+
+
+def test_returns():
+    return 1 + 1 == 2, "sum"
+
+
+def test_helper():
+    _expect_two(2)
+
+
+def _expect_two(n):
+    assert n == 2
+
+
+def test_alias():
+    t("alias", True)
+
+
+if __name__ == "__main__":
+    h.test_result("returns", *test_returns())
+'''
+got = checks_of("tests/test_a.py", reported)
+h.test_result("nocheck: a result returned to a runner, a same-file helper's check and an aliased check all count",
+              not any(v["nocheck"] for v in got.values()), repr(got))
+got = checks_of("tests/test_a.py", harness_main)
+h.test_result("checks: a Harness main() with inline checks counts its checks",
+              got["main"]["checks"] == 1 and not got["main"]["nocheck"], repr(got))
+
+nine_bare = "def test_many():\n" + "".join("    assert %d == %d\n" % (i, i) for i in range(9))
+nine_said = "def test_many():\n" + "".join("    assert %d == %d, 'step %d'\n" % (i, i, i) for i in range(9))
+eight_bare = "def test_many():\n" + "".join("    assert %d == %d\n" % (i, i) for i in range(8))
+bare, said, eight = (checks_of("tests/test_a.py", s)["test_many"] for s in (nine_bare, nine_said, eight_bare))
+h.test_result("roulette: nine unlabelled checks count 9; labelled ones count 0; eight bare count 8",
+              (bare["unlabelled"], said["unlabelled"], eight["unlabelled"]) == (9, 0, 8), repr((bare, said, eight)))
+h.test_result("checks: a named test_result is labelled, a bare self.assertTrue is not, pytest.raises counts",
+              checks_of("tests/test_a.py", '''
+import pytest
+from _test_harness import Harness
+h = Harness("x")
+
+
+class T:
+    def test_m(self):
+        h.test_result("named", True)
+        self.assertTrue(True)
+        self.assertEqual(1, 1, "said")
+        with pytest.raises(ValueError):
+            int("x")
+''')["T.test_m"] == {"checks": 4, "unlabelled": 2, "nocheck": False})
+
+
+def flagged(rows: List[Dict[str, Any]]) -> Dict[str, str]:
+    return {k: v["status"] for k, v in guard.evaluate(rows, [], 0, 0, [], guard.GuardConfig(), {})["caps"].items()}
+
+
+row = dict(unit(0), checks=0, unlabelled=0, nocheck=True)
+h.test_result("cap nocheck: ok with none flagged, over at one", flagged([unit(0)])["nocheck"] == "ok"
+              and flagged([row])["nocheck"] == "over")
+row = dict(unit(0), checks=9, unlabelled=9, nocheck=False)
+h.test_result("cap roulette: ok at 8 unlabelled checks, over at 9",
+              flagged([dict(row, unlabelled=8)])["roulette"] == "ok" and flagged([row])["roulette"] == "over")
+
+
+def units_in(path: str, text: str) -> List[Any]:
+    info = parse_file(path, text)
+    assert info is not None
+    return units_of(info)
+
+
+body = "    data = {'a': 1}\n    assert data['a'] == 1\n"
+old = units_in("tests/test_a.py", "def test_one():\n%s\n\ndef test_two():\n%s" % (body, body))
+copy = units_in("tests/test_b.py", "def test_copy():\n    \"\"\"Another name, same body.\"\"\"\n%s" % body)
+other = units_in("tests/test_b.py", "def test_other():\n    data = {'a': 2}\n    assert data['a'] == 2\n")
+h.test_result("dup: an existing duplicate pair is not flagged when neither is new",
+              signals.dup_units([], old) == [])
+h.test_result("dup: a new copy of an existing body is flagged, ignoring its name and docstring",
+              [d["id"] for d in signals.dup_units(copy, old)] == ["tests/test_b.py::test_copy"])
+h.test_result("dup: a body that differs only in a literal is not a duplicate", signals.dup_units(other, old) == [])
+h.test_result("cap dup: ok with none, over with one",
+              guard.evaluate([], [], 0, 0, [], guard.GuardConfig(), {})["caps"]["dup"]["status"] == "ok"
+              and guard.evaluate([], [], 0, 0, [], guard.GuardConfig(), {},
+                                 dups=signals.dup_units(copy, old))["caps"]["dup"]["status"] == "over")
+
+three = "".join("def test_v%d():\n    assert parse('%d.0') == (%d, 0)\n\n\n" % (i, i, i) for i in range(3))
+shaped = units_in("tests/test_a.py", three)
+groups = signals.shape_groups(shaped[2:], shaped)
+h.test_result("shape: three units that differ only in literals form one group when one is new",
+              len(groups) == 1 and len(groups[0]["ids"]) == 3, repr(groups))
+h.test_result("shape: two such units are not a group, nor three with none new",
+              signals.shape_groups(shaped[1:2], shaped[:2]) == [] and signals.shape_groups([], shaped) == [])
+mixed = units_in("tests/test_a.py", three.replace("assert parse('2.0') == (2, 0)", "assert len(parse('2.0')) == 2"))
+h.test_result("shape: a unit with a different call shape breaks the group",
+              signals.shape_groups(mixed[2:], mixed) == [])
+report = guard.evaluate([], [], 0, 0, [], guard.GuardConfig(), {"shape": EIGHT}, shapes=groups)
+h.test_result("a reason lifts the shape cap and leaves the dup cap over",
+              report["caps"]["shape"]["status"] == "reasoned"
+              and guard.evaluate([], [], 0, 0, [], guard.GuardConfig(), {"shape": EIGHT}, shapes=groups,
+                                 dups=signals.dup_units(copy, old))["caps"]["dup"]["status"] == "over",
+              repr(report["caps"]["shape"]))
+h.test_result("render names each flagged unit under the cap lines",
+              any("same shape: 3 units in tests/test_a.py" in line for line in guard.render(
+                  guard.evaluate([], [], 0, 0, [], guard.GuardConfig(), {}, shapes=groups))))
 
 # -- perf ---------------------------------------------------------------------------------------
 
