@@ -39,13 +39,13 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.flow3.paths import flow_home  # noqa: E402
+from scripts.flow3.ticket_metrics import check_timed  # noqa: E402
 
 TIMING_FIELDS = ("duration_secs", "queue_wait_secs")
 
 
 def _measured(event: Dict[str, Any]) -> bool:
-    return all(isinstance(event.get(k), (int, float)) and not isinstance(event.get(k), bool)
-               for k in TIMING_FIELDS)
+    return check_timed(event)
 
 
 def _stats(minutes: List[float]) -> Dict[str, Optional[float]]:

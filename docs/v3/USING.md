@@ -426,6 +426,31 @@ from an earlier run on the same tree (not timed, never counted as runs), then on
 check time spent waiting. A high share in one lane means that lane's limit is too low for the work it gets.
 It writes nothing.
 
+### Per-ticket costs
+
+`python3 -m scripts.flow3 ticket-costs [--repo R] [--since YYYY-MM-DD] [--sort lines|date] [--json]` lists one row per
+finished flow. `--sort lines` (the default) orders by changed lines; `--sort date` orders by finish date. `--json` prints the
+same rows as JSON. Each column:
+
+- **Lines**: changed lines from the merge-base of `origin/<base>` to the judged head. Recorded at merge, else at last ship
+  (`@ship`), else the round-0 review size (`r0:`), else `-`.
+- **Spend**: flow3 driver call spend only, not the `/flow3` front-end session. `+` means some calls returned no cost.
+- **Plan**: spend in the plan stages.
+- **Active**: time flow3 was running, including after your answer arrives and including check run time and queue wait. It
+  never includes time waiting on you or idle time, so ticket cost and duration can be compared on active time alone.
+- **You**: from a card being raised (park, or a stop that needs you) or the merge gate until the flow runs again. It
+  measures you, not the ticket, since you may be doing other work.
+- **Idle**: limit and merge-contended stops, and dead-driver gaps.
+- **Check** and **Queue** minutes: driver-run checks and the merge-line wait. They are part of Active and also shown on
+  their own.
+- **Tries**: attempts, including abandoned ones.
+- **Light** and **r0**: the round-0 review size and the light-path flag. Small means light, and the baseline is non-light
+  finished flows.
+- **flow3**: `code_head`.
+
+`-` means not measured, never zero. A merged-elsewhere wait ends when the close command ran. The figures feed no routing
+or budget.
+
 ## Answering
 
 Questions arrive as cards with options. Only a question a person alone can answer becomes a card: one about
