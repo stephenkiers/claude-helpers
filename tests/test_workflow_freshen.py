@@ -424,4 +424,36 @@ def _t26() -> None:
     assert (repo / "f.txt").read_text() == "dirty\n"
 
 
+@case("T27 a base that moves between capture and rebase is rebased onto the captured sha, not the moved ref (#921)")
+def _t27_race() -> None:
+    # The captured base adds nothing to f.txt; the base that moves in the race adds a conflicting f.txt.
+    # A rebase onto the moved ref conflicts and is aborted, so the success below proves the captured sha.
+    repo = make_repo()
+    advance_base(repo, "early.txt", "e\n")
+    captured = advance_base(repo, "early2.txt", "e2\n")
+    (repo / "f.txt").write_text("dirty\n")
+    count = len(stashes(repo))
+    real_run = subprocess.run
+    fired = [0]
+    moved: List[str] = []
+
+    def race_run(args: Any, *a: Any, **kw: Any) -> Any:
+        # Just before the autostash rebase, a concurrent fetch from another session moves origin/main.
+        if not fired[0] and isinstance(args, (list, tuple)) and "rebase" in args and "--autostash" in args:
+            fired[0] += 1
+            moved.append(push_from_elsewhere(repo, "main", "f.txt", "theirs\n"))
+            real_run(["git", "fetch", "-q", "origin"], cwd=str(repo), check=True)
+        return real_run(args, *a, **kw)
+
+    with mock.patch.object(subprocess, "run", race_run):
+        result = freshen(repo)
+    assert fired[0] == 1, "the autostash rebase never ran, so the race was not exercised"
+    assert result.action == "rebased" and result.exit_code == 0, result
+    assert not rebase_in_progress(repo), "the worktree is mid-rebase"
+    assert contains(repo, captured), "the rebase did not land on the captured base"
+    assert not contains(repo, moved[0]), "the rebase picked up the moved ref"
+    assert len(stashes(repo)) == count, "an autostash entry was left behind"
+    assert (repo / "f.txt").read_text() == "dirty\n", "dirty work was not restored"
+
+
 h.summarize_and_exit()
