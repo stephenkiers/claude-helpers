@@ -621,6 +621,13 @@ def _sweep_candidate(path: Path, repo_root: Optional[Path], wts: List[str], now:
         st = os.lstat(str(path))
     except FileNotFoundError:
         if wts and repo_root is not None:
+            if _outside(path, base):
+                # Outside the sweep root the folder may be an unmounted volume or a user's own worktree: its state
+                # cannot be verified, so its registrations are kept and warned about, never dropped.
+                result.kept.append(path)
+                result.warnings.append("worktree folder %s is missing and lies outside %s; registration kept, not "
+                                       "dropped (it may be an unmounted volume); check it by hand" % (path, base))
+                return
             _forget_missing(path, Path(repo_root), result)
         return
     if not (stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode) and st.st_uid == os.getuid()):
