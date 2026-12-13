@@ -1,9 +1,20 @@
 """Where Flow v3 keeps its state. Tests point FLOW3_HOME at a temp directory."""
 
 import os
+import re
 from pathlib import Path
 
 from scripts.workflow import repo_identity
+
+# A path that looks like a test: a file under a test directory, or a test file by its name.
+_TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|specs?)/|(^|/)test_[^/]*$|_test\.[^/]+$|\.(test|spec)\.[^/]+$"
+                        r"|Tests?\.[^/.]+$")
+
+
+def is_test_path(path: str) -> bool:
+    """True when `path` looks like a test file (under a test directory, or a test file by its name).
+    Language-neutral: the same meaning for the flow's protection rules and for the test-line split."""
+    return bool(_TEST_PATH.search(path))
 
 
 def flow_home() -> Path:

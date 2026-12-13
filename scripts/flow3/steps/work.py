@@ -18,6 +18,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, cast
 from scripts.flow3 import config, gitops, heal, prompts, repoconfig, schemas, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3 import plan_interfaces
+from scripts.flow3.paths import is_test_path  # noqa: F401  (re-exported: implement.py and tests use work.is_test_path)
 from scripts.flow3.state import FlowDir
 from scripts.flow3.types import CallResult, CallSpec, CheckRun, FlowStop
 
@@ -218,15 +219,7 @@ def check_fixer(ctx: Ctx, allowed: Sequence[str]) -> Callable[[CheckRun, int], N
     return fix
 
 
-# A path that looks like a test: a file under a test directory, or a test file by its name.
-_TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|specs?)/|(^|/)test_[^/]*$|_test\.[^/]+$|\.(test|spec)\.[^/]+$"
-                        r"|Tests?\.[^/.]+$")
 FIXER_TEST_EDITS = "fixer_test_edits"
-
-
-def is_test_path(path: str) -> bool:
-    """True when `path` looks like a test file (under a test directory, or a test file by its name)."""
-    return bool(_TEST_PATH.search(path))
 
 
 def _existed_before(ctx: Ctx, path: str) -> bool:
@@ -250,7 +243,7 @@ def judge_fixer_test_edits(ctx: Ctx, pre: str, mode: str, rnd: int) -> None:
         return
     spec = {str(x) for x in ctx.flow.get("protected") or []}
     changed = [f for f in gitops.git(["diff", "--name-only", pre, post], wt).splitlines()
-               if f and f not in spec and _TEST_PATH.search(f) and _existed_before(ctx, f)]
+               if f and f not in spec and is_test_path(f) and _existed_before(ctx, f)]
     if not changed:
         return
     diff = cap(gitops.git(["diff", pre, post, "--"] + changed, wt))

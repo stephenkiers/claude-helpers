@@ -8,7 +8,7 @@ already exists and reuses it.
 
 from typing import Any, Dict, List, Optional
 
-from scripts.flow3 import gitops, heal, prompts, record, schemas
+from scripts.flow3 import gitops, heal, prompts, record, schemas, ticket_metrics
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import PullRequest
 from scripts.flow3.steps import review
@@ -167,6 +167,7 @@ def run(ctx: Ctx) -> StageResult:
 
     ctx.flow.set("pr", pr.number)
     ctx.flow.set_data("ship", {"pr": pr.number, "url": pr.url, "title": title, "head": head})
+    ticket_metrics.record_changed_lines(ctx.flow, ctx.worktree, "origin/%s" % ctx.cfg.base, head, "ship")
     record.write_step_record(ctx.flow, "ship", [
         ("Given", "Branch `%s` at `%s`, base `%s`." % (branch, head[:12], base)),
         ("Did", "\n".join([
