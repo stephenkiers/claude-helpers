@@ -272,11 +272,16 @@ def _decisions(ctx: Ctx) -> List[str]:
         if source == "epic":
             who = "your earlier answer in this epic, ruling %s" % ans.get("ruling_id")
         if source == "reused":
-            who = "your earlier answer in this flow, question %s" % ans.get("ruling_id")
+            who = "your earlier answer in this flow (%s)" % ans.get("ruling_id")
         card = _d(doc.get("card"))
-        lines.append("  - [%s] %s -> %s (%s). Reason: %s" % (
+        why = "(%s). Reason: %s" % (who, ans.get("reason") or "none given")
+        if source == "driver" and ans.get("settled") == "low_stakes":
+            # A low-stakes question settled without the human (#1117): shown with the basis the driver checked.
+            why = "(settled without you (low stakes)) because: %s" % (
+                "; ".join(str(b) for b in ans.get("basis") or []) or "none recorded")
+        lines.append("  - [%s] %s -> %s %s" % (
             doc.get("question_id"), card.get("decision") or card.get("question") or "", ans.get("text")
-            or ans.get("option_id") or "", who, ans.get("reason") or "none given"))
+            or ans.get("option_id") or "", why))
     if lines:
         lines.append("  To overrule one: choose \"send back with notes\" and name its id in the notes.")
     return lines

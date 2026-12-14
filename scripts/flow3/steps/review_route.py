@@ -544,6 +544,9 @@ def track_lows(ctx: Ctx, cur: Doc, items: List[Doc], by_id: Dict[str, Doc], foun
         except (ProviderError, NotImplementedError, low_tracker_issue.TrackerError, OSError) as exc:
             record.journal(ctx.flow, "Could not update the low-severity tracker (%s); its %d finding(s) are asked "
                                      "as cards instead." % (exc or type(exc).__name__, len(lines)))
+            for item in items:  # #1118 F16: a card built because the tracker failed is never settled on stakes
+                if str(item["finding_id"]) in lines:
+                    item["no_low_stakes"] = True
             return done
         rec = {"intent": keys, "number": got.number, "present": sorted(got.present)}
         cur["low_tracker"] = rec

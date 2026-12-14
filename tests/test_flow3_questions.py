@@ -1332,7 +1332,7 @@ h.test_result("reuse: one answer_reused event naming the earlier question",
               len(ev_r) == 1 and ev_r[0].get("ruling") == "r0-1" and ev_r[0].get("match") == "rule", repr(ev_r))
 gate_r = "\n".join(mergegate._decisions(ctx_r))
 h.test_result("reuse: the merge gate lists the reused answer and the question it came from",
-              "[r1-1]" in gate_r and "your earlier answer in this flow, question r0-1" in gate_r, gate_r)
+              "[r1-1]" in gate_r and "your earlier answer in this flow (r0-1)" in gate_r, gate_r)
 script([])
 auto_k, human_k = questions.resolve(ctx_r, "review", [q("r1-2", "risk", repeat_of="r0-1", risk="It can lose data.")])
 h.test_result("reuse: a risk card with a matching earlier answer is still parked",
@@ -1355,14 +1355,56 @@ h.test_result("reuse: a must_ask card without a rule match is never settled by t
 # Low stakes (#1118): a question the asking step marked low_stakes is settled with its recommendation, no card.
 ctx_l = make_ctx(with_principles=False)
 script([])
-auto_l, human_l = questions.resolve(ctx_l, "review", [q("l1", "architecture", rec="b", low_stakes="low severity, in a.py, which this ticket changes")])
+_BASIS = ['project rule P-4: "Keep one helper."']
+auto_l, human_l = questions.resolve(ctx_l, "review", [q("l1", "architecture", rec="b", low_stakes="low severity, in a.py, which this ticket changes",
+                                                        basis_verified=_BASIS)])
 a_l = auto_l.get("l1")
-h.test_result("low stakes: settled by the driver with the recommended option and no card",
+h.test_result("low stakes: settled by the driver with the recommended option and no card, its reason the basis",
               a_l is not None and a_l.source == "driver" and a_l.option_id == "b" and human_l == []
-              and a_l.reason.startswith("low stakes: low severity") and questions.open_batch(ctx_l.flow) is None,
+              and a_l.settled == "low_stakes" and a_l.basis == tuple(_BASIS) and a_l.reason == _BASIS[0]
+              and questions.open_batch(ctx_l.flow) is None,
               "%r / %r" % (auto_l, human_l))
 h.test_result("low stakes: the journal names the driver and the merge gate overrule",
               "low stakes; overrule it at the merge gate" in (ctx_l.flow.path / "journal.md").read_text())
+_row_l = [r for r in decision_rows(ctx_l) if r.get("id") == "l1"]
+h.test_result("#1117: the decision row records how it was settled and the basis",
+              len(_row_l) == 1 and _row_l[0].get("settled") == "low_stakes" and _row_l[0].get("basis") == _BASIS,
+              repr(_row_l))
+_gate_l = "\n".join(mergegate._decisions(ctx_l))
+h.test_result("#1117: the merge gate lists a stakes-settled answer with its basis",
+              "[l1]" in _gate_l and "settled without you (low stakes)" in _gate_l and _BASIS[0] in _gate_l
+              and "overrule" in _gate_l, _gate_l)
+ctx_nb = make_ctx(with_principles=False)
+script([])
+auto_nb, human_nb = questions.resolve(ctx_nb, "review", [
+    q("n1", "architecture", rec="b", low_stakes="low severity, in a.py"),
+    q("n2", "architecture", rec="b", low_stakes="low severity, in a.py", basis_verified=[]),
+    q("n3", "architecture", rec="b", low_stakes="low severity, in a.py", basis_verified=_BASIS, no_low_stakes=True)])
+h.test_result("#1117: an eligible question with no verified basis, an empty basis or a no_low_stakes mark is asked",
+              auto_nb == {} and [c.get("id") for c in human_nb] == ["n1", "n2", "n3"], "%r / %r" % (auto_nb, human_nb))
+ctx_mg = make_ctx(with_principles=False)
+script([])
+_covers = [{"id": "m-1", "title": "one"}, {"id": "m-2", "title": "two"}]
+auto_mg, human_mg = questions.resolve(ctx_mg, "review", [
+    q("m-1", "architecture", rec="b", covers=_covers, low_stakes="low severity, in a.py", basis_verified=_BASIS * 2)])
+h.test_result("#1117 F4: a merged all-low card with a verified basis for its members is settled",
+              "m-1" in auto_mg and auto_mg["m-1"].settled == "low_stakes" and human_mg == [],
+              "%r / %r" % (auto_mg, human_mg))
+ctx_f22 = make_ctx(with_principles=False)
+record.write_decision(ctx_f22.flow, {"id": "s0-1", "decision": "Fix the loop?", "kind": "behaviour", "severity": "low",
+                                     "options": q("x")["options"]}, Answer("s0-1", "b", "Option B", "human"), "review")
+script([])
+auto_up, human_up = questions.resolve(ctx_f22, "review", [q("s1-1", "behaviour", repeat_of="s0-1", must_ask=True,
+                                                           severity="high")])
+h.test_result("#1117 F22: a repeat that is now more severe than the answered finding is asked again",
+              auto_up == {} and [c.get("id") for c in human_up] == ["s1-1"]
+              and "now more severe" in (ctx_f22.flow.path / "journal.md").read_text(), "%r / %r" % (auto_up, human_up))
+(ctx_f22.flow.path / "questions.json").unlink()
+script([])
+auto_dn, human_dn = questions.resolve(ctx_f22, "review", [q("s1-2", "behaviour", repeat_of="s0-1", must_ask=True,
+                                                           severity="nit")])
+h.test_result("#1117 F22: a repeat no more severe than the answered finding still reuses the answer",
+              "s1-2" in auto_dn and auto_dn["s1-2"].source == "reused" and human_dn == [], "%r / %r" % (auto_dn, human_dn))
 for kind in ("risk", "purpose"):
     ctx_k = make_ctx(with_principles=False)
     script([])

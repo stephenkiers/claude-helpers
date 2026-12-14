@@ -51,9 +51,14 @@ NOT_LOW = [
     ("a file this ticket does not change", item("architecture", f(file="z.py"))),
     ("a finding with no file", item("architecture", f(file=""))),
     ("no findings", item("architecture")),
+    ("a finding with no severity (#1117 F39)", item("architecture", f(""))),
+    ("a finding with an unknown severity (#1117 F39)", item("architecture", f("urgent"))),
 ]
 for name, it in NOT_LOW:
     h.test_result("not low stakes: %s" % name, stakes.low_stakes(it, LOW, CHANGED) is None)
+h.test_result("#1117 F39: a minor finding counts as low, as finding_route.is_low does for routing",
+              stakes.low_stakes(item("detail", f("Minor ")), LOW, CHANGED)
+              == "minor severity, in a.py, which this ticket changes")
 
 # One security predicate (#1117): each signal alone makes a finding security-flagged, and so never low stakes.
 for name, sig in (("lens only", {"lens": "Security Sage"}), ("flag only", {"security": True}),

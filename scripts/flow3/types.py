@@ -52,6 +52,8 @@ RULING_SOURCES: Tuple[str, ...] = ("epic", "reused")
 # Where a fact was settled: "" (not a fact, or a decision file from before this field existed), or
 # the source a fact scout may name.
 SETTLED_FROM: Tuple[str, ...] = ("", "repo", "ticket_body", "comment", "plan")
+# How the driver settled a question without the human, when it did so on stakes (#1117): "" or "low_stakes".
+SETTLED_HOW: Tuple[str, ...] = ("", "low_stakes")
 SettledFrom = Literal["", "repo", "ticket_body", "comment", "plan"]
 
 FLOW_STATUSES: Tuple[str, ...] = ("running", "waiting_human", "merge_gate", "stopped", "done")
@@ -398,6 +400,10 @@ class Answer:
     consensus_experts: Tuple[str, ...] = ()
     # True when the human answered through `approve-panel` (#708): the answer is still the human's.
     in_group: bool = False
+    # "low_stakes" when the driver settled a low-stakes question on a verified basis (stakes.py, #1117); "" otherwise.
+    settled: str = ""
+    # The verified basis lines behind a low-stakes answer (stakes.verify_basis), one per finding it covers.
+    basis: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         """Validate the answer. Each rule below raises ValueError when broken:
@@ -410,6 +416,7 @@ class Answer:
         6. source == 'consensus' requires at least 3 voters in consensus_experts, each non-blank and distinct
            (compared without surrounding whitespace and case), and a non-empty option_id.
         7. any other source with non-empty consensus_experts is invalid.
+        8. settled must be in SETTLED_HOW; "low_stakes" only with source 'driver' and at least one basis line.
 
         consensus_experts may be given as any iterable of names (a list, a generator); it is stored as a tuple of str.
         A plain string is rejected rather than split into letters.
@@ -418,6 +425,14 @@ class Answer:
             raise ValueError("consensus_experts must be a sequence of names, not one string")
         if not isinstance(self.consensus_experts, tuple) or not all(isinstance(x, str) for x in self.consensus_experts):
             object.__setattr__(self, "consensus_experts", tuple(str(x) for x in self.consensus_experts))
+        if isinstance(self.basis, str):
+            raise ValueError("basis must be a sequence of lines, not one string")
+        if not isinstance(self.basis, tuple) or not all(isinstance(x, str) for x in self.basis):
+            object.__setattr__(self, "basis", tuple(str(x) for x in self.basis))
+        if self.settled not in SETTLED_HOW:
+            raise ValueError(f"unknown settled: {self.settled!r}")
+        if self.settled and (self.source != "driver" or not self.basis):
+            raise ValueError("a low-stakes answer must be the driver's and name its basis")
         if self.source not in ANSWER_SOURCES:
             raise ValueError(f"unknown answer source: {self.source!r}")
         if self.settled_from not in SETTLED_FROM:

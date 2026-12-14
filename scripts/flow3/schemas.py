@@ -408,11 +408,19 @@ VERIFIER: Schema = _obj(
 TRIAGE_SCOPES = ("own_change", "required", "beyond")
 _ROUTE_FIELDS: Dict[str, Schema] = {"scope": {"type": "string", "enum": list(TRIAGE_SCOPES)}, "widens": _BOOL}
 
+# Optional on needs_you and deferred items (#1117): the basis for the recommended option of a low/nit question, cited
+# only when it follows from a human's earlier answer, a project rule or a pattern already in the code. The driver
+# verifies it (stakes.verify_basis) before settling the question without the human; a basis that does not check
+# out, or none, means the question is asked. Shapes: docs/v3/INTERFACES.md "Low-stakes basis".
+BASIS_TYPES = ("human_answer", "project_rule", "code_pattern")
+BASIS: Schema = _obj({"type": {"type": "string", "enum": list(BASIS_TYPES)}, "ref": _STR, "quote": _STR,
+                      "files": _arr(_STR)}, required=["type"])
+
 TRIAGE: Schema = _obj(
     {
         "doing_it": _arr(_obj({"finding_id": _TEXT, "fix": _TEXT, "files": _arr(_STR), **_ROUTE_FIELDS},
                               required=["finding_id", "fix"])),
-        "needs_you": _arr(_obj({"finding_id": _TEXT, "question": QUESTION, **_ROUTE_FIELDS},
+        "needs_you": _arr(_obj({"finding_id": _TEXT, "question": QUESTION, "basis": BASIS, **_ROUTE_FIELDS},
                                required=["finding_id", "question"])),
         "needs_measurement": _arr(
             _obj(
@@ -425,7 +433,7 @@ TRIAGE: Schema = _obj(
             "kind": {"type": "string", "enum": list(DEFER_KINDS)}, "non_goal": _STR,
             "recommended": {"type": "string", "enum": list(DEFER_OPTIONS)},
             "recommended_why": _STR, "fix_cost": _STR, "leave_risk": _STR,
-            "issue_title": _STR, "issue_body": _STR, **_ROUTE_FIELDS,
+            "issue_title": _STR, "issue_body": _STR, "basis": BASIS, **_ROUTE_FIELDS,
         }, required=["finding_id", "reason"])),
         "gut_check": _STR,
     },

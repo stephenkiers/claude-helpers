@@ -1018,6 +1018,10 @@ jr = (box.flow.path / "journal.md").read_text()
 h.test_result("#981: when the tracker cannot be updated the low stays a card, the flow goes on, and it is journalled",
               res.kind == "needs_human" and [c["id"] for c in cards] == ["r0-1"]
               and "Could not update the low-severity tracker" in jr, str(res) + jr[-400:])
+_ny_fail = data(box)["current"]["triage"]["needs_you"]
+h.test_result("#1117 F16: a low the tracker could not take is marked never to be settled on stakes",
+              [(n["deferral"].get("no_low_stakes"), n["question"].get("no_low_stakes")) for n in _ny_fail]
+              == [(True, True)], str(_ny_fail))
 
 box = route_round([finding("e is odd", "medium", file="src/e.py")],
                   deferred=[{"finding_id": "r0-1", "reason": "later", "kind": "beyond_ticket"}])
@@ -1608,27 +1612,149 @@ _d1, _f1 = review.round_change(_mb.ctx, {"round": 1, "from": _mb_first, "to": _m
 h.test_result("round diff: a later round after a merge from main reads only the ticket's new work",
               _f1 == ["src/a.py"] and "return 2" in _d1 and "SOMEONE_ELSE" not in _d1, repr(_f1))
 
-# Low stakes (#1118): _ask marks each question whose findings are all low stakes, merged cards by all members.
-from types import SimpleNamespace as _NS  # noqa: E402
-_seen_pr = []
+# Low stakes (#1118, #1117): _ask marks each question whose findings are all low stakes and whose every member cites a
+# basis the driver checked (stakes.verify_basis); merged cards by all members.
+import dataclasses  # noqa: E402
+from scripts.flow3 import principles as _pr  # noqa: E402
+from scripts.flow3 import record as _rec  # noqa: E402
+from scripts.flow3.principles import Principle  # noqa: E402
+from scripts.flow3.types import Answer  # noqa: E402
+
+_ls = Box()
+_seen_pr: List[int] = []
 _real_pr_files = review_route.pr_files
 review_route.pr_files = lambda c, rf: (_seen_pr.append(1), ["src/a.py"])[1]
+_RULE = {"type": "project_rule", "ref": "P-4"}
+_rules_seen: List[int] = []
+_real_load_for = _pr.load_for
+_pr.load_for = lambda c: (_rules_seen.append(1), ("", [Principle("P-4", "t", "Keep one helper.", "", "", "project")]))[1]
+
+
+def _lines(path: Path) -> str:
+    return path.read_text() if path.exists() else ""
+
+
 try:
     _by = {"f1": {"severity": "low", "file": "src/a.py"}, "f2": {"severity": "high", "file": "src/a.py"},
            "f3": {"severity": "nit", "file": "src/a.py"}, "f4": {"severity": "low", "file": "src/z.py"}}
+    _items = {k: {"finding_id": k, "basis": dict(_RULE)} for k in _by}
     _qs = [{"id": "f1", "kind": "detail"}, {"id": "g", "kind": "detail"}, {"id": "f3", "kind": "risk"},
            {"id": "f4", "kind": "detail"}]
-    review._mark_low_stakes(_NS(cfg=_NS(questions_stakes="low")), _qs, {"g": ["f1", "f2"]}, _by)
-    h.test_result("low stakes: a low own-file finding is marked; a merged card with a high member, a risk card and a "
-                  "file outside the change are not",
+    review._mark_low_stakes(_ls.ctx, _qs, {"g": ["f1", "f2"]}, _by, _items)
+    h.test_result("low stakes: a low own-file finding with a verified basis is marked; a merged card with a high "
+                  "member, a risk card and a file outside the change are not",
                   [bool(x.get("low_stakes")) for x in _qs] == [True, False, False, False]
-                  and "src/a.py" in _qs[0]["low_stakes"] and len(_seen_pr) == 1, repr(_qs))
+                  and "src/a.py" in _qs[0]["low_stakes"] and _qs[0]["basis_verified"] == ['project rule P-4: "Keep one helper."']
+                  and len(_seen_pr) == 1 and len(_rules_seen) == 1, repr(_qs))
     _qs_off = [{"id": "f1", "kind": "detail"}]
-    review._mark_low_stakes(_NS(cfg=_NS(questions_stakes="off")), _qs_off, {}, _by)
+    _off_ctx = dataclasses.replace(_ls.ctx, cfg=dataclasses.replace(_ls.ctx.cfg, questions_stakes="off"))
+    review._mark_low_stakes(_off_ctx, _qs_off, {}, _by, _items)
     h.test_result("low stakes: questions.stakes off marks nothing and lists no files",
                   "low_stakes" not in _qs_off[0] and len(_seen_pr) == 1)
+
+    _jr = _ls.flow.path / "journal.md"
+    for _label, _basis in (("no basis", None), ("an empty basis", {}),
+                           ("a seed rule", {"type": "project_rule", "ref": "SEED-1"}),
+                           ("an unknown basis type", {"type": "vibes", "ref": "P-4"})):
+        _q = [{"id": "f1", "kind": "detail"}]
+        _before = _lines(_jr)
+        review._mark_low_stakes(_ls.ctx, _q, {}, _by, {"f1": {"finding_id": "f1", "basis": _basis}})
+        _new = _lines(_jr)[len(_before):]
+        h.test_result("#1117: an eligible question with %s is asked, and the journal says why" % _label,
+                      "low_stakes" not in _q[0] and "basis_verified" not in _q[0]
+                      and "Review question f1 is low stakes (" in _new and "no cited basis the driver could check" in _new,
+                      repr(_q) + _new)
+
+    _q = [{"id": "g", "kind": "detail"}]
+    review._mark_low_stakes(_ls.ctx, _q, {"g": ["f1", "f3"]}, _by, {"f1": _items["f1"], "f3": {"finding_id": "f3"}})
+    h.test_result("#1117: a merged card is settled only when every member cites a verified basis",
+                  "low_stakes" not in _q[0], repr(_q))
+    _q = [{"id": "g", "kind": "detail"}]
+    review._mark_low_stakes(_ls.ctx, _q, {"g": ["f1", "f3"]}, _by, _items)
+    h.test_result("#1117: a merged all-low card whose members share one verified basis lists it once",
+                  _q[0].get("basis_verified") == ['project rule P-4: "Keep one helper."'] and bool(_q[0].get("low_stakes")),
+                  repr(_q))
+    _q = [{"id": "g", "kind": "detail"}]
+    review._mark_low_stakes(_ls.ctx, _q, {"g": ["f1", "gone"]}, _by, _items)
+    h.test_result("#1117 F25: a merged card with a member missing from the findings is not low stakes",
+                  "low_stakes" not in _q[0], repr(_q))
+    _q = [{"id": "f1", "kind": "detail"}]
+    review._mark_low_stakes(_ls.ctx, _q, {}, _by, {"f1": {**_items["f1"], "no_low_stakes": True}})
+    _q2 = [{"id": "f1", "kind": "detail"}]
+    review._mark_low_stakes(_ls.ctx, _q2, {}, _by, {"f1": {"finding_id": "f1", "deferral": {**_items["f1"], "no_low_stakes": True}}})
+    _q3 = [{"id": "f1", "kind": "detail", "no_low_stakes": True}]
+    review._mark_low_stakes(_ls.ctx, _q3, {}, _by, _items)
+    h.test_result("#1117 F16: an item (or its deferral, or the question) marked no_low_stakes is never settled",
+                  all("low_stakes" not in x[0] for x in (_q, _q2, _q3)), repr((_q, _q2, _q3)))
+
+    # stakes.verify_basis: each basis type, with a twin that does not check out.
+    _rules = [Principle("P-4", "t", "Keep one helper.", "", "", "project"),
+              Principle("SEED-1", "t", "Seeded.", "", "", "seed")]
+    _card = {"id": "q-h", "kind": "detail", "question": "Keep it?", "options": [{"id": "a", "label": "A"}],
+             "severity": "low"}
+    _rec.write_decision(_ls.flow, dict(_card), Answer("q-h", "a", "Keep the helper", "human"), "review")
+    _rec.write_decision(_ls.flow, dict(_card, id="q-d"), Answer("q-d", "a", "Driver picked", "driver"), "review")
+    h.test_result("verify_basis: a human answer in this flow checks out, quoting it",
+                  stakes.verify_basis({"type": "human_answer", "ref": "q-h"}, _ls.ctx, _rules)
+                  == 'your answer to q-h: "Keep the helper"')
+    h.test_result("verify_basis: an answer the driver gave, or no answer, does not",
+                  stakes.verify_basis({"type": "human_answer", "ref": "q-d"}, _ls.ctx, _rules) is None
+                  and stakes.verify_basis({"type": "human_answer", "ref": "q-none"}, _ls.ctx, _rules) is None)
+    _pr.append_decision(_ls.ctx.repo, {"flow": "old-flow", "id": "q7", "source": "human", "answer_text": "Use the cache"})
+    _pr.append_decision(_ls.ctx.repo, {"flow": "old-flow", "id": "q8", "source": "driver", "answer_text": "Guessed"})
+    h.test_result("verify_basis: a human answer in the decision log checks out",
+                  stakes.verify_basis({"type": "human_answer", "ref": "decision:old-flow/q7"}, _ls.ctx, _rules)
+                  == 'your answer to old-flow/q7: "Use the cache"')
+    h.test_result("verify_basis: a driver row in the decision log, or a malformed ref, does not",
+                  stakes.verify_basis({"type": "human_answer", "ref": "decision:old-flow/q8"}, _ls.ctx, _rules) is None
+                  and stakes.verify_basis({"type": "human_answer", "ref": "decision:q7"}, _ls.ctx, _rules) is None)
+    h.test_result("verify_basis: a project rule checks out; a seed rule or an unknown id does not",
+                  stakes.verify_basis(dict(_RULE), _ls.ctx, _rules) == 'project rule P-4: "Keep one helper."'
+                  and stakes.verify_basis({"type": "project_rule", "ref": "SEED-1"}, _ls.ctx, _rules) is None
+                  and stakes.verify_basis({"type": "project_rule", "ref": "P-9"}, _ls.ctx, _rules) is None)
+    _ls.commit("README.md", "Nick keeps the change consistent\nA LINE ADDED BY THIS TICKET\n")
+    _cp = {"type": "code_pattern", "files": ["README.md:1"], "quote": "Nick keeps the change consistent"}
+    h.test_result("verify_basis: a quote found in the cited file at the merge base checks out",
+                  stakes.verify_basis(_cp, _ls.ctx, _rules)
+                  == 'the existing pattern in README.md:1: "Nick keeps the change consistent"')
+    h.test_result("verify_basis: a quote this ticket added, a quote with one line not at the base, or an unsafe path "
+                  "does not",
+                  stakes.verify_basis(dict(_cp, quote="A LINE ADDED BY THIS TICKET"), _ls.ctx, _rules) is None
+                  and stakes.verify_basis(dict(_cp, quote="Nick keeps the change consistent\nA LINE ADDED BY THIS "
+                                                          "TICKET"), _ls.ctx, _rules) is None
+                  and stakes.verify_basis(dict(_cp, files=["../x"]), _ls.ctx, _rules) is None
+                  and stakes.verify_basis(dict(_cp, files=["/etc/hosts"]), _ls.ctx, _rules) is None
+                  and stakes.verify_basis(dict(_cp, files=[".git/config"]), _ls.ctx, _rules) is None)
+
+    # _ask: the first build and a repaired question are marked; the re-ask after a split (mark=False) is not.
+    _captured: Dict[str, Any] = {}
+    _real_resolve = questions.resolve
+
+    def _fake_resolve(ctx: Any, stage: str, qs: List[Dict[str, Any]], repair: Any = None, **kw: Any) -> Any:
+        _captured["qs"] = [dict(q) for q in qs]
+        _captured["fixed"] = repair(qs) if repair else []
+        return {}, []
+
+    questions.resolve = _fake_resolve  # type: ignore[assignment]
+    try:
+        _nf = dict(finding("a nit", "low"), id="r0-1")
+        _tri = {"needs_you": [dict(question("r0-1"), basis=dict(_RULE))]}
+        review._ask(_ls.ctx, 0, _tri, {"r0-1": _nf}, merge=False)
+        h.test_result("#1117: _ask marks the first build of a low question with a verified basis",
+                      bool(_captured["qs"][0].get("low_stakes")) and bool(_captured["qs"][0].get("basis_verified")),
+                      repr(_captured["qs"]))
+        h.test_result("#1117 F18: a repaired question is marked like the first build",
+                      bool(_captured["fixed"]) and bool(_captured["fixed"][0].get("low_stakes"))
+                      and bool(_captured["fixed"][0].get("basis_verified")), repr(_captured["fixed"]))
+        review._ask(_ls.ctx, 0, _tri, {"r0-1": _nf}, merge=False, mark=False)
+        h.test_result("#1117 F4: the re-ask after a split (mark false) settles nothing on low stakes, first build or repair",
+                      not any(q.get("low_stakes") for q in _captured["qs"] + _captured["fixed"]),
+                      repr(_captured))
+    finally:
+        questions.resolve = _real_resolve  # type: ignore[assignment]
 finally:
     review_route.pr_files = _real_pr_files
+    _pr.load_for = _real_load_for
 
 # ---- #1117: likely duplicates, alerts for filed high findings, security findings held on a non-private repo ---------
 from scripts.flow3 import record as record_mod  # noqa: E402

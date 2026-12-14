@@ -283,7 +283,7 @@ from scripts.flow3 import epic_matcher as _em_view  # noqa: E402
 mine = {"id": "j1", "kind": "architecture", "question": "Material?", "must_ask": True,
         "options": [{"id": "wood", "label": "Wood", "consequence": ""}]}
 card_mine = questions.build_card(ctx3, "plan", mine, purpose="p")
-for source, human_view in (("question", _em_view._view_of_question(mine)),
+for source, human_view in (("question", _em_view.view_of_question(mine)),
                            ("open card", _em_view._view_of_card(card_mine))):
     script([match("j1", "high")])
     a, note = epic.judge(ctx3, active, human_view, "apply")

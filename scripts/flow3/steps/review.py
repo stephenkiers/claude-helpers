@@ -21,8 +21,9 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple, TypedDict, cast
 
-from scripts.flow3 import (config, detach, finding_dedupe, finding_route, gitops, heal, light_path, mustdo, north_star,
-                           plan_interfaces, principles, prompts, questions, record, schemas, stakes, tickets, voice)
+from scripts.flow3 import (config, detach, finding_dedupe, finding_route, flow_rulings, gitops, heal, light_path, mustdo,
+                           north_star, plan_interfaces, principles, prompts, questions, record, schemas, stakes, tickets,
+                           voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3.state import FlowDir
 from scripts.flow3.steps import common, review_merge, review_route
@@ -572,6 +573,21 @@ def _normalize(triage: Doc, findings: List[Doc]) -> Doc:
     return out
 
 
+# The newest human answers in this flow shown to the Triage Chief, so a low-stakes question can cite one as its basis.
+MAX_TRIAGE_ANSWERS = 20
+
+
+def _answers_text(ctx: Ctx) -> str:
+    """The human's own answers in this flow (flow_rulings.rulings_of: human answers only), newest last, one line each:
+    `- <question id>: <question> -> <answer>`. "(none)" when there are none or they cannot be read."""
+    try:
+        rows = flow_rulings.rulings_of(ctx.flow)[-MAX_TRIAGE_ANSWERS:]
+    except (OSError, ValueError):
+        rows = []
+    return "\n".join("- %s: %s -> %s" % (r["id"], " ".join(str(r.get("question") or "").split()),
+                                          r.get("answer_text") or r.get("answer") or "") for r in rows) or "(none)"
+
+
 def _triage(ctx: Ctx, n: int, findings: List[Doc], last: bool) -> Doc:
     live = [f for f in findings if f.get("status") != "refuted"]
     plan = dict(ctx.flow.data("plan").get("plan") or {})
@@ -590,7 +606,7 @@ def _triage(ctx: Ctx, n: int, findings: List[Doc], last: bool) -> Doc:
         "triage", goal=str(plan.get("goal") or "(no plan goal recorded)"),
         non_goals="\n".join("- N%d: %s" % (i + 1, g) for i, g in enumerate(plan.get("non_goals") or [])) or "(none)",
         principles=principles.as_text(goal, plist) or "(none recorded)",
-        directions=voice.directions_text(ctx.flow), last_round=last_text,
+        directions=voice.directions_text(ctx.flow), last_round=last_text, answers=_answers_text(ctx),
         interfaces=plan_interfaces.interfaces_text(plan_interfaces.plan_of(ctx)),
         findings=json.dumps(views, indent=2))
     spec = CallSpec(role="triage", prompt=prompt, schema=schemas.TRIAGE, cwd=ctx.worktree, tools=READ_TOOLS,
@@ -724,7 +740,8 @@ def _deferral_cards(triage: Doc, by_id: Dict[str, Doc], non_goals: List[str]) ->
     in the plan moves to `needs_you` as a card nothing but the human may answer, worst severity first, at
     most MAX_DEFER_CARDS a round. Deferred findings on one defect (finding_dedupe's rules) share one card naming
     every id (#1118), so the cap counts groups. What is over the cap stays deferred and its reason says it was not
-    asked.
+    asked. A deferral card is must-ask: nothing settles it but the human, an earlier human answer reused by rule
+    (questions._reuse_by_rule), or a low-stakes ruling with a basis the driver verified (_mark_low_stakes, #1117).
     """
     _apply_non_goal_checks(triage, non_goals, by_id)
     for item in [i for i in triage["deferred"] if i.get("private_security") and str(i.get("finding_id")) in by_id]:
@@ -744,6 +761,8 @@ def _deferral_cards(triage: Doc, by_id: Dict[str, Doc], non_goals: List[str]) ->
         for fid in ids:
             item, f = item_of[fid], by_id[fid]
             q = _deferral_question(item, f)
+            if item.get("no_low_stakes"):  # the low tracker could not take it: always asked (#1117)
+                q["no_low_stakes"] = True
             if len(ids) > 1:  # review_merge.group merges these into one card without the matcher
                 q["defer_group"] = ids[0]
             triage["deferred"].remove(item)
@@ -806,8 +825,9 @@ def _build_question(item: Doc, f: Doc, views: Optional[Mapping[str, List[Doc]]] 
     raw = item.get("question") if isinstance(item.get("question"), dict) else {}
     q: Doc = dict(raw or {})
     if not item.get("deferral"):
-        q.pop("must_ask", None)  # only the driver's own deferral cards are must-ask
+        q = questions.strip_driver_fields(q)  # only the driver's own deferral cards carry must_ask, no_merge, ...
     q["id"] = str(f["id"])
+    q["severity"] = str(f.get("severity") or "")  # kept on the recorded card: a later reuse compares it (#1117)
     q.pop("repeat_of", None)
     if f.get("repeat_of"):
         q["repeat_of"] = str(f["repeat_of"])  # an earlier round's finding: its answer is reused (questions._reuse)
@@ -1020,14 +1040,15 @@ def _repair_item(item: Doc, f: Doc) -> Doc:
 
 
 def _ask(ctx: Ctx, n: int, triage: Doc, by_id: Dict[str, Doc], views: Optional[Dict[str, List[Doc]]] = None,
-         merge: bool = True, rebutted: Optional[Dict[str, List[Doc]]] = None
+         merge: bool = True, rebutted: Optional[Dict[str, List[Doc]]] = None, mark: bool = True
          ) -> Tuple[Dict[str, Answer], bool, Dict[str, List[str]]]:
     """
     Resolve the needs_you questions. (answers reached, whether cards now wait for the human, card id ->
     the finding ids that card covers). Compatible findings share one card when `merge` is true. `views` is the
     stance views by finding id (None when the stance pass did not run); `rebutted` is the views after the rebuttal
     round, by finding id, for the questions it split (None when it did not run). Both the first build and the repair
-    get them.
+    get them. `mark` false settles nothing on low stakes: the re-ask after a split is the human asking to see the
+    findings one by one (#1117).
     """
     items = {str(item["finding_id"]): item for item in triage["needs_you"]}
     dropped: List[str] = []
@@ -1064,27 +1085,72 @@ def _ask(ctx: Ctx, n: int, triage: Doc, by_id: Dict[str, Doc], views: Optional[D
                 out.append(_build_question(_repair_item(items.get(cid, {}), by_id[cid]), by_id[cid], views, lost,
                                            rebutted))
         _journal_dropped(ctx, lost)
-        return [review_merge.strip_group(q) for q in out]
+        fixed = [review_merge.strip_group(q) for q in out]
+        if mark:  # a repaired question is marked like the first build (#1117)
+            _mark_low_stakes(ctx, fixed, groups, by_id, items)
+        return fixed
 
-    _mark_low_stakes(ctx, qs, groups, by_id)
+    if mark:
+        _mark_low_stakes(ctx, qs, groups, by_id, items)
     auto, cards = questions.resolve(ctx, STAGE, qs, repair=repair)
     return auto, bool(cards), groups
 
 
-def _mark_low_stakes(ctx: Ctx, qs: List[Doc], groups: Dict[str, List[str]], by_id: Dict[str, Doc]) -> None:
+def _item_field(item: Mapping[str, Any], key: str) -> Any:
+    """A triage item's `key`, or its deferral's (a deferral card keeps the deferred item under `deferral`)."""
+    if item.get(key) is not None:
+        return item.get(key)
+    deferral = item.get("deferral")
+    return deferral.get(key) if isinstance(deferral, Mapping) else None
+
+
+def _mark_low_stakes(ctx: Ctx, qs: List[Doc], groups: Dict[str, List[str]], by_id: Dict[str, Doc],
+                     items: Mapping[str, Mapping[str, Any]]) -> None:
     """
-    Mark each question whose findings are all low stakes (stakes.py, #1118) with the reason, so questions._decide
-    settles it with the recommended option and no card. The files this PR changes are read once, only when needed.
+    Mark each question the driver may settle without the human (stakes.py; #1118, #1117): every finding it covers is
+    low stakes, and every one of them cites a basis (`basis` on its triage item in `items`, by finding id) that
+    stakes.verify_basis checks. Such a question gets `low_stakes` (the eligibility reason) and `basis_verified` (the
+    basis lines), and questions._decide settles it with the recommended option. An eligible question without a
+    verified basis for every member is asked, and the journal says why. A member missing from `by_id`, or one whose
+    item carries `no_low_stakes` (the low tracker could not take it), makes the question ineligible. The files this
+    PR changes and the project rules are read once, only when needed.
     """
-    if str(getattr(ctx.cfg, "questions_stakes", "low")) != "low" or not qs:
+    if not qs or not stakes.enabled(ctx.cfg):
         return
-    changed = review_route.pr_files(ctx, [])
+    changed: Optional[List[str]] = None
+    rules: Optional[List[Any]] = None
     for q in qs:
+        q.pop("low_stakes", None)
+        q.pop("basis_verified", None)
+        if q.get("no_low_stakes"):
+            continue
         members = groups.get(str(q["id"])) or [str(q["id"])]
-        item = {"kind": q.get("kind"), "findings": [by_id[m] for m in members if m in by_id]}
-        reason = stakes.low_stakes(item, ctx, changed)
-        if reason:
-            q["low_stakes"] = reason
+        if any(m not in by_id or _item_field(items.get(m, {}), "no_low_stakes") for m in members):
+            continue
+        if changed is None:
+            changed = review_route.pr_files(ctx, [])
+        reason = stakes.low_stakes({"kind": q.get("kind"), "findings": [by_id[m] for m in members]}, ctx, changed)
+        if not reason:
+            continue
+        if rules is None:
+            try:
+                rules = list(principles.load_for(ctx)[1])
+            except (OSError, ValueError):
+                rules = []
+        lines: List[str] = []
+        for m in members:
+            line = stakes.verify_basis(_item_field(items.get(m, {}), "basis"), ctx, rules)
+            if not line:
+                lines = []
+                break
+            if line not in lines:
+                lines.append(line)
+        if not lines:
+            record.journal(ctx.flow, "Review question %s is low stakes (%s) but has no cited basis the driver could "
+                                     "check; asked." % (q["id"], reason))
+            continue
+        q["low_stakes"] = reason
+        q["basis_verified"] = lines
 
 
 def _journal_dropped(ctx: Ctx, dropped: List[str]) -> None:
@@ -1891,7 +1957,7 @@ def run(ctx: Ctx) -> StageResult:
         if cur.get("split_pending"):
             views = _card_views(cur, triage, by_id)
             rebutted = _card_rebutted(cur, triage, by_id, views) if views is not None else None
-            auto, waiting, _ = _ask(ctx, n, triage, by_id, views, merge=False, rebutted=rebutted)
+            auto, waiting, _ = _ask(ctx, n, triage, by_id, views, merge=False, rebutted=rebutted, mark=False)
             cur.pop("split_pending", None)
             if waiting:
                 _save(flow, cur, "waiting_answers")

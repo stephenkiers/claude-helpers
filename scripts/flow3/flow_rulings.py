@@ -45,6 +45,7 @@ def rulings_of(flow: FlowDir) -> List[Dict[str, Any]]:
                      "options": list(card.get("options") or []), "answer": str(ans.get("option_id") or ""),
                      "answer_text": str(ans.get("text") or ""), "reason": str(ans.get("reason") or ""),
                      "source": "human", "stage": str(doc.get("stage") or ""),
+                     "severity": str(card.get("severity") or ""),
                      "findings": finding_ids({**card, "id": card.get("id") or qid})})
     return rows
 

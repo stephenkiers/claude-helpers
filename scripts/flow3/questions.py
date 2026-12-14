@@ -34,9 +34,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Dict, Final, FrozenSet, Iterable, Iterator, List, Literal, Mapping, Optional, Set, Tuple, TypedDict, cast
 
-from scripts.flow3 import (consensus, gitops, panel_decided, plan_interfaces, principles, prompts, record, repoconfig, runner,
-                           schemas, voice)
+from scripts.flow3 import (consensus, finding_route, flow_rulings, gitops, panel_decided, plan_interfaces, principles,
+                           prompts, record, repoconfig, runner, schemas, stakes, voice)
 from scripts.flow3.context import Ctx
+from scripts.flow3.epic_rulings import Ruling
 from scripts.flow3.principles import Principle
 from scripts.flow3.state import FlowDir
 from scripts.flow3.types import (ABSENT_CALL, ABSENT_NO_POSITIONS, ABSENT_WITHDRAWN, SETTLED_FROM, AbsentCode, Answer,
@@ -45,9 +46,10 @@ from scripts.workflow.fsutil import LockHeld, atomic_write_text, nonblocking_flo
 
 MAX_PARALLEL = 4
 # A principle may never answer these (PLAN.md section 6).
-NEVER_BY_PRINCIPLE = ("risk", "purpose")
+NEVER_BY_PRINCIPLE = stakes.NEVER_LOW  # one list (#1117 F29): never settled by a principle or on stakes
 # Keys only the driver sets on a question (never taken from model output); see strip_driver_fields.
-DRIVER_OWNED_FIELDS = ("must_ask", "panel")
+DRIVER_OWNED_FIELDS = ("must_ask", "panel", "low_stakes", "basis_verified", "no_low_stakes", "no_merge",
+                       "private_security")
 # The review step adds this option to a merged card (one covering several findings). Choosing it re-asks the
 # covered findings one by one; it is not a decision and is never written to the principles ledger.
 SPLIT_OPTION = "split"
@@ -188,7 +190,7 @@ def normalise_criticisms(q: Dict[str, Any], criticisms: Any) -> List[Dict[str, s
 
 def strip_driver_fields(question: Dict[str, Any]) -> Dict[str, Any]:
     """
-    A copy of a model-written question with the driver-owned keys (`must_ask`, `panel`) removed. Every path
+    A copy of a model-written question with the driver-owned keys (DRIVER_OWNED_FIELDS) removed. Every path
     that takes a question from model output calls this, so a model cannot set a key only the driver sets.
     """
     return {k: v for k, v in question.items() if k not in DRIVER_OWNED_FIELDS}
@@ -1551,59 +1553,91 @@ def _decide(ctx: Ctx, q: Dict[str, Any], text: str, by_id: Dict[str, Principle],
             owner: Optional[Owner] = None, stage: str = "", sources: Optional[Sources] = None,
             cache: Optional[Dict[str, Any]] = None, propose: bool = False) -> _Outcome:
     """Who answers this question. Last of all, a question bound for the human is checked against the
-    answers they have already given in this flow (_reuse, #1118), then whether it is low stakes (_low_stakes,
-    #1118), then against the answers in the same epic (docs/tower/USING.md "Epic groups")."""
+    answers they have already given in this flow (_reuse_by_rule, then _reuse_by_matcher, #1118), then whether it
+    is low stakes with a verified basis (_low_stakes, #1118, #1117; merged cards too), then against the answers in
+    the same epic (docs/tower/USING.md "Epic groups")."""
     out = _decide_alone(ctx, q, text, by_id, owner, stage, sources, cache, propose)
-    if out.answer is None and not is_merged(out.question):
-        out.answer = _reuse(ctx, out.question)
-    if out.answer is None and not is_merged(out.question):
+
+    def open_single() -> bool:
+        """Still bound for the human, and one finding's card (a merged card is never reused)."""
+        return out.answer is None and not is_merged(out.question)
+
+    if open_single():
+        out.answer = _reuse_by_rule(ctx, out.question)
+    if open_single():
+        out.answer = _reuse_by_matcher(ctx, out.question)
+    if out.answer is None:
         out.answer = _low_stakes(out.question)
-    if out.answer is None and not is_merged(out.question):
+    if open_single():
         out.answer, out.earlier, out.epic_checked = _epic().consult(ctx, out.question)
     return out
 
 
-def _reuse(ctx: Ctx, q: Dict[str, Any]) -> Optional[Answer]:
-    """
-    The human's earlier answer in this flow that settles this question, as a `reused` answer naming the earlier
-    question, or None (#1118). First by rule: the question is about a finding that repeats one an answered card
-    covered (`repeat_of`), the earlier option is one of this question's, and neither question is a kind an earlier
-    answer never settles (risk, purpose). A driver-built `must_ask` card is reused only this way. Then, for any
-    other question of a reusable kind, the epic matcher reads this flow's answers and may apply one (it never
-    applies to a `must_ask` card). `questions.epic_answers: off` turns the matcher half off. A failed read or
-    matcher call is no answer: the question goes to the human.
-    """
-    matcher = importlib.import_module("scripts.flow3.epic_matcher")
-    kind = str(q.get("kind") or "")
-    if kind not in matcher.REUSABLE_KINDS:
-        return None
-    flow_rulings = importlib.import_module("scripts.flow3.flow_rulings")
+def _flow_rulings(ctx: Ctx, q: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The human's earlier answers in this flow other than to `q` itself; none when they cannot be read."""
     try:
         rulings = flow_rulings.rulings_of(ctx.flow)
     except (OSError, ValueError):
+        return []
+    qid = str(q.get("id") or "")
+    return [r for r in rulings if r["id"] != qid]
+
+
+def _reuse_by_rule(ctx: Ctx, q: Dict[str, Any]) -> Optional[Answer]:
+    """
+    The human's earlier answer in this flow that settles this question by rule, as a `reused` answer naming the
+    earlier question, or None (#1118). The question is about a finding that repeats one an answered card covered
+    (`repeat_of`), the earlier option is one of this question's, neither question is a kind an earlier answer never
+    settles (risk, purpose), and the new finding is no more severe than the one answered (#1117 F22: a finding
+    that grew worse is asked again; when either severity is unknown the rule still applies). A driver-built
+    `must_ask` card is reused only this way.
+    """
+    from scripts.flow3 import epic_matcher  # imported late: it imports this module
+    if str(q.get("kind") or "") not in epic_matcher.REUSABLE_KINDS:
+        return None
+    rulings = _flow_rulings(ctx, q)
+    twin = flow_rulings.by_finding(rulings, str(q.get("repeat_of") or ""))
+    if twin is None or str(twin.get("kind") or "") not in epic_matcher.REUSABLE_KINDS:
+        return None
+    new, old = finding_route.severity_rank(q.get("severity")), finding_route.severity_rank(twin.get("severity"))
+    if new is not None and old is not None and new < old:
+        record.journal(ctx.flow, "Finding %s repeats %s, which you answered, but it is now more severe (%s, was %s); "
+                                 "asked again." % (q.get("id"), q.get("repeat_of"), q.get("severity"),
+                                                   twin.get("severity")))
+        return None
+    opt = _option(q, str(twin.get("answer") or ""))
+    if opt is None:
         return None
     qid = str(q.get("id") or "")
-    rulings = [r for r in rulings if r["id"] != qid]
-    if not rulings:
+    answer = Answer(qid, str(opt["id"]), str(opt.get("label") or ""), "reused", ruling_id=str(twin["id"]),
+                    reason="Finding %s repeats %s, which you answered: \"%s\"."
+                           % (qid, q.get("repeat_of"), twin.get("answer_text") or opt.get("label") or ""))
+    _journal_reuse(ctx, answer, "rule")
+    return answer
+
+
+def _reuse_by_matcher(ctx: Ctx, q: Dict[str, Any]) -> Optional[Answer]:
+    """
+    For a question of a reusable kind that is not `must_ask`, the epic matcher reads this flow's answers and may
+    apply one, as a `reused` answer (#1118). `questions.epic_answers: off` turns this off. A failed read or matcher
+    call is no answer: the question goes to the human.
+    """
+    from scripts.flow3 import epic_matcher  # imported late: it imports this module
+    if str(q.get("kind") or "") not in epic_matcher.REUSABLE_KINDS:
         return None
-    twin = flow_rulings.by_finding(rulings, str(q.get("repeat_of") or ""))
-    if twin is not None and str(twin.get("kind") or "") in matcher.REUSABLE_KINDS:
-        opt = _option(q, str(twin.get("answer") or ""))
-        if opt is not None:
-            answer = Answer(qid, str(opt["id"]), str(opt.get("label") or ""), "reused", ruling_id=str(twin["id"]),
-                            reason="Finding %s repeats %s, which you answered: \"%s\"."
-                                   % (qid, q.get("repeat_of"), twin.get("answer_text") or opt.get("label") or ""))
-            _journal_reuse(ctx, answer, "rule")
-            return answer
     if q.get("must_ask") is True or ctx.cfg.questions_epic_answers == "off":
         return None
+    rulings = _flow_rulings(ctx, q)
+    if not rulings:
+        return None
     try:
-        found, _note, _checked = matcher.judge_checked(ctx, rulings, matcher._view_of_question(q), "apply")
+        found, _note, _checked = epic_matcher.judge_checked(ctx, cast(List[Ruling], rulings),
+                                                      epic_matcher.view_of_question(q), "apply")
     except (OSError, ValueError):
         return None
     if found is None:
         return None
-    answer = Answer(qid, found.option_id, found.text, "reused", ruling_id=found.ruling_id,
+    answer = Answer(str(q.get("id") or ""), found.option_id, found.text, "reused", ruling_id=found.ruling_id,
                     reason=found.reason.replace("Taken from your answer", "Taken from your earlier answer", 1))
     _journal_reuse(ctx, answer, "matcher")
     return answer
@@ -1611,17 +1645,21 @@ def _reuse(ctx: Ctx, q: Dict[str, Any]) -> Optional[Answer]:
 
 def _low_stakes(q: Dict[str, Any]) -> Optional[Answer]:
     """
-    The recommended option as a `driver` answer when the asking step marked the question `low_stakes` (stakes.py,
-    #1118), else None. Never for a risk or purpose question, and never without a recommended option that exists.
+    The recommended option as a `driver` answer, `settled: low_stakes`, when the asking step marked the question
+    `low_stakes` AND gave the basis it verified (`basis_verified`, stakes.verify_basis; #1118, #1117), else None.
+    A merged card qualifies when the step verified a basis for every member. Never for a risk or purpose question
+    (stakes.NEVER_LOW), and never without a recommended option that exists. The reason is the basis lines.
     """
-    reason = str(q.get("low_stakes") or "").strip()
-    if not reason or str(q.get("kind") or "") in ("risk", "purpose"):
+    eligible = str(q.get("low_stakes") or "").strip()
+    raw = q.get("basis_verified")
+    basis = [str(b).strip() for b in raw if str(b or "").strip()] if isinstance(raw, list) else []
+    if not eligible or not basis or str(q.get("kind") or "") in stakes.NEVER_LOW or q.get("no_low_stakes"):
         return None
     opt = _option(q, str(q.get("recommended") or ""))
     if opt is None:
         return None
     return Answer(str(q["id"]), str(opt["id"]), str(opt.get("label") or ""), "driver",
-                  reason="low stakes: %s" % reason)
+                  reason="; ".join(basis), settled="low_stakes", basis=tuple(basis))
 
 
 def _journal_reuse(ctx: Ctx, answer: Answer, how: str) -> None:
@@ -1639,7 +1677,9 @@ def _decide_alone(ctx: Ctx, q: Dict[str, Any], text: str, by_id: Dict[str, Princ
     out = _Outcome(question=q)
     cache = cache if cache is not None else {}
     if q.get("must_ask") is True:
-        return out  # the driver built this card for the human alone: no principle, scout or default answers it
+        # The driver built this card for the human: no principle, scout or default answers it. Only _decide may still
+        # settle it, with the human's own earlier answer (_reuse_by_rule) or a verified low-stakes basis (_low_stakes).
+        return out
     kind = str(q.get("kind") or "")
     named = [] if kind in NEVER_BY_PRINCIPLE else _protected_named(ctx, q)
     if named:
@@ -1705,6 +1745,8 @@ def source_label(source: str) -> str:
     """Human-readable label for an answer source. "consensus" renders as "the panel"; all others unchanged."""
     if source == "consensus":
         return "the panel"
+    if source.startswith("reused:"):
+        return "your earlier answer in this flow (%s)" % source[len("reused:"):]
     return source
 
 
@@ -1724,6 +1766,9 @@ def _decision_row(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer) ->
         "options": card.get("options", []), "answer": answer.option_id, "answer_text": answer.text,
         "source": source, "reason": answer.reason, "verbatim": answer.verbatim_path, "overruled": False,
     }
+    if answer.settled:
+        row["settled"] = answer.settled
+        row["basis"] = list(answer.basis)
     if isinstance(card.get("consensus_eval"), dict):
         row["consensus_pick"] = card["consensus_eval"].get("pick")
         row["consensus_voters"] = list(card["consensus_eval"].get("voters") or [])
@@ -1752,7 +1797,7 @@ def _by_who(answer: Answer) -> str:
     if answer.source == "principle":
         return "principle %s" % answer.principle_id
     if answer.source == "driver":
-        if answer.reason.startswith("low stakes: "):
+        if answer.settled == "low_stakes":
             return "the driver (low stakes; overrule it at the merge gate)"
         return "the driver (not a question for a person)"
     if answer.source == "epic":
@@ -2268,7 +2313,7 @@ def render_md(batch: Dict[str, Any]) -> str:
             elif who == "epic":
                 who = "your earlier answer in this epic, ruling %s" % a.get("ruling_id", "")
             elif who == "reused":
-                who = "your earlier answer in this flow, question %s" % a.get("ruling_id", "")
+                who = "your earlier answer in this flow (%s)" % a.get("ruling_id", "")
             elif who == "consensus":
                 who = consensus.panel_label(a.get("consensus_experts") or [])
             lines.append("- %s: %s (%s). %s" % (qid, a.get("text", ""), who, a.get("reason", "")))

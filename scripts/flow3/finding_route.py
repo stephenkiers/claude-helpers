@@ -23,7 +23,8 @@ from typing import Iterable, Optional, Tuple
 __all__ = [
     "FIX", "FILE",
     "OWN_CHANGE", "REQUIRED", "SEVERITY", "RELATED_LOW", "OUTSIDE_FILES", "WIDENS",
-    "FIX_GUARDS", "FILE_GUARDS", "HIGH_SEVERITIES", "LOW_SEVERITIES", "is_low", "is_high",
+    "FIX_GUARDS", "FILE_GUARDS", "HIGH_SEVERITIES", "LOW_SEVERITIES", "SEVERITY_RANK", "is_low", "is_high",
+    "severity_rank",
     "Signals", "Route", "route", "norm_path", "outside_files", "reason_line",
 ]
 
@@ -87,6 +88,15 @@ def _is_high(severity: Optional[str]) -> bool:
 def is_high(severity: Optional[str]) -> bool:
     """True when the severity is one of HIGH_SEVERITIES (lower-cased and stripped)."""
     return _is_high(severity)
+
+
+# Worst first, for comparing two findings' severities (questions._reuse_by_rule, #1117). Unknown is None.
+SEVERITY_RANK = {"critical": 0, "urgent": 0, "high": 1, "medium": 2, "low": 3, "minor": 3, "nit": 4}
+
+
+def severity_rank(severity: Optional[str]) -> Optional[int]:
+    """The rank of a severity in SEVERITY_RANK (0 is worst), or None when it is not one of them."""
+    return SEVERITY_RANK.get(str(severity or "").strip().lower())
 
 
 def is_low(severity: Optional[str]) -> bool:
