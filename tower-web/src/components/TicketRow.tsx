@@ -6,6 +6,7 @@ import type { MergeAction, NeedsEntry, Similar } from "../types";
 import { COMMAND_POLL_MS, isTerminal, useCommand } from "../useCommand";
 import { Card } from "./Card";
 import { CommandState } from "./CommandState";
+import { MergeRecapPanel, useMergeRecap } from "./MergeRecapPanel";
 import { Receipt } from "./Receipt";
 import { flowHref, StopActions, StopSummary } from "./StopDetail";
 import { TicketHeader } from "./TicketHeader";
@@ -90,8 +91,16 @@ function ReplyBox(props: {
 
 const MOVED_TEXT = "The branch changed since you looked. Review it again.";
 
-function MergeGate(props: { entry: NeedsEntry; disabled?: boolean }) {
-  const { entry, disabled } = props;
+function MergeGate(props: {
+  entry: NeedsEntry;
+  worktree: string | null;
+  expanded: boolean;
+  disabled?: boolean;
+}) {
+  const { entry, disabled, worktree } = props;
+  const recap = useMergeRecap(entry, props.expanded).data;
+  // A known conflict takes Merge away; an unknown one does not.
+  const conflicted = (recap?.facts?.conflicts?.length ?? 0) > 0;
   const [notes, setNotes] = useState("");
   const [confirming, setConfirming] = useState(false);
   // The head and flow the human saw when they opened the confirm step.
@@ -168,7 +177,14 @@ function MergeGate(props: { entry: NeedsEntry; disabled?: boolean }) {
       <p id={hintId} className="text-xs text-slate-500">
         Send back needs notes saying what to change.
       </p>
-      {head !== null ? (
+      {conflicted ? (
+        <p className="text-sm text-red-700">
+          Merge is off: this branch conflicts with {recap?.base}.
+          {worktree
+            ? " Open it in Claude with Copy above, or send it back with notes."
+            : " Send it back with notes."}
+        </p>
+      ) : head !== null ? (
         <p className="text-sm">Merges {head.slice(0, 7)}</p>
       ) : (
         <p className="text-sm text-amber-700">Not checked: no recorded head</p>
@@ -179,7 +195,7 @@ function MergeGate(props: { entry: NeedsEntry; disabled?: boolean }) {
         </p>
       )}
       <div className="flex flex-wrap gap-2">
-        {confirming ? (
+        {conflicted ? null : confirming ? (
           <>
             <button
               type="button"
@@ -463,7 +479,15 @@ export function TicketRow(props: {
           </>
         )}
         {entry.kind === "merge_gate" && (
-          <MergeGate entry={entry} disabled={readOnly} />
+          <>
+            {expanded && <MergeRecapPanel entry={entry} />}
+            <MergeGate
+              entry={entry}
+              worktree={worktree}
+              expanded={expanded}
+              disabled={readOnly}
+            />
+          </>
         )}
         {entry.kind === "stop" && <StopBox entry={entry} disabled={readOnly} />}
       </section>

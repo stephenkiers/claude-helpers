@@ -138,6 +138,13 @@ def _flow_path(repo: str, flow: str) -> Path:
     return path
 
 
+def merge_recap(repo: str, flow: str) -> Dict[str, Any]:
+    """What the merge card shows about one flow: branch against base, warnings, and the flow's own record."""
+    from scripts.tower import mergecard
+
+    return mergecard.build(FlowDir(_flow_path(repo, flow)), repo)
+
+
 def _events(path: Path) -> List[Dict[str, Any]]:
     """events.jsonl rows; a missing file, a partial last line or a junk line is skipped.
 

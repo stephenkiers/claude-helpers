@@ -600,7 +600,11 @@ test("the copy button reports success and failure", async () => {
   // fireEvent, not userEvent: userEvent installs its own clipboard stub.
   const copyName = "Copy command to open this flow in Claude";
   fireEvent.click(screen.getByRole("button", { name: copyName }));
-  expect(writeText).toHaveBeenCalledWith("cd '/tmp/wt' && claude");
+  expect(writeText).toHaveBeenCalledWith(
+    expect.stringMatching(
+      /^cd '\/tmp\/wt' && claude '.*issue #\d+ \(repo alpha\)/,
+    ),
+  );
   expect(await screen.findByText("Copied")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: copyName }));
   expect(await screen.findByText("Copy failed")).toBeInTheDocument();
