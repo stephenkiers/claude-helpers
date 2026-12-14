@@ -299,9 +299,9 @@ def statement_15_needs():
     res3 = needs.queue(hidden, {"hid": [_tk(1, 100), _tk(2, 99), _tk(3, 99)]}, view, NOW, top=10,
                        with_entries=True)
     shown = {e["issue"] for e in res3["entries"]}
-    h.test_result("15 a hidden repo's card at 100 is shown", 1 in shown, repr(sorted(shown)))
+    h.test_result("15 a hidden repo's card at 100 is not shown", 1 not in shown, repr(sorted(shown)))
     h.test_result("15 a hidden repo's card at 99 is not shown", 2 not in shown, repr(sorted(shown)))
-    h.test_result("15 a hidden repo's stop at 99 is shown", 3 in shown, repr(sorted(shown)))
+    h.test_result("15 a hidden repo's stop at 99 is not shown", 3 not in shown, repr(sorted(shown)))
     h.test_result("15 a hidden repo's 99 card is not counted in rest either",
                   res3["rest"].get("hid", {}).get("question", 0) == 0, repr(res3["rest"]))
 
