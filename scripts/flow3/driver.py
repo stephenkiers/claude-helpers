@@ -115,6 +115,8 @@ def step(state: FlowState, event: Event, resume_command: str) -> Tuple[FlowState
             return _run(state, "merge")
         if event.decision == "send_back":
             return _run(state, "fix", sendbacks=state.sendbacks + 1)
+        if event.decision == "update":
+            return _run(state, "ship")  # ship merges the base in, then the gate asks again
         if event.decision == "stop":
             reason = event.notes.strip() or "stopped by the human at the merge gate"
             stop = make_stop("human", reason, state.stage, resume_command)

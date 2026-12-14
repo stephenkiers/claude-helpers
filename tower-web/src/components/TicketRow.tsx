@@ -93,11 +93,10 @@ const MOVED_TEXT = "The branch changed since you looked. Review it again.";
 
 function MergeGate(props: {
   entry: NeedsEntry;
-  worktree: string | null;
   expanded: boolean;
   disabled?: boolean;
 }) {
-  const { entry, disabled, worktree } = props;
+  const { entry, disabled } = props;
   const recap = useMergeRecap(entry, props.expanded).data;
   // A known conflict takes Merge away; an unknown one does not.
   const conflicted = (recap?.facts?.conflicts?.length ?? 0) > 0;
@@ -179,10 +178,10 @@ function MergeGate(props: {
       </p>
       {conflicted ? (
         <p className="text-sm text-red-700">
-          Merge is off: this branch conflicts with {recap?.base}.
-          {worktree
-            ? " Open it in Claude with Copy above, or send it back with notes."
-            : " Send it back with notes."}
+          Merge is off: this branch conflicts with {recap?.base}. Update from{" "}
+          {recap?.base} settles the conflicts, asks you a question card if the
+          two sides disagree, and comes back here. It does not merge the pull
+          request.
         </p>
       ) : head !== null ? (
         <p className="text-sm">Merges {head.slice(0, 7)}</p>
@@ -195,7 +194,16 @@ function MergeGate(props: {
         </p>
       )}
       <div className="flex flex-wrap gap-2">
-        {conflicted ? null : confirming ? (
+        {conflicted ? (
+          <button
+            type="button"
+            className="rounded bg-blue-600 px-3 py-1 text-white disabled:opacity-50"
+            disabled={locked}
+            onClick={() => act("update")}
+          >
+            Update from {recap?.base}
+          </button>
+        ) : confirming ? (
           <>
             <button
               type="button"
@@ -481,12 +489,7 @@ export function TicketRow(props: {
         {entry.kind === "merge_gate" && (
           <>
             {expanded && <MergeRecapPanel entry={entry} />}
-            <MergeGate
-              entry={entry}
-              worktree={worktree}
-              expanded={expanded}
-              disabled={readOnly}
-            />
+            <MergeGate entry={entry} expanded={expanded} disabled={readOnly} />
           </>
         )}
         {entry.kind === "stop" && <StopBox entry={entry} disabled={readOnly} />}

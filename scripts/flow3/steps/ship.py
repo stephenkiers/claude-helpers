@@ -8,12 +8,14 @@ already exists and reuses it.
 
 from typing import Any, Dict, List, Optional
 
-from scripts.flow3 import gitops, heal, prompts, record, schemas, ticket_metrics
+from scripts.flow3 import gitops, heal, prompts, questions, record, schemas, ticket_metrics
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import PullRequest
-from scripts.flow3.steps import review
+from scripts.flow3.steps import implement, review
 from scripts.flow3.types import CallSpec, FlowStop, StageResult
 
+STAGE = "ship"
+MAX_QUESTION_ROUNDS = 3
 _MAX_TITLE = 100
 
 
@@ -134,6 +136,39 @@ def _closes(body: str, issue: int) -> str:
     return body if line.lower() in body.lower() else body.rstrip() + "\n\n" + line + "\n"
 
 
+def _merge_base_in(ctx: Ctx, base: str) -> Optional[bool]:
+    """
+    Merge the base into the branch, asking the human where the two sides disagree. True when something was
+    merged in, False when the branch was not behind, None when the stage parked on a question card.
+    """
+    state = ctx.flow.data("base_ask")
+    decisions = list(state.get("decisions") or [])
+    rounds = int(state.get("rounds") or 0)
+    if state.get("waiting"):
+        implement.check_revisit(STAGE, questions.peek_answers(ctx, STAGE))
+        decisions.append(questions.answers_for_prompt(questions.take_answers(ctx, STAGE)))
+        ctx.flow.set_data("base_ask", {"rounds": rounds, "decisions": decisions})
+    synced = False
+    while gitops.is_behind(ctx.worktree, "origin/" + base):
+        try:
+            synced = heal.sync_base(ctx, decisions="\n\n".join(decisions))
+            break
+        except heal.Undecided as ask:
+            rounds += 1
+            if rounds > MAX_QUESTION_ROUNDS:
+                ctx.flow.set_data("base_ask", {"decisions": decisions})  # a resume gets a fresh budget
+                raise FlowStop("conflict", "the conflicts in %s kept raising questions" % ", ".join(ask.files),
+                               tried=["answered %d rounds of questions" % (rounds - 1)])
+            auto, cards = questions.resolve(ctx, STAGE, ask.questions,
+                                            repair=implement._local_repair(ask.questions))
+            if cards:
+                ctx.flow.set_data("base_ask", {"waiting": True, "rounds": rounds, "decisions": decisions})
+                return None
+            decisions.append(questions.answers_for_prompt(auto))
+    ctx.flow.set_data("base_ask", {})
+    return synced
+
+
 def run(ctx: Ctx) -> StageResult:
     """Ship the branch. Safe to re-enter and to repeat after a send-back."""
     wt = ctx.worktree
@@ -142,9 +177,9 @@ def run(ctx: Ctx) -> StageResult:
     gitops.fetch(wt)
     # commit first: a base merge is never started over uncommitted files
     committed = heal.commit(ctx, "Issue #%d: %s" % (ctx.issue, ctx.flow.get("title")))
-    synced = False
-    if gitops.is_behind(wt, "origin/" + base):
-        synced = heal.sync_base(ctx)
+    synced = _merge_base_in(ctx, base)
+    if synced is None:
+        return StageResult("needs_human", {})
 
     check = heal.check(ctx, "fast")
     gitops.push(wt, branch)

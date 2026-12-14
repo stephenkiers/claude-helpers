@@ -91,6 +91,7 @@ gate = S("merge_gate", "merge_gate", review_round=2)
 check("gate merge", gate, Event("merge_decision", decision="merge"), "merge", "running", "run_stage")
 check("gate send_back", gate, Event("merge_decision", decision="send_back"), "fix", "running", "run_stage", sendbacks=1, review_round=2)
 check("gate send_back again", replace(gate, sendbacks=1), Event("merge_decision", decision="send_back"), "fix", "running", "run_stage", sendbacks=2)
+check("gate update ships again", gate, Event("merge_decision", decision="update"), "ship", "running", "run_stage")
 new, act = driver.step(gate, Event("merge_decision", decision="stop", notes="not now"), RC)
 h.test_result("gate stop with notes", new.status == "stopped" and act.kind == "stop" and act.stop is not None
               and act.stop.cls == "human" and act.stop.reason == "not now" and act.stop.resume_command == RC and new.stop == act.stop)

@@ -1528,13 +1528,33 @@ def _behind_base(ctx: Ctx) -> bool:
         return False
 
 
-def sync_base(ctx: Ctx, red_before: bool = False) -> bool:
+class Undecided(Exception):
+    """The conflict resolver needs the human to choose between the two sides. The merge is already undone."""
+
+    def __init__(self, questions: List[Dict[str, Any]], files: List[str]) -> None:
+        super().__init__("%d question(s) about the conflicts in %s" % (len(questions), ", ".join(files)))
+        self.questions = questions
+        self.files = files
+
+
+_ASK_TEXT = (
+    "\nIf the two sides disagree about behaviour, so that both cannot be kept and choosing one changes what the "
+    "product does, do not guess. Return status `needs_answers` and put each such decision in `questions`, with "
+    "a question, the context, at least two options (each with an id, a label and a consequence), your "
+    "recommended option id, and `impact`: one sentence, in business terms, on what the human gains or risks. "
+    "Resolve everything else yourself without asking.")
+
+
+def sync_base(ctx: Ctx, red_before: bool = False, decisions: Optional[str] = None) -> bool:
     """
     Merge base into the branch when it is behind. True when something was merged in, False when not
     behind. Conflicts get one resolver call and a check; otherwise the merge is undone and the flow
     stops with class `conflict`. With `red_before` (the caller's check was already red before the merge),
     a red check after a resolved merge is not the merge's fault: the merge is kept and True is returned,
     so the caller's fixer rounds see the red (#776).
+
+    A caller that can park passes `decisions` (the human's answers so far, "" at first). The resolver may then
+    ask instead of guessing: the merge is undone and Undecided carries its questions.
     """
     wt = ctx.worktree
     gitops.fetch(wt)
@@ -1552,6 +1572,10 @@ def sync_base(ctx: Ctx, red_before: bool = False) -> bool:
     prompt = ("The branch is being merged with %s and these files have conflict markers: %s.\n"
               "Resolve every conflict marker, keeping the intent of both sides. Edit only those files. "
               "Do not run git." % (base_ref, "; ".join(conflicted)))
+    if decisions is not None:
+        prompt += _ASK_TEXT
+        if decisions:
+            prompt += "\nThe human has already decided these; follow them and do not ask again:\n" + decisions
     rspec = CallSpec(role="conflict_resolver", prompt=prompt, schema=schemas.CONFLICT_RESOLVER, cwd=wt,
                      tools=("Read", "Edit", "Grep", "Glob"), allowed_tools=("Read", "Edit", "Grep", "Glob"),
                      writes=True, label="base-stale")
@@ -1568,6 +1592,13 @@ def sync_base(ctx: Ctx, red_before: bool = False) -> bool:
     except FlowStop:
         _undo_merge(wt, pre)
         raise
+    out: Dict[str, Any] = result.output if result is not None and isinstance(result.output, dict) else {}
+    asked = [q for q in out.get("questions") or [] if isinstance(q, dict)]
+    if decisions is not None and out.get("status") == "needs_answers" and asked:
+        _undo_merge(wt, pre)
+        _heal(ctx, "base-stale", "the resolver asked about the conflicts; the merge is undone until answered",
+              files=conflicted)
+        raise Undecided(asked, list(conflicted))
     evidence = _call_evidence(ctx, result)
     if not resolved:
         _undo_merge(wt, pre)
@@ -1575,6 +1606,8 @@ def sync_base(ctx: Ctx, red_before: bool = False) -> bool:
 
     commit(ctx, "Merge %s into the branch (conflicts resolved)" % base_ref)
     run = check(ctx, "fast", raise_on_fail=False)
+    if run.ok or red_before:
+        _record_resolved(ctx, conflicted, str(out.get("summary") or ""))
     if run.ok:
         _heal(ctx, "base-stale", "conflicts resolved and the check is green", files=conflicted)
         return True
@@ -1586,6 +1619,13 @@ def sync_base(ctx: Ctx, red_before: bool = False) -> bool:
     _undo_merge(wt, pre)
     raise _stop(ctx, "base-stale", "conflicts in %s were resolved but the check fails" % names,
                 run.output_path or evidence, tried)
+
+
+def _record_resolved(ctx: Ctx, files: List[str], summary: str) -> None:
+    """Keep what conflicted and how it was settled, for the merge gate."""
+    merges = list(ctx.flow.data("base_conflicts").get("merges") or [])
+    merges.append({"files": list(files), "summary": " ".join(summary.split())[:600]})
+    ctx.flow.set_data("base_conflicts", {"merges": merges})
 
 
 # ---------------------------------------------------------------------------------------------

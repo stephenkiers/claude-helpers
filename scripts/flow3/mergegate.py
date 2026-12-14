@@ -289,6 +289,15 @@ def _sweep_hold(ctx: Ctx) -> Optional[str]:
         return None
 
 
+def _base_conflicts(ctx: Ctx) -> List[str]:
+    """One line per base merge that had conflicts: the files, then how the resolver settled them."""
+    lines = []
+    for m in ctx.flow.data("base_conflicts").get("merges") or []:
+        files = ", ".join(str(f) for f in m.get("files") or [])
+        lines.append("  %s: %s" % (files or "(files not recorded)", m.get("summary") or "(no summary given)"))
+    return lines
+
+
 def screen(ctx: Ctx) -> str:
     """
     The merge gate text, rendered from the record. Missing records show as `(nothing recorded)`. Two reads sit
@@ -302,6 +311,9 @@ def screen(ctx: Ctx) -> str:
         out += _section("Default branch", ["  " + hold, "  Merges are held until a sweep is green, or use --while-red."])
     out += _section("What changed", _plan_units(ctx) + _diff_stat(ctx))
     out += _section("Check", _last_check(ctx))
+    conflicts = _base_conflicts(ctx)
+    if conflicts:
+        out += _section("Conflicts settled when the base branch was merged in", conflicts)
     out += _section("Tests added (inform only)", _tests_added(ctx))
     out += _section("Findings", _findings(ctx))
     unread = _north_star_unread(ctx)

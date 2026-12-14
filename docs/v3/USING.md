@@ -507,6 +507,7 @@ gate <issue>                      show the screen: the diff summary, checks, ope
 merge <issue> --merge             merge it (held while the default branch sweep is red)
 merge <issue> --merge --while-red merge it even though the default branch sweep is red
 merge <issue> --send-back NOTES   run fix again with your notes
+merge <issue> --update            merge the base branch in, ask a card if the sides disagree, return to the gate
 merge <issue> --stop [NOTES]      stop the flow
 ```
 

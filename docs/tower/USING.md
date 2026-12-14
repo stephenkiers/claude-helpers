@@ -366,7 +366,7 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   sends every pick and anything you typed or dictated as one reply. A card your words contradict stays open, and
   you can send with some cards unanswered. A reply shows its receipt (each card's state before and after, and the
   answer recorded)
-  when the orchestrator has run it. Merge gates offer merge, send back and stop. The repo chips at
+  when the orchestrator has run it. Merge gates offer merge, send back and stop; a conflicting one offers update from main instead of merge. The repo chips at
   the top hide a repo's items, except urgent ones and stops; stops from hidden repos show and count in
   the browser tab-title count, and a hidden repo with a stop still shows its orchestrator banner. Each tab has a search box to find a ticket by number, text or state.
 - **Board.** One column per stage (queued, worktree, plan, spec tests, implement, review, fix, ship,
@@ -452,7 +452,11 @@ Expanding a merge-gate card shows a recap above the buttons:
   the last commit date, cost and the pull request.
 - What changed, the check results, review findings, anything deferred or decided, and the files changed.
 
-**Conflicts.** A card whose branch conflicts with its base has no Merge button; Send back and Stop stay.
+**Conflicts.** A card whose branch conflicts with its base has no Merge button; Send back and Stop stay, and
+**Update from main** (the button names the base) takes Merge's place. It merges the base into the branch, runs the
+check, pushes and returns to the merge gate. Clear conflicts are settled without asking; where the two sides disagree
+about behaviour you get an ordinary question card, and the merge finishes with your answer. The gate then lists the
+conflicting files and how they were settled. It never merges the pull request.
 `flow3 merge --merge` on the command line is unchanged: it still tries to resolve conflicts itself.
 
 **Copy** in a card's header opens Claude in the worktree with a first message naming the ticket and the gate,
