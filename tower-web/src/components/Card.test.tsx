@@ -209,7 +209,7 @@ test("long context shows its first sentence until more is pressed", async () => 
     />,
   );
   expect(screen.queryByText(/Second point/)).toBeNull();
-  await userEvent.click(screen.getByRole("button", { name: "more" }));
+  await userEvent.click(screen.getByRole("button", { name: "more: Context" }));
   expect(screen.getByText(/Second point/)).toBeInTheDocument();
 });
 

@@ -148,7 +148,7 @@ test("an expert who prefers another option without objecting is counted apart", 
   };
   show(card, ALPHA);
   expect(toggle()).toHaveAccessibleName(
-    "0 for, 0 against, 1 neutral. Show reasons: Alpha",
+    "0 for, 0 against, 1 prefer another. Show reasons: Alpha",
   );
   await userEvent.click(toggle());
   expect(screen.getByRole("listitem")).toHaveTextContent(
@@ -291,7 +291,7 @@ test("a whitespace-only criticism problem does not make the expert an opposer", 
   show(card, ALPHA);
   expect(
     screen.getByRole("button", { name: /reasons: Alpha$/ }),
-  ).toHaveAccessibleName(/0 against, 1 neutral/);
+  ).toHaveAccessibleName(/0 against, 1 prefer another/);
 });
 
 // L11: each option's select button has its own accessible name, keeping the visible text

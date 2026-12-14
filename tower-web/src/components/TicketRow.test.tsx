@@ -82,6 +82,8 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+  localStorage.clear();
 });
 
 test("R3: an enriched card keeps its similar list after the entry becomes unenriched", () => {
@@ -231,6 +233,4 @@ test("picking brings the next open question to the top, then the reply box", () 
   pick();
   pick();
   expect(seen).toEqual(["card-alpha-12-q2", "replybox-alpha-12"]);
-  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
-  localStorage.clear();
 });
