@@ -239,6 +239,8 @@ def _parser() -> argparse.ArgumentParser:
     group = p.add_mutually_exclusive_group(required=True)
     group.add_argument("--merge", dest="do_merge", action="store_true")
     group.add_argument("--send-back", dest="send_back", metavar="NOTES", default=None)
+    group.add_argument("--update", action="store_true",
+                       help="merge the base branch into this one, settle conflicts, and come back to the gate")
     group.add_argument("--stop", dest="stop", nargs="?", const="", default=None, metavar="NOTES")
     p.add_argument("--expect-head", dest="expect_head", metavar="SHA", default=None,
                    help="with --merge: merge only if the branch is still at this commit, else ship it again")
@@ -348,7 +350,7 @@ def _run(flow: FlowDir, event: Event, stages: Mapping[str, engine.StageFn], buil
     if action.kind == "park":
         print("%s: waiting for you. Run `%s inbox` to see the questions." % (flow.name, DRIVER))
     elif action.kind == "merge_gate":
-        print("%s: ready to merge. Run `%s gate %s`, then `%s merge %s --merge|--send-back NOTES|--stop`."
+        print("%s: ready to merge. Run `%s gate %s`, then `%s merge %s --merge|--send-back NOTES|--update|--stop`."
               % (flow.name, DRIVER, flow.get("issue"), DRIVER, flow.get("issue")))
     elif action.kind == "finish":
         print("%s: merged and done." % flow.name)
@@ -1216,6 +1218,10 @@ def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
         voice.say(flow, notes, source="send_back")
         flow.set_data("sendback", {"notes": notes, "handled": False})
         event = Event("merge_decision", decision="send_back", notes=notes)
+    elif args.update:
+        _refuse_if_busy(flow)
+        record.journal(flow, "The human asked at the merge gate to update the branch from the base.")
+        event = Event("merge_decision", decision="update")
     else:
         event = Event("merge_decision", decision="stop", notes=(args.stop or ""))
     return _drive(flow, event, not args.wait, stages, build_ctx)

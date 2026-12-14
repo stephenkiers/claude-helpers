@@ -65,6 +65,7 @@ Module: scripts/tower/flow3cli.py
       argv = [python3, -m, scripts.flow3, "merge", str(issue), "--repo", repo, <decision>]
       action "merge"      -> decision "--merge"             (notes ignored)
       action "send_back"  -> "--send-back=<notes>"          (one element; empty notes raise ValueError)
+      action "update"     -> decision "--update"           (notes ignored)
       action "stop"       -> "--stop=<notes>", or plain "--stop" when notes is empty
       any other action raises ValueError and runs nothing.
       Nothing is written to stdin.
@@ -355,6 +356,13 @@ def t_merge_action_merge() -> bool:
     return True
 
 
+def t_merge_action_update() -> bool:
+    g, _fake = live()
+    argv = g.merge("alpha", 12, "update", "")["argv"]
+    assert argv == PREFIX + ["merge", "12", "--repo", "alpha", "--update"], argv
+    return True
+
+
 def t_merge_action_send_back_carries_notes_verbatim() -> bool:
     notes = 'Please "fix" $x\nand more'
     g, _fake = live()
@@ -516,6 +524,7 @@ TESTS = [
     ("The child env inherits the parent env", t_env_is_inherited_plus_priority),
     ("FLOW3_PRIORITY is not leaked into the parent environment", t_priority_does_not_leak_into_parent_environment),
     ("merge action merge maps to --merge", t_merge_action_merge),
+    ("merge action update runs --update", t_merge_action_update),
     ("merge action send_back passes the notes as one argv element", t_merge_action_send_back_carries_notes_verbatim),
     ("merge action stop adds notes only when non-empty", t_merge_action_stop_with_and_without_notes),
     ("merge with an unknown action raises ValueError and runs nothing", t_merge_unknown_action_raises_and_runs_nothing),

@@ -94,6 +94,7 @@ def _record_sections(flow: FlowDir, repo: str) -> Tuple[List[Dict[str, Any]], Li
 
     parts = (("What changed", lambda: mergegate._plan_units(ctx)),
              ("Check", check),
+             ("Conflicts settled when the base branch was merged in", lambda: mergegate._base_conflicts(ctx)),
              ("Review findings", lambda: mergegate._findings(ctx)),
              ("Deferred, with reasons", lambda: mergegate._deferred(ctx)),
              ("Measurements not run", lambda: mergegate._measurements(ctx)),

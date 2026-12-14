@@ -193,6 +193,10 @@ h.test_result("send-back saves the direction and the notes, then detaches a driv
               and fl.data("sendback") == {"notes": "tighten the docs", "handled": False}
               and any("tighten the docs" in str(d.get("text")) for d in fl.get("directions")),
               "%s %s" % (launched, out + err))
+rc, out, err = call(["merge", "1", "--repo", REPO, "--update"])
+h.test_result("--update detaches a drive child with the update decision",
+              rc == 0 and launched[-1][0][:4] == ["drive", REPO, "1", "merge_decision"]
+              and "update" in launched[-1][0], "%s %s" % (launched, out + err))
 detach.launch_detached = real_launch
 rc, out, err = call(["merge", "1", "--repo", REPO, "--send-back", "tighten the docs", "--wait"])
 fl = flow_of(REPO, 1)

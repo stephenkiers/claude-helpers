@@ -69,10 +69,14 @@ test("a conflicted branch has no Merge, and keeps Send back and Stop", async () 
   expect(screen.queryByRole("button", { name: "Merge" })).toBeNull();
   expect(screen.getByRole("button", { name: "Send back" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: "Update from main" }),
+  ).toBeEnabled();
 });
 
 test("a clean branch keeps Merge", async () => {
   show([]);
   await screen.findByText("Nothing found against merging");
   expect(screen.getByRole("button", { name: "Merge" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Update from/ })).toBeNull();
 });

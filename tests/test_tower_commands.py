@@ -23,7 +23,7 @@ Assumed interface (the implementation in scripts/tower/commands.py must conform;
 Payload requirements (extra keys are allowed; a missing required key raises ValueError):
   reply            issue, text
   answer_option    issue, card, option
-  merge            issue, action in {merge, send_back, stop}; notes optional
+  merge            issue, action in {merge, send_back, update, stop}; notes optional
   resume           issue
   add              issue, title; priority (default normal), requires, epic optional
   set_priority     issue, priority in {urgent, high, normal, low}
@@ -124,7 +124,7 @@ h.test_result("final file is commands/<ts>-<id>.json with no temp left",
 h.test_result("pending on a repo with no commands directory is empty", commands.pending(fresh()) == [])
 
 # --- scope: merge actions ---
-for action in ("merge", "send_back", "stop"):
+for action in ("merge", "send_back", "update", "stop"):
     repo = fresh()
     try:
         commands.submit(repo, "merge", {"issue": 1, "action": action, "notes": "n"})

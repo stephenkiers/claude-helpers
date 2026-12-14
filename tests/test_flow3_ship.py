@@ -23,7 +23,7 @@ os.environ["FLOW3_CLAUDE_BIN"] = str(ROOT / "tests" / "flow3_fake_claude.py")
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import context, gitops, heal, runner  # noqa: E402
+from scripts.flow3 import context, gitops, heal, questions, runner  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.steps import ship  # noqa: E402
 from scripts.flow3.types import FlowStop  # noqa: E402
@@ -258,6 +258,41 @@ h.test_result("F34: _units extracts unit titles from plan",
 h.test_result("F34: _units returns titles or ids in order",
               units_result == ["Core module", "Test suite", "u3"],
               repr(units_result))
+
+# -- update from main: the two sides disagree, so ship asks, then finishes with the answer
+ASK = {"status": "needs_answers", "summary": "The greetings disagree.", "questions": [{
+    "id": "q1", "question": "Which greeting stays?", "context": "shared.txt was changed on both sides.",
+    "options": [{"id": "a", "label": "Ours", "consequence": "The branch text stays."},
+                {"id": "b", "label": "Theirs", "consequence": "The main text stays."}],
+    "recommended": "a", "kind": "behaviour", "reversible": True}]}
+b = Box("s9")
+b.write("shared.txt", "mine\n")
+sh(["git", "add", "-A"], b.wt)
+sh(["git", "commit", "-q", "-m", "mine"], b.wt)
+(b.clone / "shared.txt").write_text("theirs\n")
+sh(["git", "add", "-A"], b.clone)
+sh(["git", "commit", "-q", "-m", "theirs"], b.clone)
+sh(["git", "push", "-q", "origin", "main"], b.clone)
+pre = gitops.head_sha(b.wt)
+b.script({"mode": "ok", "output": ASK})
+res = ship.run(b.ctx)
+h.test_result("update: a disagreement parks ship on a card", res.kind == "needs_human", res.kind)
+h.test_result("update: the merge is undone while it waits",
+              gitops.head_sha(b.wt) == pre and gitops.changed_files(b.wt) == [] and not b.origin_has_branch())
+batch = questions.open_batch(b.flow)
+h.test_result("update: the card is the ship stage's, with both options",
+              batch is not None and batch["stage"] == "ship" and len(batch["cards"][0]["options"]) == 2, str(batch))
+
+questions.apply_reply(b.ctx, "q1: b")
+b.script({"mode": "ok", "write_files": {"shared.txt": "theirs\n"},
+          "output": {"status": "done", "summary": "Kept the main text."}})  # pr_text falls back
+res = ship.run(b.ctx)
+h.test_result("update: answering finishes the merge and ships", res.kind == "done" and b.origin_has_branch())
+h.test_result("update: the answer is followed", (b.wt / "shared.txt").read_text() == "theirs\n")
+h.test_result("update: what conflicted is recorded for the gate",
+              b.flow.data("base_conflicts").get("merges") ==
+              [{"files": ["shared.txt"], "summary": "Kept the main text."}],
+              str(b.flow.data("base_conflicts")))
 
 heal._sleep, runner._sleep = _REAL_SLEEPS
 h.summarize_and_exit()
