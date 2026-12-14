@@ -483,6 +483,8 @@ def _ensure_locked(
         if status == "done":
             raise ValueError(f"issue {issue} is already done")
         if status is None:
+            if priority is None:
+                priority = read_priority(existing.get("priority"))
             row = fresh()
             rows[idx] = row
             return row, True
@@ -636,7 +638,8 @@ def add(
     an issue already recorded by Tower and not removed, or an issue whose flow is done. Re-adding a
     removed issue replaces it. A row flow3 or backfill recorded is adopted when its flow dir is live
     (Tower's requires and related, and its priority when given, are written onto it; its state and
-    source are kept), and replaced by a fresh queued row when no flow dir exists.
+    source are kept), and replaced by a fresh queued row when no flow dir exists (that row keeps
+    the old priority when none is given).
     """
     return ensure(repo, issue, title, state="queued", source="tower", priority=priority,
                   requires=requires, related=related, kind=kind, now=now, requires_source=requires_source)

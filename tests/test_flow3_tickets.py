@@ -813,6 +813,15 @@ h.test_result(
     f"rows={rows19}, pick={pick19}"
 )
 
+# A re-add with no priority keeps the number the abandoned ticket already had.
+tickets.ensure("repo19b", 60, "Started then abandoned", state="launched", source="flow3", priority=80, now=t(1))
+readded19 = tickets.add("repo19b", 60, "Tower title", None, [], now=t(2))
+h.test_result(
+    "Test 19c: a re-add with no priority keeps the abandoned ticket's priority",
+    readded19["source"] == "tower" and readded19["priority"] == 80,
+    str(readded19)
+)
+
 # Finished: a done flow is refused loudly and the row is left as it was.
 root19 = TMP / "root19"
 root19.mkdir()
