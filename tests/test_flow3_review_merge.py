@@ -817,4 +817,13 @@ h.test_result("T32: one merged card covers both ids and carries no grouping mark
               repr(qs32))
 
 heal._sleep, runner._sleep = _REAL_SLEEPS
+
+# ---- T33: a repeat's card names the earlier finding, so its answer can be reused (#1118) ------------------
+_f33 = {"id": "r1-1", "title": "Retry loop never stops", "lens": "Rachel", "file": "src/mod.py", "detail": "d",
+        "severity": "medium", "repeat_of": "r0-1"}
+_q33 = review._build_question({"question": {"repeat_of": "stale"}}, _f33)
+_q33b = review._build_question({"question": {"repeat_of": "stale"}}, {**_f33, "repeat_of": None})
+h.test_result("T33: the card carries the finding's repeat_of, and a model-supplied one is dropped",
+              _q33.get("repeat_of") == "r0-1" and "repeat_of" not in _q33b, "%r / %r" % (_q33.get("repeat_of"), _q33b.get("repeat_of")))
+
 h.summarize_and_exit()

@@ -45,8 +45,10 @@ QUESTION_KINDS: Tuple[str, ...] = ("purpose", "architecture", "behaviour", "risk
 # Kinds that always go to the human unless a principle may decide them (see questions.py).
 HUMAN_KINDS: Tuple[str, ...] = ("purpose", "architecture", "behaviour", "risk")
 # Who answered a question.
-ANSWER_SOURCES: Tuple[str, ...] = ("human", "principle", "assumed", "fact", "driver", "epic", "consensus")
-AnswerSource = Literal["human", "principle", "assumed", "fact", "driver", "epic", "consensus"]
+ANSWER_SOURCES: Tuple[str, ...] = ("human", "principle", "assumed", "fact", "driver", "epic", "consensus", "reused")
+AnswerSource = Literal["human", "principle", "assumed", "fact", "driver", "epic", "consensus", "reused"]
+# The sources that carry the id of the earlier answer they took: an epic ruling, or an earlier question in this flow.
+RULING_SOURCES: Tuple[str, ...] = ("epic", "reused")
 # Where a fact was settled: "" (not a fact, or a decision file from before this field existed), or
 # the source a fact scout may name.
 SETTLED_FROM: Tuple[str, ...] = ("", "repo", "ticket_body", "comment", "plan")
@@ -389,7 +391,9 @@ class Answer:
     # `text` is what the asking step receives and may include guess wording; `shape` is the verbatim
     # contract recorded in the plan's interfaces. "" means record `text`.
     shape: str = ""
-    ruling_id: str = ""  # the epic ruling reused, when source == "epic" (docs/tower/USING.md "Epic groups")
+    # the epic ruling reused, when source == "epic" (docs/tower/USING.md "Epic groups"); the earlier question id in
+    # this flow, when source == "reused" (#1118)
+    ruling_id: str = ""
     # the voters, when source == "consensus"
     consensus_experts: Tuple[str, ...] = ()
     # True when the human answered through `approve-panel` (#708): the answer is still the human's.
@@ -401,8 +405,8 @@ class Answer:
         1. source must be in ANSWER_SOURCES.
         2. settled_from must be in SETTLED_FROM.
         3. a non-empty settled_from is only allowed when source == 'fact'.
-        4. source == 'epic' requires a non-empty ruling_id.
-        5. a non-empty ruling_id is only allowed when source == 'epic'.
+        4. source 'epic' or 'reused' requires a non-empty ruling_id.
+        5. a non-empty ruling_id is only allowed when source is 'epic' or 'reused'.
         6. source == 'consensus' requires at least 3 voters in consensus_experts, each non-blank and distinct
            (compared without surrounding whitespace and case), and a non-empty option_id.
         7. any other source with non-empty consensus_experts is invalid.
@@ -420,10 +424,10 @@ class Answer:
             raise ValueError(f"unknown settled_from: {self.settled_from!r}")
         if self.settled_from and self.source != "fact":
             raise ValueError(f"settled_from {self.settled_from!r} is only valid for a fact, not {self.source!r}")
-        if self.source == "epic" and not self.ruling_id:
-            raise ValueError("an epic answer requires the ruling_id it reuses")
-        if self.ruling_id and self.source != "epic":
-            raise ValueError("only an epic answer may name a ruling_id")
+        if self.source in RULING_SOURCES and not self.ruling_id:
+            raise ValueError("an %s answer requires the ruling_id it reuses" % self.source)
+        if self.ruling_id and self.source not in RULING_SOURCES:
+            raise ValueError("only an epic answer may name a ruling_id (or a reused one, naming the earlier question)")
         if self.source == "consensus":
             if len(self.consensus_experts) < 3:
                 raise ValueError(f"a consensus answer requires at least 3 voters, got {len(self.consensus_experts)}")

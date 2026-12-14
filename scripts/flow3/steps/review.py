@@ -764,6 +764,9 @@ def _build_question(item: Doc, f: Doc, views: Optional[Mapping[str, List[Doc]]] 
     if not item.get("deferral"):
         q.pop("must_ask", None)  # only the driver's own deferral cards are must-ask
     q["id"] = str(f["id"])
+    q.pop("repeat_of", None)
+    if f.get("repeat_of"):
+        q["repeat_of"] = str(f["repeat_of"])  # an earlier round's finding: its answer is reused (questions._reuse)
     q["question"] = str(q.get("question") or "").strip() or "Fix this finding: %s?" % f.get("title")
     q["context"] = str(q.get("context") or "").strip() or (
         "A reviewer (%s) reported this in %s: %s" % (f.get("lens"), f.get("file"), f.get("detail")))

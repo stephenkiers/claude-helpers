@@ -502,6 +502,12 @@ The `/flow3` front door runs `answer`, `reply`, `merge`, `run` and `resume` in t
 
 `overrule <issue> <question> <option> --reason TEXT` changes an earlier answer and records why.
 
+A question you already answered in this flow is not asked again (#1118). A later review round's finding that
+repeats one you answered gets the same answer when that option is on its card; any other question of a reusable
+kind (not `risk` or `purpose`) is checked against your earlier answers by the same matcher linked tickets use
+(`questions.epic_answers: off` turns that check off). A reused answer is journaled (`answer_reused`) and listed at
+the merge gate as "your earlier answer in this flow, question X"; send back with notes naming the id to change it.
+
 ## The merge gate
 
 Nothing merges without you. At the gate:

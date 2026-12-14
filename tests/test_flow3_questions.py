@@ -1308,4 +1308,48 @@ h.test_result("Test 32: held_out gives the same answer for the same flow and que
 h.test_result("Test 32: held_out withholds roughly 1 in %d" % consensus.HOLD_OUT_EVERY,
               120 <= sum(picks32) <= 280, str(sum(picks32)))
 
+# ---- same-flow reuse (#1118) ------------------------------------------------------------------
+from scripts.flow3 import flow_rulings, mergegate  # noqa: E402
+from scripts.flow3.types import Answer  # noqa: E402
+
+ctx_r = make_ctx(with_principles=False, title="Reuse ticket")
+record.write_decision(ctx_r.flow, {"id": "r0-1", "decision": "Fix the retry loop?", "kind": "behaviour",
+                                   "options": q("x")["options"]}, Answer("r0-1", "b", "Option B", "human"), "review")
+record.write_decision(ctx_r.flow, {"id": "r0-9", "decision": "Assumed one", "kind": "detail",
+                                   "options": q("x")["options"]}, Answer("r0-9", "a", "Option A", "assumed"), "review")
+rul = flow_rulings.rulings_of(ctx_r.flow)
+h.test_result("reuse: only the human's answers are rulings, with their finding ids",
+              [r["id"] for r in rul] == ["r0-1"] and rul[0]["findings"] == ["r0-1"] and rul[0]["answer"] == "b", repr(rul))
+script([])
+auto_r, human_r = questions.resolve(ctx_r, "review", [q("r1-1", "behaviour", repeat_of="r0-1", must_ask=True)])
+a_r = auto_r.get("r1-1")
+h.test_result("reuse: a repeat of an answered finding gets that answer, source reused, and parks no card",
+              a_r is not None and a_r.source == "reused" and a_r.ruling_id == "r0-1" and a_r.option_id == "b"
+              and human_r == [] and questions.open_batch(ctx_r.flow) is None and invocations("epic_matcher") == [],
+              "%r / %r" % (auto_r, human_r))
+ev_r = [e for e in ctx_r.flow.events() if e.get("kind") == "answer_reused"]
+h.test_result("reuse: one answer_reused event naming the earlier question",
+              len(ev_r) == 1 and ev_r[0].get("ruling") == "r0-1" and ev_r[0].get("match") == "rule", repr(ev_r))
+gate_r = "\n".join(mergegate._decisions(ctx_r))
+h.test_result("reuse: the merge gate lists the reused answer and the question it came from",
+              "[r1-1]" in gate_r and "your earlier answer in this flow, question r0-1" in gate_r, gate_r)
+script([])
+auto_k, human_k = questions.resolve(ctx_r, "review", [q("r1-2", "risk", repeat_of="r0-1", risk="It can lose data.")])
+h.test_result("reuse: a risk card with a matching earlier answer is still parked",
+              "r1-2" not in auto_k and [c.get("id") for c in human_k] == ["r1-2"], "%r / %r" % (auto_k, human_k))
+(ctx_r.flow.path / "questions.json").unlink()  # clear the risk card's batch before the next resolve
+script([{"role": "epic_matcher", "label": "r1-3", "output": {"ruling_id": "r0-1", "option_id": "b",
+                                                              "confidence": "high", "reason": "Same retry loop."}}])
+auto_m, human_m = questions.resolve(ctx_r, "review", [q("r1-3", "behaviour")])
+a_m = auto_m.get("r1-3")
+h.test_result("reuse: with no rule match the matcher may apply an earlier answer in this flow",
+              a_m is not None and a_m.source == "reused" and a_m.ruling_id == "r0-1" and human_m == []
+              and len(invocations("epic_matcher")) == 1, "%r / %r" % (auto_m, human_m))
+script([{"role": "epic_matcher", "label": "r1-4", "output": {"ruling_id": "r0-1", "option_id": "b",
+                                                              "confidence": "high", "reason": "Same retry loop."}}])
+auto_n, human_n = questions.resolve(ctx_r, "review", [q("r1-4", "behaviour", must_ask=True)])
+h.test_result("reuse: a must_ask card without a rule match is never settled by the matcher",
+              "r1-4" not in auto_n and [c.get("id") for c in human_n] == ["r1-4"]
+              and invocations("epic_matcher") == [], "%r / %r" % (auto_n, human_n))
+
 h.summarize_and_exit()

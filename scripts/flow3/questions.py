@@ -1551,11 +1551,69 @@ def _decide(ctx: Ctx, q: Dict[str, Any], text: str, by_id: Dict[str, Principle],
             owner: Optional[Owner] = None, stage: str = "", sources: Optional[Sources] = None,
             cache: Optional[Dict[str, Any]] = None, propose: bool = False) -> _Outcome:
     """Who answers this question. Last of all, a question bound for the human is checked against the
-    answers they have already given in the same epic (docs/tower/USING.md "Epic groups")."""
+    answers they have already given in this flow (_reuse, #1118), then in the same epic (docs/tower/USING.md
+    "Epic groups")."""
     out = _decide_alone(ctx, q, text, by_id, owner, stage, sources, cache, propose)
+    if out.answer is None and not is_merged(out.question):
+        out.answer = _reuse(ctx, out.question)
     if out.answer is None and not is_merged(out.question):
         out.answer, out.earlier, out.epic_checked = _epic().consult(ctx, out.question)
     return out
+
+
+def _reuse(ctx: Ctx, q: Dict[str, Any]) -> Optional[Answer]:
+    """
+    The human's earlier answer in this flow that settles this question, as a `reused` answer naming the earlier
+    question, or None (#1118). First by rule: the question is about a finding that repeats one an answered card
+    covered (`repeat_of`), the earlier option is one of this question's, and neither question is a kind an earlier
+    answer never settles (risk, purpose). A driver-built `must_ask` card is reused only this way. Then, for any
+    other question of a reusable kind, the epic matcher reads this flow's answers and may apply one (it never
+    applies to a `must_ask` card). `questions.epic_answers: off` turns the matcher half off. A failed read or
+    matcher call is no answer: the question goes to the human.
+    """
+    matcher = importlib.import_module("scripts.flow3.epic_matcher")
+    kind = str(q.get("kind") or "")
+    if kind not in matcher.REUSABLE_KINDS:
+        return None
+    flow_rulings = importlib.import_module("scripts.flow3.flow_rulings")
+    try:
+        rulings = flow_rulings.rulings_of(ctx.flow)
+    except (OSError, ValueError):
+        return None
+    qid = str(q.get("id") or "")
+    rulings = [r for r in rulings if r["id"] != qid]
+    if not rulings:
+        return None
+    twin = flow_rulings.by_finding(rulings, str(q.get("repeat_of") or ""))
+    if twin is not None and str(twin.get("kind") or "") in matcher.REUSABLE_KINDS:
+        opt = _option(q, str(twin.get("answer") or ""))
+        if opt is not None:
+            answer = Answer(qid, str(opt["id"]), str(opt.get("label") or ""), "reused", ruling_id=str(twin["id"]),
+                            reason="Finding %s repeats %s, which you answered: \"%s\"."
+                                   % (qid, q.get("repeat_of"), twin.get("answer_text") or opt.get("label") or ""))
+            _journal_reuse(ctx, answer, "rule")
+            return answer
+    if q.get("must_ask") is True or ctx.cfg.questions_epic_answers == "off":
+        return None
+    try:
+        found, _note, _checked = matcher.judge_checked(ctx, rulings, matcher._view_of_question(q), "apply")
+    except (OSError, ValueError):
+        return None
+    if found is None:
+        return None
+    answer = Answer(qid, found.option_id, found.text, "reused", ruling_id=found.ruling_id,
+                    reason=found.reason.replace("Taken from your answer", "Taken from your earlier answer", 1))
+    _journal_reuse(ctx, answer, "matcher")
+    return answer
+
+
+def _journal_reuse(ctx: Ctx, answer: Answer, how: str) -> None:
+    """One `answer_reused` event per reuse; the readable journal line is written with the other auto answers."""
+    try:
+        ctx.flow.event("answer_reused", question=answer.question_id, ruling=answer.ruling_id, option=answer.option_id,
+                       match=how)
+    except OSError:
+        pass  # the event log is unwritable; the answer and its decision record still stand
 
 
 def _decide_alone(ctx: Ctx, q: Dict[str, Any], text: str, by_id: Dict[str, Principle],
@@ -1637,6 +1695,8 @@ def _decision_row(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer) ->
     source = "principle:%s" % answer.principle_id if answer.source == "principle" else answer.source
     if answer.source == "epic":
         source = "epic:%s" % answer.ruling_id
+    if answer.source == "reused":
+        source = "reused:%s" % answer.ruling_id
     pick = card.get("principle_pick")
     row = {
         "recommended": str(card.get("recommended") or "") or None,
@@ -1678,6 +1738,8 @@ def _by_who(answer: Answer) -> str:
         return "the driver (not a question for a person)"
     if answer.source == "epic":
         return "your earlier answer in this epic (ruling %s)" % answer.ruling_id
+    if answer.source == "reused":
+        return "your earlier answer in this flow (question %s)" % answer.ruling_id
     if answer.source == "consensus":
         return consensus.panel_label(answer.consensus_experts)
     return answer.source
@@ -2186,6 +2248,8 @@ def render_md(batch: Dict[str, Any]) -> str:
                 who = "principle %s" % a.get("principle_id", "")
             elif who == "epic":
                 who = "your earlier answer in this epic, ruling %s" % a.get("ruling_id", "")
+            elif who == "reused":
+                who = "your earlier answer in this flow, question %s" % a.get("ruling_id", "")
             elif who == "consensus":
                 who = consensus.panel_label(a.get("consensus_experts") or [])
             lines.append("- %s: %s (%s). %s" % (qid, a.get("text", ""), who, a.get("reason", "")))
