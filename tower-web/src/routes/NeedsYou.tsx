@@ -18,9 +18,8 @@ import { matchesQuery, type SearchFields } from "../search";
 import type { NeedsEntry, Snapshot } from "../types";
 
 function visible(snapshot: Snapshot, e: NeedsEntry): boolean {
-  const hidden = snapshot.view.repos[e.repo]?.shown === false;
-  // A stop is never hidden (scripts/tower/needs.py): a quietly failed ticket must reach the human.
-  return !hidden || e.priority >= PRIORITY_URGENT || e.kind === "stop";
+  // A hidden repo is never shown, stops and priority 100 included (#1130).
+  return snapshot.view.repos[e.repo]?.shown !== false;
 }
 
 function hasDraft(key: string): boolean {

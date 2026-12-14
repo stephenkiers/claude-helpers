@@ -19,8 +19,8 @@
 //     holding its title and its cards (via Card). Only the top row starts expanded; a row's header toggle is a
 //     button with aria-expanded whose name contains the title (#681). A collapsed row's body stays mounted
 //     but hidden.
-//   - Entries of a repo that the view hides (view.repos[repo].shown === false) are NOT rendered unless the
-//     entry's priority is >= 100 (PRIORITY_URGENT) or it is a stop. The component filters itself; it does not rely on the server having done it.
+//   - Entries of a repo that the view hides (view.repos[repo].shown === false) are NOT rendered, whatever their
+//     priority or kind (#1130). The component filters itself; it does not rely on the server having done it.
 //   - Question entry: one textbox with accessible name /reply/i and a button named "Send reply". Sending POSTs
 //     /api/command {repo, kind: "reply", payload: {issue, text}} via api.postCommand. From the send until the
 //     receipt exists, the textbox and the Send button are disabled. The receipt is fetched with
@@ -294,7 +294,7 @@ test("picks are held until Send reply, then go as one reply with the words", asy
   });
 });
 
-test("hiding a repo removes its tickets unless urgent", () => {
+test("hiding a repo removes all its tickets, priority 100 included", () => {
   const top = [
     entry({ repo: "alpha", issue: 1, title: "Alpha normal" }),
     entry({
@@ -307,17 +307,17 @@ test("hiding a repo removes its tickets unless urgent", () => {
   ];
   render(ui(snap(top, { view: { repos: { alpha: { shown: false } } } })));
   expect(screen.queryByTestId("ticket-alpha-1")).toBeNull();
-  expect(screen.getByTestId("ticket-alpha-2")).toBeInTheDocument();
+  expect(screen.queryByTestId("ticket-alpha-2")).toBeNull();
   expect(screen.getByTestId("ticket-beta-3")).toBeInTheDocument();
 });
 
-test("a non-urgent stop in a hidden repo is still shown", () => {
+test("a stop in a hidden repo is not shown", () => {
   const top = [entry({ repo: "alpha", issue: 4, kind: "stop", cards: [] })];
   render(ui(snap(top, { view: { repos: { alpha: { shown: false } } } })));
-  expect(screen.getByTestId("ticket-alpha-4")).toBeInTheDocument();
+  expect(screen.queryByTestId("ticket-alpha-4")).toBeNull();
 });
 
-test("the orchestrator banner is kept for a hidden repo with a stop", async () => {
+test("a hidden repo with a stop shows neither the stop nor its orchestrator banner", async () => {
   const reason = "orchestrator crashed";
   await renderInRouter(
     ui(
@@ -332,17 +332,32 @@ test("the orchestrator banner is kept for a hidden repo with a stop", async () =
       ),
     ),
   );
+  expect(screen.queryByTestId("orchestrator-notice-beta")).toBeNull();
+  expect(screen.queryByTestId("ticket-beta-7")).toBeNull();
+});
+
+test("the orchestrator banner shows for a shown repo with a stop", async () => {
+  const reason = "orchestrator crashed";
+  await renderInRouter(
+    ui(
+      snap(
+        [entry({ repo: "beta", issue: 7, kind: "stop", cards: [], reason })],
+        {
+          orchestrators: {
+            beta: { alive: false, last_tick: null, last_error: "lock held" },
+          },
+        },
+      ),
+    ),
+  );
   const notice = screen.getByTestId("orchestrator-notice-beta");
   expect(notice).toHaveTextContent(/beta: orchestrator not running/);
   expect(within(notice).getByRole("status")).toBeVisible();
 
   const stopRow = screen.getByTestId("ticket-beta-7");
-  expect(stopRow).toBeInTheDocument();
   expect(stopRow).toBeVisible();
-
   expect(within(stopRow).getByText(new RegExp(reason))).toBeInTheDocument();
   const resumeBtn = within(stopRow).getByRole("button", { name: "Resume" });
-  expect(resumeBtn).toBeInTheDocument();
   expect(resumeBtn).not.toBeDisabled();
 });
 
@@ -1332,7 +1347,7 @@ test("kind:merge_gate filters by kind, and status: matches the Board vocabulary"
   expect(rowOrder()).toEqual(["ticket-alpha-1"]);
 });
 
-test("an urgent entry in a hidden repo stays visible with an empty query and search can filter it out", () => {
+test("an urgent entry in a hidden repo is not shown with an empty query or by a search that matches it", () => {
   const entries = [
     entry({ issue: 1, priority: 100, title: "Urgent visible" }),
     entry({
@@ -1350,12 +1365,12 @@ test("an urgent entry in a hidden repo stays visible with an empty query and sea
     ),
   );
 
-  expect(rowOrder()).toEqual(["ticket-alpha-1", "ticket-beta-99"]);
+  expect(rowOrder()).toEqual(["ticket-alpha-1"]);
 
   const searchbox = screen.getByRole("searchbox", { name: /search/i });
-  fireEvent.change(searchbox, { target: { value: "Urgent visible" } });
+  fireEvent.change(searchbox, { target: { value: "Urgent hidden" } });
 
-  expect(rowOrder()).toEqual(["ticket-alpha-1"]);
+  expect(rowOrder()).toEqual([]);
 });
 
 test("clearing the query restores every row in the same order as before typing", () => {
