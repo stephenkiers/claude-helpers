@@ -35,16 +35,22 @@ function Panel(props: {
  * One question card. Each option is rendered as an OptionCard mini-card.
  * Picking only records a draft; the row sends every draft in one reply. A picked card folds to one
  * green line that opens again to change it. An option with `needs_text` asks for the text first.
+ * The last box is always the reader's own answer. A rejected option moves to a list at the end.
  */
 export function Card(props: {
   card: QuestionCard;
   disabled?: boolean;
   draft?: Draft;
   onDraft: (draft: Draft | null) => void;
+  rejected?: string[];
+  onRejected?: (ids: string[]) => void;
   enriched?: boolean;
   issueUrlBase?: string | null;
 }) {
   const { card, disabled, draft, onDraft, enriched, issueUrlBase } = props;
+  const rejected = props.rejected ?? [];
+  const shown = card.options.filter((o) => !rejected.includes(o.id));
+  const hidden = card.options.filter((o) => rejected.includes(o.id));
   const [editing, setEditing] = useState(false);
   const [own, setOwn] = useState<string | null>(null);
   const [textFor, setTextFor] = useState<string | null>(null);
@@ -56,6 +62,12 @@ export function Card(props: {
     setTextFor(null);
     setText("");
     setOwn(null);
+  }
+
+  function reject(o: CardOption) {
+    if (draft?.option === o.id) onDraft(null);
+    if (textFor === o.id) setTextFor(null);
+    props.onRejected?.([...rejected, o.id]);
   }
 
   function pick(o: CardOption) {
@@ -94,6 +106,9 @@ export function Card(props: {
   }
 
   const impact = pickImpact(card);
+  const ownPicked = Boolean(draft && !draft.option);
+  const ownText = own ?? (ownPicked ? (draft?.text ?? "") : "");
+  const ownId = `own-answer-${card.id}`;
 
   return (
     <section className="space-y-4 rounded-xl border border-slate-300 p-4">
@@ -130,7 +145,7 @@ export function Card(props: {
 
       {/* Options grid */}
       <div className="grid items-start gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,19rem),1fr))]">
-        {card.options.map((o) => {
+        {shown.map((o) => {
           const recommended =
             Boolean(card.recommended) && o.id === card.recommended;
           const fieldId = `answer-text-${card.id}-${o.id}`;
@@ -144,6 +159,7 @@ export function Card(props: {
                 issueUrlBase={issueUrlBase}
                 selected={draft?.option === o.id}
                 onSelect={() => pick(o)}
+                onReject={props.onRejected ? () => reject(o) : undefined}
                 textOpen={o.needs_text ? textFor === o.id : undefined}
               />
               {textFor === o.id && (
@@ -175,59 +191,65 @@ export function Card(props: {
             </div>
           );
         })}
-      </div>
-
-      <div className="space-y-2">
-        <div className="flex flex-wrap gap-4 text-sm">
+        <fieldset
+          aria-labelledby={ownId}
+          className={`flex min-w-0 flex-col gap-3 rounded-xl border border-t-4 p-4 ${ownPicked ? "border-green-600" : "border-slate-300"}`}
+        >
+          <label htmlFor={`${ownId}-text`} id={ownId}>
+            <span className="text-lg font-semibold">Write my own answer</span>
+          </label>
+          <textarea
+            id={`${ownId}-text`}
+            className="w-full rounded-lg border border-slate-300 p-2"
+            rows={3}
+            value={ownText}
+            disabled={disabled}
+            onChange={(ev) => setOwn(ev.target.value)}
+          />
           <button
             type="button"
-            className="cursor-pointer underline disabled:opacity-50"
-            aria-expanded={own !== null}
-            disabled={disabled}
-            onClick={() =>
-              setOwn(
-                own !== null
-                  ? null
-                  : draft && !draft.option
-                    ? (draft.text ?? "")
-                    : "",
-              )
-            }
+            className={`w-full cursor-pointer rounded-lg px-3 py-2 text-sm font-medium text-white disabled:opacity-50 ${ownPicked ? "bg-green-700" : "bg-blue-600"}`}
+            disabled={disabled || ownText.trim() === ""}
+            onClick={() => choose({ text: ownText.trim() })}
           >
-            Write my own answer
+            Use my answer
           </button>
-          {draft && (
-            <button
-              type="button"
-              className="cursor-pointer underline disabled:opacity-50"
-              disabled={disabled}
-              onClick={() => choose(null)}
-            >
-              Clear my pick
-            </button>
-          )}
-        </div>
-        {own !== null && (
-          <div className="space-y-1">
-            <textarea
-              aria-label="My own answer"
-              className="w-full rounded border border-slate-300 p-2"
-              rows={2}
-              value={own}
-              disabled={disabled}
-              onChange={(ev) => setOwn(ev.target.value)}
-            />
-            <button
-              type="button"
-              className="rounded bg-blue-600 px-3 py-1 text-white disabled:opacity-50"
-              disabled={disabled || own.trim() === ""}
-              onClick={() => choose({ text: own.trim() })}
-            >
-              Use my answer
-            </button>
-          </div>
-        )}
+        </fieldset>
       </div>
+
+      {draft && (
+        <button
+          type="button"
+          className="cursor-pointer text-sm underline disabled:opacity-50"
+          disabled={disabled}
+          onClick={() => choose(null)}
+        >
+          Clear my pick
+        </button>
+      )}
+
+      {hidden.length > 0 && (
+        <div className="space-y-1 text-sm text-slate-500">
+          <h5 className="font-semibold">Rejected ({hidden.length})</h5>
+          <ul className="space-y-1">
+            {hidden.map((o) => (
+              <li key={o.id} className="flex items-center gap-3">
+                <span className="line-through">{o.label}</span>
+                <button
+                  type="button"
+                  aria-label={`Restore: ${o.label}`}
+                  className="cursor-pointer underline"
+                  onClick={() =>
+                    props.onRejected?.(rejected.filter((id) => id !== o.id))
+                  }
+                >
+                  Restore
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {/* Similar decisions */}
       {card.similar.length > 0 && (

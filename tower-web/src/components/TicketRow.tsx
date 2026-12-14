@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { getReceipt } from "../api";
-import { composeReply, draftKey, useDrafts } from "../drafts";
+import { composeReply, draftKey, useDrafts, useRejected } from "../drafts";
 import type { MergeAction, NeedsEntry, Similar } from "../types";
 import { COMMAND_POLL_MS, isTerminal, useCommand } from "../useCommand";
 import { Card } from "./Card";
@@ -297,6 +297,10 @@ export function TicketRow(props: {
     props;
   const reply = useReplyFlow(entry);
   const { drafts, update } = useDrafts(entry.repo, entry.issue);
+  const { rejected, update: updateRejected } = useRejected(
+    entry.repo,
+    entry.issue,
+  );
 
   const seen = useRef<Set<string>>(new Set());
   // R3: the last non-empty similar list per card id from an enriched entry, so precedents in an open row
@@ -424,6 +428,13 @@ export function TicketRow(props: {
                       });
                       if (draft) setJumpTo(nextAfter(c.id));
                     }}
+                    rejected={rejected[draftKey(c)]}
+                    onRejected={(ids) =>
+                      updateRejected((next) => {
+                        if (ids.length > 0) next[draftKey(c)] = ids;
+                        else delete next[draftKey(c)];
+                      })
+                    }
                     enriched={entry.enriched}
                     issueUrlBase={issueUrlBase}
                   />

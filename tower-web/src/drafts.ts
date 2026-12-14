@@ -41,32 +41,47 @@ export function composeReply(
   return free ? `${lines.join("\n")}\n\n${free}` : lines.join("\n");
 }
 
-function load(key: string): Drafts {
+function load<T>(key: string): Record<string, T> {
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(key) ?? "{}");
-    return saved && typeof saved === "object" ? (saved as Drafts) : {};
+    return saved && typeof saved === "object"
+      ? (saved as Record<string, T>)
+      : {};
   } catch {
     return {};
   }
 }
 
-/** One ticket's unsent picks, kept in localStorage so a reload does not lose them. */
-export function useDrafts(repo: string, issue: number) {
-  const key = `tower:drafts:${repo}#${issue}`;
-  const [drafts, setDrafts] = useState<Drafts>(() => load(key));
+/** A per-card record for one ticket, kept in localStorage so a reload does not lose it. */
+function useStored<T>(key: string) {
+  const [value, setValue] = useState<Record<string, T>>(() => load<T>(key));
 
-  function update(change: (next: Drafts) => void) {
-    setDrafts((old) => {
+  function update(change: (next: Record<string, T>) => void) {
+    setValue((old) => {
       const next = { ...old };
       change(next);
       try {
         localStorage.setItem(key, JSON.stringify(next));
       } catch {
-        // Storage full or blocked: the picks still live in this tab.
+        // Storage full or blocked: the record still lives in this tab.
       }
       return next;
     });
   }
 
+  return [value, update] as const;
+}
+
+/** One ticket's unsent picks. */
+export function useDrafts(repo: string, issue: number) {
+  const [drafts, update] = useStored<Draft>(`tower:drafts:${repo}#${issue}`);
   return { drafts, update };
+}
+
+/** The option ids the reader has hidden on each card. A view filter only: it is never sent. */
+export function useRejected(repo: string, issue: number) {
+  const [rejected, update] = useStored<string[]>(
+    `tower:rejected:${repo}#${issue}`,
+  );
+  return { rejected, update };
 }

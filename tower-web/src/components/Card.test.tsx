@@ -342,13 +342,38 @@ test("a picked card folds to one line that opens again to change or clear it", a
 test("any card takes an answer in the human's own words", async () => {
   const onDraft = vi.fn();
   render(<Card card={base} onDraft={onDraft} />);
-  await userEvent.click(
-    screen.getByRole("button", { name: "Write my own answer" }),
-  );
   await userEvent.type(
-    screen.getByRole("textbox", { name: "My own answer" }),
+    screen.getByRole("textbox", { name: "Write my own answer" }),
     "neither, drop it",
   );
   await userEvent.click(screen.getByRole("button", { name: "Use my answer" }));
   expect(onDraft).toHaveBeenCalledWith({ text: "neither, drop it" });
+});
+
+test("a rejected option is hidden, listed at the end, and can be restored", async () => {
+  const onRejected = vi.fn();
+  const onDraft = vi.fn();
+  const { rerender } = render(
+    <Card card={base} onDraft={onDraft} onRejected={onRejected} />,
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Reject: Option Alpha" }),
+  );
+  expect(onRejected).toHaveBeenLastCalledWith(["a"]);
+  expect(onDraft).not.toHaveBeenCalled();
+
+  rerender(
+    <Card
+      card={base}
+      rejected={["a"]}
+      onDraft={onDraft}
+      onRejected={onRejected}
+    />,
+  );
+  expect(screen.queryByRole("group", { name: "Option Alpha" })).toBeNull();
+  expect(screen.getByText("Rejected (1)")).toBeTruthy();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Restore: Option Alpha" }),
+  );
+  expect(onRejected).toHaveBeenLastCalledWith([]);
 });

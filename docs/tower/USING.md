@@ -354,8 +354,9 @@ to that repo's card. Hide is the only way to remove a repo for now.
   epic, tags, and a summary like "2 questions · waiting 5m". Each row expands to show option mini-cards
   (label, Recommended badge, consequence, option impact, affects chips, supporters, opposers, others line,
   Select this option) and similar decisions. Recommended is marked but never pre-selected; Select this option
-  only drafts your pick: the card folds to one green line that opens again to change it. You can also write your
-  own answer on any card. A Re-sort button appears when the order changes. Re-sort orders by priority, then
+  only drafts your pick: the card folds to one green line that opens again to change it. The last box on every
+  card is **Write my own answer**. **Reject** hides an option from the card; it is listed at the end with
+  **Restore**. Rejecting is only a view filter in this browser and is never sent. A Re-sort button appears when the order changes. Re-sort orders by priority, then
   merge gates first, then fewest open cards, then longest waiting. Nothing is sent until **Send reply**, which
   sends every pick and anything you typed or dictated as one reply. A card your words contradict stays open, and
   you can send with some cards unanswered. A reply shows its receipt (each card's state before and after, and the

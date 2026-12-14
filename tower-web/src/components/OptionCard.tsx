@@ -153,6 +153,7 @@ export function OptionCard(props: {
   issueUrlBase?: string | null;
   selected?: boolean;
   onSelect: () => void;
+  onReject?: () => void;
   textOpen?: boolean;
 }) {
   const {
@@ -163,6 +164,7 @@ export function OptionCard(props: {
     issueUrlBase,
     selected,
     onSelect,
+    onReject,
     textOpen,
   } = props;
 
@@ -227,7 +229,7 @@ export function OptionCard(props: {
         <Votes card={card} option={option} />
       </div>
 
-      <div>
+      <div className="flex gap-2">
         <button
           type="button"
           // Distinct accessible name per option (L11); starts with the visible text (WCAG 2.5.3).
@@ -238,10 +240,21 @@ export function OptionCard(props: {
             option.needs_text && textOpen !== undefined ? textOpen : undefined
           }
           onClick={onSelect}
-          className={`w-full cursor-pointer rounded-lg px-3 py-2 text-sm font-medium text-white disabled:opacity-50 ${selected ? "bg-green-700" : "bg-blue-600"}`}
+          className={`flex-1 cursor-pointer rounded-lg px-3 py-2 text-sm font-medium text-white disabled:opacity-50 ${selected ? "bg-green-700" : "bg-blue-600"}`}
         >
           {selected ? "✓ Selected" : "Select this option"}
         </button>
+        {onReject && (
+          <button
+            type="button"
+            aria-label={`Reject: ${option.label}`}
+            disabled={disabled}
+            onClick={onReject}
+            className="cursor-pointer rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-red-600 disabled:opacity-50"
+          >
+            ✗ Reject
+          </button>
+        )}
       </div>
     </fieldset>
   );
