@@ -214,6 +214,27 @@ gr = mergegate.screen(b.ctx)
 h.test_result("gate: a regression the last fix check found is listed open by id, title and file",
               "Open (1), not fixed" in gr and "- g1-1 (Caller now passes None)" in gr
               and "fix introduced" in gr and "src/a.py" in gr, gr)
+b2 = Box("g1r")  # #1117 F2: a send-back fix round records no regressions; the earlier one's stay open until fixed
+b2.flow.set_data("review", {"rounds": [{"findings": [{"id": "r1-1", "title": "Leak", "bucket": "doing_it"}]}]})
+reg = {"id": "g1-1", "title": "Caller now passes None", "severity": "high", "file": "src/a.py"}
+b2.flow.set_data("fix", {"rounds": [{"fixed": ["r1-1"], "open": [], "regressions": [reg]},
+                                    {"fixed": [], "open": [], "regressions": []}]})
+sb = mergegate.screen(b2.ctx)
+h.test_result("gate: a regression an earlier fix check found stays open after a send-back fix round",
+              "Open (1), not fixed" in sb and "- g1-1 (Caller now passes None)" in sb and "fix round 0" in sb, sb)
+b2.flow.set_data("fix", {"rounds": [{"fixed": ["r1-1"], "open": [], "regressions": [reg]},
+                                    {"fixed": ["g1-1"], "open": [], "regressions": []}]})
+sf = mergegate.screen(b2.ctx)
+h.test_result("gate: a regression a later fix round fixed is not open", "Open: none" in sf and "- g1-1" not in sf, sf)
+b2 = Box("g1o")  # #1117 F3: the round after a not-landed fix has no doing_it (its carrier was refuted)
+b2.flow.set_data("review", {"rounds": [
+    {"findings": [{"id": "r0-1", "title": "Leak", "bucket": "doing_it"}]},
+    {"findings": [{"id": "r1-1", "title": "Not fixed yet: Leak", "status": "refuted", "repeat_of": "r0-1",
+                   "source": "not_landed"}]}]})
+b2.flow.set_data("fix", {"rounds": [{"fixed": [], "open": ["r0-1"], "not_landed": ["r0-1"]}]})
+cr = mergegate.screen(b2.ctx)
+h.test_result("gate: a carried original is not listed again through the last fix round's open list",
+              "Open: none" in cr and "- r0-1" not in cr, cr)
 h.test_result("gate: an open finding the last fix round recorded says why",
               "L1 (Late one): " + finding_summary.open_reason("L1", {"open": ["L1"]}) in late, late)
 for fid, rnd, want in [("L1", {"open": ["L1"]}, True), ("L1", {"open": ["L2"]}, False), ("L1", {}, False),

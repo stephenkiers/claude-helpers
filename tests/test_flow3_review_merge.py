@@ -34,7 +34,7 @@ os.environ["FLOW3_FAKE_LOG"] = str(LOG)
 from _test_harness import Harness  # noqa: E402
 from _template_repo import seeded_repo  # noqa: E402
 
-from scripts.flow3 import context, heal, principles, questions, repoconfig, runner, schemas  # noqa: E402
+from scripts.flow3 import context, finding_dedupe, heal, principles, questions, repoconfig, runner, schemas  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.steps import review  # noqa: E402
 from scripts.flow3.types import Answer, FlowStop  # noqa: E402
@@ -797,24 +797,22 @@ acc, rej = review_merge.check_groups([["r1-1", "r1-4"], ["r1-5", "r1-6"]], ["r1-
 h.test_result("T31: check_groups accepts the overlapping pair and rejects the mismatched one",
               acc.get("r1-1") == ["r1-1", "r1-4"] and rej == [["r1-5", "r1-6"]], repr((acc, rej)))
 
-# ---- T32: deferral cards on one defect become one card without the matcher (#1118) ----------------------
+# ---- T32: two deferrals of one defect become one card that names the copy (#1117 F5) ----------------------
 
 dup = [finding("r1-1"), dict(finding("r1-4"), title=finding("r1-1")["title"])]
 for x in dup:
     x.update(file=SPEC_FILE, severity="medium")
+cur32: Dict[str, Any] = {"findings": dup}
+kept32 = finding_dedupe.into(cur32)
 tri32: Dict[str, Any] = {"doing_it": [], "needs_you": [], "needs_measurement": [], "gut_check": "",
-                         "deferred": [{"finding_id": "r1-1", "reason": "later", "kind": "beyond_ticket"},
-                                      {"finding_id": "r1-4", "reason": "later", "kind": "beyond_ticket"}]}
-review._deferral_cards(tri32, {str(x["id"]): x for x in dup}, [])
-marks = [i["question"].get("defer_group") for i in tri32["needs_you"]]
-h.test_result("T32: both deferrals become cards marked as one group, and nothing stays deferred",
-              marks == ["r1-1", "r1-1"] and tri32["deferred"] == [], repr(tri32))
-built32 = [(review._build_question(i, x), x, [SPEC_FILE]) for i, x in zip(tri32["needs_you"], dup)]
-qs32, groups32 = review_merge.group(None, 1, built32)  # type: ignore[arg-type]  # no matcher call is made
-h.test_result("T32: one merged card covers both ids and carries no grouping mark",
-              groups32 == {"r1-1": ["r1-1", "r1-4"]} and len(qs32) == 1 and qs32[0].get("must_ask")
-              and [c["finding_id"] for c in qs32[0]["covers"]] == ["r1-1", "r1-4"] and "defer_group" not in qs32[0],
-              repr(qs32))
+                         "deferred": [{"finding_id": "r1-1", "reason": "later", "kind": "beyond_ticket"}]}
+review._deferral_cards(tri32, {str(x["id"]): x for x in kept32}, [])
+h.test_result("T32: the copies collapse to one finding before triage",
+              [x["id"] for x in kept32] == ["r1-1"] and kept32[0].get("merged") == ["r1-4"], repr(kept32))
+h.test_result("T32: one deferral card, nothing left deferred, and its context names the absorbed copy",
+              len(tri32["needs_you"]) == 1 and tri32["deferred"] == []
+              and "the same defect as r1-4" in tri32["needs_you"][0]["question"]["context"]
+              and "defer_group" not in tri32["needs_you"][0]["question"], repr(tri32))
 
 heal._sleep, runner._sleep = _REAL_SLEEPS
 

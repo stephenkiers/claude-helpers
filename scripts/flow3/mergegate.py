@@ -114,9 +114,10 @@ def _named(ids: List[Any], titles: Dict[str, str], also: Optional[Dict[str, str]
 
 def _findings(ctx: Ctx) -> List[str]:
     """
-    Fixed and open findings. Open is every *doing it* finding no fix round fixed, from every review round.
-    Each open line says why when the fix record knows (open_reason). A finding the human answered `fix`
-    that is still open is marked, because the human was told it was recorded.
+    Fixed and open findings. Open is every *doing it* finding no fix round fixed, from every review round, plus
+    every regression a fix check found that no fix round fixed (gate_open, from every fix round, so a send-back
+    fix round does not hide them). Each open line says why when the fix record knows (open_reason). A finding the
+    human answered `fix` that is still open is marked, because the human was told it was recorded.
     """
     titles, merged = _finding_titles(ctx), _merged(ctx)
     also = {k: finding_dedupe.also_text(v) for k, v in merged.items()}

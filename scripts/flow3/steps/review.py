@@ -21,9 +21,9 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple, TypedDict, cast
 
-from scripts.flow3 import (config, detach, finding_dedupe, finding_route, flow_rulings, gitops, heal, light_path, mustdo,
-                           north_star, plan_interfaces, principles, prompts, questions, record, schemas, stakes, tickets,
-                           voice)
+from scripts.flow3 import (config, detach, finding_dedupe, finding_route, flow_rulings, gate_open, gitops, heal, light_path,
+                           mustdo, north_star, plan_interfaces, principles, prompts, questions, record, schemas, stakes,
+                           tickets, voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3.state import FlowDir
 from scripts.flow3.steps import common, review_merge, review_route
@@ -468,15 +468,18 @@ def _not_landed(n: int, rounds: List[Doc], prev_fix: Mapping[str, Any], start: i
     return out
 
 
-def _fix_review(ctx: Ctx, cur: Doc, prev_fix: Mapping[str, Any], rounds: List[Doc]) -> Tuple[List[Doc], List[str]]:
+def _fix_review(ctx: Ctx, cur: Doc, prev_fix: Mapping[str, Any], rounds: List[Doc], delta: str,
+                files: List[str]) -> Tuple[List[Doc], List[str]]:
     """
-    A later round on the full path (#1117): one fix_review call on the delta since the last round (10 lines of
-    context; the reviewer may read any file), plus Security Sage under `sage_wanted`. The reviewer is not shown
-    the targeted findings or the fix check's notes (owner's decision); a fix the fix verifier ruled not
-    addressed comes back as a finding of its own (`_not_landed`). Returns the findings and who reviewed.
+    A later round on the full path (#1117): one fix_review call on `delta`, the change since the last round
+    (FIX_REVIEW_CONTEXT lines of context; the reviewer may read any file), plus Security Sage under `sage_wanted`.
+    The reviewer is not shown the targeted findings or the fix check's notes (owner's decision); a fix the fix
+    verifier ruled not addressed comes back as a finding of its own (`_not_landed`). When the fixers committed
+    nothing, no model is called and only those findings are raised. Returns the findings and who reviewed.
     """
     n = int(cur["round"])
-    delta, files = round_change(ctx, cur, context=FIX_REVIEW_CONTEXT)
+    if not delta.strip():
+        return _not_landed(n, rounds, prev_fix, 0), []
     text, note = _cap_diff(delta)
     directions = voice.directions_text(ctx.flow)
     interfaces = plan_interfaces.interfaces_text(plan_interfaces.plan_of(ctx))
@@ -640,9 +643,10 @@ def _deferral_question(item: Doc, f: Doc) -> Doc:
     return {
         "question": headline % str(f.get("title") or "").rstrip("."),
         # The reason comes first: a reader that shows one sentence must show why it would be left out.
-        "context": ("It would be left out because: %s. Found by %s in %s (severity %s): %s The checker's ruling: %s"
-                    % (reason.rstrip("."), f.get("lens"), where, f.get("severity"), f.get("detail"),
-                       f.get("evidence") or f.get("status") or "confirmed")),
+        "context": ("It would be left out because: %s. Found by %s in %s (severity %s)%s: %s The checker's ruling: %s"
+                    % (reason.rstrip("."), f.get("lens"), where, f.get("severity"),
+                       (", the same defect as" + finding_dedupe.also_text(f)[6:-1]) if f.get("merged") else "",
+                       f.get("detail"), f.get("evidence") or f.get("status") or "confirmed")),
         **({"impact": "If it is not fixed: %s" % risk} if risk else {}),
         "options": [
             {"id": common.FIX_OPTION, "label": "Fix it in this PR",
@@ -738,9 +742,9 @@ def _deferral_cards(triage: Doc, by_id: Dict[str, Doc], non_goals: List[str]) ->
     """
     No finding is deferred silently. Every deferred item that is not a non-goal the human already agreed to
     in the plan moves to `needs_you` as a card nothing but the human may answer, worst severity first, at
-    most MAX_DEFER_CARDS a round. Deferred findings on one defect (finding_dedupe's rules) share one card naming
-    every id (#1118), so the cap counts groups. What is over the cap stays deferred and its reason says it was not
-    asked. A deferral card is must-ask: nothing settles it but the human, an earlier human answer reused by rule
+    most MAX_DEFER_CARDS a round. Findings on one defect (finding_dedupe's rules) were already collapsed into one
+    finding before the verifier (finding_dedupe.into), so each card is one defect and names the copies it absorbed
+    (#1118); the cap counts those cards. What is over the cap stays deferred and its reason says it was not asked. A deferral card is must-ask: nothing settles it but the human, an earlier human answer reused by rule
     (questions._reuse_by_rule), or a low-stakes ruling with a basis the driver verified (_mark_low_stakes, #1117).
     """
     _apply_non_goal_checks(triage, non_goals, by_id)
@@ -751,22 +755,17 @@ def _deferral_cards(triage: Doc, by_id: Dict[str, Doc], non_goals: List[str]) ->
                                     "question": _private_security_question(item, by_id[str(item["finding_id"])])})
     wanted = [i for i in triage["deferred"] if i.get("kind") != "non_goal" and str(i.get("finding_id")) in by_id]
     wanted.sort(key=lambda i: _SEVERITY_ORDER.get(str(by_id[str(i["finding_id"])].get("severity")), 2))
-    item_of = {str(i["finding_id"]): i for i in wanted}
-    for pos, ids in enumerate(finding_dedupe.groups([by_id[str(i["finding_id"])] for i in wanted])):
+    for pos, item in enumerate(wanted):
         if pos >= MAX_DEFER_CARDS:
-            for fid in ids:
-                item_of[fid]["reason"] = "%s (not put to you: more than %d findings were deferred this round)" % (
-                    item_of[fid].get("reason"), MAX_DEFER_CARDS)
+            item["reason"] = "%s (not put to you: more than %d deferred findings needed a card this round)" % (
+                item.get("reason"), MAX_DEFER_CARDS)
             continue
-        for fid in ids:
-            item, f = item_of[fid], by_id[fid]
-            q = _deferral_question(item, f)
-            if item.get("no_low_stakes"):  # the low tracker could not take it: always asked (#1117)
-                q["no_low_stakes"] = True
-            if len(ids) > 1:  # review_merge.group merges these into one card without the matcher
-                q["defer_group"] = ids[0]
-            triage["deferred"].remove(item)
-            triage["needs_you"].append({"finding_id": str(f["id"]), "deferral": dict(item), "question": q})
+        f = by_id[str(item["finding_id"])]
+        q = _deferral_question(item, f)
+        if item.get("no_low_stakes"):  # the low tracker could not take it: always asked (#1117)
+            q["no_low_stakes"] = True
+        triage["deferred"].remove(item)
+        triage["needs_you"].append({"finding_id": str(f["id"]), "deferral": dict(item), "question": q})
 
 
 
@@ -1068,7 +1067,7 @@ def _ask(ctx: Ctx, n: int, triage: Doc, by_id: Dict[str, Doc], views: Optional[D
     if merge:
         qs, groups = review_merge.group(ctx, n, built)
     else:
-        qs, groups = [review_merge.strip_group(q) for q, _, _ in built], review_merge.identity(list(items))
+        qs, groups = [q for q, _, _ in built], review_merge.identity(list(items))
 
     def repair(incomplete: List[Doc]) -> List[Doc]:
         wanted = [str(i["id"]) for i in incomplete]
@@ -1085,7 +1084,7 @@ def _ask(ctx: Ctx, n: int, triage: Doc, by_id: Dict[str, Doc], views: Optional[D
                 out.append(_build_question(_repair_item(items.get(cid, {}), by_id[cid]), by_id[cid], views, lost,
                                            rebutted))
         _journal_dropped(ctx, lost)
-        fixed = [review_merge.strip_group(q) for q in out]
+        fixed = list(out)
         if mark:  # a repaired question is marked like the first build (#1117)
             _mark_low_stakes(ctx, fixed, groups, by_id, items)
         return fixed
@@ -1840,6 +1839,17 @@ def round_change(ctx: Ctx, cur: Doc, context: Optional[int] = None) -> Tuple[str
     return gitops.own_change(ctx.worktree, "origin/" + base, since, to, context=context)
 
 
+def _round_event(flow: FlowDir, n: int) -> None:
+    """The `review_round` event, once per round: ticket_metrics splits the cost of later rounds at it. Checked against
+    the events already written, so a round re-entered after a crash neither loses nor repeats it (#1117)."""
+    try:
+        seen = any(e.get("kind") == "review_round" and e.get("round") == n for e in flow.events())
+    except ValueError:  # a torn events file: write it again rather than lose it
+        seen = False
+    if not seen:
+        flow.event("review_round", round=n)
+
+
 def run(ctx: Ctx) -> StageResult:
     """
     Run one review round, or resume it. Returns done with info {"fix_needed", "last_round"}, or needs_human when
@@ -1854,10 +1864,18 @@ def run(ctx: Ctx) -> StageResult:
         frm = str(rounds[-1]["to"]) if rounds else str(flow.data("worktree").get("base_sha") or "")
         cur = {"round": n, "from": frm, "to": gitops.head_sha(ctx.worktree)}
         _save(flow, cur, "start")
-        flow.event("review_round", round=n)  # once per round: ticket_metrics splits the cost of later rounds
     n = int(cur["round"])
-    diff, files = round_change(ctx, cur)
-    if not diff.strip():
+    _round_event(flow, n)
+    # Round 0's light decision is recorded with its size below; a later round reads it from rounds[0].
+    light = light_path.light_of(rounds, cur)
+    fixes = [r for r in flow.data("fix").get("rounds") or [] if isinstance(r, dict)]
+    prev_fix: Mapping[str, Any] = fixes[-1] if fixes else {}
+    if n > 0 and not light and "mode" not in cur and "findings" not in cur:
+        cur["mode"] = "fix_review"  # a later round on the full path reads only the fix delta (#1117)
+    fix_review = cur.get("mode") == "fix_review"
+    # The change, once per round: a fix review reads it with FIX_REVIEW_CONTEXT lines of context (#1117).
+    diff, files = round_change(ctx, cur, context=FIX_REVIEW_CONTEXT if fix_review else None)
+    if not diff.strip() and not (fix_review and prev_fix.get("not_landed")):
         return _empty_round(ctx, cur)
     lenses = [e for e in common.reviewers("review") if str(e.get("name")) != CARL]
 
@@ -1869,23 +1887,21 @@ def run(ctx: Ctx) -> StageResult:
                        "not_inline": _cut_diff(diff)[1], **({"light": light_path.is_light(lines)} if n == 0 else {})}
     light = light_path.light_of(rounds, cur)
     small, last = bool(cur["size"].get("small")), light_path.is_last_round(n, light)
-    if n > 0 and not light and "mode" not in cur and "findings" not in cur:
-        cur["mode"] = "fix_review"  # a later round on the full path reads only the fix delta (#1117)
-    if cur.get("mode") == "fix_review":
+    if fix_review:  # one fix review (plus Sage when wanted); no sweep, panel or Carl
         if "findings" not in cur:
-            fixes = flow.data("fix").get("rounds") or []
-            cur["sweep"], cur["carl"] = {}, {"disputed": 0, "ran": False}
-            cur["findings"], cur["promoted"] = _fix_review(ctx, cur, fixes[-1] if fixes else {}, rounds)
+            cur["findings"], cur["promoted"] = _fix_review(ctx, cur, prev_fix, rounds, diff, files)
             _save(flow, cur, "promoted")
-    if "sweep" not in cur:
-        cur["sweep"] = {} if small and n > 0 else _sweep(ctx, lenses, diff, files)
-        _save(flow, cur, "swept")
-    if "findings" not in cur:
-        cur["findings"], cur["promoted"] = _promote(ctx, n, lenses, cur["sweep"], diff, files, small,
-                                                    {NICK: lambda: _north_star_extra(ctx, cur)})
-        _save(flow, cur, "promoted")
+    else:
+        if "sweep" not in cur:
+            cur["sweep"] = {} if small and n > 0 else _sweep(ctx, lenses, diff, files)
+            _save(flow, cur, "swept")
+        if "findings" not in cur:
+            cur["findings"], cur["promoted"] = _promote(ctx, n, lenses, cur["sweep"], diff, files, small,
+                                                        {NICK: lambda: _north_star_extra(ctx, cur)})
+            _save(flow, cur, "promoted")
     findings: List[Doc] = cur["findings"]
-    if "carl" not in cur and cur.get("phase") not in ("verified", "triaged", "waiting_answers", "answered", "measured"):
+    if not fix_review and "carl" not in cur \
+            and cur.get("phase") not in ("verified", "triaged", "waiting_answers", "answered", "measured"):
         cur["carl"] = {"disputed": _carl(ctx, n, findings, diff, files), "ran": True}
         cur["promoted"] = list(cur.get("promoted") or []) + [CARL + CARL_AFTER_SUFFIX]
         _save(flow, cur, "carl")
@@ -1977,10 +1993,7 @@ def run(ctx: Ctx) -> StageResult:
 # ---------------------------------------------------------------------------------------------
 
 def _fixed_ids(flow: FlowDir) -> Set[str]:
-    out: Set[str] = set()
-    for r in flow.data("fix").get("rounds") or []:
-        out.update(str(i) for i in r.get("fixed") or [])
-    return out
+    return gate_open.fixed_ids(r for r in flow.data("fix").get("rounds") or [] if isinstance(r, dict))
 
 
 def open_findings(flow: FlowDir) -> List[Doc]:
@@ -1990,13 +2003,14 @@ def open_findings(flow: FlowDir) -> List[Doc]:
       "round": the review round that found it,
       "reason": why it is open: "not fixed" (a doing_it item no fix round fixed) or "measurement not run"
         (a needs_measurement item the driver could not or did not run, with "command" and "confirms_if" set).
-    Deferred findings, refuted findings, fixed findings and measurements that ran are not open.
+    Deferred findings, refuted findings, fixed findings and measurements that ran are not open. Then every
+    regression a fix check found that no fix round fixed (gate_open.open_regressions, the same list the merge gate
+    shows), with "round" the review round it was found after and the reason saying where it came from.
     """
     fixed = _fixed_ids(flow)
     rounds = flow.data(STAGE).get("rounds") or []
     # A fix that did not land comes back in the next round as a finding of its own (#1117); that one is listed.
-    carried = {str(f.get("repeat_of")) for r in rounds for f in r.get("findings") or []
-               if f.get("source") == "not_landed" and f.get("repeat_of")}
+    carried = gate_open.carried_ids(rounds)
     out: List[Doc] = []
     for rnd in rounds:
         ran = {str(m.get("finding_id")): m for m in rnd.get("measurements") or [] if m.get("ran")}
@@ -2014,6 +2028,11 @@ def open_findings(flow: FlowDir) -> List[Doc]:
             else:
                 continue
             out.append(g)
+    for reg in gate_open.open_regressions(flow.data("fix").get("rounds")):
+        g = dict(reg)
+        g["round"] = reg.get("review_round", reg["fix_round"])
+        g["reason"] = gate_open.regression_reason(reg)
+        out.append(g)
     return out
 
 

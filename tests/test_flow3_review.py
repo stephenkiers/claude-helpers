@@ -452,6 +452,89 @@ h.test_result("a fix_review finding flagged security keeps the flag, is never lo
               and stakes.low_stakes({"kind": "detail", "findings": [kept]}, box.ctx, ["src/a.py"]) is None
               and review_route.major(kept), str(kept))
 
+# ---- #1117 F12: Security Sage runs in a later round when a fix touched security ----------------------
+
+box = Box()
+c0 = box.commit("src/auth.py", "a = 1\n")
+sec0 = {"id": "r0-1", "lens": review.SAGE, "file": "src/auth.py", "line": 1, "severity": "high", "title": "token leak",
+        "detail": "d", "bucket": "doing_it", "status": "confirmed"}
+box.flow.set_data("review", {"rounds": [{"round": 0, "from": box.base, "to": c0, "findings": [sec0],
+                                         "triage": {"doing_it": [{"finding_id": "r0-1", "fix": "x"}]},
+                                         "measurements": [], "gut_check": "", "answers": {}}]})
+box.flow.set_data("fix", {"rounds": [{"review_round": 0, "fixed": ["r0-1"], "open": []}]})
+box.commit("src/auth.py", "a = 2\n" + BIG)
+script([{"role": "fix_review", "output": {"findings": []}},
+        reviewer(review.SAGE, [finding("token still in the error text", "medium", file="src/auth.py")]),
+        verdicts({"r1-1": "confirmed"}), triage(doing=["r1-1"])])
+review.run(box.ctx)
+r1 = data(box)["rounds"][1]
+h.test_result("F12: a later round after a security fix calls Security Sage beside the fix review, and keeps its finding",
+              counts().get("fix_review") == 1 and reviewer_labels() == [review.SAGE]
+              and r1["promoted"] == [review.FIX_REVIEW, review.SAGE]
+              and [(f["id"], f["lens"]) for f in r1["findings"]] == [("r1-1", review.SAGE)], str((counts(), r1)))
+
+# ---- #1117 F13, F37: model and not-landed findings get unique ids; refuted findings count for nothing --------
+
+box = Box()
+c0 = box.commit("src/a.py", "a = 1\n")
+orig = {"id": "r0-1", "lens": "Uncle Bob", "file": "src/a.py", "line": 1, "severity": "medium", "title": "loop leaks",
+        "detail": "the loop leaks a handle", "bucket": "doing_it", "status": "confirmed"}
+box.flow.set_data("review", {"rounds": [{"round": 0, "from": box.base, "to": c0, "findings": [orig],
+                                         "triage": {"doing_it": [{"finding_id": "r0-1", "fix": "close it"}]},
+                                         "measurements": [], "gut_check": "", "answers": {}}]})
+box.flow.set_data("fix", {"rounds": [{"review_round": 0, "fixed": [], "not_landed": ["r0-1"], "evidence": {}}]})
+box.commit("src/a.py", "a = 2\n" + BIG)
+script([{"role": "fix_review", "output": {"findings": [finding("brand new crash", "high", file="src/z.py")]}},
+        verdicts({"r1-1": "refuted", "r1-2": "confirmed"}), triage(doing=["r1-2"])])
+review.run(box.ctx)
+r1 = data(box)["rounds"][1]
+h.test_result("F13: a model finding and a not-landed finding in one round get distinct ids",
+              [(f["id"], f.get("source")) for f in r1["findings"]] == [("r1-1", None), ("r1-2", "not_landed")],
+              str(r1["findings"]))
+done = [e for e in box.flow.events() if e.get("kind") == "review_round_done"]
+h.test_result("F37: review_round_done counts neither the refuted finding nor its high severity",
+              [(e["findings"], e["majors"]) for e in done] == [(1, 0)], str(done))
+
+# ---- #1117 F17: a fix round that committed nothing still raises its not-landed fixes -----------------------
+
+box = Box()
+c0 = box.commit("src/a.py", "a = 1\n" + BIG)
+box.flow.set_data("review", {"rounds": [{"round": 0, "from": box.base, "to": c0, "findings": [orig],
+                                         "triage": {"doing_it": [{"finding_id": "r0-1", "fix": "close it"}]},
+                                         "measurements": [], "gut_check": "", "answers": {}}]})
+box.flow.set_data("fix", {"rounds": [{"review_round": 0, "fixed": [], "not_landed": ["r0-1"], "evidence": {}}]})
+script([verdicts({"r1-1": "confirmed"}), triage(doing=["r1-1"])])
+res = review.run(box.ctx)
+r1 = data(box)["rounds"][1]
+h.test_result("F17: no new commit, a not-landed fix: the finding is raised again with no fix_review call",
+              "fix_review" not in counts() and [(f["id"], f.get("repeat_of")) for f in r1["findings"]] == [("r1-1", "r0-1")]
+              and res.info.get("fix_needed") is True, str((counts(), r1["findings"], res.info)))
+
+# ---- #1117 F40: a re-entered round writes its review_round event once ---------------------------------------
+
+rounds_seen = [e.get("round") for e in box.flow.events() if e.get("kind") == "review_round"]
+review._round_event(box.flow, 1)
+review._round_event(box.flow, 2)
+again = [e.get("round") for e in box.flow.events() if e.get("kind") == "review_round"]
+h.test_result("F40: a second call for a round already recorded writes nothing; a new round is recorded",
+              rounds_seen == [1] and again == [1, 2], str((rounds_seen, again)))
+
+# ---- #1117 F2: an open regression is an open finding, also after a send-back fix round ----------------------
+
+box = Box()
+box.flow.set_data("review", {"rounds": [{"round": 0, "from": "a", "to": "b", "findings": [
+    {"id": "r0-1", "status": "confirmed", "bucket": "doing_it", "title": "fixed one"}]}]})
+regr = {"id": "g0-1", "title": "Caller now passes None", "severity": "high", "file": "src/a.py", "lens": "Fix check",
+        "source": "fix_check"}
+box.flow.set_data("fix", {"rounds": [{"review_round": 0, "fixed": ["r0-1"], "open": [], "regressions": [regr]},
+                                     {"fixed": [], "open": [], "regressions": []}]})
+op = review.open_findings(box.flow)
+h.test_result("F2: open_findings lists the regression after a send-back fix round, with why",
+              [f["id"] for f in op] == ["g0-1"] and "fix round 0" in op[0].get("reason", ""), str(op))
+box.flow.set_data("fix", {"rounds": [{"review_round": 0, "fixed": ["r0-1"], "open": [], "regressions": [regr]},
+                                     {"fixed": ["g0-1"], "open": [], "regressions": []}]})
+h.test_result("F2: a regression a later fix round fixed is not open", review.open_findings(box.flow) == [])
+
 # ---- last allowed round: doing_it is sent to one more fix round --------------------------------
 
 box = Box()
@@ -1627,7 +1710,8 @@ review_route.pr_files = lambda c, rf: (_seen_pr.append(1), ["src/a.py"])[1]
 _RULE = {"type": "project_rule", "ref": "P-4"}
 _rules_seen: List[int] = []
 _real_load_for = _pr.load_for
-_pr.load_for = lambda c: (_rules_seen.append(1), ("", [Principle("P-4", "t", "Keep one helper.", "", "", "project")]))[1]
+_pr.load_for = lambda c: (_rules_seen.append(1), ("", [Principle("P-4", "t", "Keep one helper.", "", "", "project"),
+                                                        Principle("SEED-1", "t", "A seed rule.", "", "", "seed")]))[1]
 
 
 def _lines(path: Path) -> str:

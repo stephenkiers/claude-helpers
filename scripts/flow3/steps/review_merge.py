@@ -5,8 +5,8 @@ answers one merged card instead of many.
 Only cards of the same kind, with the same option ids and the same recommended option, whose file sets overlap
 (#1118; identical sets were required before), are candidates. Critical and security findings are never merged.
 One matcher call proposes the groups, and the driver accepts a group only when its own structural check passes:
-one shape, and file sets that connect through overlaps. Deferral cards the review step already grouped as one
-defect (`defer_group`, finding_dedupe's rules) are merged without the matcher. Any failure means no merging: every finding
+one shape, and file sets that connect through overlaps. Same-defect findings are already collapsed into one
+finding by finding_dedupe before the verifier, so they reach here as one card. Any failure means no merging: every finding
 keeps its own card. A merged card carries `covers` and a `split` option; the review step fans its answer out
 to every covered finding.
 """
@@ -231,38 +231,13 @@ def merge_question(members: List[Item]) -> Doc:
     return merged
 
 
-def defer_groups(items: List[Item]) -> ReviewGroups:
-    """Deferral cards the review step grouped as one defect (`defer_group`), first id -> members in order;
-    only groups of two or more whose members share one shape (kind, options, recommended option), and never a
-    critical or security finding."""
-    out: Dict[str, List[str]] = {}
-    shapes: Dict[str, set] = {}
-    for q, f, named in items:
-        g = q.get("defer_group")
-        if g and mergeable(f) and not q.get("no_merge"):
-            out.setdefault(str(g), []).append(str(q["id"]))
-            shapes.setdefault(str(g), set()).add(structure_key(q, named)[:3])
-    return {members[0]: members for g, members in out.items() if len(members) > 1 and len(shapes[g]) == 1}
-
-
-def strip_group(q: Doc) -> Doc:
-    """The question without the driver's grouping mark."""
-    return {k: v for k, v in q.items() if k != "defer_group"}
-
-
 def group(ctx: Ctx, n: int, items: List[Item]) -> Tuple[List[Doc], ReviewGroups]:
     """Merge compatible cards. `items` are (built question, finding, named files) in needs_you order.
-    Returns one question per group, and the card id to covered finding ids map. Deferral cards grouped as one
-    defect are merged first, without the matcher; the rest go to the matcher as before."""
-    fixed = defer_groups(items)
-    items = [(strip_group(q), f, named) for q, f, named in items]
+    Returns one question per group, and the card id to covered finding ids map."""
     plain = [q for q, _, _ in items]
     ids = [str(q["id"]) for q in plain]
-    taken = {i for members in fixed.values() for i in members}
-    rest = [i for i in ids if i not in taken]
     by_id = {str(q["id"]): it for q, it in zip(plain, items)}
-    groups = _matched(ctx, n, [by_id[i] for i in rest], rest)
-    groups.update(fixed)
+    groups = _matched(ctx, n, items, ids)
     position = {i: p for p, i in enumerate(ids)}
     ordered: ReviewGroups = {cid: groups[cid] for cid in sorted(groups, key=lambda c: position[c])}
     out: List[Doc] = []
