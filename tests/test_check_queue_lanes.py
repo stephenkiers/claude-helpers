@@ -5,7 +5,6 @@ import json
 import os
 import subprocess
 import sys
-import time
 from contextlib import ExitStack, redirect_stderr
 from pathlib import Path
 
@@ -57,14 +56,23 @@ def set_flow(text):
     path.write_text(text)
 
 
+def waits():
+    """The wait and max-wait events logged so far in both lanes of the repo."""
+    return [e for k in (key, short_key) for e in events(k) if e.get("event") in ("wait", "max-wait")]
+
+
 def try_slot(lane, limit=None, max_wait=0.6, env=None):
-    """Take one slot and leave at once. Returns (waited, held env, on_wait calls)."""
+    """Take one slot and leave at once. Returns (waits logged meanwhile, held env, on_wait calls).
+
+    "Did not wait" is checked without the clock: every pass of the wait loop that does not get a turn calls
+    on_wait and logs a 'wait' event before it sleeps, and a timeout logs 'max-wait'. So no on_wait call and no
+    new event means the slot was granted (or passed through) on the first pass, however slow the machine is.
+    """
     calls = []
-    started = time.monotonic()
+    before = len(waits())
     with cq.slot(repo, label="probe-%s" % lane, limit=limit, max_wait=max_wait, lane=lane,
                  env=NO_HELD if env is None else env, on_wait=lambda pos, lim: calls.append((pos, lim))) as held:
-        took = time.monotonic() - started
-        return took, dict(held), calls
+        return waits()[before:], dict(held), calls
 
 
 # --- keys and lanes -----------------------------------------------------------------------------------------
@@ -105,17 +113,18 @@ set_flow(None)
 os.environ["CLAUDE_CHECK_MAX_CONCURRENT"] = "0"
 h.test_result("a main limit of 0 leaves the short lane unqueued too",
               cq.resolve_lane_limit(repo, cq.LANE_SHORT).value == 0)
-took, held, calls = try_slot(cq.LANE_SHORT)
+waited, held, calls = try_slot(cq.LANE_SHORT)
 h.test_result("main limit 0: a short check runs unqueued, with no ticket and nothing held",
               held == {} and calls == [] and not tickets(short_key), str(held))
 os.environ.pop("CLAUDE_CHECK_MAX_CONCURRENT")
 
 # --- behaviour: lanes do not wait on each other ----------------------------------------------------------------
 with cq.slot(repo, label="suite run", lane=cq.LANE_MAIN, env=NO_HELD) as main_held:
-    took, held, calls = try_slot(cq.LANE_SHORT)
+    waited, held, calls = try_slot(cq.LANE_SHORT)
     h.test_result("a short check starts at once while the main lane is full",
-                  calls == [] and took < 0.5 and held.get(cq.HELD_ENV) == short_key, "%s %s %s" % (took, held, calls))
-    took, held, calls = try_slot(cq.LANE_MAIN, max_wait=0.4)
+                  calls == [] and waited == [] and held.get(cq.HELD_ENV) == short_key,
+                  "%s %s %s" % (waited, held, calls))
+    waited, held, calls = try_slot(cq.LANE_MAIN, max_wait=0.4)
     h.test_result("a second main-lane check waits behind the first (limit 1)", calls and calls[0][1] == 1,
                   str(calls))
     h.test_result("the main ticket and its events carry lane main",
@@ -128,10 +137,11 @@ with ExitStack() as stack:
     h.test_result("two short checks run together (limit 2)", len(tickets(short_key)) == 2)
     h.test_result("short tickets carry lane short",
                   [json.loads(p.read_text()).get("lane") for p in tickets(short_key)] == ["short", "short"])
-    took, held, calls = try_slot(cq.LANE_SHORT, max_wait=0.4)
+    waited, held, calls = try_slot(cq.LANE_SHORT, max_wait=0.4)
     h.test_result("a third short check waits (short limit 2)", calls and calls[0] == (1, 2), str(calls))
-    took, held, calls = try_slot(cq.LANE_MAIN)
-    h.test_result("a full short lane does not hold up the main lane", calls == [] and took < 0.5, str(calls))
+    waited, held, calls = try_slot(cq.LANE_MAIN)
+    h.test_result("a full short lane does not hold up the main lane", calls == [] and waited == [],
+                  "%s %s" % (waited, calls))
 h.test_result("short-lane events carry lane short", events(short_key)
               and all(e.get("lane") == "short" for e in events(short_key)), str(events(short_key)[:2]))
 
@@ -142,12 +152,12 @@ with ExitStack() as stack:
     a = stack.enter_context(cq.slot(repo, label="A", lane=cq.LANE_MAIN, env=NO_HELD))
     b1 = stack.enter_context(cq.slot(repo, label="B1", lane=cq.LANE_SHORT, env=NO_HELD))
     stack.enter_context(cq.slot(repo, label="B2", lane=cq.LANE_SHORT, env=NO_HELD))
-    took, held, calls = try_slot(cq.LANE_SHORT, env=dict(a))
+    waited, held, calls = try_slot(cq.LANE_SHORT, env=dict(a))
     h.test_result("nested: holding main, a short check passes through though the short lane is full",
-                  calls == [] and took < 0.5 and held == dict(a), "%s %s" % (held, calls))
-    took, held, calls = try_slot(cq.LANE_MAIN, env=dict(b1))
+                  calls == [] and waited == [] and held == dict(a), "%s %s %s" % (waited, held, calls))
+    waited, held, calls = try_slot(cq.LANE_MAIN, env=dict(b1))
     h.test_result("nested: holding short, a main check passes through though the main lane is full",
-                  calls == [] and took < 0.5 and held == dict(b1), "%s %s" % (held, calls))
+                  calls == [] and waited == [] and held == dict(b1), "%s %s %s" % (waited, held, calls))
     h.test_result("nested slots add no tickets", len(tickets(key)) == 1 and len(tickets(short_key)) == 2)
 
     # --- status lists both lanes ---------------------------------------------------------------------------------

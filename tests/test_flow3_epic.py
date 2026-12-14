@@ -30,6 +30,7 @@ os.environ["FLOW3_FAKE_LOG"] = str(LOG)
 os.environ.pop("FLOW3_STAGES", None)
 
 from _test_harness import Harness  # noqa: E402
+from _template_repo import seeded_repo  # noqa: E402
 
 from scripts.flow3 import cli, context, detach, epic, questions, record, repoconfig, tickets  # noqa: E402
 from scripts.flow3.repoconfig import ConfigError  # noqa: E402
@@ -46,15 +47,7 @@ def sh(args, cwd):
 def make_repo(name, extra_yaml="", outside_yaml=None):
     origin = TMP / (name + "-origin.git")
     clone = TMP / name
-    sh(["git", "init", "--bare", "-q", "-b", "main", str(origin)], TMP)
-    sh(["git", "clone", "-q", str(origin), str(clone)], TMP)
-    sh(["git", "config", "user.name", "t"], clone)
-    sh(["git", "config", "user.email", "t@example.invalid"], clone)
-    (clone / "README.md").write_text("hi\n")
-    sh(["git", "add", "-A"], clone)
-    sh(["git", "commit", "-q", "-m", "init"], clone)
-    sh(["git", "push", "-q", "origin", "main"], clone)
-    sh(["git", "remote", "set-head", "origin", "main"], clone)
+    seeded_repo(TMP, origin, clone, {"README.md": "hi\n"}, set_head=True)
     cfg = clone / ".claude" / "flow.yaml"
     cfg.parent.mkdir(parents=True)
     cfg_text = 'provider: "local"\ncheck:\n  full: "true"\n' + extra_yaml

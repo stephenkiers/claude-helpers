@@ -149,7 +149,9 @@ _PLAN: Schema = _obj(
         "acceptance_criteria": _arr(_obj({"id": _TEXT, "text": _TEXT}), 1),
         "units": _arr(_UNIT, 1),
         "interfaces": _arr(_obj({"name": _TEXT, "signature": _TEXT, "file": _STR}, required=["name", "signature"])),
-        "test_spec": _arr(_obj({"id": _TEXT, "behaviour": _TEXT, "test_file": _TEXT})),
+        # home: the owner suite the test belongs in once the work is done (repo-relative; it may not exist yet).
+        # Required from the model; a stored plan written before it existed has none, and readers treat that as unknown.
+        "test_spec": _arr(_obj({"id": _TEXT, "behaviour": _TEXT, "test_file": _TEXT, "home": _TEXT})),
         "untestable_reason": _STR,  # required non-empty when test_spec is empty
         "existing_test_edits": _arr(_obj({"file": _TEXT, "why": _TEXT})),
         # What the synthesis settled without asking, shown to the human as the Decided list. An expert
@@ -324,7 +326,8 @@ WORK: Schema = _obj(
     },
     required=["status", "summary"],
 )
-TEST_AUTHOR: Schema = WORK
+# The test author's output is WORK plus an optional `over_budget_reason`: what the test budget made it leave out, and why.
+TEST_AUTHOR: Schema = {**WORK, "properties": {**WORK["properties"], "over_budget_reason": _STR}}
 IMPLEMENTER: Schema = WORK
 FIXER: Schema = WORK
 CONFLICT_RESOLVER: Schema = WORK

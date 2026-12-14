@@ -1,6 +1,149 @@
-import type { CardOption, QuestionCard } from "../types";
+import { useState } from "react";
+import type { CardOption, Expert, QuestionCard } from "../types";
+import { Avatar } from "./Avatar";
 import { partition, stanceLabel } from "./cardView";
 import { IssueLink } from "./IssueLink";
+import { Brief, RichText, sentences } from "./RichText";
+
+interface Voice {
+  expert: Expert;
+  side: "for" | "against" | "other";
+  verdict: string;
+  text: string;
+}
+
+function voices(card: QuestionCard, option: CardOption): Voice[] {
+  const { supporters, opposers, others } = partition(card, option);
+  const picks = (e: Expert) =>
+    card.options.find((o) => o.id === e.favours)?.label;
+  return [
+    ...supporters.map(
+      (s): Voice => ({
+        expert: s.expert,
+        side: "for",
+        verdict: "✓ Recommends this",
+        text: s.why,
+      }),
+    ),
+    ...opposers.map((o): Voice => {
+      const pick = picks(o.expert);
+      return {
+        expert: o.expert,
+        side: "against",
+        verdict: pick ? `✗ Against. Recommends: ${pick}` : "✗ Against",
+        text: o.problem,
+      };
+    }),
+    ...others.map((expert): Voice => {
+      const pick = picks(expert);
+      return {
+        expert,
+        side: "other",
+        verdict: pick ? `Recommends instead: ${pick}` : "No view",
+        text: expert.why ?? "",
+      };
+    }),
+  ];
+}
+
+/** The tally for one option: who is for and against, opening to what each person said. */
+function Votes(props: { card: QuestionCard; option: CardOption }) {
+  const [open, setOpen] = useState(false);
+  const all = voices(props.card, props.option);
+  if (all.length === 0) return null;
+  const by = (side: Voice["side"]) => all.filter((v) => v.side === side);
+  const pro = by("for");
+  const con = by("against");
+  const other = by("other");
+  const tally = [
+    `${pro.length} for`,
+    `${con.length} against`,
+    other.length > 0 ? `${other.length} neutral` : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
+
+  const faces = (mark: string, list: Voice[], color: string) =>
+    list.length > 0 && (
+      <span className="flex items-center">
+        <span aria-hidden="true" className={`mr-1 text-lg font-bold ${color}`}>
+          {mark}
+        </span>
+        {list.map((v, i) => (
+          <span
+            key={`${v.expert.who}-${i}`}
+            className="-ml-4 rounded-full ring-2 ring-slate-300 transition-all [&:nth-child(2)]:ml-0 group-hover:ml-0.5 group-focus-visible:ml-0.5"
+          >
+            <Avatar who={v.expert.who} />
+          </span>
+        ))}
+      </span>
+    );
+
+  const recap = (heading: string, v: Voice | undefined) => {
+    const first = v && sentences(v.text)[0];
+    if (!v || !first) return null;
+    return (
+      <div className="line-clamp-2">
+        <span className="font-semibold">{heading}: </span>
+        <RichText text={first} />
+        <span className="text-slate-500"> ({v.expert.who})</span>
+      </div>
+    );
+  };
+
+  return (
+    <div className="space-y-2 text-sm">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-label={`${tally}. ${open ? "Hide" : "Show"} reasons: ${props.option.label}`}
+        onClick={() => setOpen(!open)}
+        className="group flex w-full cursor-pointer flex-col items-start gap-2 rounded-lg border border-slate-300 px-3 py-2 text-left"
+      >
+        <span className="font-semibold">
+          <span aria-hidden="true">{open ? "▾ " : "▸ "}</span>
+          {tally}
+        </span>
+        {faces("✓", pro, "text-green-600")}
+        {faces("✗", con, "text-red-600")}
+      </button>
+      {!open && (
+        <div className="space-y-1">
+          {recap("Why", pro[0])}
+          {recap("Concern", con[0])}
+        </div>
+      )}
+      {open && (
+        <ul className="space-y-2">
+          {all.map((v, i) => {
+            const moved = stanceLabel(v.expert.stance) === "moved";
+            return (
+              <li
+                key={`${v.expert.who}-${i}`}
+                className="flex gap-3 rounded-lg border border-slate-300 p-3"
+              >
+                <Avatar who={v.expert.who} />
+                <div className="min-w-0 space-y-1">
+                  <div>
+                    <span className="font-semibold">{v.expert.who}</span>
+                    {moved && (
+                      <span className="ml-2 rounded bg-slate-200 px-1.5 py-0.5 text-xs">
+                        changed their mind
+                      </span>
+                    )}
+                  </div>
+                  <div className="font-bold">{v.verdict}</div>
+                  <Brief text={v.text} />
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
 
 export function OptionCard(props: {
   card: QuestionCard;
@@ -8,7 +151,9 @@ export function OptionCard(props: {
   recommended: boolean;
   disabled?: boolean;
   issueUrlBase?: string | null;
+  selected?: boolean;
   onSelect: () => void;
+  onReject?: () => void;
   textOpen?: boolean;
 }) {
   const {
@@ -17,23 +162,23 @@ export function OptionCard(props: {
     recommended,
     disabled,
     issueUrlBase,
+    selected,
     onSelect,
+    onReject,
     textOpen,
   } = props;
 
   const labelId = `opt-label-${card.id}-${option.id}`;
-  const { supporters, opposers, others } = partition(card, option);
-
   return (
     <fieldset
       aria-label={option.label}
-      className="grid grid-cols-[1fr_auto] gap-3 rounded border border-slate-300 p-3"
+      className={`flex min-w-0 flex-col gap-3 rounded-xl border border-t-4 p-4 ${selected ? "border-green-600" : recommended ? "border-blue-500" : "border-slate-300"}`}
     >
       {/* Content column */}
       <div className="space-y-2">
         {/* Label with recommended badge */}
-        <div className="flex items-baseline gap-2">
-          <span id={labelId} className="font-medium">
+        <div className="flex flex-wrap items-baseline gap-2">
+          <span id={labelId} className="text-lg font-semibold">
             {option.label}
           </span>
           {recommended && (
@@ -44,11 +189,15 @@ export function OptionCard(props: {
         </div>
 
         {/* Consequence */}
-        <p className="text-sm text-slate-700">{option.consequence}</p>
+        <div className="leading-relaxed">
+          <Brief text={option.consequence} />
+        </div>
 
         {/* Option impact */}
         {typeof option.impact === "string" && option.impact.trim() !== "" && (
-          <p className="text-sm">{option.impact}</p>
+          <div className="text-sm">
+            <Brief text={option.impact} />
+          </div>
         )}
 
         {/* Affects chips */}
@@ -77,72 +226,35 @@ export function OptionCard(props: {
           </div>
         )}
 
-        {/* Supporters */}
-        {supporters.length > 0 && (
-          <div className="text-sm text-slate-700">
-            {supporters.map((s, i) => (
-              <div key={`${s.expert.who}-supporter-${i}`}>
-                <span>
-                  ✓ {s.expert.who}
-                  {stanceLabel(s.expert.stance) && (
-                    <span className="ml-1 inline-block rounded bg-slate-200 px-1.5 py-0.5 text-xs">
-                      {stanceLabel(s.expert.stance)}
-                    </span>
-                  )}
-                  {" — "}
-                  {s.why}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* Opposers */}
-        {opposers.length > 0 && (
-          <div className="text-sm text-slate-700">
-            {opposers.map((o, i) => (
-              <div key={`${o.expert.who}-opposer-${i}`}>
-                <span>
-                  ✗ {o.expert.who}
-                  {stanceLabel(o.expert.stance) && (
-                    <span className="ml-1 inline-block rounded bg-slate-200 px-1.5 py-0.5 text-xs">
-                      {stanceLabel(o.expert.stance)}
-                    </span>
-                  )}
-                  {" — "}
-                  {o.problem}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* Others */}
-        {others.length > 0 && (
-          <p className="text-sm text-slate-500">
-            {others.length === 1 && others[0]
-              ? `${others[0].who} prefers another option`
-              : `${others.length} experts prefer another option`}
-          </p>
-        )}
+        <Votes card={card} option={option} />
       </div>
 
-      {/* Side button column */}
-      <div className="flex items-start">
+      <div className="flex gap-2">
         <button
           type="button"
           // Distinct accessible name per option (L11); starts with the visible text (WCAG 2.5.3).
-          aria-label={`Select this option: ${option.label}`}
+          aria-label={`${selected ? "Selected" : "Select this option"}: ${option.label}`}
           aria-describedby={labelId}
           disabled={disabled}
           aria-expanded={
             option.needs_text && textOpen !== undefined ? textOpen : undefined
           }
           onClick={onSelect}
-          className="whitespace-nowrap rounded border border-slate-400 px-3 py-1 text-sm disabled:opacity-50"
+          className={`flex-1 cursor-pointer rounded-lg px-3 py-2 text-sm font-medium text-white disabled:opacity-50 ${selected ? "bg-green-700" : "bg-blue-600"}`}
         >
-          Select this option
+          {selected ? "✓ Selected" : "Select this option"}
         </button>
+        {onReject && (
+          <button
+            type="button"
+            aria-label={`Reject: ${option.label}`}
+            disabled={disabled}
+            onClick={onReject}
+            className="cursor-pointer rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-red-600 disabled:opacity-50"
+          >
+            ✗ Reject
+          </button>
+        )}
       </div>
     </fieldset>
   );

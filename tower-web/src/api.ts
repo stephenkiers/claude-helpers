@@ -11,6 +11,7 @@ import type {
   DiskRow,
   FlowDetail,
   LineupTicket,
+  MergeRecap,
   Priority,
   Receipt,
   Snapshot,
@@ -141,6 +142,16 @@ export function controlOrchestrator(
   });
 }
 
+/** Take an idle repo off the board (POST /api/repo/remove). Its state is moved aside, not deleted. */
+export function removeRepo(
+  repo: string,
+): Promise<{ ok: boolean; repo: string; moved_to: string }> {
+  return post<{ ok: boolean; repo: string; moved_to: string }>(
+    "/api/repo/remove",
+    { repo },
+  );
+}
+
 /** Register a repo and its checkout path (POST /api/repo). Starts nothing; refused while it runs. */
 export function registerRepo(
   repo: string,
@@ -163,6 +174,11 @@ export function getTimeline(
 export function getPrecedents(repo: string): Promise<Decision[]> {
   const q = new URLSearchParams({ repo });
   return request<Decision[]>(`/api/precedents?${q.toString()}`);
+}
+
+export function getMergeRecap(repo: string, flow: string): Promise<MergeRecap> {
+  const q = new URLSearchParams({ repo, flow });
+  return request<MergeRecap>(`/api/merge-gate?${q.toString()}`);
 }
 
 export function getFlow(repo: string, flow: string): Promise<FlowDetail> {

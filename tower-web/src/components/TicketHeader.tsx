@@ -1,3 +1,4 @@
+import { cardPrompt, claudeCommand } from "../claudePrompts";
 import type { NeedsEntry } from "../types";
 import { CopyFlowCommand } from "./CopyFlowCommand";
 import { IssueLink } from "./IssueLink";
@@ -98,7 +99,9 @@ export function TicketHeader(props: {
           disabled={readOnly}
         />
         <IssueLink issue={entry.issue} base={issueUrlBase} />
-        <CopyFlowCommand worktree={worktree} />
+        <CopyFlowCommand
+          command={worktree ? claudeCommand(worktree, cardPrompt(entry)) : null}
+        />
       </div>
     </div>
   );

@@ -58,6 +58,10 @@ you* — this is not a place to park findings that are merely inconvenient to in
 Only what genuinely should not happen now. Each needs a reason that survives being read aloud.
 "Gold-plating" is a valid reason; "there are a lot of these" is not. CRITICAL findings and findings tagged `**Domain**: security` may not land here — route them to Doing it or Needs you instead.
 
+A finding whose fix is "add a test" or "more coverage" lands here with the reason *names no fault the
+current tests miss*, unless it names an untested behaviour or a concrete code change (a mutant) that
+every current test would pass. The CRITICAL and security exclusion above still applies.
+
 ---
 
 ## The escalation tests

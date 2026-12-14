@@ -8,7 +8,7 @@ set -u
 # Environment variables (all optional, with sensible defaults):
 #   CLAUDE_PROJECTS_DIR   Root directory for session transcripts (default: ~/.claude/projects)
 #   CLAUDE_CODE_SESSION_ID Session to exclude from results (default: empty, no exclusion)
-#   SEARCH_CLAUDE_LIMIT   Max results to return (default: 10)
+#   SEARCH_CLAUDE_LIMIT   Max results to return; must be a positive integer (default: 10)
 
 # Exit codes:
 #   0 = complete results
@@ -61,6 +61,14 @@ done
 # --- Validate query ---
 if [ ${#QUERY_WORDS[@]} -eq 0 ]; then
   echo "usage: search-claude.sh <query> [--days N] [--all]" >&2
+  exit 1
+fi
+
+# --- Validate limit ---
+# Regex only, with a digit cap: a numeric test would print bash noise and let
+# values past 2^63 through. Leading zeros stay valid, as with --days.
+if ! [[ "$LIMIT" =~ ^0*[1-9][0-9]{0,8}$ ]]; then
+  echo "error: SEARCH_CLAUDE_LIMIT must be a positive integer, got '$LIMIT'" >&2
   exit 1
 fi
 

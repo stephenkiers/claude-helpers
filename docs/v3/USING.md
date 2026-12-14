@@ -27,6 +27,16 @@ and `check.base: true` in `flow.yaml` runs the fast check on the base at the sta
 check runs at the merge gate. `principles init` asks for a goal and themes and writes
 the starter principles the experts read.
 
+**Throwaway folders and leftovers.** flow3's temporary folders (merge, doctor, tests-command and main-check runs) carry
+an owner lock. Each `doctor` run, and each `run`, `start` or `resume`, removes the ones whose owner has died, together
+with their worktree registration. An orphaned install or check command gets its check timeout and is then stopped, but
+only when flow3 can fully re-verify it as the process it recorded; otherwise it is left alone and a warning is printed.
+A command is covered by a placeholder from just before it starts until it is recorded, so a folder whose owner dies in
+that gap is still kept; the placeholder lapses after the command's timeout plus 60 seconds.
+Unmarked folders left by older versions are listed on every sweep and `doctor` run (count, total size, oldest age) and
+are deleted once untouched for 7 days. Every flow3 temp folder in the current temp directory is checked, whichever repo made it. Folders under a different `TMPDIR` are found only if this repo has a worktree registered inside them.
+For those folders outside the current temp directory, the 7-day deletion does not apply while they hold user work. Such a folder is kept and warned about, not deleted, when a worktree registered in it is locked (git's own `initializing` lock from an interrupted `git worktree add` does not count), has uncommitted or untracked changes (checked even when `status.showUntrackedFiles` is off), or cannot be checked. A folder that holds entries flow3 does not make is kept the same way. A folder whose checkout is already gone is deleted, and its stale registration is pruned. A folder whose setup probe fails, or whose worktree listing fails during a sweep, is kept and reported. The warning names the remedy: unlock or commit the work first, or delete the folder by hand.
+
 The principles files can also be links into a private profile repo (`profile setup`, `profile check`).
 `profile add` writes a principle only after the human has accepted it, and nothing is added without that.
 
@@ -426,6 +436,40 @@ from an earlier run on the same tree (not timed, never counted as runs), then on
 check time spent waiting. A high share in one lane means that lane's limit is too low for the work it gets.
 It writes nothing.
 
+### Per-ticket costs
+
+`python3 -m scripts.flow3 ticket-costs [--repo R] [--since YYYY-MM-DD] [--sort lines|date] [--json]` lists one row per
+finished flow. `--sort lines` (the default) orders by changed lines; `--sort date` orders by finish date. `--json` prints the
+same rows as JSON. `--since` is a UTC date: it keeps tickets finished on or after that UTC day, and the Finished column is
+the UTC date of the finish, not your local date. Each column:
+
+- **Lines**: changed lines from the merge-base of `origin/<base>` to the judged head. Taken from the latest successful
+  recording, at merge or at ship (`@ship` when that latest one was taken at ship); if neither exists, the round-0
+  review size (`r0:`), else `-`. A test file is a path under a `test/`, `tests/`,
+  `__tests__/`, `spec/` or `specs/` directory, or a file named `test_*`, `*_test.*`, `*.test.*`, `*.spec.*`, or `*Test.*`
+  / `*Tests.*`; its lines are counted as test lines and every other line as code, whatever the repo's language.
+- **Spend**: flow3 driver call spend only, not the `/flow3` front-end session. `+N` means N calls were unparsed or timed
+  out, so their cost may be missing or partial.
+- **Plan**: spend in the plan stages.
+- **Active**: time flow3 was running, including after your answer arrives and including check run time and queue wait. It
+  never includes time waiting on you or idle time, so ticket cost and duration can be compared on active time alone.
+- **You**: from a card being raised (park, or a stop that needs you) or the merge gate until the flow runs again. It
+  measures you, not the ticket, since you may be doing other work.
+- **Idle**: limit waits (a stop, a retry sleep inside the run, or a wait on the shared back-off before a call starts, counted once where they overlap; if that wait's event cannot be
+  written, the call still waits and runs, and the wait goes uncounted), merge-contended
+  stops, and dead-driver gaps. A dead driver is idle even when the flow is later closed with `merged-elsewhere`.
+  A limit sleep counts as idle only while no other call of the flow was running.
+- **Check** and **Queue** minutes: driver-run checks and the merge-line wait. They are part of Active and also shown on
+  their own.
+- **Tries**: attempts, including abandoned ones.
+- **Light**: whether the flow took the light path (a small round-0 diff). **r0**: the round-0 review size. The medians line
+  covers all finished tickets; below it, one line each for light and non-light tickets gives median spend, plan spend,
+  active hours and changed lines, skipping unknowns, with `n=` the tickets in that group (`--json` is unchanged).
+- **flow3**: `code_head`.
+
+`-` means not measured, never zero. A merged-elsewhere wait ends when the close command ran. The figures feed no routing
+or budget.
+
 ## Answering
 
 Questions arrive as cards with options. Only a question a person alone can answer becomes a card: one about
@@ -463,6 +507,7 @@ gate <issue>                      show the screen: the diff summary, checks, ope
 merge <issue> --merge             merge it (held while the default branch sweep is red)
 merge <issue> --merge --while-red merge it even though the default branch sweep is red
 merge <issue> --send-back NOTES   run fix again with your notes
+merge <issue> --update            merge the base branch in, ask a card if the sides disagree, return to the gate
 merge <issue> --stop [NOTES]      stop the flow
 ```
 
@@ -471,6 +516,18 @@ newest recorded result (`passed` or `FAILED`, marked when a recorded result was 
 for an earlier tree than the one shown is marked as such. When the full check has no result for the shown tree,
 the section says so: it runs when you choose merge, and a red stops the merge. It also says when the ticket has
 no spec tests, or when they were not run on their own because `check.tests` is not set.
+
+Under `Check`, the `Tests added (inform only)` section counts what the ticket adds to the tests against its
+base (`scripts/testctl`, also `just test-guard`): new test units split small and large, changed units, and nine
+caps per ticket: large units (2), test lines (max(150, 1.5 x added code lines)), misplaced files (0: a new suite
+named after a pass or ticket, or split off a small owner suite), doc-only checks (3), patches per unit (2), and four
+on new units only, each 0: units with no check, units with more than 8 checks that carry no message, units whose body
+(name, docstring aside) equals an existing unit's, and groups of 3 or more units in one file that differ only in
+literals (parametrize them). Each over cap lists its units under the cap line. The
+`tests:` key in `flow.yaml` sets `caps.<id>` and extra `large_markers`. A cap over its limit shows `OVER`; a reason
+of 8 words or more in `<flow dir>/test_budget.json` (`{"large": {"reason": "...", "by": "agent"}}`) is shown beside
+it, marked when the agent wrote it. The numbers are journalled once per base and head as a `test_guard` event. The
+section never stops the gate or the merge; if the guard fails it prints one `test guard: unavailable (...)` line.
 
 While the newest default branch sweep is red (see "The default branch sweep" below), `merge --merge` is held: it
 records nothing, changes nothing and exits 1 with the red tip, the merges since the last green sweep, and how to lift

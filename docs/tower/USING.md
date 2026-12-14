@@ -328,7 +328,12 @@ the running orchestrator keeps the old path in memory: stop it first. **Add repo
 name and path, even one flow3 has never run. When this Tower was started without start/stop support,
 the page shows the exact `up --live` command to restart it with. A repo chip's menu keeps only the fast
 actions (hide/show, pause/resume, start/stop once the path is known) and an **Open orchestrator** link
-to that repo's card. Hide is the only way to remove a repo for now.
+to that repo's card.
+
+**Remove** takes a repo off the board (`POST /api/repo/remove`). It needs a stopped orchestrator, no live
+or unreadable flows and no open commands, and asks you to confirm. Nothing is deleted: its folders move to
+`~/.claude/flow3/_removed/<repo>-<time>/`. To restore it, move `flow3/` back to `~/.claude/flow3/<repo>`
+and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if flow3 runs in it again.
 
 ## The tabs
 
@@ -354,10 +359,14 @@ to that repo's card. Hide is the only way to remove a repo for now.
   epic, tags, and a summary like "2 questions · waiting 5m". Each row expands to show option mini-cards
   (label, Recommended badge, consequence, option impact, affects chips, supporters, opposers, others line,
   Select this option) and similar decisions. Recommended is marked but never pre-selected; Select this option
-  answers in one click. A Re-sort button appears when the order changes. Re-sort orders by priority, then
-  merge gates first, then fewest open cards, then longest waiting. Answer a card by picking an option or
-  writing a reply. A reply shows its receipt (each card's state before and after, and the answer recorded)
-  when the orchestrator has run it. Merge gates offer merge, send back and stop. The repo chips at
+  only drafts your pick: the card folds to one green line that opens again to change it. The last box on every
+  card is **Write my own answer**. **Reject** hides an option from the card; it is listed at the end with
+  **Restore**. Rejecting is only a view filter in this browser and is never sent. A Re-sort button appears when the order changes. Re-sort orders by priority, then
+  merge gates first, then fewest open cards, then longest waiting. Nothing is sent until **Send reply**, which
+  sends every pick and anything you typed or dictated as one reply. A card your words contradict stays open, and
+  you can send with some cards unanswered. A reply shows its receipt (each card's state before and after, and the
+  answer recorded)
+  when the orchestrator has run it. Merge gates offer merge, send back and stop; a conflicting one offers update from main instead of merge. The repo chips at
   the top hide a repo's items, except urgent ones and stops; stops from hidden repos show and count in
   the browser tab-title count, and a hidden repo with a stop still shows its orchestrator banner. Each tab has a search box to find a ticket by number, text or state.
 - **Board.** One column per stage (queued, worktree, plan, spec tests, implement, review, fix, ship,
@@ -433,6 +442,28 @@ to that repo's card. Hide is the only way to remove a repo for now.
 The page can notify you when a new item needs you, if the browser allows notifications.
 
 ## Merge gates
+
+Expanding a merge-gate card shows a recap above the buttons:
+
+- A verdict. Red: the base branch already has a commit naming the issue, or the branch conflicts with it.
+  Amber: review findings left unfixed, a failed check, a branch that moved since ship, or something that
+  could not be worked out. Green: none of these was found, which is not proof the branch is safe.
+- Commits behind and ahead of `origin/<base>`, conflicting files, the date the branch last had the base,
+  the last commit date, cost and the pull request.
+- What changed, the check results, review findings, anything deferred or decided, and the files changed.
+
+**Conflicts.** A card whose branch conflicts with its base has no Merge button; Send back and Stop stay, and
+**Update from main** (the button names the base) takes Merge's place. It merges the base into the branch, runs the
+check, pushes and returns to the merge gate. Clear conflicts are settled without asking; where the two sides disagree
+about behaviour you get an ordinary question card, and the merge finishes with your answer. The gate then lists the
+conflicting files and how they were settled. It never merges the pull request.
+`flow3 merge --merge` on the command line is unchanged: it still tries to resolve conflicts itself.
+
+**Copy** in a card's header opens Claude in the worktree with a first message naming the ticket and the gate,
+stop or questions it is at.
+
+It is read from the flow's records and the local checkout. Tower calls no forge and fetches nothing, so the
+comparison is only as new as the "last fetched" time it shows.
 
 A merge-gate row shows the short sha it will merge (the first 7 characters of the recorded head). Merge
 checks that the branch has not moved since you looked. The check covers moves made before the decision is

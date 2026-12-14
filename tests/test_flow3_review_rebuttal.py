@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from _test_harness import Harness  # noqa: E402
+from _template_repo import seeded_repo  # noqa: E402
 from _tempdirs import temp_dir  # noqa: E402
 
 TMP = Path(temp_dir(prefix="flow3-test-")).resolve()
@@ -60,18 +61,10 @@ class Box:
         self.fids = fids or ["r0-1"]
         origin = TMP / ("o%d.git" % n)
         clone = TMP / ("c%d" % n)
-        sh(["git", "init", "--bare", "-q", "-b", "main", str(origin)], TMP)
-        sh(["git", "clone", "-q", str(origin), str(clone)], TMP)
-        sh(["git", "config", "user.name", "t"], clone)
-        sh(["git", "config", "user.email", "t@example.invalid"], clone)
-        (clone / ".claude").mkdir()
-        (clone / ".claude" / "flow.yaml").write_text(
-            "provider: local\ncheck: {full: 'true'}\n" + ("questions: {panel_stances: true}\n" if stances else ""))
-        (clone / "README.md").write_text("hi\n")
-        sh(["git", "add", "-A"], clone)
-        sh(["git", "commit", "-q", "-m", "init"], clone)
-        sh(["git", "push", "-q", "origin", "main"], clone)
-        base = sh(["git", "rev-parse", "HEAD"], clone)
+        base = seeded_repo(TMP, origin, clone, {
+            ".claude/flow.yaml":
+                "provider: local\ncheck: {full: 'true'}\n" + ("questions: {panel_stances: true}\n" if stances else ""),
+            "README.md": "hi\n"})
         (clone / "src").mkdir()
         (clone / "src" / "a.py").write_text("x = 1\n")
         sh(["git", "add", "-A"], clone)

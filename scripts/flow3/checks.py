@@ -145,6 +145,40 @@ def _forget_child(agents_dir: Path, proc: "subprocess.Popen[bytes]") -> None:
         agents.forget(agents_dir, proc.pid)
 
 
+# A placeholder covers a command from before Popen until agents.record: if flow3 dies in between, the scratch sweep
+# still sees the folder as busy. It lapses after the command's timeout plus this grace (scratch._commands_state).
+PLACEHOLDER_GRACE_SECS = 60
+PLACEHOLDER_NO_TIMEOUT_SECS = 3600  # the timeout a placeholder assumes when the command has none
+
+
+def _write_placeholder(agents_dir: Path, timeout_secs: Optional[int]) -> Optional[Path]:
+    """Write `pending-<owner pid>-<hex>.json` into agents_dir atomically and return its path, or None when it could
+    not be written (the check goes on without it; nothing is logged)."""
+    started_at = time.time()
+    limit = timeout_secs if timeout_secs is not None else PLACEHOLDER_NO_TIMEOUT_SECS
+    name = "%s%d-%s.json" % (agents.PLACEHOLDER_PREFIX, os.getpid(), os.urandom(8).hex())
+    target = agents_dir / name
+    tmp = agents_dir / (name + ".tmp")
+    try:
+        agents_dir.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps({"placeholder": True, "owner_pid": os.getpid(), "started_at": started_at,
+                                   "timeout_secs": timeout_secs,
+                                   "expires_at": started_at + limit + PLACEHOLDER_GRACE_SECS}))
+        os.replace(str(tmp), str(target))
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        return None
+    return target
+
+
+def _drop_placeholder(path: Optional[Path]) -> None:
+    """Delete a placeholder; a missing file or any other OSError is ignored."""
+    if path is not None:
+        with contextlib.suppress(OSError):
+            path.unlink()
+
+
 def run(command: str, cwd: Path, mode: str, timeout_secs: int, out_path: Path,
         env: Optional[Mapping[str, str]] = None,
         on_wait: Optional[check_queue.OnWait] = None,
@@ -162,7 +196,9 @@ def run(command: str, cwd: Path, mode: str, timeout_secs: int, out_path: Path,
     on_start, when given, is called once the turn is held and before the command starts, so a caller
     can sample the worktree at the moment the command begins rather than while it queued.
     agents_dir, when given, records the command's process in that registry while it runs, so a --commit after
-    a dead driver can stop it (see agents.py).
+    a dead driver can stop it (see agents.py). From just before the command starts until it is recorded, a
+    `pending-*.json` placeholder in agents_dir marks the folder busy for the scratch sweep; it is deleted once the
+    record is written, and in any case when the command ends.
     """
     out_path.parent.mkdir(parents=True, exist_ok=True)
     queued = mode not in UNQUEUED_MODES
@@ -185,12 +221,21 @@ def run(command: str, cwd: Path, mode: str, timeout_secs: int, out_path: Path,
         timed_out = False
         start = time.monotonic()
         with open(str(out_path), "wb") as sink:
-            proc = subprocess.Popen(command, shell=True, cwd=str(cwd), stdin=subprocess.DEVNULL,
-                                    stdout=sink, stderr=subprocess.STDOUT, env=child_env,
-                                    start_new_session=True)
+            placeholder = _write_placeholder(agents_dir, timeout_secs) if agents_dir is not None else None
+            try:
+                proc = subprocess.Popen(command, shell=True, cwd=str(cwd), stdin=subprocess.DEVNULL,
+                                        stdout=sink, stderr=subprocess.STDOUT, env=child_env,
+                                        start_new_session=True)
+            except BaseException:
+                _drop_placeholder(placeholder)
+                raise
             try:
                 if agents_dir is not None:
-                    agents.record(agents_dir, proc.pid, role=mode, label=command[:80])
+                    agents.record(agents_dir, proc.pid, role=mode, label=command[:80],
+                                  timeout_secs=timeout_secs)
+                    # record() never raises; a record that was not written keeps the placeholder until the end.
+                    if agents.has_record(agents_dir, proc.pid):
+                        _drop_placeholder(placeholder)
                 if held:
                     check_queue.attach_child(held, proc.pid)
                 try:
@@ -203,6 +248,7 @@ def run(command: str, cwd: Path, mode: str, timeout_secs: int, out_path: Path,
                         pass
                     proc.wait()
             finally:
+                _drop_placeholder(placeholder)
                 if agents_dir is not None:
                     _forget_child(agents_dir, proc)
         duration = time.monotonic() - start

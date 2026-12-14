@@ -3,8 +3,8 @@
 //   export function Card(props: {
 //     card: QuestionCard;
 //     disabled?: boolean;                       // true disables every option button
-//     onAnswer: (optionId: string) => void;     // called with the clicked option's id
-//     onAnswerText?: (optionId: string, text: string) => void; // a needs_text option, with its text
+//     draft?: Draft;                            // the unsent pick; a picked card folds to one line
+//     onDraft: (draft: Draft | null) => void;   // { option }, { option, text } or { text }; null clears
 //   }): JSX.Element
 //
 //   // types.ts. QuestionCard is a flow3 question card (scripts/flow3/questions.py) as served in
@@ -22,11 +22,11 @@
 //                question?: string; answer_text?: string; reason?: string }[];
 //   }
 //
-// Display order (top to bottom, #681): context (why), the impact line, "Hard to undo" when not reversible,
-// question (decision), then one option mini-card per option, then the precedent (similar decisions, each with
+// Display order (top to bottom): the question (decision), Context (why), Impact (with "Hard to undo" when not
+// reversible), then one option mini-card per option, then the precedent (similar decisions, each with
 // its date as YYYY-MM-DD). The ticket title lives in the row header (TicketHeader), not on the card.
 // Each option mini-card is a role="group" named by the option label. It holds the consequence, the experts
-// who favour it ("✓ who — why"), a "Recommended" text badge on the recommended option, and a button named
+// tally with the first reason, opening to each person, a "Recommended" text badge on the recommended option, and a button named
 // "Select this option". All card text is rendered as text, never as HTML.
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -84,7 +84,7 @@ test("a card whose text contains <script> shows it as text", () => {
         options: [{ id: "a", label: evil, consequence: evil }],
         experts: [{ who: evil, favours: "a", why: evil }],
       }}
-      onAnswer={() => {}}
+      onDraft={() => {}}
     />,
   );
   expect(container.querySelector("script")).toBeNull();
@@ -92,8 +92,8 @@ test("a card whose text contains <script> shows it as text", () => {
   expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined();
 });
 
-test("a card shows context, question, then each option mini-card with its impact and supporters, then precedent", () => {
-  render(<Card card={base} onAnswer={() => {}} />);
+test("a card shows question, context, then each option mini-card with its impact and supporters, then precedent", () => {
+  render(<Card card={base} onDraft={() => {}} />);
   const context = screen.getByText(/Context text Zed/);
   const question = screen.getByText(/Question text Zed\?/);
   const alpha = screen.getByRole("group", { name: "Option Alpha" });
@@ -103,8 +103,8 @@ test("a card shows context, question, then each option mini-card with its impact
   const expert = within(beta).getByText(/Because Zed/);
   const precedent = screen.getByText(/Earlier answer Zed/);
   const chain = [
-    context,
     question,
+    context,
     alpha,
     alphaImpact,
     beta,
@@ -120,26 +120,26 @@ test("a card shows context, question, then each option mini-card with its impact
 });
 
 test("every option's consequence is shown", () => {
-  render(<Card card={base} onAnswer={() => {}} />);
+  render(<Card card={base} onDraft={() => {}} />);
   expect(screen.getByText(/Consequence Alpha/)).toBeInTheDocument();
   expect(screen.getByText(/Consequence Beta/)).toBeInTheDocument();
 });
 
 test("the precedent shows the earlier decision with its date", () => {
-  render(<Card card={base} onAnswer={() => {}} />);
+  render(<Card card={base} onDraft={() => {}} />);
   expect(screen.getByText(/2026-11-02/)).toBeInTheDocument();
   expect(screen.getByText(/Earlier answer Zed/)).toBeInTheDocument();
 });
 
 test("a card with no similar decisions renders without a precedent entry", () => {
-  render(<Card card={{ ...base, similar: [] }} onAnswer={() => {}} />);
+  render(<Card card={{ ...base, similar: [] }} onDraft={() => {}} />);
   expect(screen.queryByText(/Earlier answer Zed/)).toBeNull();
   expect(screen.getByText(/Question text Zed\?/)).toBeInTheDocument();
 });
 
-test("clicking an option calls onAnswer with that option's id", async () => {
+test("clicking an option drafts that option's id", async () => {
   const onAnswer = vi.fn();
-  render(<Card card={base} onAnswer={onAnswer} />);
+  render(<Card card={base} onDraft={onAnswer} />);
   await userEvent.click(
     within(screen.getByRole("group", { name: "Option Alpha" })).getByRole(
       "button",
@@ -147,12 +147,12 @@ test("clicking an option calls onAnswer with that option's id", async () => {
     ),
   );
   expect(onAnswer).toHaveBeenCalledTimes(1);
-  expect(onAnswer).toHaveBeenCalledWith("a");
+  expect(onAnswer).toHaveBeenCalledWith({ option: "a" });
 });
 
 test("disabled disables every option button", async () => {
   const onAnswer = vi.fn();
-  render(<Card card={base} disabled onAnswer={onAnswer} />);
+  render(<Card card={base} disabled onDraft={onAnswer} />);
   const a = within(
     screen.getByRole("group", { name: "Option Alpha" }),
   ).getByRole("button", { name: /^Select this option: / });
@@ -166,7 +166,7 @@ test("disabled disables every option button", async () => {
 });
 
 test("the recommended option says so in text, not only by colour", () => {
-  render(<Card card={base} onAnswer={() => {}} />);
+  render(<Card card={base} onDraft={() => {}} />);
   expect(
     within(screen.getByRole("group", { name: "Option Beta" })).getByText(
       "Recommended",
@@ -180,40 +180,37 @@ test("the recommended option says so in text, not only by colour", () => {
 });
 
 test("no option is marked recommended when the card has no recommendation", () => {
-  render(<Card card={{ ...base, recommended: null }} onAnswer={() => {}} />);
+  render(<Card card={{ ...base, recommended: null }} onDraft={() => {}} />);
   expect(screen.queryByText(/recommended/i)).toBeNull();
 });
 
-test("card shows context, then impact line headed Why it matters, then decision, then option mini-cards", () => {
-  const card = {
-    ...base,
-    impact: "Saves time",
-    risk: undefined,
-    outcome: undefined,
-  };
-  render(<Card card={card} onAnswer={() => {}} />);
-  const context = screen.getByText(/Context text Zed/);
-  const whyHeading = screen.getByText(/Why it matters/);
-  const impactText = screen.getByText(/Saves time/);
-  const decision = screen.getByText(/Question text Zed\?/);
-  const alpha = screen.getByRole("group", { name: "Option Alpha" });
+test("card shows the question first, then Context, Impact and the options", () => {
+  render(<Card card={{ ...base, impact: "Saves time" }} onDraft={() => {}} />);
+  const chain = [
+    screen.getByRole("heading", { name: "Question text Zed?" }),
+    screen.getByRole("heading", { name: "Context" }),
+    screen.getByText(/Context text Zed/),
+    screen.getByRole("heading", { name: "Impact" }),
+    screen.getByText(/Saves time/),
+    screen.getByRole("group", { name: "Option Alpha" }),
+  ];
+  for (let i = 0; i < chain.length - 1; i++) {
+    expect(before(chain[i] as HTMLElement, chain[i + 1] as HTMLElement)).toBe(
+      true,
+    );
+  }
+});
 
-  // Verify order: context < why/impact < decision < alpha
-  expect(
-    context.compareDocumentPosition(whyHeading) &
-      Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
-  expect(
-    whyHeading.compareDocumentPosition(decision) &
-      Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
-  expect(
-    impactText.compareDocumentPosition(decision) &
-      Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
-  expect(
-    decision.compareDocumentPosition(alpha) & Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
+test("long context shows its first sentence until more is pressed", async () => {
+  render(
+    <Card
+      card={{ ...base, why: "First point. Second point." }}
+      onDraft={() => {}}
+    />,
+  );
+  expect(screen.queryByText(/Second point/)).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "more" }));
+  expect(screen.getByText(/Second point/)).toBeInTheDocument();
 });
 
 test("impact line with only risk shows from the risk label", () => {
@@ -225,7 +222,7 @@ test("impact line with only risk shows from the risk label", () => {
         risk: "Could break",
         outcome: undefined,
       }}
-      onAnswer={() => {}}
+      onDraft={() => {}}
     />,
   );
   expect(screen.getByText(/from the risk/)).toBeInTheDocument();
@@ -241,7 +238,7 @@ test("impact line with only outcome shows from what you get label", () => {
         risk: undefined,
         outcome: "Better UX",
       }}
-      onAnswer={() => {}}
+      onDraft={() => {}}
     />,
   );
   expect(
@@ -251,16 +248,16 @@ test("impact line with only outcome shows from what you get label", () => {
 });
 
 test("Hard to undo shows only when reversible is false", () => {
-  render(<Card card={{ ...base, reversible: false }} onAnswer={() => {}} />);
+  render(<Card card={{ ...base, reversible: false }} onDraft={() => {}} />);
   expect(screen.getByText(/Hard to undo/)).toBeInTheDocument();
 });
 
 test("reversible true or absent shows no Hard to undo", () => {
   const { rerender } = render(
-    <Card card={{ ...base, reversible: true }} onAnswer={() => {}} />,
+    <Card card={{ ...base, reversible: true }} onDraft={() => {}} />,
   );
   expect(screen.queryByText(/Hard to undo/)).toBeNull();
-  rerender(<Card card={base} onAnswer={() => {}} />);
+  rerender(<Card card={base} onDraft={() => {}} />);
   expect(screen.queryByText(/Hard to undo/)).toBeNull();
 });
 
@@ -269,7 +266,7 @@ test("unenriched card shows muted line Similar past decisions are loaded for the
     <Card
       card={{ ...base, similar: [] }}
       enriched={false}
-      onAnswer={() => {}}
+      onDraft={() => {}}
     />,
   );
   expect(
@@ -281,23 +278,18 @@ test("unenriched card shows muted line Similar past decisions are loaded for the
 
 test("an enriched card with no similar decisions shows no muted line", () => {
   render(
-    <Card
-      card={{ ...base, similar: [] }}
-      enriched={true}
-      onAnswer={() => {}}
-    />,
+    <Card card={{ ...base, similar: [] }} enriched={true} onDraft={() => {}} />,
   );
   expect(screen.queryByText(/Similar past decisions load/)).toBeNull();
 });
 
 test("Hard to undo uses the amber warning colour, which has a dark-mode remap", () => {
-  render(<Card card={{ ...base, reversible: false }} onAnswer={() => {}} />);
+  render(<Card card={{ ...base, reversible: false }} onDraft={() => {}} />);
   expect(screen.getByText("Hard to undo")).toHaveClass("text-amber-800");
 });
 
 test("a needs_text option asks for text and sends it with the option", async () => {
   const onAnswer = vi.fn();
-  const onAnswerText = vi.fn();
   render(
     <Card
       card={{
@@ -312,8 +304,7 @@ test("a needs_text option asks for text and sends it with the option", async () 
           },
         ],
       }}
-      onAnswer={onAnswer}
-      onAnswerText={onAnswerText}
+      onDraft={onAnswer}
     />,
   );
   await userEvent.click(
@@ -323,13 +314,66 @@ test("a needs_text option asks for text and sends it with the option", async () 
     ),
   );
   expect(onAnswer).not.toHaveBeenCalled();
-  const send = screen.getByRole("button", { name: "Send Provide it" });
+  const send = screen.getByRole("button", { name: "Use Provide it" });
   expect(send).toBeDisabled();
   await userEvent.type(
     screen.getByRole("textbox", { name: /Provide it: details/ }),
     "use port 8080",
   );
   await userEvent.click(send);
-  expect(onAnswerText).toHaveBeenCalledWith("c", "use port 8080");
-  expect(onAnswer).not.toHaveBeenCalled();
+  expect(onAnswer).toHaveBeenCalledWith({
+    option: "c",
+    text: "use port 8080",
+  });
+});
+
+test("a picked card folds to one line that opens again to change or clear it", async () => {
+  const onDraft = vi.fn();
+  render(<Card card={base} draft={{ option: "a" }} onDraft={onDraft} />);
+  expect(screen.queryByRole("group")).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: /Change/ }));
+  expect(
+    screen.getByRole("button", { name: /^Selected: / }),
+  ).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Clear my pick" }));
+  expect(onDraft).toHaveBeenCalledWith(null);
+});
+
+test("any card takes an answer in the human's own words", async () => {
+  const onDraft = vi.fn();
+  render(<Card card={base} onDraft={onDraft} />);
+  await userEvent.type(
+    screen.getByRole("textbox", { name: "Write my own answer" }),
+    "neither, drop it",
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Use my answer" }));
+  expect(onDraft).toHaveBeenCalledWith({ text: "neither, drop it" });
+});
+
+test("a rejected option is hidden, listed at the end, and can be restored", async () => {
+  const onRejected = vi.fn();
+  const onDraft = vi.fn();
+  const { rerender } = render(
+    <Card card={base} onDraft={onDraft} onRejected={onRejected} />,
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Reject: Option Alpha" }),
+  );
+  expect(onRejected).toHaveBeenLastCalledWith(["a"]);
+  expect(onDraft).not.toHaveBeenCalled();
+
+  rerender(
+    <Card
+      card={base}
+      rejected={["a"]}
+      onDraft={onDraft}
+      onRejected={onRejected}
+    />,
+  );
+  expect(screen.queryByRole("group", { name: "Option Alpha" })).toBeNull();
+  expect(screen.getByText("Rejected (1)")).toBeTruthy();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Restore: Option Alpha" }),
+  );
+  expect(onRejected).toHaveBeenLastCalledWith([]);
 });

@@ -1,6 +1,6 @@
 """Shared helpers for the v2 driver Layer 2 test suites (step loop, recovery, ship guard).
 
-Everything here drives the real driver CLI in a subprocess under a temp HOME, with a fake ``gh`` on
+Everything here drives the real driver CLI (in a subprocess via ``run_cli``, or in-process via ``run_cli_inproc``) under a temp HOME, with a fake ``gh`` on
 PATH and fake step agents that only write receipts into the flow dir. No model is run.
 
 Not a test suite by itself: run_all.py only picks up test_*.py files.
@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -80,6 +80,22 @@ def run_cli(home: Path, *args: str, extra_env: Optional[Dict[str, str]] = None) 
         timeout=120,
     )
     return proc.returncode, proc.stdout, proc.stderr
+
+
+def run_cli_inproc(home: Path, *args: str, extra_env: Optional[Dict[str, str]] = None) -> Tuple[int, str, str]:
+    """``run_cli`` without the interpreter start: the driver runs in this process through ``_inproc.run_python``.
+
+    The environment is replaced, not overlaid, so CLAUDE_CODE_SESSION_ID stays absent and HOME is the temp HOME,
+    exactly as in ``run_cli``. Subprocesses the driver itself starts (git, the fake gh) stay real. Not for cases
+    that need signals, real fds, a timeout or startup-only env; keep those on ``run_cli``.
+    """
+    from _inproc import run_python
+
+    proc = run_python([str(MAIN), *args], env=base_env(home, extra_env), cwd=str(home), replace_env=True)
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+RunCli = Callable[..., Tuple[int, str, str]]
 
 
 def next_line(stdout: str) -> Tuple[str, Path]:
@@ -158,16 +174,22 @@ def write_receipt(flow: Path, step: str, attempt: int, decision: str = "OK", ext
     )
 
 
-def start_flow(home: Path, extra_env: Optional[Dict[str, str]] = None) -> Tuple[Path, Dict[str, Any]]:
-    """Create a v2 flow dir with init, then start it. Returns (flow dir, the worktree SPAWN directive)."""
+def start_flow(
+    home: Path, extra_env: Optional[Dict[str, str]] = None, runner: Optional[RunCli] = None
+) -> Tuple[Path, Dict[str, Any]]:
+    """Create a v2 flow dir with init, then start it. Returns (flow dir, the worktree SPAWN directive).
+
+    ``runner`` defaults to ``run_cli`` (a subprocess); pass ``run_cli_inproc`` to run the driver in-process.
+    """
+    run = runner or run_cli
     flow = home / ".claude" / "flows-v2" / "owner_name" / "486-probe-abc123"
-    code, out, err = run_cli(
+    code, out, err = run(
         home, "init", "--flow", str(flow), "--worktree", str(home / "wt"), "--repo", "owner/name",
         extra_env=extra_env,
     )
     if code != 0:
         raise AssertionError(f"init exited {code}: {err}")
-    code, out, err = run_cli(home, "start", "--flow", str(flow), extra_env=extra_env)
+    code, out, err = run(home, "start", "--flow", str(flow), extra_env=extra_env)
     if code != 0:
         raise AssertionError(f"start exited {code}: {err}")
     verb, directive = next_line(out)
@@ -188,12 +210,15 @@ def drive_happy_path(
     env: Dict[str, str],
     before_next: Optional[Dict[str, Any]] = None,
     max_steps: int = 30,
+    runner: Optional[RunCli] = None,
 ) -> Tuple[str, Path, List[str]]:
     """Answer each SPAWN with an OK receipt and call ``next --after notification``.
 
     ``before_next`` maps a step name to a callable run before the ``next`` call that follows that step's
     receipt (used to change the fake gh mode). Returns (last verb, last directive, steps spawned in order).
+    ``runner`` defaults to ``run_cli`` (a subprocess); pass ``run_cli_inproc`` to run the driver in-process.
     """
+    run = runner or run_cli
     before_next = before_next or {}
     spawned: List[str] = []
     for _ in range(max_steps):
@@ -203,7 +228,7 @@ def drive_happy_path(
         write_receipt(flow, step, current["attempt"], extra=extra)
         if step in before_next:
             before_next[step]()
-        code, out, err = run_cli(home, "next", "--flow", str(flow), "--after", "notification", extra_env=env)
+        code, out, err = run(home, "next", "--flow", str(flow), "--after", "notification", extra_env=env)
         if code != 0:
             raise AssertionError(f"next exited {code} after {step}: {err}")
         verb, directive = next_line(out)

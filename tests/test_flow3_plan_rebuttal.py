@@ -24,6 +24,7 @@ os.environ["FLOW3_FAKE_SCRIPT"] = str(SCRIPT)
 os.environ["FLOW3_FAKE_LOG"] = str(LOG)
 
 from _test_harness import Harness  # noqa: E402
+from _template_repo import seeded_repo  # noqa: E402
 
 from scripts.flow3 import config, context, heal, questions, repoconfig, runner, schemas  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
@@ -48,25 +49,16 @@ def make_ctx(trust="normal", stances=False):
     issue = _COUNTER[0]
     origin = TMP / ("o%d.git" % issue)
     clone = TMP / ("c%d" % issue)
-    sh(["git", "init", "--bare", "-q", "-b", "main", str(origin)], TMP)
-    sh(["git", "clone", "-q", str(origin), str(clone)], TMP)
-    sh(["git", "config", "user.name", "t"], clone)
-    sh(["git", "config", "user.email", "t@example.invalid"], clone)
-    (clone / ".claude").mkdir()
     text = ("provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s, confirm_plan: false%s}\n"
             % (trust, ", panel_stances: true" if stances else ""))
-    (clone / ".claude" / "flow.yaml").write_text(text)
+    seeded_repo(TMP, origin, clone, {
+        ".claude/flow.yaml": text, "README.md": "hi\n",
+        "docs/principles.md":
+            "# Goal\nA small tool.\n\n## P-x: Reuse\nStatement: Reuse the helper.\nSpirit: One place to fix.\n"
+            "Revisit if: The helper does not fit.\n"})
     # trust and confirm_plan only count from the outside file
     repoconfig.external_config_file(clone).parent.mkdir(parents=True, exist_ok=True)
     repoconfig.external_config_file(clone).write_text(text)
-    (clone / "README.md").write_text("hi\n")
-    (clone / "docs").mkdir()
-    (clone / "docs" / "principles.md").write_text(
-        "# Goal\nA small tool.\n\n## P-x: Reuse\nStatement: Reuse the helper.\nSpirit: One place to fix.\n"
-        "Revisit if: The helper does not fit.\n")
-    sh(["git", "add", "-A"], clone)
-    sh(["git", "commit", "-q", "-m", "init"], clone)
-    sh(["git", "push", "-q", "origin", "main"], clone)
     issues = origin / "flow3" / "issues"
     issues.mkdir(parents=True)
     (issues / ("%d.md" % issue)).write_text("# Plan ticket\n\n\nAdd a thing to src/mod.py.\n")
@@ -130,7 +122,7 @@ def good_plan():
              "acceptance": ["c2"], "after": ["u1"]},
         ],
         "interfaces": [],
-        "test_spec": [{"id": "t1", "behaviour": "it works", "test_file": "tests/test_mod.py"}],
+        "test_spec": [{"id": "t1", "behaviour": "it works", "test_file": "tests/test_mod.py", "home": "tests/test_mod.py"}],
     }
 
 

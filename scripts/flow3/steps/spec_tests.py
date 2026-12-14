@@ -176,10 +176,15 @@ def _finish(ctx: Ctx, files: List[str], commit: Optional[str], skipped: str, sum
 
 
 def _summary_of(result: Optional[CallResult]) -> str:
-    """The author's own one-line summary from a call's output, or "" when the call gave none."""
+    """
+    The author's own one-line summary from a call's output, or "" when the call gave none. When the author says the
+    test budget left something out (`over_budget_reason`), that is appended, so the record never hides it.
+    """
     if result is None or not isinstance(result.output, dict):
         return ""
-    return str(result.output.get("summary") or "").strip()
+    said = str(result.output.get("summary") or "").strip()
+    over = str(result.output.get("over_budget_reason") or "").strip()
+    return "%s Over budget: %s" % (said, over) if over else said
 
 
 def _author_file(ctx: Ctx, plan: Dict[str, Any], i: int, f: str, state: Dict[str, Any],

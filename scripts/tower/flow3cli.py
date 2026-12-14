@@ -123,6 +123,8 @@ class Gateway:
             if not notes.strip():
                 raise ValueError("send_back needs notes")
             decision = ["--send-back=%s" % notes]
+        elif action == "update":
+            decision = ["--update"]
         elif action == "stop":
             decision = ["--stop=%s" % notes] if notes else ["--stop"]
         else:

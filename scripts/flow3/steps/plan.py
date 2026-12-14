@@ -22,6 +22,7 @@ who answers a question: questions.resolve still decides that (decision 61).
 
 import hashlib
 import json
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -137,6 +138,46 @@ def validate_plan(plan: Dict[str, Any]) -> List[str]:
         errors.append("test_spec is empty and no untestable_reason is given")
     return errors
 
+
+# A pass- or issue-named suite: test_<digits>_*, or a stem ending in _spec, or holding _spec_blind, _review_fixes or
+# _followups. Matched on the stem's ends and markers, so an owner like test_flow3_spec_tests.py is not caught.
+_PASS_NAMED = re.compile(r"^test_\d+_|^test_spec_blind_|_spec$|_spec_blind(_|$)|_review_fixes(_|$)|_followups(_|$)")
+_TEST_DIRS = ("tests", "test", "__tests__")
+
+
+def _tests_root(path: str) -> str:
+    """The tests root of a repo-relative test path: up to and including its first tests directory, else its directory."""
+    parts = [p for p in path.strip().strip("/").split("/") if p and p != "."]
+    for i, part in enumerate(parts[:-1]):
+        if part in _TEST_DIRS:
+            return "/".join(parts[:i + 1])
+    return "/".join(parts[:-1])
+
+
+def home_errors(plan: Dict[str, Any]) -> List[str]:
+    """
+    Problems with the test_spec items' `home` (the owner suite each test belongs in). A missing `home` is unknown
+    and never an error here: stored plans written before the field existed must still load. These errors are
+    advisory: the stage sends them back once, then keeps the plan and records a warning; they never stop a ticket.
+    """
+    errors: List[str] = []
+    for item in plan.get("test_spec") or []:
+        if not isinstance(item, dict):
+            continue
+        home = str(item.get("home") or "").strip()
+        if not home:
+            continue
+        tid, test_file = item.get("id"), str(item.get("test_file") or "")
+        root = _tests_root(test_file)
+        if root and not (home + "/").startswith(root + "/"):
+            errors.append("test %s: home %s is not under %s/, the tests root of its test_file %s"
+                          % (tid, home, root, test_file))
+        stem = home.rsplit("/", 1)[-1]
+        stem = stem.rsplit(".", 1)[0] if "." in stem else stem
+        if _PASS_NAMED.search(stem):
+            errors.append("test %s: home %s is named for a pass or an issue; name the suite that owns the code "
+                          "(test_<owner>.py, or test_<owner>_<topic>.py for a behaviour area)" % (tid, home))
+    return errors
 
 # -- small helpers ----------------------------------------------------------------------------
 
@@ -1330,6 +1371,8 @@ def _worth_lines(d: Dict[str, Any]) -> List[str]:
             who = _names(x.get("raised_by"))
             lines.append("- %s%s%s" % (x["item"], " %s" % x["why"] if x.get("why") else "",
                                        " (raised by %s)" % who if who else ""))
+    for e in d.get("home_warnings") or []:
+        lines.append("- Spec test home kept after one revision, though still off: %s." % e)
     for lens, reason in d.get("north_star_blind") or []:
         lines.append("- North Star Nick's %s scout was blind (%s): Nick judged this plan without that source." % (lens, reason))
     known =[str(i) for i in d.get("principle_ids") or []]
@@ -1466,7 +1509,8 @@ def _render_plan(plan: Dict[str, Any]) -> List[Tuple[str, str]]:
             "- `%s`%s" % (i.get("signature"), " (%s)" % i["file"] if i.get("file") else "")
             for i in plan["interfaces"])))
     spec = plan.get("test_spec") or []
-    sections.append(("Test spec", "\n".join("- %s: %s (%s)" % (t.get("id"), t.get("behaviour"), t.get("test_file"))
+    sections.append(("Test spec", "\n".join("- %s: %s (%s, home %s)" % (t.get("id"), t.get("behaviour"), t.get("test_file"),
+                                                                       t.get("home") or "unknown")
                                             for t in spec)
                      or "Untestable: %s" % plan.get("untestable_reason")))
     if plan.get("existing_test_edits"):
@@ -1715,6 +1759,16 @@ def run(ctx: Ctx) -> StageResult:
                          + "\n".join("- " + e for e in errors),
                     answers="(no new answers)")
             continue
+        bad_home = home_errors(syn["plan"])
+        if bad_home and not d.get("home_sent"):
+            d["home_sent"] = True
+            d["phase"] = "validation"
+            _resume(ctx, d, "plan_synthesis_gaps",
+                    gaps="Some test_spec items name a bad `home` (the owner suite the test belongs in):\n"
+                         + "\n".join("- " + e for e in bad_home),
+                    answers="(no new answers)")
+            continue
+        d["home_warnings"] = bad_home  # kept, not a stop: the later tidy stage needs only a usable home
         stop = plan_split_step.check(ctx, d, _settle, lambda dd: _save(ctx, dd))
         if stop is not None:
             return stop

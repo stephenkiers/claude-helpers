@@ -8,7 +8,7 @@ the driver's own vocabulary: calls, checks, failures, stops, stage results, and 
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Literal, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Literal, Mapping, Optional, Tuple
 
 # The stages a flow moves through, in order. "merge_gate" is the human gate; "done" is terminal.
 STAGES: Tuple[str, ...] = (
@@ -53,6 +53,19 @@ SETTLED_FROM: Tuple[str, ...] = ("", "repo", "ticket_body", "comment", "plan")
 SettledFrom = Literal["", "repo", "ticket_body", "comment", "plan"]
 
 FLOW_STATUSES: Tuple[str, ...] = ("running", "waiting_human", "merge_gate", "stopped", "done")
+
+# The error stages a resume writes before it knows whether it will run: a refusal, and a failed --commit.
+REFUSED_STAGE = "resume_refused"
+COMMIT_FAILED_STAGE = "resume_commit"
+
+
+def resume_bookkeeping(ev: Mapping[str, Any]) -> bool:
+    """A row a resume writes before it knows whether it will run: the driver_start pin, and a refusal or a failed
+    commit. The dead driver's last real event is the last row that is not one of these. The engine (dead-driver
+    record) and ticket_metrics (the active/idle split) both use this one predicate."""
+    if ev.get("kind") == "driver_start":
+        return True
+    return ev.get("kind") == "error" and ev.get("stage") in (REFUSED_STAGE, COMMIT_FAILED_STAGE)
 
 
 class FlowStop(Exception):
@@ -304,7 +317,7 @@ class Event:
       "stage_needs_human" stage                 a stage wrote a question batch
       "stage_failed"   stage, stop_cls, reason, evidence, tried
       "answered"                                the open batch has been answered
-      "merge_decision" decision ("merge" | "send_back" | "stop"), notes, expect_head
+      "merge_decision" decision ("merge" | "send_back" | "update" | "stop"), notes, expect_head
       "resume"                                  the human (or Tower) re-entered the flow; release and
                                                 release_paths ask for the one-attempt spec-file release
       "merged_elsewhere"                        the flow's PR was merged outside flow3, and the caller has

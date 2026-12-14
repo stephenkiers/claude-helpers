@@ -3,6 +3,7 @@
 
 import _test_harness  # noqa: F401  (isolates direct runs)
 
+import json
 import os
 import subprocess
 import sys
@@ -20,7 +21,7 @@ from typing import Any, Dict, List, Tuple  # noqa: E402
 
 from scripts.flow3 import cli, codepin, engine, record, repoconfig  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
-from scripts.flow3.types import Event, FlowStop, StageResult  # noqa: E402
+from scripts.flow3.types import Event, FlowState, FlowStop, StageResult  # noqa: E402
 
 h = Harness("flow3 engine")
 ROOT = Path(_TMP) / "proj"
@@ -391,8 +392,6 @@ h.test_result("clean wrong branch: resume refused, no stage runs", msg is not No
 
 # #915 (1): a merge decision without --expect-head still pins the head the gate showed, so a hand commit made at the
 # gate is shipped again and asked about, never merged unseen.
-from scripts.flow3.types import FlowState  # noqa: E402
-
 pinned: List[Any] = []
 gate = FlowDir.create("proj", 915, "Merge pin", ROOT)
 gate.set_flow_state(FlowState(stage="merge_gate", status="merge_gate"))
@@ -468,5 +467,81 @@ unpinned = FlowDir.create("proj", 9844, "Not pinned", ROOT)
 engine.run_flow(unpinned, Event("start"), make_stages({}), ctx)
 h.test_result("#984: an engine run without pin records no driver_start",
               not any(e["kind"] == "driver_start" for e in unpinned.events()))
+
+# r0-3 / r0-24: a refused resume (driver_start, error, driver_start) after a dead driver. The dead driver's last
+# real event is stage_start, not the refusal's error or the driver_start rows.
+dead_last = FlowDir.create("proj", 9501, "dead driver last", ROOT)
+dead_last.set_flow_state(FlowState(stage="implement", status="running"))
+dead_rows = [
+    {"ts": "2026-01-10T00:00:00+00:00", "kind": "transition", "status": "running"},
+    {"ts": "2026-01-10T00:01:00+00:00", "kind": "stage_start", "stage": "implement"},
+    {"ts": "2026-01-10T00:02:00+00:00", "kind": "driver_start"},
+    {"ts": "2026-01-10T00:02:00+00:00", "kind": "error", "stage": engine.REFUSED_STAGE, "reason": "dirty tree"},
+    {"ts": "2026-01-10T00:03:00+00:00", "kind": "driver_start"},
+]
+(dead_last.path / "events.jsonl").write_text("".join(json.dumps(r) + "\n" for r in dead_rows))
+engine._record_dead_driver(dead_last)
+died = [e for e in dead_last.events() if e.get("kind") == "driver_died"]
+h.test_result("r0-3: after a refused resume, driver_died names the dead driver's stage_start as last_event",
+              len(died) == 1 and died[0].get("last_event") == "stage_start"
+              and died[0].get("last_ts") == "2026-01-10T00:01:00+00:00", str(died))
+
+# r0-16: a crashed resume left a driver_start with no driver_died; the next resume's pin is the second one.
+crashed = FlowDir.create("proj", 9502, "crashed resume", ROOT)
+crashed.set_flow_state(FlowState(stage="implement", status="running"))
+crashed_rows = [
+    {"ts": "2026-01-10T00:00:00+00:00", "kind": "transition", "status": "running"},
+    {"ts": "2026-01-10T00:01:00+00:00", "kind": "stage_start", "stage": "implement"},
+    {"ts": "2026-01-10T00:02:00+00:00", "kind": "driver_start"},
+    {"ts": "2026-01-10T00:03:00+00:00", "kind": "driver_start"},
+]
+(crashed.path / "events.jsonl").write_text("".join(json.dumps(r) + "\n" for r in crashed_rows))
+engine._record_dead_driver(crashed)
+died_c = [e for e in crashed.events() if e.get("kind") == "driver_died"]
+h.test_result("r0-16: after a crashed resume, driver_died names the dead driver's stage_start as last_event",
+              len(died_c) == 1 and died_c[0].get("last_event") == "stage_start"
+              and died_c[0].get("last_ts") == "2026-01-10T00:01:00+00:00", str(died_c))
+
+# r1-8 / r1-11: a failed --commit (COMMIT_FAILED_STAGE error) at the tail is bookkeeping, so it is skipped too.
+commit_failed = FlowDir.create("proj", 9503, "commit failed tail", ROOT)
+commit_failed.set_flow_state(FlowState(stage="merge", status="running"))
+commit_rows = [
+    {"ts": "2026-01-10T00:00:00+00:00", "kind": "transition", "status": "running"},
+    {"ts": "2026-01-10T00:01:00+00:00", "kind": "stage_start", "stage": "merge"},
+    {"ts": "2026-01-10T00:02:00+00:00", "kind": "driver_start"},
+    {"ts": "2026-01-10T00:02:00+00:00", "kind": "error", "stage": engine.COMMIT_FAILED_STAGE, "reason": "git"},
+    {"ts": "2026-01-10T00:03:00+00:00", "kind": "driver_start"},
+]
+(commit_failed.path / "events.jsonl").write_text("".join(json.dumps(r) + "\n" for r in commit_rows))
+engine._record_dead_driver(commit_failed)
+died_cf = [e for e in commit_failed.events() if e.get("kind") == "driver_died"]
+h.test_result("r1-8: a failed --commit at the tail is skipped, so driver_died names stage_start as last_event",
+              len(died_cf) == 1 and died_cf[0].get("last_event") == "stage_start"
+              and died_cf[0].get("last_ts") == "2026-01-10T00:01:00+00:00", str(died_cf))
+
+# r1-21: dead driver, resume, failed --commit, resume again. The second driver_died must carry the original last event.
+twice = FlowDir.create("proj", 9504, "dead driver then failed commit", ROOT)
+twice.set_flow_state(FlowState(stage="merge", status="running"))
+twice_rows = [
+    {"ts": "2026-01-10T00:00:00+00:00", "kind": "transition", "status": "running"},
+    {"ts": "2026-01-10T00:01:00+00:00", "kind": "stage_start", "stage": "merge"},
+    {"ts": "2026-01-10T00:02:00+00:00", "kind": "driver_start"},
+    {"ts": "2026-01-10T00:02:00+00:00", "kind": "driver_died", "stage": "merge",
+     "last_event": "stage_start", "last_ts": "2026-01-10T00:01:00+00:00"},
+    {"ts": "2026-01-10T00:02:00+00:00", "kind": "error", "stage": engine.COMMIT_FAILED_STAGE, "reason": "hook"},
+    {"ts": "2026-01-10T00:03:00+00:00", "kind": "driver_start"},
+]
+(twice.path / "events.jsonl").write_text("".join(json.dumps(r) + "\n" for r in twice_rows))
+engine._record_dead_driver(twice)
+died_t = [e for e in twice.events() if e.get("kind") == "driver_died"]
+h.test_result("r1-21: after a failed commit, the second driver_died still names the original last event",
+              len(died_t) == 2 and died_t[-1].get("last_event") == "stage_start"
+              and died_t[-1].get("last_ts") == "2026-01-10T00:01:00+00:00", str(died_t))
+# r2-3 / r2-6: the second journalled reason keeps the original event's stage (stage_start (merge)). The fixture writes
+# the first driver_died straight into events.jsonl, so it has no journal line; only the second death, recorded by the
+# _record_dead_driver call above, is journalled.
+twice_lines = [ln for ln in (twice.path / "journal.md").read_text().splitlines() if "after a dead driver" in ln]
+h.test_result("r2-3: the second dead-driver reason keeps the stage of the original event",
+              len(twice_lines) == 1 and "stage_start (merge)" in twice_lines[-1], str(twice_lines))
 
 h.summarize_and_exit()

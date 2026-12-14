@@ -27,8 +27,8 @@
 //     api.getReceipt(repo, id), polled at an interval of 1 second or less while it answers 404; when it
 //     arrives the box is enabled again (cleared) and the receipt is shown: for each receipt card, its question
 //     text and its answer (or "open" when after === "open").
-//   - An option's "Select this option" button (inside the option's group, named by its label) POSTs kind
-//     "answer_option", payload {issue, card: card.id, option: option.id}.
+//   - An option's "Select this option" button (inside the option's group, named by its label) only drafts the
+//     pick and folds the card. "Send reply" sends one reply: a "<card>: <option>" line per pick, then the free text.
 //   - Merge gate entry: buttons "Merge", "Send back" and "Stop" and a textbox with name /notes/i. They POST
 //     kind "merge", payload {issue, action: "merge" | "send_back" | "stop", notes?: <trimmed notes>,
 //     flow: <entry.flow>, head?: <entry.head, only with action "merge" and only when the entry has one>}.
@@ -39,8 +39,7 @@
 //     once sent.
 //   - snapshot.orchestrators[repo] not alive, or with last_error, shows one folded notice per repo with how to start it.
 //   - After a receipt, cards the receipt reports as still "open" stay on screen.
-//   - An option with needs_text sends a reply "<card>: <option> — <text>" (flow3's fast path needs an exact
-//     "card: option" line, so text goes through the reply path).
+//   - An option with needs_text drafts "<card>: <option> — <text>".
 //   - Every entry is a row; there is no needs-rest counts block on this tab (#681).
 //   - The copy button is named "Copy command to open this flow in Claude"; its visible text reports
 //     "Copied" or "Copy failed".
@@ -170,6 +169,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   sessionStorage.clear();
+  localStorage.clear();
 });
 
 test("a card whose text contains <script> shows it as text", () => {
@@ -260,18 +260,28 @@ test("a reply box belongs to one ticket: replying on one leaves the other enable
   expect(commandsPosted()[0]?.payload).toEqual({ issue: 12, text: "hello" });
 });
 
-test("clicking an option button sends an answer_option command", async () => {
-  render(ui(snap([entry()])));
-  await userEvent.click(
-    within(screen.getByRole("group", { name: /Beta q1/ })).getByRole("button", {
-      name: /^Select this option: /,
-    }),
+test("picks are held until Send reply, then go as one reply with the words", async () => {
+  render(ui(snap([entry({ cards: [card("q1"), card("q2")] })])));
+  const t = within(screen.getByTestId("ticket-alpha-12"));
+  for (const name of [/Beta q1/, /Alpha q2/]) {
+    await userEvent.click(
+      within(t.getByRole("group", { name })).getByRole("button", {
+        name: /^Select this option: /,
+      }),
+    );
+  }
+  expect(t.queryByRole("group")).toBeNull();
+  expect(commandsPosted()).toHaveLength(0);
+  await userEvent.type(
+    t.getByRole("textbox", { name: /reply/i }),
+    "keep it small",
   );
+  await userEvent.click(t.getByRole("button", { name: "Send reply" }));
   await waitFor(() => expect(commandsPosted()).toHaveLength(1));
   expect(commandsPosted()[0]).toEqual({
     repo: "alpha",
-    kind: "answer_option",
-    payload: { issue: 12, card: "q1", option: "b" },
+    kind: "reply",
+    payload: { issue: 12, text: "q1: b\nq2: a\n\nkeep it small" },
   });
 });
 
@@ -551,7 +561,8 @@ test("an option that needs text is sent as a reply naming the card and option", 
     t.getByRole("textbox", { name: /Something else: details/ }),
     "use a queue",
   );
-  await userEvent.click(t.getByRole("button", { name: "Send Something else" }));
+  await userEvent.click(t.getByRole("button", { name: "Use Something else" }));
+  await userEvent.click(t.getByRole("button", { name: "Send reply" }));
   await waitFor(() => expect(commandsPosted()).toHaveLength(1));
   expect(commandsPosted()[0]).toEqual({
     repo: "alpha",
@@ -589,7 +600,11 @@ test("the copy button reports success and failure", async () => {
   // fireEvent, not userEvent: userEvent installs its own clipboard stub.
   const copyName = "Copy command to open this flow in Claude";
   fireEvent.click(screen.getByRole("button", { name: copyName }));
-  expect(writeText).toHaveBeenCalledWith("cd '/tmp/wt' && claude");
+  expect(writeText).toHaveBeenCalledWith(
+    expect.stringMatching(
+      /^cd '\/tmp\/wt' && claude '.*issue #\d+ \(repo alpha\)/,
+    ),
+  );
   expect(await screen.findByText("Copied")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: copyName }));
   expect(await screen.findByText("Copy failed")).toBeInTheDocument();

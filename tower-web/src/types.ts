@@ -128,6 +128,28 @@ export interface NeedsEntry {
   head?: string | null;
 }
 
+/** GET /api/merge-gate, from scripts/tower/mergecard.py `build`. */
+export interface MergeRecap {
+  level: "ok" | "warn" | "danger";
+  warnings: string[];
+  base: string;
+  head: string | null;
+  facts: {
+    ahead: number | null;
+    behind: number | null;
+    branched_at: string | null;
+    head_at: string | null;
+    /** null: unknown, not "none". */
+    conflicts: string[] | null;
+    base_commits_naming_issue: string[];
+    files: { path: string; added: number | null; removed: number | null }[];
+    fetched_at: string | null;
+  };
+  sections: { title: string; lines: string[] }[];
+  cost_usd: number | null;
+  pr_url: string | null;
+}
+
 export type FlowStatus =
   | "running"
   | "waiting_human"
@@ -240,7 +262,7 @@ export interface CommandPayloads {
   make_rule: { issue: number; epic: number; text: string };
 }
 
-export type MergeAction = "merge" | "send_back" | "stop";
+export type MergeAction = "merge" | "send_back" | "update" | "stop";
 
 /** One command as a discriminated union on `kind`. */
 export type CommandInput = {

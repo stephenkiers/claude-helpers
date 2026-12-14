@@ -46,13 +46,13 @@ own PR bot — not a lint/test gate). The `justfile` at the repo root is the act
   changed-file tests. The selector (`scripts/check-minimum.py`) maps each changed file to the suites it owns
   (`test_<name>*.py`), not every suite that mentions it; its docstring has the rules. The merge gate runs the full check and is the authoritative gate; a minimum pass never satisfies it.
 - `just lint` — `ruff check .` (rules pinned in `ruff.toml` to the narrow, non-stylistic
-  `E4`/`E7`/`E9`/`F` set — real errors like unused imports and undefined names, not style opinions)
+  `E4`/`E7`/`E9`/`F` set — real errors like unused imports and undefined names, not style opinions — plus `B011`, `assert False`, in `tests/` only)
   plus `shellcheck` on every tracked `*.sh` file.
 - `just typecheck` — `mypy` over the `files =` list in `mypy.ini`: `scripts/workflow/`,
   `scripts/flow-accept.py`, `scripts/spike-effort.py`, `scripts/precedent-log.py`,
   `scripts/precedent-digest.py`, `scripts/flow-ledger.py`, `scripts/primary-checkout-drift.py`,
   `scripts/flow-verify-receipt.py`, `scripts/review-ruling.py`, `scripts/unit-sizing.py`,
-  `scripts/unit-progress.py`, `scripts/flow-render-questions.py`, `scripts/flow_driver/`, `scripts/flow3/`, `scripts/flow3-check-minutes.py`, `scripts/tower/`, `scripts/test-cleanup-check.py`, `scripts/test-change-check.py`, `scripts/wait-files.py`, `scripts/cowboy-coder.py`, `scripts/bench-implement.py`, and `scripts/bench-supervise.py`. Requires
+  `scripts/unit-progress.py`, `scripts/flow-render-questions.py`, `scripts/flow_driver/`, `scripts/flow3/`, `scripts/flow3-check-minutes.py`, `scripts/tower/`, `scripts/test-cleanup-check.py`, `scripts/test-change-check.py`, `scripts/wait-files.py`, `scripts/cowboy-coder.py`, `scripts/bench-implement.py`, `scripts/bench-supervise.py`, and `scripts/testctl/`. Requires
   `pip install -r requirements-dev.txt` to get `mypy==1.16.1`. Type-checks the workflow CLI layer
   and all its dependencies at signature level, targeting Python 3.10+. `flow-verify-receipt.py` also
   opts into `strict-equality` with an inline `# mypy: strict-equality`.
@@ -61,7 +61,8 @@ own PR bot — not a lint/test gate). The `justfile` at the repo root is the act
   suites listed in `SERIAL_ONLY` in `tests/run_all.py` run alone after the pool. That set holds
   only `test_run_all_worktree_isolation.py`, kept serial by human decision (#759): it starts overlapping check runs
   of its own and asserts on how they overlap, with fixed deadlines. Add a suite only if it cannot run in the pool
-  (shared fixed paths, or asserts that cannot tolerate load).
+  (shared fixed paths, or asserts that cannot tolerate load). Every run ends with a `Runtime` block (inform only): per-suite CPU next to wall, the change from the newest baseline
+  recorded by a full passing run at the tip of main (kept in `<git common dir>/claude-helpers-test-timings.json`, at most 5), the largest movers, new suites, and the critical path (`wall floor`).
 - Direct runs (`python3 tests/test_x.py`) are safe and isolated: the harness (`tests/_test_harness.py`) re-runs the
   file as a child under `run_all.suite_env(tmp)`, so `HOME` points at a temp dir and nothing leaks into
   `~/.claude`. The re-run sets `CLAUDE_TESTS_ISOLATED=1`, which marks the child as already isolated (no second
@@ -72,6 +73,9 @@ own PR bot — not a lint/test gate). The `justfile` at the repo root is the act
   envs built by helpers, comprehensions, `pop` or positional passing are not checked and remain the author's responsibility.
 - `scripts/check-pseudonyms.py` (run by `just lint`) — fails with `file:line` only if a tracked file contains a term from the local, uncommitted `~/.claude/pseudonyms.txt` (override: `CLAUDE_PSEUDONYMS_FILE`); skips silently when the file is absent, so forks are unaffected.
 - `just fix` — `ruff check . --fix` for what's auto-fixable.
+- `just test-guard` — inform-only: counts what this branch adds to the tests against `origin/main` (new units small/large, test lines, misplaced suites, doc-only checks, patches; and on new units only: no check, more than 8 unlabelled checks, duplicate bodies, same-shape groups of 3+) and prints each per-ticket cap (`scripts/testctl/`, #1077). Always exits 0 and is not part of `just check`; the flow3 merge gate shows the same numbers.
+- `just mutation-run` — read-only periodic mutation run (`python3 -m scripts.testctl mutation`, #1097): pseudo-tested functions, surviving mutants and suites with no unique kill, from each module's owner suites run in a temporary worktree. Scoped by module, CPU-budgeted (30 min default) and resumable; each mutant waits in the check queue at low priority. Runs are stored under `~/.claude/testctl/mutation/<owner>.<name>/`. Not part of `just check`; see `docs/testctl-mutation.md` for a weekly schedule.
+- `python3 -m scripts.testctl sweep --level scan|mechanical (--repo <path> | --all)` — test cleanup for any repo (#1099). `scan` prints one table across repos and writes nothing; `mechanical` tidies Python suites on a local `chore/test-tidy-<date>` worktree (exact dups with a named survivor, pass-named suites moved home, break-it-checked folds; one commit per batch), runs one full check at low queue priority, reverts the batch that turned a suite red, and never pushes. Resumable; state under `~/.claude/testctl/sweeps/` (`TESTCTL_SWEEP_HOME`). `--level full` and vitest are not built yet.
 
 This is wired into `.claude/repo-cache.json` (`commands.check` = `"just check"`, etc.), the same
 cache `/shipit`, `/cleanup`, and `/merge-and-cleanup` already read generically for any project — so

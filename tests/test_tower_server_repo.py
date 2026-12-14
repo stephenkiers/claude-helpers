@@ -134,4 +134,47 @@ h.test_result("suggest: <repo>-co layout beats the glob", sug("alpha") == str(re
 h.test_result("suggest: <repo>/worktrees/main beats everything", sug("alpha") == str(repos / "alpha" / "worktrees" / "main"))
 h.test_result("suggest: glob chars in a name do not match widely", sug("al*") is None)
 
+# ---- remove ------------------------------------------------------------------------------------
+def remove(repo: str) -> Tuple[int, Any]:
+    s, _, d = app.handle("POST", "/api/repo/remove", GOOD, json.dumps({"repo": repo}).encode())
+    return s, json.loads(d.decode())
+
+
+FLOW3 = TMP / "flow3"
+(FLOW3 / "idle").mkdir()
+(FLOW3 / "idle" / "keep.txt").write_text("history")
+(TOWER / "idle").mkdir()
+(TOWER / "idle" / "control.json").write_text("{}")
+s, o = remove("idle")
+moved = Path(o.get("moved_to", ""))
+h.test_result("remove: 200 and the repo leaves the board", s == 200 and "idle" not in app.known_repos(), "%s %r" % (s, o))
+h.test_result("remove: both folders are kept under _removed",
+              moved.parent == FLOW3 / "_removed" and (moved / "flow3" / "keep.txt").read_text() == "history"
+              and (moved / "tower" / "control.json").is_file(), str(moved))
+
+(FLOW3 / "broken" / "1-a").mkdir(parents=True)
+(FLOW3 / "broken" / "1-a" / "state.json").write_text("not json")
+s, o = remove("broken")
+h.test_result("remove: an unreadable flow is refused", s == 409 and (FLOW3 / "broken").is_dir(), "%s %r" % (s, o))
+
+(TOWER / "cmd" / "commands" / "pending").mkdir(parents=True)
+(TOWER / "cmd" / "control.json").write_text("{}")
+tower_server.commands.submit("cmd", "pause", {"paused": True})
+s, o = remove("cmd")
+h.test_result("remove: an open command is refused", s == 409 and (TOWER / "cmd").is_dir(), "%s %r" % (s, o))
+
+(TOWER / "live").mkdir()
+(TOWER / "live" / "control.json").write_text("{}")
+(TOWER / "live" / "orchestrator.json").write_text(json.dumps({"running": True, "pid": os.getpid()}))
+s, o = remove("live")
+h.test_result("remove: a running orchestrator is refused", s == 409 and (TOWER / "live").is_dir(), "%s %r" % (s, o))
+
+(FLOW3 / "slots").mkdir()
+(TOWER / "slots").mkdir()
+(TOWER / "slots" / "control.json").write_text("{}")
+s, o = remove("slots")
+h.test_result("remove: never moves a flow3 scratch folder", s == 200 and (FLOW3 / "slots").is_dir(), "%s %r" % (s, o))
+s, o = remove("nosuch")
+h.test_result("remove: unknown repo is 400", s == 400, "%s %r" % (s, o))
+
 h.summarize_and_exit()

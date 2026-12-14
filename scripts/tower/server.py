@@ -20,6 +20,7 @@ import os
 import re
 import logging
 import secrets
+import shutil
 import subprocess
 import threading
 import time
@@ -34,7 +35,7 @@ from scripts.workflow import check_queue
 from . import (addplan, colors, commands, disk, heals, issue_links, lineup, needs, orchestrator, precedents, reader,
                tickets, timeline, timings)
 from .paths import repo_dir, tower_home
-from .store import atomic_write_json, read_json
+from .store import LockBusy, atomic_write_json, locked, read_json
 from .supervisor import SupervisorError
 from .util import exc_line, one_line
 from scripts.workflow.repo_identity import config_home
@@ -59,6 +60,9 @@ _TYPES = {
     ".txt": "text/plain; charset=utf-8",
 }
 MISSING_DIST_PAGE = b"Tower web app is not built: run `npm run build` in tower-web, then reload."
+# A repo with any of these cannot be removed (an unreadable flow might be a live one).
+LIVE_STATUSES = frozenset({"running", "waiting_human", "merge_gate", "unreadable"})
+OPEN_STATUSES = frozenset({"pending", "running"})
 ENRICH_LIMIT = 3  # Enrichment (similar decisions) is capped at the first 3 entries; also needs.queue's top.
 # Card.tsx's muted line repeats this number; tests/test_tower_server_extra.py checks they agree.
 
@@ -339,10 +343,10 @@ class TowerApp:
             "/api/snapshot": self.snapshot, "/api/precedents": self._precedents, "/api/timeline": self._timeline,
             "/api/receipt": self._receipt, "/api/flow": self._flow, "/api/flow-log": self._flow_log, "/api/disk": self._disk,
             "/api/check-queue": self._check_queue, "/api/check-queue/limits": self._check_limits,
-            "/api/command": self._command_status}
+            "/api/command": self._command_status, "/api/merge-gate": self._merge_gate}
         posts: Dict[str, Callable[[Dict[str, Any]], Any]] = {
             "/api/command": self._command, "/api/view": self._view, "/api/orchestrator": self._orchestrator,
-            "/api/repo": self._register_repo, "/api/add-plan": self._add_plan,
+            "/api/repo": self._register_repo, "/api/repo/remove": self._remove_repo, "/api/add-plan": self._add_plan,
             "/api/check-queue/move": self._check_move, "/api/check-queue/limit": self._check_limit}
         if method == "GET" and path in gets:
             return _json_response(200, gets[path](query))
@@ -665,6 +669,13 @@ class TowerApp:
         detail["head"] = self._head_of(repo, name, {repo: [detail]}, {})
         return detail
 
+    def _merge_gate(self, query: Dict[str, List[str]]) -> Any:
+        repo = self._repo(self._param(query, "repo"))
+        try:
+            return reader.merge_recap(repo, self._param(query, "flow"))
+        except reader.FlowDetailError as exc:
+            raise ApiError(exc.status, exc.message)
+
     def _flow_log(self, query: Dict[str, List[str]]) -> Any:
         repo = self._repo(self._param(query, "repo"))
         try:
@@ -779,6 +790,44 @@ class TowerApp:
             path.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_json(path, doc)
         return {"ok": True, "repo": repo, "repo_root": root}
+
+    def _remove_repo(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Take an idle repo off the board by moving its state aside; nothing is deleted.
+
+        Refused while its orchestrator runs, a flow is live (or unreadable, so it might be) or a
+        command is open. The folders go to ``$FLOW3_HOME/_removed/<repo>-<time>/{tower,flow3}``.
+        """
+        repo = data.get("repo")
+        if not isinstance(repo, str) or not self._valid_name(repo):
+            raise ApiError(400, "invalid repo")
+        with self._control_lock:
+            if repo not in self.known_repos():
+                raise ApiError(400, "unknown repo: %s" % repo)
+            tower_dir = self.home / repo
+            # A name the reader skips ("slots", "tmp*", "_*") is not a repo folder under the flow3 home.
+            flow_dir = reader._home() / repo if repo in reader.repos() else None
+            busy = "stop the orchestrator for %s first" % repo
+            if orchestrator.liveness(repo)["alive"]:
+                raise ApiError(409, busy)
+            try:
+                # Held across the move so that no orchestrator can start in between.
+                with locked(tower_dir / "orchestrator.lock", blocking=False):
+                    flows = reader.snapshot(repo).get("flows") or []
+                    if any(f.get("status") in LIVE_STATUSES for f in flows):
+                        raise ApiError(409, "%s has live or unreadable flows" % repo)
+                    if any(c.get("status") in OPEN_STATUSES for c in commands.recent(repo, 10 ** 6)):
+                        raise ApiError(409, "%s has open commands" % repo)
+                    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+                    dest = reader._home() / "_removed" / ("%s-%s" % (repo, stamp))
+                    dest.mkdir(parents=True)
+                    if flow_dir is not None:
+                        shutil.move(str(flow_dir), str(dest / "flow3"))
+                    shutil.move(str(tower_dir), str(dest / "tower"))
+            except LockBusy:
+                raise ApiError(409, busy) from None
+            except OSError as exc:
+                raise ApiError(500, "could not remove %s: %s" % (repo, exc_line(exc))) from None
+        return {"ok": True, "repo": repo, "moved_to": str(dest)}
 
     def _orchestrator(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Start or stop one repo's orchestrator. A repo Tower has not seen needs ``repo_root`` once."""

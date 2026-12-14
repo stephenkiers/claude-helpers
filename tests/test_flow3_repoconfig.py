@@ -16,6 +16,7 @@ os.environ.pop("FLOW3_CONFIG_HOME", None)  # this suite checks the default locat
 os.environ.pop("CLAUDE_CHECK_MAX_CONCURRENT", None)  # run_all pins it to 0; this suite asserts doctor's default and flow.yaml limit notes
 
 from _test_harness import Harness  # noqa: E402
+from _template_repo import seeded_repo  # noqa: E402
 
 
 def sh(args, cwd):
@@ -27,18 +28,7 @@ def make_repo(name, files=None):
     """A bare origin plus a clone with main pushed. Returns (clone, origin)."""
     origin = TMP / (name + "-origin.git")
     clone = TMP / name
-    sh(["git", "init", "--bare", "-q", "-b", "main", str(origin)], TMP)
-    sh(["git", "clone", "-q", str(origin), str(clone)], TMP)
-    sh(["git", "config", "user.name", "t"], clone)
-    sh(["git", "config", "user.email", "t@example.invalid"], clone)
-    for rel, text in (files or {"README.md": "hi\n"}).items():
-        p = clone / rel
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text)
-    sh(["git", "add", "-A"], clone)
-    sh(["git", "commit", "-q", "-m", "init"], clone)
-    sh(["git", "push", "-q", "origin", "main"], clone)
-    sh(["git", "remote", "set-head", "origin", "main"], clone)
+    seeded_repo(TMP, origin, clone, files or {"README.md": "hi\n"}, set_head=True)
     return clone, origin
 
 
@@ -997,5 +987,59 @@ h.test_result("render still accepts real booleans for these keys",
 h.test_result("the template comment says the outside file path, and not 'this repo file'",
               "(<config home>/<owner>.<name>.flow.yaml); in an in-repo .claude/flow.yaml they are capped"
               in repoconfig.render({"check": {"full": "x"}}) and "this repo file" not in repoconfig.render({"check": {"full": "x"}}))
+
+# -- doctor reports the leftovers it deleted even when the doctor body raises (r0-14, r0-25, r0-28, r0-45)
+import contextlib  # noqa: E402
+import io  # noqa: E402
+import tempfile  # noqa: E402
+import time as _time  # noqa: E402
+
+_raise_repo, _ = make_repo("doctor_raises")
+write_cfg(_raise_repo, "true", '  tests: "pytest {files}"\n')
+_leftover_root = TMP / "doctor-raises-root"
+_leftover_root.mkdir()
+_old_folder = _leftover_root / "flow3-doctor-old"
+_old_folder.mkdir()
+(_old_folder / "data").write_text("x")
+_stamp = _time.time() - 8 * 86400
+os.utime(str(_old_folder / "data"), (_stamp, _stamp))
+os.utime(str(_old_folder), (_stamp, _stamp))
+_real_body = repoconfig._doctor_body
+
+
+def _boom(repo_root, run_checks):
+    raise RuntimeError("body raised")
+
+
+_saved_tempdir = tempfile.tempdir
+tempfile.tempdir = str(_leftover_root)
+_err = io.StringIO()
+_raised = False
+try:
+    repoconfig._doctor_body = _boom
+    with contextlib.redirect_stderr(_err):
+        try:
+            repoconfig.doctor(_raise_repo)
+        except RuntimeError:
+            _raised = True
+finally:
+    repoconfig._doctor_body = _real_body
+    tempfile.tempdir = _saved_tempdir
+h.test_result("T20 doctor body raising propagates the exception", _raised)
+h.test_result("T20 doctor body raising still reports the deleted unmarked leftover on stderr",
+              "flow3: deleted unmarked leftover " in _err.getvalue() and _old_folder.name in _err.getvalue(),
+              _err.getvalue())
+h.test_result("T20 the aged unmarked folder was deleted by the sweep", not _old_folder.exists())
+
+# #1077: the `tests:` mapping for the inform-only test guard, validated by testctl's own parser
+cfg = repoconfig.parse("check:\n  full: x\ntests:\n  caps:\n    large: 4\n  large_markers: [slow_fixture]\n")
+h.test_result("#1077: tests: caps and large_markers are kept for the merge gate's guard",
+              cfg.tests_guard == {"caps": {"large": 4}, "large_markers": ["slow_fixture"]}, repr(cfg.tests_guard))
+h.test_result("#1077: no tests: key leaves the guard on its defaults",
+              repoconfig.parse("check:\n  full: x\n").tests_guard == {})
+h.test_result("#1077: an unknown key under tests: is an error naming it",
+              raises("check:\n  full: x\ntests:\n  limits: 3\n", "limits"))
+h.test_result("#1077: an unknown cap under tests.caps: is an error naming it",
+              raises("check:\n  full: x\ntests:\n  caps:\n    huge: 1\n", "huge"))
 
 h.summarize_and_exit()

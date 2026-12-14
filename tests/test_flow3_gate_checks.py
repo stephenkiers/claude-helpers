@@ -13,7 +13,8 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3.gate_checks import check_lines  # noqa: E402
+from scripts.flow3.gate_checks import check_lines, test_guard_lines  # noqa: E402
+from scripts.testctl import guard  # noqa: E402
 
 h = Harness("flow3 gate checks")
 
@@ -89,5 +90,18 @@ CASES: List[Tuple[str, List[Dict[str, Any]], bool, bool, List[str]]] = [
 for name, events, specs, tests_cmd, want in CASES:
     got = check_lines(events, has_spec_files=specs, has_tests_command=tests_cmd, full_command=FULL)
     h.test_result(name, got == want, "\n got: %r\nwant: %r" % (got, want))
+
+# #1077: the `Tests added (inform only)` section
+got = test_guard_lines(None, "git failed:\n  bad revision")
+h.test_result("#1077: a guard error is one line naming the reason",
+              got == ["  test guard: unavailable (git failed: bad revision)"], repr(got))
+unit = {"id": "tests/test_a.py::test_x", "size": "large", "why": "calls subprocess.run", "doc_only": 0,
+        "patches": 0, "lines": 5}
+report = guard.evaluate([unit], [], 5, 100, [], guard.GuardConfig(), {})
+got = test_guard_lines(report)
+h.test_result("#1077: a report renders indented, with the unit counts first and one line per cap",
+              got[0] == "  1 new test unit(s): 0 small, 1 large; 0 changed"
+              and sum(1 for ln in got if ln.startswith("  large ") or ln.startswith("  ratio ")) == 2
+              and "    large: tests/test_a.py::test_x (calls subprocess.run)" in got, "\n".join(got))
 
 h.summarize_and_exit()

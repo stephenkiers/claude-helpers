@@ -117,44 +117,43 @@ test("Select button is disabled while busy", async () => {
   expect(onSelect).not.toHaveBeenCalled();
 });
 
-// Test 23: Supporter and opposer text format
-test("supporter shows as check mark and name with reason", () => {
+// Test 23: the closed tally, then each person when opened
+const toggle = () => screen.getByRole("button", { name: /reasons: Alpha$/ });
+
+test("the closed tally counts both sides and recaps the first reason and concern", () => {
   show(baseCard, ALPHA);
+  expect(toggle()).toHaveAccessibleName(
+    "1 for, 1 against. Show reasons: Alpha",
+  );
+  expect(toggle()).toHaveAttribute("aria-expanded", "false");
   const group = screen.getByRole("group", { name: "Alpha" });
-  expect(within(group).getByText(/✓ Nick — keeps scope/)).toBeInTheDocument();
+  expect(group).toHaveTextContent("Why: keeps scope (Nick)");
+  expect(group).toHaveTextContent("Concern: too slow (Carl)");
+  expect(within(group).queryByRole("listitem")).toBeNull();
 });
 
-test("opposer shows as x mark and name with problem", () => {
+test("opening the tally shows each person with a bold verdict", async () => {
   show(baseCard, ALPHA);
-  const group = screen.getByRole("group", { name: "Alpha" });
-  expect(within(group).getByText(/✗ Carl — too slow/)).toBeInTheDocument();
+  await userEvent.click(toggle());
+  const [nick, carl] = screen.getAllByRole("listitem");
+  expect(nick).toHaveTextContent("Nick✓ Recommends thiskeeps scope");
+  expect(carl).toHaveTextContent("Carl✗ Against. Recommends: Betatoo slow");
+  expect(screen.getByText("✓ Recommends this")).toHaveClass("font-bold");
 });
 
-test("muted line shows for experts who prefer another option", () => {
+test("an expert who prefers another option without objecting is counted apart", async () => {
   const card = {
     ...baseCard,
-    experts: [
-      {
-        who: "Nick",
-        favours: "a",
-        why: "keeps scope",
-        reply: undefined,
-        was: undefined,
-        absent_reason: undefined,
-      },
-      {
-        who: "Carl",
-        favours: "b",
-        why: "is flexible",
-        reply: undefined,
-        was: undefined,
-        absent_reason: undefined,
-      },
-    ],
+    experts: [{ who: "Carl", favours: "b", why: "is flexible" }],
   };
   show(card, ALPHA);
-  const group = screen.getByRole("group", { name: "Alpha" });
-  expect(within(group).getByText(/prefers another option/)).toBeInTheDocument();
+  expect(toggle()).toHaveAccessibleName(
+    "0 for, 0 against, 1 neutral. Show reasons: Alpha",
+  );
+  await userEvent.click(toggle());
+  expect(screen.getByRole("listitem")).toHaveTextContent(
+    "Recommends instead: Beta",
+  );
 });
 
 // Test 24: affects chips
@@ -244,67 +243,21 @@ test("empty option impact renders nothing", () => {
   expect(group.querySelectorAll("p")).toHaveLength(1);
 });
 
-// Test 26: Expert stance chip
-test("expert stance held renders chip with held text", () => {
+// Test 26: only a changed mind is marked
+test.each([
+  ["moved", true],
+  ["hold", false],
+  [undefined, false],
+])("stance %s marks a changed mind: %s", async (stance, marked) => {
   const card = {
     ...baseCard,
-    experts: [
-      {
-        who: "Nick",
-        favours: "a",
-        why: "keeps scope",
-        stance: "hold",
-        reply: undefined,
-        was: undefined,
-        absent_reason: undefined,
-      },
-    ],
+    experts: [{ who: "Nick", favours: "a", why: "keeps scope", stance }],
   };
   show(card, ALPHA);
-  expect(screen.getByText(/held/)).toBeInTheDocument();
-});
-
-test("expert stance moved renders chip with moved text", () => {
-  const card = {
-    ...baseCard,
-    experts: [
-      {
-        who: "Nick",
-        favours: "a",
-        why: "keeps scope",
-        stance: "moved",
-        reply: undefined,
-        was: undefined,
-        absent_reason: undefined,
-      },
-    ],
-  };
-  show(card, ALPHA);
-  expect(screen.getByText(/moved/)).toBeInTheDocument();
-});
-
-test("absent stance renders no chip", () => {
-  const card = {
-    ...baseCard,
-    experts: [
-      {
-        who: "Nick",
-        favours: "a",
-        why: "keeps scope",
-        reply: undefined,
-        was: undefined,
-        absent_reason: undefined,
-      },
-    ],
-  };
-  show(card, ALPHA);
-  // Should have the expert name and reason, but no stance text
-  const group = screen.getByRole("group", { name: "Alpha" });
-  expect(within(group).getByText(/Nick/)).toBeInTheDocument();
-  expect(within(group).queryByText(/^(held|moved|absent)$/)).toBeNull();
-  expect(within(group).getByText(/✓ Nick — keeps scope/).textContent).toBe(
-    "✓ Nick — keeps scope",
+  await userEvent.click(
+    screen.getByRole("button", { name: /reasons: Alpha$/ }),
   );
+  expect(screen.queryByText("changed their mind") !== null).toBe(marked);
 });
 
 test("an affects entry without how renders the chip with no title", () => {
@@ -336,11 +289,9 @@ test("a whitespace-only criticism problem does not make the expert an opposer", 
     ],
   };
   show(card, ALPHA);
-  const group = screen.getByRole("group", { name: "Alpha" });
-  expect(within(group).queryByText(/✗/)).toBeNull();
   expect(
-    within(group).getByText("Carl prefers another option"),
-  ).toBeInTheDocument();
+    screen.getByRole("button", { name: /reasons: Alpha$/ }),
+  ).toHaveAccessibleName(/0 against, 1 neutral/);
 });
 
 // L11: each option's select button has its own accessible name, keeping the visible text

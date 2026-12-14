@@ -24,6 +24,10 @@ from workflow.checks import (
 )
 from workflow.safety import Unknown
 from _test_harness import Harness
+from _tempdirs import temp_dir  # noqa: E402
+from _template_repo import seeded_repo  # noqa: E402
+
+_TEMPLATE_TMP = Path(temp_dir(prefix="checks-execute-")).resolve()
 
 # Drop any ambient check-queue setting (a machine-wide CLAUDE_CHECK_MAX_CONCURRENT, or the turn a
 # merge gate holds): these tests assume no limit unless they set one themselves.
@@ -57,18 +61,14 @@ def _fixture_clone(root, cache_commands):
     The repo-cache.json is written untracked and gitignored (as in a real repo), so it does not
     change the tree. Returns the work tree path.
     """
-    seed = root / "seed"
-    seed.mkdir()
-    _git(seed, "init", "-q", "-b", "main")
-    (seed / ".claude").mkdir()
-    (seed / ".claude" / ".gitignore").write_text("check-records/\nrepo-cache.json\n")
-    (seed / "README.md").write_text("base\n")
-    _git(seed, "add", "-A")
-    _git(seed, "commit", "-q", "-m", "init")
     origin = root / "origin.git"
-    _git(root, "clone", "-q", "--bare", str(seed), str(origin))
     work = root / "work"
-    _git(root, "clone", "-q", str(origin), str(work))
+    # Speed (#974): copy a once-built origin + clone instead of init, commit and two clones per case.
+    seeded_repo(
+        _TEMPLATE_TMP, origin, work,
+        {".claude/.gitignore": "check-records/\nrepo-cache.json\n", "README.md": "base\n"},
+        set_head=True,
+    )
     _git(work, "checkout", "-q", "-b", "feature")
     (work / "feature.txt").write_text("one\n")
     _git(work, "add", "-A")

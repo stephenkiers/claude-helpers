@@ -46,10 +46,23 @@ starts last and leaves the other cores idle at the end. Durations come from the 
 ``<git common dir>/claude-helpers-test-timings.json`` (shared by every worktree, never committed). A suite
 with no recorded time starts first. A missing or unreadable file only loses the ordering.
 
+Runtime: each suite's CPU seconds (user + system of the child and every descendant it waited for, read with
+os.wait4 so pool threads never mix suites) are kept beside its wall seconds. The timings file's top level stays
+{suite: wall seconds}, so old files load and old runners still order by it; it also holds a "cpu" map and a
+"baselines" map, {main sha: {"suites": {suite: {"cpu", "wall"}}, "jobs", "recorded"}}, at most 5, newest kept.
+Saves re-read and merge under a flock on ``<file>.flock``, so concurrent runs never drop each other's suites
+(a runner from before this change still rewrites only the wall map). A baseline is recorded by a full, passing
+run whose HEAD is the default branch tip (origin/HEAD, else origin/main, else main) with no edits to tracked
+files. Every run ends with a Runtime block after the AGGREGATE SUMMARY: total CPU and its change from the newest
+baseline that is an ancestor of HEAD (suites present in both only), wall and --jobs, the 8 largest CPU movers,
+new suites, and the critical path (the 5 slowest suites by wall and the wall floor). A targeted run compares
+only the suites it ran and says so. Inform only: no number fails the run.
+
 Run with: python3 tests/run_all.py [suite ...]   (no suites: every tests/test_*.py)
 """
 
 import argparse
+import datetime
 import json
 import os
 import shutil
@@ -57,6 +70,7 @@ import site
 import stat
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -217,48 +231,99 @@ def checkout_line(root: Path) -> str:
         return fallback
 
 
+def _read_all(stream, chunks):
+    """Read stream to EOF into chunks (a list of bytes); never raises."""
+    try:
+        while True:
+            chunk = os.read(stream.fileno(), 65536)
+            if not chunk:
+                return
+            chunks.append(chunk)
+    except (OSError, ValueError):
+        return
+
+
+def _wait_rusage(proc, deadline):
+    """Reap proc with os.wait4 by deadline (time.monotonic); (exit code, cpu seconds), or None on timeout.
+
+    wait4 reads the rusage of this child alone, including descendants it waited for; RUSAGE_CHILDREN
+    deltas would mix the suites the threaded pool runs at the same time. proc.returncode is set, so
+    Popen never tries to reap the child again."""
+    while True:
+        pid, status, usage = os.wait4(proc.pid, os.WNOHANG)
+        if pid == proc.pid:
+            proc.returncode = os.waitstatus_to_exitcode(status)
+            return proc.returncode, usage.ru_utime + usage.ru_stime
+        if deadline is not None and time.monotonic() >= deadline:
+            return None
+        time.sleep(0.02)
+
+
+def run_child(argv, env, timeout):
+    """Run argv with stdin closed and stdout+stderr captured; return (rc, output bytes, cpu seconds, timed_out).
+
+    Same behaviour as subprocess.run(..., timeout=timeout): output is read to EOF within the timeout, then
+    the child is reaped; on timeout the child is killed and the output read so far is returned. cpu is
+    the child's user + system time, with every descendant it waited for."""
+    deadline = time.monotonic() + timeout
+    proc = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    chunks: list = []
+    reader = threading.Thread(target=_read_all, args=(proc.stdout, chunks), daemon=True)
+    reader.start()
+    reader.join(max(0.0, deadline - time.monotonic()))
+    reaped = None if reader.is_alive() else _wait_rusage(proc, deadline)
+    if reaped is None:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        _rc, cpu = _wait_rusage(proc, None)
+        return 124, b"".join(list(chunks)), cpu, True
+    rc, cpu = reaped
+    reader.join()
+    try:
+        proc.stdout.close()
+    except OSError:
+        pass
+    return rc, b"".join(chunks), cpu, False
+
+
 def _run_one(suite):
-    """Run a single suite and return (suite, rc, stdout, leaked, elapsed, leftovers)."""
+    """Run a single suite and return (suite, rc, stdout, leaked, elapsed, leftovers, cpu)."""
     start = time.monotonic()
     tmp_home = _tempdirs.temp_dir(prefix="run_all-")  # carries -tdp<pid>, so a killed runner's HOME is swept (#920)
     output = b""
+    cpu = 0.0
     try:
-        try:
-            result = subprocess.run(
-                [sys.executable, str(suite)],
-                env=suite_env(tmp_home),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                timeout=SUITE_TIMEOUT_SECS,
-            )
-            rc, output = result.returncode, result.stdout or b""
-        except subprocess.TimeoutExpired as exc:
-            rc = 124
+        rc, output, cpu, timed_out = run_child([sys.executable, str(suite)], suite_env(tmp_home), SUITE_TIMEOUT_SECS)
+        if timed_out:
             note = f"\n[runner] {Path(suite).name} timed out after {SUITE_TIMEOUT_SECS}s and was killed\n"
-            output = (exc.stdout or b"") + note.encode("utf-8")
+            output += note.encode("utf-8")
         leaked = telemetry_leak(tmp_home)
         leftovers = [] if rc == 124 else temp_leftovers(tmp_home)
     finally:
         if not _remove_home(tmp_home):
             output += f"\n[runner] could not remove {tmp_home}\n".encode("utf-8")
-    return (suite, rc, output.decode("utf-8", "replace"), leaked, time.monotonic() - start, leftovers)
+    return (suite, rc, output.decode("utf-8", "replace"), leaked, time.monotonic() - start, leftovers, cpu)
 
 
 def _failed_run(suite, exc):
     """Result tuple for a suite whose runner raised instead of returning (counted as a failure)."""
     text = f"[runner] {Path(suite).name} did not complete: {type(exc).__name__}: {exc}\n"
-    return (suite, 1, text, [], 0.0, [])
+    return (suite, 1, text, [], 0.0, [], 0.0)
 
 
-def _report(result, index, total, timings):
-    """Print one suite's block and return its failure label, or None when it passed."""
-    suite, rc, stdout, leaked, elapsed, leftovers = result
+def _report(result, index, total, timings, cpu_times=None):
+    """Print one suite's block and return its failure label, or None when it passed.
+
+    Records the suite's wall seconds in timings and its CPU seconds in cpu_times, when given."""
+    suite, rc, stdout, leaked, elapsed, leftovers, cpu = result
     suite_name = Path(suite).name
     print(f"[{index}/{total}] {suite_name} finished (exit {rc})")
     print(f"\n{'#' * 70}\n# {suite_name}\n{'#' * 70}")
     print(stdout, end='')
-    print(f"# {suite_name}: {elapsed:.1f}s (exit {rc})")
+    print(f"# {suite_name}: {elapsed:.1f}s, cpu {cpu:.1f}s (exit {rc})")
     if leftovers:
         LEFTOVER_SUITES.append(suite_name)
         print(f"⚠ {suite_name} left temp entries (removed by the runner; use tests/_tempdirs.temp_dir): "
@@ -266,6 +331,8 @@ def _report(result, index, total, timings):
 
     if timings is not None:
         timings[suite_name] = elapsed
+    if cpu_times is not None:
+        cpu_times[suite_name] = cpu
 
     if leaked:
         detail = f"leaked telemetry: {', '.join(leaked)}"
@@ -294,31 +361,238 @@ def timings_path():
     return Path(out.stdout.strip()) / TIMINGS_FILE_NAME
 
 
-def load_timings(path):
-    """Recorded seconds per suite name; {} when the file is absent or unreadable."""
+def _read_store(path):
+    """The raw timings file as a dict; {} when absent, unreadable or not an object."""
     if path is None:
         return {}
     try:
         data = json.loads(path.read_text())
     except (OSError, ValueError):
         return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _seconds_map(data):
+    """{name: float} from a dict, keeping only str keys with number values."""
     if not isinstance(data, dict):
         return {}
-    return {k: float(v) for k, v in data.items() if isinstance(k, str) and isinstance(v, (int, float))}
+    return {k: float(v) for k, v in data.items()
+            if isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool)}
 
 
-def save_timings(path, previous, measured):
-    """Merge this run's measurements over the previous ones and write atomically; failures are ignored."""
-    if path is None or not measured:
+def _baselines_of(data):
+    """The well-formed entries of the file's baselines map: {sha: {"suites", "jobs", "recorded"}}."""
+    raw = data.get("baselines") if isinstance(data, dict) else None
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for sha, entry in raw.items():
+        if not (isinstance(sha, str) and isinstance(entry, dict) and isinstance(entry.get("suites"), dict)):
+            continue
+        suites = {}
+        for name, row in entry["suites"].items():
+            if isinstance(name, str) and isinstance(row, dict):
+                nums = _seconds_map(row)
+                if "cpu" in nums and "wall" in nums:
+                    suites[name] = {"cpu": nums["cpu"], "wall": nums["wall"]}
+        jobs = entry.get("jobs")
+        recorded = entry.get("recorded")
+        out[sha] = {"suites": suites, "jobs": jobs if isinstance(jobs, int) else None,
+                    "recorded": recorded if isinstance(recorded, str) else ""}
+    return out
+
+
+def load_timings(path):
+    """Recorded wall seconds per suite name (the top-level map, also the whole of an old-format file);
+    {} when the file is absent or unreadable. The cpu and baselines maps are not suite names and are skipped."""
+    return _seconds_map(_read_store(path))
+
+
+def load_cpu(path):
+    """Recorded CPU seconds per suite name; {} when absent."""
+    return _seconds_map(_read_store(path).get("cpu"))
+
+
+def load_baselines(path):
+    """Stored main baselines, {sha: {"suites": {name: {"cpu", "wall"}}, "jobs", "recorded"}}; {} when absent."""
+    return _baselines_of(_read_store(path))
+
+
+MAX_BASELINES = 5
+
+
+def _cap_baselines(baselines):
+    """The MAX_BASELINES newest baselines by their recorded time."""
+    newest = sorted(baselines.items(), key=lambda kv: kv[1].get("recorded") or "", reverse=True)
+    return dict(newest[:MAX_BASELINES])
+
+
+class _StoreLock:
+    """An exclusive flock on <store>.flock, so concurrent saves from several worktrees read-merge-write in turn.
+
+    Best effort: when the lock cannot be taken (no fcntl, unwritable dir) the save proceeds unlocked."""
+
+    def __init__(self, path):
+        self.path = path.with_name(path.name + ".flock")
+        self.fd = None
+
+    def __enter__(self):
+        try:
+            import fcntl
+            self.fd = os.open(str(self.path), os.O_RDWR | os.O_CREAT, 0o644)
+            fcntl.flock(self.fd, fcntl.LOCK_EX)
+        except (ImportError, OSError):
+            if self.fd is not None:
+                os.close(self.fd)
+            self.fd = None
+        return self
+
+    def __exit__(self, *_exc):
+        if self.fd is not None:
+            os.close(self.fd)  # closing releases the flock
+        return False
+
+
+def save_timings(path, previous, measured, cpu=None, baseline=None):
+    """Merge this run's measurements into the timings file and write it atomically; failures are ignored.
+
+    Under a lock, the file is re-read and this run's suites are merged over what is there now (and over
+    `previous`, what this run loaded at start), so a concurrent run's suites are never dropped. The top-level
+    map stays {suite: wall seconds}, which old runners and the pool ordering read. `cpu` ({suite: seconds})
+    merges into the "cpu" map. `baseline`, (sha, {"suites": ..., "jobs": n, "recorded": iso}), is stored under
+    "baselines" (one per sha; at most MAX_BASELINES, newest kept)."""
+    if path is None or not (measured or cpu or baseline):
         return
-    merged = dict(previous)
-    merged.update({k: round(v, 1) for k, v in measured.items()})
     try:
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(merged, sort_keys=True))
-        os.replace(tmp, path)
+        with _StoreLock(path):
+            current = _read_store(path)
+            walls = dict(previous)
+            walls.update(_seconds_map(current))
+            walls.update({k: round(v, 1) for k, v in measured.items()})
+            cpus = _seconds_map(current.get("cpu"))
+            cpus.update({k: round(v, 1) for k, v in (cpu or {}).items()})
+            baselines = _baselines_of(current)
+            if baseline is not None:
+                sha, entry = baseline
+                baselines[sha] = entry
+            merged = dict(walls)
+            if cpus:
+                merged["cpu"] = cpus
+            if baselines:
+                merged["baselines"] = _cap_baselines(baselines)
+            tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            tmp.write_text(json.dumps(merged, sort_keys=True))
+            os.replace(tmp, path)
     except OSError:
         pass
+
+
+def _git(args, cwd):
+    """stdout of a git command, stripped, or None when it fails; never raises."""
+    try:
+        out = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.strip() if out.returncode == 0 else None
+
+
+def head_sha(root):
+    """The full HEAD sha of root's checkout, or None."""
+    return _git(["rev-parse", "HEAD"], root) or None
+
+
+def default_branch_tip(root):
+    """The sha at the tip of the default branch: origin/HEAD's target, else origin/main, else main; or None."""
+    for ref in ("refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/heads/main"):
+        sha = _git(["rev-parse", "--verify", "--quiet", ref + "^{commit}"], root)
+        if sha:
+            return sha
+    return None
+
+
+def tree_clean(root):
+    """True when root's tracked files have no uncommitted changes (untracked files are ignored)."""
+    return _git(["status", "--porcelain", "--untracked-files=no"], root) == ""
+
+
+def should_record_baseline(head, tip, targeted, passed, clean=True):
+    """A baseline is recorded only on a full (untargeted), passing run whose HEAD is the default branch tip,
+    with no uncommitted changes to tracked files (an edited tree at main's sha is not main)."""
+    return bool(head) and head == tip and not targeted and passed and clean
+
+
+def is_ancestor(root, sha, head):
+    """True when sha is an ancestor of (or equal to) head; False on any git failure."""
+    try:
+        out = subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", sha, head],
+                             capture_output=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return out.returncode == 0
+
+
+def pick_baseline(baselines, ancestor):
+    """The newest (by recorded time) baseline whose sha satisfies ancestor(sha); (sha, entry) or None."""
+    for sha, entry in sorted(baselines.items(), key=lambda kv: kv[1].get("recorded") or "", reverse=True):
+        if ancestor(sha):
+            return sha, entry
+    return None
+
+
+TOP_MOVERS = 8
+MAX_NEW_SUITES = 3
+CRITICAL_PATH = 5
+NO_BASELINE = "runtime: no baseline from main yet (run the full check on main once)"
+
+
+def runtime_block(now, run_wall, jobs, baseline=None, targeted=None):
+    """The Runtime block's lines; a pure function of its inputs.
+
+    now: {suite: {"cpu": s, "wall": s}} for this run. run_wall: this run's wall seconds. baseline: (sha,
+    entry) from pick_baseline, or None. targeted: (suites run, suites in tests/) for a filtered run, or None.
+    The CPU change counts only suites present in both runs. Never prints a line a check-log parser reads as
+    a failure (no leading cross mark, FAIL or ERROR)."""
+    head = "Runtime" + (f" (targeted: {targeted[0]} of {targeted[1]} suites)" if targeted else "")
+    lines = ["", "=" * 70, head, "=" * 70]
+    total_cpu = sum(row["cpu"] for row in now.values())
+    if baseline is None:
+        lines.append(f"CPU total:   {total_cpu:.1f}s")
+        lines.append(NO_BASELINE)
+    else:
+        sha, entry = baseline
+        base = entry.get("suites") or {}
+        both = sorted(set(now) & set(base))
+        then = sum(base[n]["cpu"] for n in both)
+        cur = sum(now[n]["cpu"] for n in both)
+        delta = cur - then
+        pct = f"{delta / then * 100:+.1f}%" if then > 0 else "n/a"
+        lines.append(f"CPU total:   {total_cpu:.1f}s; vs main {sha[:7]}: {delta:+.1f}s ({pct}) "
+                     f"over {len(both)} suites in both ({then:.1f}s -> {cur:.1f}s)")
+    lines.append(f"Wall:        {run_wall:.1f}s (jobs {jobs})")
+    if baseline is not None:
+        movers = sorted(both, key=lambda n: (-abs(now[n]["cpu"] - base[n]["cpu"]), n))[:TOP_MOVERS]
+        movers = [n for n in movers if round(now[n]["cpu"] - base[n]["cpu"], 1) != 0]
+        if movers:
+            lines.append("Largest CPU changes (main -> now):")
+            for n in movers:
+                d = now[n]["cpu"] - base[n]["cpu"]
+                lines.append(f"  {d:+7.1f}s  {n} ({base[n]['cpu']:.1f}s -> {now[n]['cpu']:.1f}s)")
+        new = sorted((n for n in now if n not in base), key=lambda n: (-now[n]["cpu"], n))
+        if new:
+            lines.append(f"New suites ({len(new)}):")
+            for n in new[:MAX_NEW_SUITES]:
+                lines.append(f"  {now[n]['cpu']:7.1f}s  {n}")
+            if len(new) > MAX_NEW_SUITES:
+                lines.append(f"  ... and {len(new) - MAX_NEW_SUITES} more")
+    slow = sorted(now, key=lambda n: (-now[n]["wall"], n))[:CRITICAL_PATH]
+    if slow:
+        lines.append("Critical path (slowest by wall, share of this run's wall):")
+        for n in slow:
+            share = now[n]["wall"] / run_wall * 100 if run_wall > 0 else 0.0
+            lines.append(f"  {now[n]['wall']:7.1f}s  {share:3.0f}%  {n}")
+        top = slow[0]
+        lines.append(f"wall floor: {top} {now[top]['wall']:.1f} s (the full run cannot finish faster than this)")
+    return lines
 
 
 def longest_first(suites, known):
@@ -326,7 +600,7 @@ def longest_first(suites, known):
     return sorted(suites, key=lambda s: (Path(s).name in known, -known.get(Path(s).name, 0.0), Path(s).name))
 
 
-def run_suites(suites, jobs=1, timings=None, known=None):
+def run_suites(suites, jobs=1, timings=None, known=None, cpu_times=None):
     """Run each suite under its own temp HOME; return the sorted list of failure labels.
 
     Parallel suites are reported as each one finishes (streamed, in completion order). All reporting
@@ -343,7 +617,7 @@ def run_suites(suites, jobs=1, timings=None, known=None):
     def finish(result):
         nonlocal done
         done += 1
-        failure = _report(result, done, total, timings)
+        failure = _report(result, done, total, timings, cpu_times)
         if failure:
             failures.append(failure)
 
@@ -399,17 +673,27 @@ def main():
     print(checkout)
 
     timings = {}
+    cpu_times = {}
     store = timings_path()
     known = load_timings(store)
     started = time.monotonic()
-    failures = run_suites(suites, jobs=args.jobs, timings=timings, known=known)
+    failures = run_suites(suites, jobs=args.jobs, timings=timings, known=known, cpu_times=cpu_times)
     wall = time.monotonic() - started
-    save_timings(store, known, timings)
 
-    print(f"\n{'=' * 70}\nSLOWEST 15 SUITES\n{'=' * 70}")
-    sorted_timings = sorted(timings.items(), key=lambda x: x[1], reverse=True)[:15]
-    for name, secs in sorted_timings:
-        print(f"  {secs:7.1f}s  {name}")
+    root = TESTS_DIR.parent
+    all_suites = len(list(TESTS_DIR.glob("test_*.py")))
+    targeted = (len(suites), all_suites) if args.suites else None
+    head = head_sha(root)
+    record = None
+    if should_record_baseline(head, default_branch_tip(root), targeted, not failures, tree_clean(root)):
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+        record = (head, {"suites": {n: {"cpu": round(cpu_times[n], 1), "wall": round(timings[n], 1)}
+                                    for n in timings if n in cpu_times},
+                         "jobs": args.jobs, "recorded": now})
+    baselines = load_baselines(store)
+    save_timings(store, known, timings, cpu=cpu_times, baseline=record)
+    baseline = pick_baseline(baselines, lambda sha: bool(head) and is_ancestor(root, sha, head))
+    this_run = {n: {"cpu": cpu_times.get(n, 0.0), "wall": w} for n, w in timings.items()}
 
     print(f"\n{'=' * 70}\nAGGREGATE SUMMARY\n{'=' * 70}")
     print(checkout)
@@ -422,6 +706,8 @@ def main():
         print(f"⚠ Suites that left temp entries: {', '.join(sorted(LEFTOVER_SUITES))}")
     if not failures:
         print("✓ All suites PASSED")
+    for line in runtime_block(this_run, wall, args.jobs, baseline, targeted):
+        print(line)
     return 1 if failures else 0
 
 

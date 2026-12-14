@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from scripts.flow3 import detach, driver as driver_mod, engine, epic, inbox, record, repoconfig, voice
-from scripts.flow3 import mainsweep, principles, questions, tickets, watch
+from scripts.flow3 import mainsweep, principles, questions, scratch, ticket_metrics, tickets, watch
 from scripts.flow3 import profile as profile_mod
 from scripts.flow3 import stages as stages_mod
 from scripts.flow3.engine import FlowBusy
@@ -211,6 +211,12 @@ def _parser() -> argparse.ArgumentParser:
     _common(p, root=False)
     p.add_argument("--repo-root", default=None, help="show only the repo of this checkout (default: every repo)")
     p.add_argument("--json", action="store_true")
+    p = sub.add_parser("ticket-costs", help="one line per finished ticket: changed lines, spend, active, waiting and idle hours, check and queue minutes")
+    _common(p, root=False)
+    p.add_argument("--repo-root", default=None, help="show only the repo of this checkout (default: every repo)")
+    p.add_argument("--since", default=None, metavar="YYYY-MM-DD", help="only tickets finished on or after this UTC date")
+    p.add_argument("--sort", choices=("lines", "date"), default="lines")
+    p.add_argument("--json", action="store_true")
 
     p = sub.add_parser("answer", help="answer one flow's open questions (your words on stdin)")
     p.add_argument("issue", type=int)
@@ -233,6 +239,8 @@ def _parser() -> argparse.ArgumentParser:
     group = p.add_mutually_exclusive_group(required=True)
     group.add_argument("--merge", dest="do_merge", action="store_true")
     group.add_argument("--send-back", dest="send_back", metavar="NOTES", default=None)
+    group.add_argument("--update", action="store_true",
+                       help="merge the base branch into this one, settle conflicts, and come back to the gate")
     group.add_argument("--stop", dest="stop", nargs="?", const="", default=None, metavar="NOTES")
     p.add_argument("--expect-head", dest="expect_head", metavar="SHA", default=None,
                    help="with --merge: merge only if the branch is still at this commit, else ship it again")
@@ -342,7 +350,7 @@ def _run(flow: FlowDir, event: Event, stages: Mapping[str, engine.StageFn], buil
     if action.kind == "park":
         print("%s: waiting for you. Run `%s inbox` to see the questions." % (flow.name, DRIVER))
     elif action.kind == "merge_gate":
-        print("%s: ready to merge. Run `%s gate %s`, then `%s merge %s --merge|--send-back NOTES|--stop`."
+        print("%s: ready to merge. Run `%s gate %s`, then `%s merge %s --merge|--send-back NOTES|--update|--stop`."
               % (flow.name, DRIVER, flow.get("issue"), DRIVER, flow.get("issue")))
     elif action.kind == "finish":
         print("%s: merged and done." % flow.name)
@@ -1035,6 +1043,22 @@ def cmd_inbox(args: Any) -> int:
     return 0
 
 
+def cmd_ticket_costs(args: Any) -> int:
+    since = getattr(args, "since", None)
+    if since is not None:
+        try:
+            # Keep the parsed date: strptime accepts 2026-1-5, but finish dates compare as zero-padded text.
+            since = datetime.strptime(since, "%Y-%m-%d").date().isoformat()
+        except ValueError:
+            raise CliError("--since takes a date as YYYY-MM-DD, got %r" % since)
+    rows = ticket_metrics.ticket_rows(flow_home(), _scope_repo(args), since)
+    if args.json:
+        print(json.dumps(ticket_metrics.rows_json(rows), indent=2, sort_keys=True))
+    else:
+        print(ticket_metrics.render(rows, args.sort), end="")
+    return 0
+
+
 def _open_cards(flow: FlowDir) -> List[Dict[str, Any]]:
     batch = questions.open_batch(flow)
     return [c for c in (batch or {}).get("cards") or [] if isinstance(c, dict) and c.get("status") == "open"]
@@ -1194,6 +1218,10 @@ def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
         voice.say(flow, notes, source="send_back")
         flow.set_data("sendback", {"notes": notes, "handled": False})
         event = Event("merge_decision", decision="send_back", notes=notes)
+    elif args.update:
+        _refuse_if_busy(flow)
+        record.journal(flow, "The human asked at the merge gate to update the branch from the base.")
+        event = Event("merge_decision", decision="update")
     else:
         event = Event("merge_decision", decision="stop", notes=(args.stop or ""))
     return _drive(flow, event, not args.wait, stages, build_ctx)
@@ -1581,6 +1609,12 @@ def main(argv: Optional[List[str]] = None,
             return cmd_principles(args)
         if cmd == "profile":
             return cmd_profile(args)
+        if cmd in ("run", "start", "resume"):
+            # Remove leftover scratch folders from dead runs before work starts (never raises).
+            try:
+                scratch.sweep(_root(args) if getattr(args, "repo_root", None) else None)
+            except Exception:
+                pass
         if cmd in ("run", "start"):
             return cmd_run(args, stage_map, ctx_fn)
         if cmd == "resume":
@@ -1589,6 +1623,8 @@ def main(argv: Optional[List[str]] = None,
             return cmd_status(args)
         if cmd == "inbox":
             return cmd_inbox(args)
+        if cmd == "ticket-costs":
+            return cmd_ticket_costs(args)
         if cmd == "answer":
             return cmd_answer(args, stage_map, ctx_fn)
         if cmd == "reply":

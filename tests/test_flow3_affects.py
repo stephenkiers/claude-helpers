@@ -283,7 +283,7 @@ def good_plan() -> Dict[str, Any]:
             "units": [{"id": "u1", "title": "Core", "files": ["src/mod.py"], "steps": ["write it"], "acceptance": ["c1"]},
                       {"id": "u2", "title": "Tests", "files": ["tests/test_mod.py"], "steps": ["test it"],
                        "acceptance": ["c2"], "after": ["u1"]}],
-            "interfaces": [], "test_spec": [{"id": "t1", "behaviour": "it works", "test_file": "tests/test_mod.py"}]}
+            "interfaces": [], "test_spec": [{"id": "t1", "behaviour": "it works", "test_file": "tests/test_mod.py", "home": "tests/test_mod.py"}]}
 
 
 def plan_script() -> List[Dict[str, Any]]:

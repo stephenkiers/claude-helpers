@@ -209,3 +209,28 @@ test("the header chevron turns when the row is expanded", () => {
   );
   expect(screen.getByTestId("ticket-chevron")).not.toHaveClass("rotate-90");
 });
+
+test("picking brings the next open question to the top, then the reply box", () => {
+  const seen: string[] = [];
+  Element.prototype.scrollIntoView = function (this: Element) {
+    seen.push(this.id);
+  };
+  render(
+    row(
+      entry({
+        cards: [card(), card({ id: "q2", decision: "Question q2?" })],
+      }),
+    ),
+  );
+  const pick = () =>
+    fireEvent.click(
+      screen.getAllByRole("button", {
+        name: "Select this option: Alpha",
+      })[0] as HTMLElement,
+    );
+  pick();
+  pick();
+  expect(seen).toEqual(["card-alpha-12-q2", "replybox-alpha-12"]);
+  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+  localStorage.clear();
+});
