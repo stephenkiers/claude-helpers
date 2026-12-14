@@ -186,6 +186,15 @@ b.flow.set_data("fix", {"rounds": [{"fixed": [], "open": ["r0-1"]}, {"fixed": ["
 nl = mergegate.screen(b.ctx)
 h.test_result("gate: a not-landed original fixed through its carrier is not listed open",
               "Open: none" in nl and "- r0-1" not in nl, nl)
+b = Box("g1g")  # a regression the last fix check found is listed open by its id, with where it is
+b.flow.set_data("review", {"rounds": [{"last_round": True,
+                                       "findings": [{"id": "r1-1", "title": "Leak", "bucket": "doing_it"}]}]})
+b.flow.set_data("fix", {"rounds": [{"fixed": ["r1-1"], "open": [], "regressions": [
+    {"id": "g1-1", "title": "Caller now passes None", "severity": "high", "file": "src/a.py"}]}]})
+gr = mergegate.screen(b.ctx)
+h.test_result("gate: a regression the last fix check found is listed open by id, title and file",
+              "Open (1), not fixed" in gr and "- g1-1 (Caller now passes None)" in gr
+              and "fix introduced" in gr and "src/a.py" in gr, gr)
 h.test_result("gate: an open finding the last fix round recorded says why",
               "L1 (Late one): " + finding_summary.open_reason("L1", {"open": ["L1"]}) in late, late)
 for fid, rnd, want in [("L1", {"open": ["L1"]}, True), ("L1", {"open": ["L2"]}, False), ("L1", {}, False),

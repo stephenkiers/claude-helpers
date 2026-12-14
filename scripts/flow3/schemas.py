@@ -432,8 +432,12 @@ TRIAGE: Schema = _obj(
     required=["doing_it", "needs_you", "needs_measurement", "deferred"],
 )
 
+# `regressions` is asked for only after the last review round (no review reads that fix): defects the fix
+# itself introduced. Optional, so a verifier that was not asked may leave it out.
 FIX_VERIFY: Schema = _obj(
-    {"results": _arr(_obj({"finding_id": _TEXT, "addressed": _BOOL, "evidence": _TEXT}))}
+    {"results": _arr(_obj({"finding_id": _TEXT, "addressed": _BOOL, "evidence": _TEXT})),
+     "regressions": _arr(_FINDING)},
+    required=["results"],
 )
 
 # A later review round's one reviewer (#1117): it reads only the fix delta and returns new findings in the

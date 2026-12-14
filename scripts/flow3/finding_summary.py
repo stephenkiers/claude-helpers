@@ -64,12 +64,20 @@ def still_open(flow: Any) -> List[Doc]:
         if str(i) not in ids and str(i) not in done and str(i) not in gone:
             ids.append(str(i))
     last = rounds[-1] if rounds else {}
+    # Regressions the last fix check found in the fix: no review round read that fix, so they are open.
+    regressed: Dict[str, Doc] = {}
+    for g in last.get("regressions") or []:
+        gid = str(_d(g).get("id") or "")
+        if gid and gid not in ids:
+            ids.append(gid)
+            regressed[gid] = _d(g)
     out: List[Doc] = []
     for fid in ids:
-        f = findings.get(fid, {})
+        f = findings.get(fid) or regressed.get(fid, {})
         out.append({"id": fid, "title": str(f.get("title") or ""), "detail": str(f.get("detail") or ""),
                     "file": str(f.get("file") or ""), "severity": str(f.get("severity") or ""),
-                    "why": open_reason(fid, last), "asked": fid in asked,
+                    "why": ("the last fix check found the fix introduced this (%s, %s)" % (f.get("severity") or "?", f.get("file") or "no file")
+                        if fid in regressed else open_reason(fid, last)), "asked": fid in asked,
                     "copies": [str(i) for i in f.get("merged") or []]})
     return out
 

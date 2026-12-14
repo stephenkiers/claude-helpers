@@ -793,6 +793,51 @@ h.test_result("a clean run with every must-do item fixed ships with no stop",
               res.kind == "done" and status(b)["r0-1"]["status"] == "fixed" and gate_cards(b) == [],
               "%s %s" % (res, status(b)))
 
+# -- regressions after the last review round: the fix check also looks for what the fix broke ----------
+
+REG = {"id": "x", "lens": "anyone", "file": "src/b.py", "line": 7, "severity": "high",
+       "title": "Caller now passes None", "detail": "b() calls a() with None", "suggestion": "guard it"}
+
+
+def verdicts_reg(regs: List[Dict[str, Any]], *pairs: Any) -> Dict[str, Any]:
+    v = verdicts(*pairs)
+    v["output"]["regressions"] = regs
+    return v
+
+
+b = Box("reg-last", [finding("r0-1", "src/a.py")])
+_mark_last(b, True)
+b.script([w("unit-a1-1", "src/a.py"), verdicts_reg([REG, dict(REG, title="Lost a check")], ("r0-1", True))])
+res = fix.run(b.ctx)
+vp = [x for x in b.launches() if x["label"] == "fix-verify-1"][0]["prompt"]
+regs = b.rounds()[0].get("regressions") or []
+h.test_result("after the last review round the fix check is asked for regressions and they are stored renumbered",
+              res.kind == "done" and "## Regressions" in vp
+              and [(g["id"], g["lens"], g["title"]) for g in regs] == [
+                  ("g0-1", "Fix check", "Caller now passes None"), ("g0-2", "Fix check", "Lost a check")],
+              "%s %s" % (res.kind, regs))
+
+b = Box("reg-cap", [finding("r1-1", "src/a.py", rnd=1)])
+d = b.flow.data("review")
+d["rounds"] = [{"round": 0, "findings": [], "triage": {}}] + [dict(d["rounds"][0], round=1)]
+b.flow.set_data("review", d)
+b.script([w("unit-a1-1", "src/a.py"), verdicts_reg([REG], ("r1-1", True))])
+res = fix.run(b.ctx)
+vp = [x for x in b.launches() if x["label"] == "fix-verify-1"][0]["prompt"]
+h.test_result("the round cap alone (no last_round mark) also asks for regressions",
+              res.kind == "done" and "## Regressions" in vp
+              and [g["id"] for g in b.rounds()[0].get("regressions") or []] == ["g1-1"],
+              "%s %s" % (res.kind, b.rounds()))
+
+b = Box("reg-early", [finding("r0-1", "src/a.py")])
+_mark_last(b, False)
+b.script([w("unit-a1-1", "src/a.py"), verdicts_reg([REG], ("r0-1", True))])
+res = fix.run(b.ctx)
+vp = [x for x in b.launches() if x["label"] == "fix-verify-1"][0]["prompt"]
+h.test_result("an earlier round's fix check is not asked for regressions, and none are stored",
+              res.kind == "done" and "## Regressions" not in vp and not b.rounds()[0].get("regressions"),
+              "%s %s" % (res.kind, b.rounds()))
+
 if __name__ == "__main__":
     heal._sleep, runner._sleep = _REAL_SLEEPS
     h.summarize_and_exit()
