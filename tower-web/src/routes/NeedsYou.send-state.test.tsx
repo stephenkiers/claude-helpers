@@ -1,7 +1,9 @@
 // Send-state behaviour of NeedsYou's reply box: refused and dry-run receipts keep picks and unlock Send,
 // unsent picks are counted, a remount keeps the in-flight command, Stop waiting unlocks a failed lookup,
 // a card left open keeps its words, and plain option picks compose a reply the flow3 fast path accepts.
+// @ts-expect-error -- tower-web has no @types/node; vitest runs this in node
 import { execFileSync } from "node:child_process";
+// @ts-expect-error -- tower-web has no @types/node; vitest runs this in node
 import { resolve } from "node:path";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
@@ -11,6 +13,7 @@ import { TOKEN_KEY } from "../api";
 import type { NeedsEntry, QuestionCard, Snapshot } from "../types";
 import { NeedsYou } from "./NeedsYou";
 
+// @ts-expect-error -- tower-web has no @types/node; vitest runs this in node
 const ROOT = resolve(process.cwd(), "..");
 
 function card(id: string, over: Partial<QuestionCard> = {}): QuestionCard {
@@ -127,8 +130,14 @@ afterEach(() => {
 });
 
 test.each([
-  ["a refused receipt", { command: "cmd1", ok: false, error: "refused", cards: [] }],
-  ["a dry-run receipt", { command: "cmd1", ok: true, dry_run: true, cards: [] }],
+  [
+    "a refused receipt",
+    { command: "cmd1", ok: false, error: "refused", cards: [] },
+  ],
+  [
+    "a dry-run receipt",
+    { command: "cmd1", ok: true, dry_run: true, cards: [] },
+  ],
 ])("%s keeps the picks and unlocks Send reply", async (_name, body) => {
   receiptResponse = () => json(body);
   render(ui(snap([entry({ cards: [card("q1"), card("q2")] })])));
@@ -174,7 +183,11 @@ test("Stop waiting appears when the receipt lookup fails and unlocks Send reply"
   const t = within(screen.getByTestId("ticket-alpha-12"));
   await userEvent.type(t.getByRole("textbox", { name: /reply/i }), "x");
   await userEvent.click(t.getByRole("button", { name: "Send reply" }));
-  const stop = await t.findByRole("button", { name: "Stop waiting" }, { timeout: 5000 });
+  const stop = await t.findByRole(
+    "button",
+    { name: "Stop waiting" },
+    { timeout: 5000 },
+  );
   await userEvent.click(stop);
   await waitFor(() =>
     expect(t.getByRole("button", { name: "Send reply" })).toBeEnabled(),
@@ -189,17 +202,34 @@ test("a card the receipt leaves open is shown as sent but still open, with its t
       dry_run: false,
       issue: 12,
       cards: [
-        { card: "q1", question: "Question q1?", before: "open", after: "answered", answer: "Beta q1" },
-        { card: "q2", question: "Question q2?", before: "open", after: "open", answer: "" },
+        {
+          card: "q1",
+          question: "Question q1?",
+          before: "open",
+          after: "answered",
+          answer: "Beta q1",
+        },
+        {
+          card: "q2",
+          question: "Question q2?",
+          before: "open",
+          after: "open",
+          answer: "",
+        },
       ],
     });
   render(ui(snap([entry({ cards: [card("q1"), card("q2")] })])));
   const t = within(screen.getByTestId("ticket-alpha-12"));
   await pickOption(t, /Beta q1/);
-  await userEvent.type(t.getByRole("textbox", { name: /reply/i }), "half thought");
+  await userEvent.type(
+    t.getByRole("textbox", { name: /reply/i }),
+    "half thought",
+  );
   await userEvent.click(t.getByRole("button", { name: "Send reply" }));
   await waitFor(() =>
-    expect(t.getByText("Sent, but this question is still open.")).toBeInTheDocument(),
+    expect(
+      t.getByText("Sent, but this question is still open."),
+    ).toBeInTheDocument(),
   );
 });
 
@@ -229,5 +259,8 @@ test("plain option picks compose a reply that the flow3 fast path accepts", asyn
     ["-I", "-c", script, ROOT, text, JSON.stringify(cards)],
     { encoding: "utf8" },
   );
-  expect(JSON.parse(out)).toEqual({ picks: { q1: "b", q2: "a" }, group: false });
+  expect(JSON.parse(out)).toEqual({
+    picks: { q1: "b", q2: "a" },
+    group: false,
+  });
 });
