@@ -395,6 +395,12 @@ export interface TimelineRow {
 export interface Receipt {
   command: string;
   issue: number;
+  /** Optional outcome fields the server sends with a receipt (scripts/tower/orchestrator.py `_receipt`). */
+  status?: string;
+  ok?: boolean;
+  error?: string | null;
+  dry_run?: boolean;
+  kind?: string;
   cards: {
     card: string;
     question: string;

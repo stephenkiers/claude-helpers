@@ -1,14 +1,27 @@
 import { useState } from "react";
 import type { QuestionCard } from "./types";
 
-/** An answer picked on screen and not sent yet: an option (maybe with text), or the human's own words. */
-export type Draft = { option?: string; text?: string };
+/**
+ * An answer picked on screen and not sent yet: an option (maybe with text), or the human's own words.
+ * `sent` marks the words of a card a send left open: they stay on screen but are not a pick.
+ */
+export type Draft = { option?: string; text?: string; sent?: boolean };
 
 export type Drafts = Record<string, Draft>;
 
 /** Keyed by id and question text, so a later batch reusing an id does not inherit an old pick. */
 export function draftKey(c: QuestionCard): string {
   return `${c.id}\n${c.decision}`;
+}
+
+/** The card id a draft key was made from. Kept inside this module. */
+function cardIdOf(key: string): string {
+  return key.split("\n")[0] ?? "";
+}
+
+/** True for a pick the reader has not sent. A sent record is not a pick. */
+export function isPicked(d: Draft | undefined): boolean {
+  return d !== undefined && d.sent !== true;
 }
 
 function oneLine(text: string): string {
@@ -27,7 +40,7 @@ export function composeReply(
 ): string {
   const lines = cards.flatMap((c) => {
     const d = drafts[draftKey(c)];
-    if (!d) return [];
+    if (!d || !isPicked(d)) return [];
     const words = d.text ? oneLine(d.text) : "";
     const value = d.option
       ? words
@@ -60,6 +73,8 @@ function useStored<T>(key: string) {
     setValue((old) => {
       const next = { ...old };
       change(next);
+      // A change that alters nothing keeps the old record, so no render follows.
+      if (JSON.stringify(next) === JSON.stringify(old)) return old;
       try {
         localStorage.setItem(key, JSON.stringify(next));
       } catch {
@@ -72,10 +87,46 @@ function useStored<T>(key: string) {
   return [value, update] as const;
 }
 
-/** One ticket's unsent picks. */
+/** One ticket's unsent picks, and the operations on them that keep the key format private. */
 export function useDrafts(repo: string, issue: number) {
   const [drafts, update] = useStored<Draft>(`tower:drafts:${repo}#${issue}`);
-  return { drafts, update };
+  return {
+    drafts,
+    /** Store a card's pick or words; null removes them. */
+    setDraft(card: QuestionCard, draft: Draft | null) {
+      update((next) => {
+        if (draft) next[draftKey(card)] = draft;
+        else delete next[draftKey(card)];
+      });
+    },
+    /** Drop every draft of the given cards, picked or sent. */
+    discardFor(cardIds: ReadonlySet<string>) {
+      update((next) => {
+        for (const key of Object.keys(next)) {
+          if (cardIds.has(cardIdOf(key))) delete next[key];
+        }
+      });
+    },
+    /** Keep a card's words but drop its pick: the card stayed open after a send. */
+    markSent(cardIds: ReadonlySet<string>) {
+      update((next) => {
+        for (const key of Object.keys(next)) {
+          if (!cardIds.has(cardIdOf(key))) continue;
+          const d = next[key];
+          next[key] = d?.text ? { sent: true, text: d.text } : { sent: true };
+        }
+      });
+    },
+    /** Drop drafts whose card is no longer in `cards`. Call only for a current, live entry. */
+    keepOnly(cards: QuestionCard[]) {
+      const live = new Set(cards.map(draftKey));
+      update((next) => {
+        for (const key of Object.keys(next)) {
+          if (!live.has(key)) delete next[key];
+        }
+      });
+    },
+  };
 }
 
 /** The option ids the reader has hidden on each card. A view filter only: it is never sent. */
@@ -83,5 +134,36 @@ export function useRejected(repo: string, issue: number) {
   const [rejected, update] = useStored<string[]>(
     `tower:rejected:${repo}#${issue}`,
   );
-  return { rejected, update };
+  return {
+    rejected,
+    setRejected(card: QuestionCard, ids: string[]) {
+      update((next) => {
+        if (ids.length > 0) next[draftKey(card)] = ids;
+        else delete next[draftKey(card)];
+      });
+    },
+  };
+}
+
+function sendKey(repo: string, issue: number): string {
+  return `tower:send:${repo}#${issue}`;
+}
+
+/** The id of a reply still in flight for one ticket, or null. */
+export function loadSendId(repo: string, issue: number): string | null {
+  try {
+    return localStorage.getItem(sendKey(repo, issue));
+  } catch {
+    return null;
+  }
+}
+
+/** Remember (or, with null, forget) the reply in flight for one ticket. */
+export function saveSendId(repo: string, issue: number, id: string | null) {
+  try {
+    if (id) localStorage.setItem(sendKey(repo, issue), id);
+    else localStorage.removeItem(sendKey(repo, issue));
+  } catch {
+    // Storage full or blocked: the id still lives in this tab.
+  }
 }
