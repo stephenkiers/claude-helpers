@@ -470,11 +470,43 @@ Stage data (state.json `data.<stage>`), the cross-stage contract:
 | `data.spec_tests` | spec_tests | `{"files": [paths], "commit": sha or null, "skipped": reason or "", "done": {<file>: {"confirmed": bool, "summary": str (optional)}}}`. One test_author call per spec test file. A spec row with no test_file goes to the first per-file author call only, so it is written once. `done[f].confirmed` is true when neither the author call nor the confirm call ended at the turn cap; false when the confirm call itself hit the turn cap, even if the file is present (a self-reported `partial` skips the confirm call and is recorded true). The record gets an `Unconfirmed` row, and a `spec-tests-unconfirmed` event is emitted. While in progress the stage also keeps `start_head`, `rounds`, `phase`, `file` and `session` (the parked question round). Old-format parked state (`phase: waiting` with no `file`) is migrated to the first file not yet done. |
 | `data.implement` | implement | `{"done_units": [ids], "test_edits": [{"file","verdict","reason","applied": bool, "kept"?: true}] (a kept file is protected from then on), "judgements": [...], "phase": ...}` |
 | `data.fixer_test_edits` | implement, fix | `{"edits": [{"file","verdict":"keeps_or_tightens","reason","applied": true,"by"}]}`: existing tests a check fixer edited and the edit judge passed; listed at the merge gate. A weakening edit is reverted and the flow stops |
-| `data.review` | review | `{"rounds": [{"round": n, "from": sha, "to": sha, "findings": [finding + "status"], "triage": <schemas.TRIAGE object>, "measurements": [{"finding_id","command","exit_code","output","ran": bool}], "gut_check": str}], "phase": ...}`; a finding's `status` is one of `confirmed`, `refuted`, `needs_measurement` |
-| `data.fix` | fix | `{"rounds": [{"review_round": n, "fixed": [finding ids], "open": [finding ids], "head": sha}]}` |
+| `data.review` | review | `{"rounds": [{"round": n, "from": sha, "to": sha, "findings": [finding + "status"], "triage": <schemas.TRIAGE object>, "measurements": [{"finding_id","command","exit_code","output","ran": bool}], "gut_check": str}], "phase": ...}`; a finding's `status` is one of `confirmed`, `refuted`, `needs_measurement`. Since #1053, #1117 and #1118 a round also keeps `dedupe` (the same-round collapse record; a keeper has `merged` and `merged_from`), `prior_dedupe` ({id: earlier id}; the finding carries `repeat_of`), `filed` (see below), `visibility` (the repo's, read once when a security finding would be filed), `size` and `last_round` (round 0's light decision). There is no `defer_group` on a finding or card any more (#1117): same-defect findings are one finding before the verifier, and a card names the copies it absorbed in its context |
+| `data.fix` | fix | `{"rounds": [{"review_round": n, "fixed": [finding ids], "open": [finding ids], "head": sha, "reasons": {id: why reverted}, "spec_auto_edited": [paths], "evidence": {id: the fix check's evidence}, "not_landed": [finding ids], "regressions": [finding]}]}`. `not_landed` lists the fixes the fix check ruled not addressed; the next review round raises each again as a finding of its own (`source: "not_landed"`, `repeat_of`: the original id). `regressions` is on every round entry: the defects the fix check found the fix introduced, each a finding with id `g<round>-<k>` and lens "Fix check". It is filled only when no review round will read that fix (the last round, and not a send-back), and is empty otherwise. No review reads them, so `gate_open.open_regressions` lists them open unless a later fix round fixed them (#1117) |
 | `data.sendback` | cli (merge gate) | `{"notes": str, "handled": bool}`; fix turns unhandled notes into one fix unit |
 | `data.ship` | ship | `{"pr": number, "url": str, "title": str, "head": sha}`; top-level `pr` too |
 | `data.merge` | mergegate | `{"attempts": n, "merged": bool, "merged_sha": str, "warnings": [str]}` |
+
+Review routing, low stakes and the open list (#981, #1117, #1118):
+
+- **Triage items.** `doing_it`, `needs_you` and `deferred` items carry `scope` (`own_change`, `required`, `beyond`)
+  and `widens`. A deferred item with no scope that names files gets one from `review_route.settle`, with
+  `scope_inferred: true`; with no merge base every such item is `own_change`. The merge gate lists them under
+  "Scope inferred by the driver". A `needs_you` or `deferred` item may carry `basis`
+  (`schemas.BASIS`: `{"type": "human_answer" | "project_rule" | "code_pattern", "ref", "quote", "files"}`).
+- **`filed[<finding id>]`** on a review round: `{"issue": n, "title", "key", "matched": false | true | "likely",
+  "score"?: float, "alerted"?: true}`, or `{"error": str, "draft": path, ...}` when filing failed (the draft is kept and listed as
+  not filed). `matched: true` is an exact match on the follow-up key; `"likely"` is a likely title match against an
+  open issue (`followup_match.likely_match`, with its `score`). A match files nothing and writes nothing to the
+  matched issue.
+- **`private_security`.** A security finding (`stakes.is_security`: the lens names security, the `security` flag is
+  set, or `category` is `security`) routed to file on a repo whose visibility is not `private` is not filed. Its
+  deferred item gets `private_security: true` and `visibility`, and it becomes a `must_ask`, `no_merge` card of kind
+  `risk` with options `fix` (recommended), `file_private` and `leave`. The answer is recorded as a deferred item
+  with `private_security: true` and `kind: "private_security"` (for `file_private`) or `"beyond_ticket"` (for
+  `leave`); the merge gate and the PR text list it without publishing it.
+- **`followup_alert` event.** `{"finding", "issue": n or null, "severity", "title", "how": "filed" | "matched" |
+  "likely" | "failed"}`, once per high or critical finding that was filed, matched or could not be filed. Status,
+  the inbox and the merge gate show it at the top as an ALERT.
+- **Question fields.** The review step sets `low_stakes` (the eligibility reason) and `basis_verified` (the basis
+  lines `stakes.verify_basis` passed, one per covered finding) on a question it judged low stakes with a verified
+  basis; a question whose item carries `no_low_stakes` is never settled that way.
+- **`Answer`** (`types.py`) adds `settled` (`""` or `"low_stakes"`) and `basis` (a tuple of lines). A `low_stakes`
+  answer must have source `driver` and at least one basis line, or construction raises `ValueError`. Source
+  `reused` is an earlier human answer in this flow taken again; its `ruling_id` names the earlier question.
+- **`gate_open`** (`scripts/flow3/gate_open.py`, no model, no git) is what the merge gate, the PR text
+  (`steps/review.open_findings`) and `ticket_metrics` all count as open: `fixed_ids(fix_rounds)`,
+  `carried_ids(review_rounds)` (originals a not-landed finding raised again), `open_regressions(fix_rounds)` and
+  `regression_reason`.
 
 Review round n = `len(data.review.rounds)` before the round starts. Round 0 reviews
 `data.worktree.base_sha..HEAD`; later rounds review `rounds[-1].to..HEAD` (the fix diff only). The

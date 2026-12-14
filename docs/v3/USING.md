@@ -195,11 +195,22 @@ that was ignored. To move a key, copy `.claude/flow.yaml` to the outside path, t
 edit `.claude/flow.yaml` or the principles file in a ticket. Command keys from an in-repo file still run as
 written; that gap is open (#729).
 
-`questions.stakes` takes `low` (the default) or `off` (#1118). At `low`, a review question is settled without a card
-when every finding behind it is low or nit severity, names a file this ticket changes, and is not security-flagged,
-and the question is not a `risk` or `purpose` question. The driver takes the recommended option, records it as its own
-answer with the reason, and lists it at the merge gate, where you can overrule it. `off` sends every such question
-to you. The key does not widen trust (an in-repo file can only make it stricter), so it is read from either file.
+`questions.stakes` takes `low` (the default) or `off` (#1118); an unquoted `off`, which YAML reads as false, means
+`off` too. At `low`, a review question can be settled without a card, but only when two things hold (#1117):
+
+- It is eligible: every finding behind it is low or nit severity (a `minor` finding counts as low), names a file
+  this ticket changes, and is not security-flagged, and the question is not a `risk` or `purpose` question.
+  Security, risk and purpose questions are never low stakes, and a question with no finding behind it is never
+  low stakes.
+- The Triage Chief cited a basis for the recommendation and the driver checked it: an answer you gave earlier
+  (never one the driver, a principle, the panel or a reuse gave), a project or personal principle by its id (never
+  a seed principle), or a quote of 1 to 20 lines that is in a named file as it was at the merge base (a pattern
+  that predates this ticket). Severity alone settles nothing: an eligible question with no checked basis is asked.
+
+The driver then takes the recommended option and records it as its own answer, with the basis as its reason. Every
+answer settled this way is listed at the merge gate with its basis, where you can overrule it. `off` sends every
+such question to you. The key does not widen trust (an in-repo file can only make it stricter), so it is read
+from either file.
 
 Above the cards of a plan you always see who advised and why, what was decided without you, and what is worth a
 look. A finding wider than the ticket comes as its own card (fix it here, file it, leave it) only when the plan
@@ -274,31 +285,52 @@ missed and disputes what he thinks is wrong; his reason is shown beside the find
 caused it), `required` (the ticket cannot be done without it) or `beyond` (a real problem outside this
 ticket), and says whether fixing it would widen the pull request. The driver then decides, not the model:
 
-- A finding is fixed in this pull request when it is the change's own, is required, is high or critical, or
-  is a low-severity fix inside files the pull request already changes that does not widen it.
-- Any other medium finding is filed as a follow-up issue at once, with no card. The issue ends with a
-  follow-up marker (the flow, the pull request, the severity, the files, and a key made from the finding's
-  file and title). Before filing, the driver looks for an exact match: an issue this flow already filed in
-  any round, or an open issue with the same marker key. On a match nothing new is filed. The merge gate's
-  deferred list shows "filed as #N" or "already tracked as #N". A filing that fails keeps a draft in the
-  flow's `followups/` folder and says it is not filed; the flow does not stop.
-  When you answer "file it" on a deferral card, the same exact match runs first, and a card that says it
-  duplicates another ("Duplicate of r0-1", "File it together with r0-5") is recorded against that card's
-  issue when it is filed, so no second issue is filed. A filed body has each finding id replaced by its issue
-  number (`#N`), or marked "(not filed)", and carries the same follow-up marker.
-- A deferred low finding outside the pull request's files, or one that would widen it, goes on the repo's
-  low-severity tracker issue ("Low-severity review follow-ups"), with no card. The tracker is one standing
-  issue per repo: a checklist, one line per finding (its title, file, flow and pull request), each line keyed
-  by the finding's file and title, so the same finding raised again by any flow adds nothing, even after its
-  line is ticked. The first use creates the tracker; its number is kept in
+- Own-change and required findings are fixed in this pull request, and so is a high or critical finding that is
+  not beyond the ticket, and a low-severity fix inside files the pull request already changes that does not widen
+  it. A finding beyond the ticket is never fixed for its severity alone.
+- A high or critical finding beyond the ticket (or one of unknown severity) is filed as a follow-up issue at once,
+  with no card. Before filing, the driver searches every open issue: first for an exact match (an issue this flow
+  already filed in any round, or an open issue whose follow-up marker has the same key, made from the finding's
+  file and title), then for a likely match (the open issue whose title shares enough words with the finding's title, with a bonus
+  when it names the finding's file). On
+  either match nothing new is filed and nothing is written to the matched issue; the record says `matched` or
+  `likely`. A filed issue ends with a follow-up marker (the flow, the pull request, the severity, the files and
+  the key). Each high or critical finding filed, matched or not filed raises an ALERT: it is listed at the top of
+  `status`, of the inbox and of the merge gate ("ALERTS: high/critical findings filed as follow-up issues"), with
+  the issue it went to. A filing that fails keeps a draft in the flow's `followups/` folder and is alerted as
+  NOT FILED; the flow does not stop.
+- A medium or low finding beyond the ticket, or a low one that would widen the pull request, goes on the repo's
+  low-severity tracker issue ("Low-severity review follow-ups"), with no card and no alert. The tracker is one
+  standing issue per repo: a checklist, one line per finding (its title, file, flow and pull request), each line
+  keyed by the finding's file and title, so the same finding raised again by any flow adds nothing, even after
+  its line is ticked. The first use creates the tracker; its number is kept in
   `<config home>/<owner>.<name>.low-tracker.json`, and adds are serialised by a lock beside it. Tick or delete
-  lines on a low-hanging-fruit day. A low already tracked exactly as an open follow-up issue is not added, and
-  its reason names that issue. The merge gate's deferred list shows "added to the low-severity tracker #N" or
-  "already on the low-severity tracker #N". When the tracker cannot be updated (the provider fails, the body
+  lines on a low-hanging-fruit day. A finding already tracked exactly as an open follow-up issue is not added,
+  and its reason names that issue. The merge gate's deferred list shows "added to the low-severity tracker #N"
+  or "already on the low-severity tracker #N". When the tracker cannot be updated (the provider fails, the body
   would grow past 60,000 characters, or the edit does not read back after one retry), the failure is journalled
   and those findings become cards as before; the flow does not stop.
-- Any deferred finding the triage gave no scope becomes a card as before. A plan non-goal stays deferred as
-  before.
+- A security finding beyond the ticket (a security lens, flag or category) of any severity on a repository that is
+  not private (public, of unknown visibility, or with no remote) is never filed, since an issue would publish an unfixed vulnerability. It is
+  put to you as a card instead, recommending you fix it in this pull request; the other options are "File it
+  privately later" (listed at the merge gate as yours to report privately) and "Leave as-is". This card is
+  never merged with another, never settled on low stakes and never answered by reuse. On a private repository a
+  security finding is filed like any other high one.
+- A deferred finding the triage gave no scope gets one from the driver when it names a file: `beyond` when every
+  file it names is outside the files this pull request changes, `own_change` otherwise. With no merge base the
+  pull request's files are not known, so inference fails closed: the finding is `own_change` and fixed here,
+  never filed. Each inferred scope is marked, and the merge gate lists them under "Scope inferred by the driver"
+  so you can check the guesses. A deferred finding that names no file becomes a card as before. A plan non-goal
+  stays deferred as before.
+
+When you answer "file it" on a deferral card, the same exact match runs first, and a card that says it
+duplicates another ("Duplicate of r0-1", "File it together with r0-5") is recorded against that card's issue
+when it is filed, so no second issue is filed. A filed body has each finding id replaced by its issue number
+(`#N`), or marked "(not filed)", and carries the same follow-up marker. The merge gate's deferred list shows
+"filed as #N" or "already tracked as #N".
+
+Filing beyond-ticket high and critical findings at once reverses one part of #981's "no card: fix it or file it"
+shape: such findings are filed, not fixed, and the alert is how you hear about them (#1117).
 
 Each such card has three options: fix it here, file it, or leave it. If you choose "file it" the driver
 files the issue and the record carries its number. A round asks at most eight of these, worst first; any
