@@ -349,14 +349,26 @@ class Spend:
     plan_cost_usd: float
     unpriced_calls: int
     calls: int
+    # Calls in the review stage after a `review_round` event with round >= 1 (#1117).
+    followup_review_cost_usd: float = 0.0
+
+
+def _cost(ev: Mapping[str, Any]) -> float:
+    try:
+        return float(ev.get('cost_usd') or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def flow_spend(events: Sequence[Mapping[str, Any]]) -> Spend:
-    """Total call cost, the part spent inside plan stages, and how many calls were unpriced."""
+    """Total call cost, the part spent inside plan stages, the part spent in review rounds after round 0,
+    and how many calls were unpriced."""
     plan_cost = 0.0
+    followup = 0.0
     unpriced = 0
     calls = 0
     open_stage: Optional[str] = None
+    review_round = 0
 
     for ev in events:
         kind = ev.get('kind')
@@ -365,14 +377,15 @@ def flow_spend(events: Sequence[Mapping[str, Any]]) -> Spend:
         elif kind == 'stage_end':
             if open_stage is not None and ev.get('stage') == open_stage:
                 open_stage = None
+        elif kind == 'review_round':
+            rnd = ev.get('round')
+            review_round = rnd if isinstance(rnd, int) and not isinstance(rnd, bool) else 0
         elif kind == 'call':
             calls += 1
-            in_plan = isinstance(open_stage, str) and open_stage.startswith('plan')
-            if in_plan:
-                try:
-                    plan_cost += float(ev.get('cost_usd') or 0.0)
-                except (TypeError, ValueError):
-                    pass
+            if isinstance(open_stage, str) and open_stage.startswith('plan'):
+                plan_cost += _cost(ev)
+            if open_stage == 'review' and review_round >= 1:
+                followup += _cost(ev)
             if ev.get('parsed') is False or ev.get('timed_out') is True:
                 unpriced += 1
 
@@ -381,6 +394,7 @@ def flow_spend(events: Sequence[Mapping[str, Any]]) -> Spend:
         plan_cost_usd=plan_cost,
         unpriced_calls=unpriced,
         calls=calls,
+        followup_review_cost_usd=followup,
     )
 
 
@@ -413,6 +427,12 @@ class TicketRow:
     merged_elsewhere: bool
     code_head: Optional[str]
     unreadable: Optional[str]
+    # Review rounds after round 0 (#1117, owner's Q2): their cost, the findings they kept and how many were
+    # high or critical, and how many found defects were still open at the merge gate.
+    followup_review_cost_usd: Optional[float] = None
+    followup_findings: Optional[int] = None
+    followup_majors: Optional[int] = None
+    regressions_at_gate: Optional[int] = None
 
 
 def _is_int(value: Any) -> bool:
@@ -434,6 +454,22 @@ def _round0_size(doc: Any) -> Optional[Dict[str, Any]]:
         return None
     size = rounds[0].get('size')
     return size if isinstance(size, dict) else None
+
+
+def _followup_counts(doc: Any) -> Tuple[Optional[int], Optional[int], Optional[int]]:
+    """(findings, majors, at gate) of the review rounds after round 0; None each when the flow had none.
+    At gate counts later-round findings no fix round fixed, plus the regressions the last fix check found."""
+    rounds = _dig(doc, 'data', 'review', 'rounds')
+    later = [r for r in rounds or [] if isinstance(r, dict) and _is_int(r.get('round')) and r['round'] >= 1]
+    fixes = [r for r in _dig(doc, 'data', 'fix', 'rounds') or [] if isinstance(r, dict)]
+    regressions = sum(len(r.get('regressions') or []) for r in fixes)
+    if not later:
+        return None, None, (regressions or None)
+    fixed = {str(i) for r in fixes for i in r.get('fixed') or []}
+    live = [f for r in later for f in r.get('findings') or [] if isinstance(f, dict) and f.get('status') != 'refuted']
+    majors = [f for f in live if f.get('severity') in ('critical', 'high')]
+    open_ = [f for f in live if f.get('bucket') == 'doing_it' and str(f.get('id')) not in fixed]
+    return len(live), len(majors), len(open_) + regressions
 
 
 def _counts_of(event: Mapping[str, Any]) -> Optional[Dict[str, int]]:
@@ -566,6 +602,7 @@ def _finished_row(key: Tuple[str, int], flows: List[_Flow], since: Optional[str]
             break
     title = fin.doc.get('title') if fin.doc else None
     title = title if isinstance(title, str) and title else fin.dir_name
+    later_found, later_majors, at_gate = _followup_counts(fin.doc)
 
     return TicketRow(
         repo=repo,
@@ -589,6 +626,10 @@ def _finished_row(key: Tuple[str, int], flows: List[_Flow], since: Optional[str]
         merged_elsewhere=any(ev.get('kind') == 'merged_elsewhere' for ev in fin.events),
         code_head=code_head,
         unreadable=None,
+        followup_review_cost_usd=_sum([s.followup_review_cost_usd if s else None for s in spends]),
+        followup_findings=later_found,
+        followup_majors=later_majors,
+        regressions_at_gate=at_gate,
     )
 
 
@@ -623,8 +664,9 @@ def ticket_rows(home: Path, repo: Optional[str] = None, since: Optional[str] = N
     return rows
 
 
-_HEADERS = ('repo#issue', 'finished', 'lines(code +a/-r, test +a/-r)', 'spend$', 'plan$', 'active_h',
-            'you_h', 'idle_h', 'check_min', 'queue_min', 'tries', 'light', 'r0', 'flow3', 'title')
+_HEADERS = ('repo#issue', 'finished', 'lines(code +a/-r, test +a/-r)', 'spend$', 'plan$', 'later_review$',
+            'later(found/major/at_gate)', 'active_h', 'you_h', 'idle_h', 'check_min', 'queue_min', 'tries', 'light',
+            'r0', 'flow3', 'title')
 
 
 def _total_lines(row: TicketRow) -> int:
@@ -666,10 +708,19 @@ def _printable(text: str) -> str:
     return ''.join(c if c.isprintable() else ' ' for c in text)
 
 
+def _later_cell(row: TicketRow) -> str:
+    if row.followup_findings is None and row.regressions_at_gate is None:
+        return '-'
+
+    def part(v: Optional[int]) -> str:
+        return '-' if v is None else str(v)
+    return '%s/%s/%s' % (part(row.followup_findings), part(row.followup_majors), part(row.regressions_at_gate))
+
+
 def _cells(row: TicketRow) -> List[str]:
     ref = '%s#%d' % (row.repo, row.issue)
     if row.unreadable is not None:
-        return [ref] + ['-'] * 13 + ['UNREADABLE: %s' % _printable(row.unreadable)]
+        return [ref] + ['-'] * (len(_HEADERS) - 2) + ['UNREADABLE: %s' % _printable(row.unreadable)]
     spend = '-' if row.cost_usd is None else '%.2f' % row.cost_usd
     if row.cost_usd is not None and row.unpriced_calls > 0:
         spend += '+%d' % row.unpriced_calls
@@ -684,6 +735,8 @@ def _cells(row: TicketRow) -> List[str]:
         _lines_cell(row),
         spend,
         '-' if row.plan_cost_usd is None else '%.2f' % row.plan_cost_usd,
+        '-' if row.followup_review_cost_usd is None else '%.2f' % row.followup_review_cost_usd,
+        _later_cell(row),
         _hours(row.active_secs),
         _hours(row.person_wait_secs),
         _hours(row.idle_secs),

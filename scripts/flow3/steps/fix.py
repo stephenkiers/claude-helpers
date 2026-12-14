@@ -31,7 +31,8 @@ as-is with a reason, take over by hand). Every answer but try again records a di
 Done carries {"after_last_review": bool}: true when the review round it fixed was the last one (its
 `last_round`) and no send-back drove this fix, so the driver ships instead of reviewing again (#945).
 
-The stage writes data.fix = {"rounds": [{review_round, fixed, open, sendback_fixed, sendback_open, head}]}, one entry per run. Its
+The stage writes data.fix = {"rounds": [{review_round, fixed, open, sendback_fixed, sendback_open, head, evidence, not_landed}]}, one entry per
+run; `not_landed` is the findings the fix check ruled not addressed (a later review round raises them again). Its
 working state lives in data.fix_progress, which is empty between runs, so a resumed run does not redo a
 finished unit or a finished verify.
 """
@@ -474,7 +475,10 @@ class _Stage:
                  "open": [i for i in p["todo"] if i not in notes] + list(p.get("blocked") or []) + list(reverted),
                  "sendback_fixed": [i for i in p["fixed"] if i in notes],
                  "sendback_open": [i for i in p["todo"] if i in notes],
-                 "head": gitops.head_sha(self.wt), "reasons": reverted, "spec_auto_edited": sorted(set(p.get("auto_edited") or []))}
+                 "head": gitops.head_sha(self.wt), "reasons": reverted, "spec_auto_edited": sorted(set(p.get("auto_edited") or [])),
+                 # the fix check's evidence per finding, and the fixes it ruled not addressed: the next review
+                 # round raises those again (#1117)
+                 "evidence": dict(p.get("evidence") or {}), "not_landed": list(p["todo"])}
         if p.get("finish"):
             entry["finished_by"] = p["finish"]
         p["result"] = entry

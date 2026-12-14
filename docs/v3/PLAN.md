@@ -611,9 +611,13 @@ release is automatic and an edit that would weaken the test (a test removed or r
 skip) is put back, leaving the finding open at the merge gate. A release never covers a path in
 `protected_paths`, which stays protected (decision 53).
 
-Then the review runs again on the fix diff only (sweep, promote, verify, triage; on a fix diff of 60
-changed lines or fewer there is no sweep, decision 53), because fixes introduce their own problems. New *doing it* findings get one more fix round. The loop is capped at
-two review rounds after the first, or at the first round alone when that round read 300 changed lines or fewer
+Then the review runs again on the fix diff only, because fixes introduce their own problems. On the full path that
+later round is one `fix_review` call (sonnet) on the delta since the last round with 10 lines of context, plus Security
+Sage when a fixed finding was security-flagged or the delta touches a file a security finding named; no sweep, promote
+or Carl (#1117). The reviewer is not shown the targeted findings; a fix the fix verifier ruled not addressed comes
+back as a finding of its own ("Not fixed yet: ..."). Then verify and triage as usual. A later round on the light path
+(a send-back) keeps the small follow-up panel (decision 53). New *doing it* findings get one more fix round. The loop is capped at
+one review round after the first (#1117), or at the first round alone when that round read 300 changed lines or fewer
 (the light path, #945; the decision is recorded on round 0 and never recomputed). The last review round is followed by a fix round that is not reviewed
 again (the check gate still runs); anything still open is listed at the merge gate.
 

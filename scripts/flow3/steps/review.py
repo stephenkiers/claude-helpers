@@ -46,9 +46,16 @@ FOLLOW_UP_ALWAYS = ("Security Sage", "North Star Nick")
 CARL = "Contrarian Carl"
 # How Carl is listed in a round's `promoted`: written by `run` and stripped by `_stance_seats`.
 CARL_AFTER_SUFFIX = " (after the others)"
-# Mechanical roles that are promoted but hold no judgment on a decision, so they get no stance call.
-NO_STANCE_SEATS = ("Code Rot Cody", "Consistency Checker")
+# Mechanical roles that are promoted but hold no judgment on a decision, so they get no stance call. The fix
+# review (#1117) is a role, not a roster persona, so it has no seat either.
+NO_STANCE_SEATS = ("Code Rot Cody", "Consistency Checker", "Fix review")
 NICK = "North Star Nick"
+# A later round on the full path (#1117): one fix review of the delta since the last round, plus Security Sage
+# only when a fixed finding was security-flagged or the delta touches a file a security finding named.
+FIX_REVIEW = "Fix review"
+SAGE = "Security Sage"
+# Unchanged lines shown around each change in the fix review's delta.
+FIX_REVIEW_CONTEXT = 10
 # Deferred findings put to the human as cards in one round, worst first. The rest stay deferred and say so.
 MAX_DEFER_CARDS = 8
 _SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
@@ -409,6 +416,93 @@ def _carl(ctx: Ctx, n: int, findings: List[Doc], diff: str, files: List[str]) ->
             f["severity"] = "medium"
         findings.append(f)
     return disputed
+
+
+def _is_security(f: Mapping[str, Any]) -> bool:
+    return "security" in str(f.get("lens") or "").lower()
+
+
+def _prior_findings(rounds: List[Doc]) -> Dict[str, Doc]:
+    return {str(f.get("id")): f for r in rounds for f in r.get("findings") or [] if isinstance(f, dict)}
+
+
+def sage_wanted(rounds: List[Doc], prev_fix: Mapping[str, Any], files: List[str]) -> bool:
+    """
+    True when a fix review round also gets Security Sage: a finding the last fix round fixed came from a
+    security lens, or the delta touches a file a security finding of an earlier round named.
+    """
+    prior = _prior_findings(rounds)
+    if any(_is_security(prior.get(str(i)) or {}) for i in prev_fix.get("fixed") or []):
+        return True
+    named = {str(f.get("file")) for f in prior.values() if _is_security(f) and f.get("file")}
+    return bool(named & set(files))
+
+
+def _not_landed(n: int, rounds: List[Doc], prev_fix: Mapping[str, Any], start: int) -> List[Doc]:
+    """
+    A finding per fix the fix verifier ruled not addressed in the last fix round, so the fixers get it again.
+    Titled from the original, severity and lens copied; `repeat_of` names the original, which this one carries.
+    """
+    prior = _prior_findings(rounds)
+    evidence = prev_fix.get("evidence") or {}
+    out: List[Doc] = []
+    for fid in prev_fix.get("not_landed") or []:
+        orig = prior.get(str(fid))
+        if orig is None:
+            continue
+        f: Doc = {"id": "r%d-%d" % (n, start + len(out) + 1), "lens": str(orig.get("lens") or FIX_REVIEW),
+                  "file": str(orig.get("file") or ""),
+                  "severity": orig.get("severity") if orig.get("severity") in _SEVERITY_ORDER else "medium",
+                  "title": "Not fixed yet: %s" % str(orig.get("title") or fid),
+                  "detail": "The last fix round did not land the fix for %s (fix check: %s). The finding: %s" % (
+                      fid, str(evidence.get(str(fid)) or "no evidence recorded"), str(orig.get("detail") or "")),
+                  "repeat_of": str(fid), "source": "not_landed"}
+        if orig.get("line"):
+            f["line"] = orig["line"]
+        if orig.get("suggestion"):
+            f["suggestion"] = orig["suggestion"]
+        out.append(f)
+    return out
+
+
+def _fix_review(ctx: Ctx, cur: Doc, prev_fix: Mapping[str, Any], rounds: List[Doc]) -> Tuple[List[Doc], List[str]]:
+    """
+    A later round on the full path (#1117): one fix_review call on the delta since the last round (10 lines of
+    context; the reviewer may read any file), plus Security Sage under `sage_wanted`. The reviewer is not shown
+    the targeted findings or the fix check's notes (owner's decision); a fix the fix verifier ruled not
+    addressed comes back as a finding of its own (`_not_landed`). Returns the findings and who reviewed.
+    """
+    n = int(cur["round"])
+    delta, files = round_change(ctx, cur, context=FIX_REVIEW_CONTEXT)
+    text, note = _cap_diff(delta)
+    directions = voice.directions_text(ctx.flow)
+    interfaces = plan_interfaces.interfaces_text(plan_interfaces.plan_of(ctx))
+    specs = [_spec(ctx, "fix_review",
+                   prompts.render("fix_review", files="\n".join(files), diff=text, note=note, directions=directions,
+                                  interfaces=interfaces),
+                   schemas.FIX_REVIEW, "fix-review-%d" % n)]
+    names = [FIX_REVIEW]
+    sage = next((e for e in common.reviewers("review") if str(e.get("name")) == SAGE), None)
+    if sage is not None and sage_wanted(rounds, prev_fix, files):
+        specs.append(_spec(ctx, "reviewer", prompts.render(
+            "reviewer", reviewer_name=SAGE, persona=common.persona_text(sage),
+            candidates="(none: this round reads only the fixes since the last review; review them yourself)",
+            files="\n".join(files), diff=text, note=note, directions=directions, interfaces=interfaces, extra=""),
+            schemas.REVIEWER, SAGE))
+        names.append(SAGE)
+    findings: List[Doc] = []
+    for name, out in zip(names, _call_all(ctx, specs)):
+        for raw in out.get("findings") or []:
+            if not isinstance(raw, dict):
+                continue
+            f = dict(raw)
+            f["id"] = "r%d-%d" % (n, len(findings) + 1)
+            f["lens"] = name
+            if f.get("severity") not in _SEVERITY_ORDER:
+                f["severity"] = "medium"
+            findings.append(f)
+    findings += _not_landed(n, rounds, prev_fix, len(findings))
+    return findings, names
 
 
 def _finding_view(f: Doc) -> Doc:
@@ -1396,7 +1490,11 @@ def _sections(rnd: Doc, lens_count: int, promoted: List[str], last: bool) -> Lis
     sweep = rnd.get("sweep") or {}
     with_cands = sorted(k for k, v in sweep.items() if v)
     size = rnd.get("size") or {}
-    if not size.get("small"):
+    if rnd.get("mode") == "fix_review":
+        how = ("no scout sweep. This later round read only the fixes since the last round (%d changed lines, %d lines "
+               "of context): one fix review, plus Security Sage when a fix touched security." % (
+                   size.get("lines", 0), FIX_REVIEW_CONTEXT))
+    elif not size.get("small"):
         how = "%d lenses swept by scouts." % lens_count
     elif rnd["round"] == 0:
         how = ("%d lenses swept by scouts. The diff is small (%d changed lines, %d or fewer), so beyond the always-on "
@@ -1486,6 +1584,8 @@ def _finish(ctx: Ctx, cur: Doc, lens_count: int, last: bool) -> StageResult:
                 "cards_after_merge": int(cur.get("cards_after_merge") or 0), "split": list(cur.get("split") or []),
                 "split_groups": dict(cur.get("split_groups") or {}), "dedupe": dict(cur.get("dedupe") or {}),
                 "north_star_blind": dict(cur.get("north_star_blind") or {}), "filed": dict(cur.get("filed") or {})}
+    if cur.get("mode"):
+        rnd["mode"] = cur["mode"]
     if "stances" in cur:
         rnd["stances"] = cur["stances"]
     if "rebuttal" in cur:
@@ -1496,6 +1596,10 @@ def _finish(ctx: Ctx, cur: Doc, lens_count: int, last: bool) -> StageResult:
     data["phase"] = "done"
     flow.set_data(STAGE, data)
     record.write_step_record(flow, STAGE, _sections(rnd, lens_count, list(cur.get("promoted") or []), last))
+    if int(rnd["round"]) > 0:  # what a later round found, for ticket-costs (owner's decision on #1117, Q2)
+        live = [f for f in findings if f.get("status") != "refuted"]
+        flow.event("review_round_done", round=rnd["round"], mode=str(cur.get("mode") or "panel"), findings=len(live),
+                   majors=len([f for f in live if f.get("severity") in ("critical", "high")]))
     doing = len(triage.get("doing_it") or [])
     record.journal(flow, "Review round %d: %d findings (%d confirmed or to measure), %d to fix, %d for you, "
                          "%d to measure, %d deferred%s." % (
@@ -1576,19 +1680,20 @@ def _north_star_extra(ctx: Ctx, cur: Doc) -> str:
     return north_star.render(state, stage="review", snap=snap)
 
 
-def round_change(ctx: Ctx, cur: Doc) -> Tuple[str, List[str]]:
+def round_change(ctx: Ctx, cur: Doc, context: Optional[int] = None) -> Tuple[str, List[str]]:
     """
     The diff and file list one review round reads: the ticket's own change, never what a merge from
     the base branch brought in (gitops.own_change). Round 0 reads everything since the merge base;
     a later round reads what the branch did after the previous round's head (`cur["from"]`).
-    A flow with no base branch on record keeps the plain three-dot diff of from...to.
+    A flow with no base branch on record keeps the plain three-dot diff of from...to. `context` is the number
+    of unchanged lines around each change (git's default when None).
     """
     frm, to = str(cur["from"]), str(cur["to"])
     base = str(ctx.flow.get("base") or ctx.cfg.base or "").strip()
     if not base:
-        return gitops.diff(ctx.worktree, frm, to), gitops.diff_names(ctx.worktree, frm, to)
+        return gitops.diff(ctx.worktree, frm, to, context=context), gitops.diff_names(ctx.worktree, frm, to)
     since = frm if int(cur["round"]) > 0 else None
-    return gitops.own_change(ctx.worktree, "origin/" + base, since, to)
+    return gitops.own_change(ctx.worktree, "origin/" + base, since, to, context=context)
 
 
 def run(ctx: Ctx) -> StageResult:
@@ -1605,6 +1710,7 @@ def run(ctx: Ctx) -> StageResult:
         frm = str(rounds[-1]["to"]) if rounds else str(flow.data("worktree").get("base_sha") or "")
         cur = {"round": n, "from": frm, "to": gitops.head_sha(ctx.worktree)}
         _save(flow, cur, "start")
+        flow.event("review_round", round=n)  # once per round: ticket_metrics splits the cost of later rounds
     n = int(cur["round"])
     diff, files = round_change(ctx, cur)
     if not diff.strip():
@@ -1617,7 +1723,16 @@ def run(ctx: Ctx) -> StageResult:
         lines = changed_lines(diff)
         cur["size"] = {"lines": lines, "small": light_path.small_panel(lines, n, SMALL_DIFF_LINES),
                        "not_inline": _cut_diff(diff)[1], **({"light": light_path.is_light(lines)} if n == 0 else {})}
-    small, last = bool(cur["size"].get("small")), light_path.is_last_round(n, light_path.light_of(rounds, cur))
+    light = light_path.light_of(rounds, cur)
+    small, last = bool(cur["size"].get("small")), light_path.is_last_round(n, light)
+    if n > 0 and not light and "mode" not in cur and "findings" not in cur:
+        cur["mode"] = "fix_review"  # a later round on the full path reads only the fix delta (#1117)
+    if cur.get("mode") == "fix_review":
+        if "findings" not in cur:
+            fixes = flow.data("fix").get("rounds") or []
+            cur["sweep"], cur["carl"] = {}, {"disputed": 0, "ran": False}
+            cur["findings"], cur["promoted"] = _fix_review(ctx, cur, fixes[-1] if fixes else {}, rounds)
+            _save(flow, cur, "promoted")
     if "sweep" not in cur:
         cur["sweep"] = {} if small and n > 0 else _sweep(ctx, lenses, diff, files)
         _save(flow, cur, "swept")
@@ -1731,15 +1846,19 @@ def open_findings(flow: FlowDir) -> List[Doc]:
     Deferred findings, refuted findings, fixed findings and measurements that ran are not open.
     """
     fixed = _fixed_ids(flow)
+    rounds = flow.data(STAGE).get("rounds") or []
+    # A fix that did not land comes back in the next round as a finding of its own (#1117); that one is listed.
+    carried = {str(f.get("repeat_of")) for r in rounds for f in r.get("findings") or []
+               if f.get("source") == "not_landed" and f.get("repeat_of")}
     out: List[Doc] = []
-    for rnd in flow.data(STAGE).get("rounds") or []:
+    for rnd in rounds:
         ran = {str(m.get("finding_id")): m for m in rnd.get("measurements") or [] if m.get("ran")}
         measure = {str(i.get("finding_id")): i for i in rnd.get("triage", {}).get("needs_measurement") or []}
         for f in rnd.get("findings") or []:
             fid, bucket = str(f["id"]), f.get("bucket")
             g = dict(f)
             g["round"] = rnd["round"]
-            if bucket == "doing_it" and fid not in fixed:
+            if bucket == "doing_it" and fid not in fixed and fid not in carried:
                 g["reason"] = "not fixed"
             elif bucket == "needs_measurement" and fid not in ran:
                 g["reason"] = "measurement not run"

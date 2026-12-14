@@ -451,6 +451,10 @@ the UTC date of the finish, not your local date. Each column:
 - **Spend**: flow3 driver call spend only, not the `/flow3` front-end session. `+N` means N calls were unparsed or timed
   out, so their cost may be missing or partial.
 - **Plan**: spend in the plan stages.
+- **Later review**: spend in review rounds after the first (#1117).
+- **Later (found/major/at gate)**: findings the later review rounds kept (not refuted), how many of those were high or
+  critical, and how many reached the merge gate unfixed (later-round *doing it* items not fixed, plus regressions the
+  last fix check named). `-` when the flow had no later round.
 - **Active**: time flow3 was running, including after your answer arrives and including check run time and queue wait. It
   never includes time waiting on you or idle time, so ticket cost and duration can be compared on active time alone.
 - **You**: from a card being raised (park, or a stop that needs you) or the merge gate until the flow runs again. It

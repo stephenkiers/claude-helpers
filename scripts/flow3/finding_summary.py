@@ -56,7 +56,10 @@ def still_open(flow: Any) -> List[Doc]:
     done = {str(i) for r in rounds for i in r.get("fixed") or [] if str(i) not in gone}
     asked = {str(k) for r in review for k, a in _d(r.get("answers")).items()
              if _d(a).get("source") == "human" and _d(a).get("option_id") == "fix"}
-    ids = [fid for fid, f in findings.items() if f.get("bucket") == "doing_it" and fid not in done]
+    # A fix that did not land is raised again in the next review round (#1117); only that finding is listed.
+    carried = {str(f.get("repeat_of")) for r in review for f in r.get("findings") or []
+               if isinstance(f, dict) and f.get("source") == "not_landed" and f.get("repeat_of")}
+    ids = [fid for fid, f in findings.items() if f.get("bucket") == "doing_it" and fid not in done and fid not in carried]
     for i in (rounds[-1].get("open") or []) if rounds else []:
         if str(i) not in ids and str(i) not in done and str(i) not in gone:
             ids.append(str(i))

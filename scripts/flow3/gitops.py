@@ -274,9 +274,13 @@ def commit_all(cwd: Path, message: str, paths: Optional[List[str]] = None,
     return head_sha(cwd)
 
 
-def diff(cwd: Path, base_ref: str, head: str = "HEAD") -> str:
-    """The diff of head against its merge base with base_ref."""
-    proc = subprocess.run(["git", "diff", "%s...%s" % (base_ref, head)], cwd=str(cwd),
+def _context_args(context: Optional[int]) -> List[str]:
+    return [] if context is None else ["-U%d" % context]
+
+
+def diff(cwd: Path, base_ref: str, head: str = "HEAD", context: Optional[int] = None) -> str:
+    """The diff of head against its merge base with base_ref (`context` lines around each change, else git's 3)."""
+    proc = subprocess.run(["git", "diff"] + _context_args(context) + ["%s...%s" % (base_ref, head)], cwd=str(cwd),
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if proc.returncode != 0:
         raise GitError("git diff failed: %s" % proc.stderr.decode("utf-8", "replace").strip())
@@ -288,10 +292,11 @@ def diff_names(cwd: Path, base_ref: str, head: str = "HEAD") -> List[str]:
     return [line for line in out.splitlines() if line]
 
 
-def _diff_between(cwd: Path, frm: str, to: str, paths: Optional[List[str]] = None) -> Tuple[str, List[str]]:
+def _diff_between(cwd: Path, frm: str, to: str, paths: Optional[List[str]] = None,
+                  context: Optional[int] = None) -> Tuple[str, List[str]]:
     """The two-dot diff from the tree or commit `frm` to `to`, and the files it names."""
     tail = (["--"] + list(paths)) if paths else []
-    proc = subprocess.run(["git", "diff", frm, to] + tail, cwd=str(cwd),
+    proc = subprocess.run(["git", "diff"] + _context_args(context) + [frm, to] + tail, cwd=str(cwd),
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if proc.returncode != 0:
         raise GitError("git diff failed: %s" % proc.stderr.decode("utf-8", "replace").strip())
@@ -300,7 +305,7 @@ def _diff_between(cwd: Path, frm: str, to: str, paths: Optional[List[str]] = Non
 
 
 def own_change(cwd: Path, base_ref: str, since: Optional[str] = None,
-               head: str = "HEAD") -> Tuple[str, List[str]]:
+               head: str = "HEAD", context: Optional[int] = None) -> Tuple[str, List[str]]:
     """
     The branch's own change up to `head`, as (diff, files): what the branch did, never what a merge
     from `base_ref` brought in.
@@ -313,21 +318,22 @@ def own_change(cwd: Path, base_ref: str, since: Optional[str] = None,
         own changes cancel out;
       - that in-memory merge conflicts: the diff since..head, limited to the files the branch itself
         changed against the merge base. The base's edits to those same files show, its other files do not.
+    `context` is the number of unchanged lines shown around each change (git's default 3 when None).
     Raises GitError when `base_ref` and `head` share no history.
     """
     mb = git(["merge-base", base_ref, head], cwd)
     if not since:
-        return _diff_between(cwd, mb, head)
+        return _diff_between(cwd, mb, head, context=context)
     if _git_rc(["merge-base", "--is-ancestor", mb, since], cwd)[0] == 0:
-        return _diff_between(cwd, since, head)
+        return _diff_between(cwd, since, head, context=context)
     rc, out, _ = _git_rc(["merge-tree", "--write-tree", since, mb], cwd)
     tree = out.splitlines()[0].strip() if out.strip() else ""
     if rc == 0 and tree:
-        return _diff_between(cwd, tree, head)
+        return _diff_between(cwd, tree, head, context=context)
     own_files = _diff_between(cwd, mb, head)[1]
     if not own_files:
         return "", []
-    return _diff_between(cwd, since, head, own_files)
+    return _diff_between(cwd, since, head, own_files, context=context)
 
 
 def fetch(cwd: Path) -> None:

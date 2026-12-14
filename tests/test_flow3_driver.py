@@ -145,7 +145,7 @@ raises("unknown merge decision", gate, Event("merge_decision", decision="maybe")
 raises("failed with unknown class", S("plan"), Event("stage_failed", stage="plan", stop_cls="nope", reason="x"))
 raises("failed with empty reason", S("plan"), Event("stage_failed", stage="plan", stop_cls="check", reason="  "))
 
-# Walk the loop: three reviews with fixes needed end on a fix round, then ship without another review.
+# Walk the loop: two reviews (the cap, #1117) with fixes needed end on a fix round, then ship without another review.
 st = S("review")
 seq = []
 for _ in range(6):
@@ -157,6 +157,6 @@ for _ in range(6):
     seq.append(act.stage)
     if act.stage == "ship":
         break
-h.test_result("review/fix order with cap", seq == ["fix", "review", "fix", "review", "fix", "ship"], str(seq))
+h.test_result("review/fix order with cap", seq == ["fix", "review", "fix", "ship"], str(seq))
 
 h.summarize_and_exit()

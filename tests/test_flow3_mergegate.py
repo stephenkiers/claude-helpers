@@ -177,6 +177,15 @@ h.test_result("gate: open count is distinct items and a keeper shows its merged 
               "Open (2), not fixed" in dd and dd.count("(also r0-3, r0-5)") == 1
               and "Fixed: r0-4 (Bad name) (also r0-6)" in dd
               and "- r0-3" not in dd and "- r0-5" not in dd and "- r0-6" not in dd, dd)
+b = Box("g1n")  # #1117: a fix that did not land is raised again as a later finding; only that one is listed
+b.flow.set_data("review", {"rounds": [
+    {"findings": [{"id": "r0-1", "title": "Leak", "bucket": "doing_it"}]},
+    {"findings": [{"id": "r1-1", "title": "Not fixed yet: Leak", "bucket": "doing_it", "repeat_of": "r0-1",
+                   "source": "not_landed"}]}]})
+b.flow.set_data("fix", {"rounds": [{"fixed": [], "open": ["r0-1"]}, {"fixed": ["r1-1"], "open": []}]})
+nl = mergegate.screen(b.ctx)
+h.test_result("gate: a not-landed original fixed through its carrier is not listed open",
+              "Open: none" in nl and "- r0-1" not in nl, nl)
 h.test_result("gate: an open finding the last fix round recorded says why",
               "L1 (Late one): " + finding_summary.open_reason("L1", {"open": ["L1"]}) in late, late)
 for fid, rnd, want in [("L1", {"open": ["L1"]}, True), ("L1", {"open": ["L2"]}, False), ("L1", {}, False),

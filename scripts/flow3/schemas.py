@@ -436,6 +436,11 @@ FIX_VERIFY: Schema = _obj(
     {"results": _arr(_obj({"finding_id": _TEXT, "addressed": _BOOL, "evidence": _TEXT}))}
 )
 
+# A later review round's one reviewer (#1117): it reads only the fix delta and returns new findings in the
+# reviewers' shape, so dedupe, the verifier and triage read them unchanged. Whether each fix landed is the
+# fix verifier's ruling, stored in data.fix (the owner chose not to show the reviewer the targeted findings).
+FIX_REVIEW: Schema = _obj({"findings": _arr(_FINDING)})
+
 FACT_SCOUT: Schema = _obj(
     {
         "answers": _arr(
@@ -611,6 +616,7 @@ BY_ROLE: Dict[str, Schema] = {
     "verifier": VERIFIER,
     "triage": TRIAGE,
     "fix_verify": FIX_VERIFY,
+    "fix_review": FIX_REVIEW,
     "fact_scout": FACT_SCOUT,
     "north_star_scout": NORTH_STAR_SCOUT,
     "proposer": PROPOSER,

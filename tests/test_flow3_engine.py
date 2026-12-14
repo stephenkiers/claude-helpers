@@ -71,7 +71,7 @@ h.test_result("stage_end carries outcome", ends[1]["stage"] == "plan" and ends[1
 j = (flow.path / "journal.md").read_text()
 h.test_result("journal entries", "Parked" in j and "merge gate" in j and "finished" in j)
 
-# 2. Review/fix loop order, cap of three reviews
+# 2. Review/fix loop order, cap of two reviews (#1117)
 calls.clear()
 flow = FlowDir.create("proj", 2, "Loop", ROOT)
 # Like the real fix step, the fake reports after_last_review once it fixed a review past the cap; a send-back's
@@ -80,7 +80,7 @@ stages = make_stages({"review": lambda c: StageResult("done", {"fix_needed": Tru
                       "fix": lambda c: StageResult("done", {
                           "after_last_review": c.flow_state().review_round > MAX_REVIEW_ROUNDS})})
 act = engine.run_flow(flow, Event("start"), stages, ctx)
-h.test_result("three reviews, a last fix, then ship", calls == ["worktree", "plan", "spec_tests", "implement", "review", "fix", "review", "fix", "review", "fix", "ship"]
+h.test_result("two reviews, a last fix, then ship", calls == ["worktree", "plan", "spec_tests", "implement", "review", "fix", "review", "fix", "ship"]
               and act.kind == "merge_gate", str(calls))
 # send back: fix, one more review, the fix it asks for (fixing is never capped, #1176), ship
 calls.clear()

@@ -357,50 +357,85 @@ box.flow.set_data("sendback", {"notes": "n", "handled": False})
 res = review.run(box.ctx)
 h.test_result("empty diff with an unhandled sendback still needs a fix", res.info == {"fix_needed": True}, str(res))
 
-# ---- round 1 reviews only the fix diff --------------------------------------------------------
+# ---- round 1 reviews only the fix diff, with one fix review (#1117) --------------------------------
 
 box = Box()
 c0 = box.commit("src/a.py", "ROUND0_CONTENT = 1\n")
 box.flow.set_data("review", {"rounds": [{"round": 0, "from": box.base, "to": c0, "findings": [], "triage": {},
                                          "measurements": [], "gut_check": "", "answers": {}}]})
 box.commit("src/b.py", "ROUND1_CONTENT = 2\n" + BIG)
-script(nick_scouts())
+script([])
 res = review.run(box.ctx)
-sweeps = invocations("review_scout")
+fr = invocations("fix_review")
 rr = data(box)["rounds"]
 h.test_result("round 1 reviews rounds[0].to..HEAD only",
-              len(sweeps) == 6 and all("ROUND1_CONTENT" in r["prompt"] and "ROUND0_CONTENT" not in r["prompt"] for r in sweeps)
+              len(fr) == 1 and "ROUND1_CONTENT" in fr[0]["prompt"] and "ROUND0_CONTENT" not in fr[0]["prompt"]
               and len(rr) == 2 and rr[1]["round"] == 1 and rr[1]["from"] == c0, str(counts()))
+h.test_result("round 1 on the full path: exactly one fix_review call, no sweep, promote or Carl",
+              counts() == {"fix_review": 1} and rr[1]["mode"] == "fix_review" and rr[1]["promoted"] == [review.FIX_REVIEW],
+              str(counts()))
+done = [e for e in box.flow.events() if e.get("kind") == "review_round_done"]
+h.test_result("round 1 records what it found for ticket-costs",
+              [(e["round"], e["mode"], e["findings"], e["majors"]) for e in done] == [(1, "fix_review", 0, 0)], str(done))
+
+# ---- round 1: a fix the fix verifier ruled not landed is an open finding again -------------------
+
+box = Box()
+c0 = box.commit("src/a.py", "a = 1\n")
+orig = {"id": "r0-1", "lens": "Uncle Bob", "file": "src/a.py", "line": 1, "severity": "high", "title": "loop leaks",
+        "detail": "the loop leaks a handle", "suggestion": "close it", "bucket": "doing_it", "status": "confirmed"}
+box.flow.set_data("review", {"rounds": [{"round": 0, "from": box.base, "to": c0, "findings": [orig],
+                                         "triage": {"doing_it": [{"finding_id": "r0-1", "fix": "close it"}]},
+                                         "measurements": [], "gut_check": "", "answers": {}}]})
+box.flow.set_data("fix", {"rounds": [{"round": 0, "fixed": [], "not_landed": ["r0-1"],
+                                      "evidence": {"r0-1": "the handle is still open on line 1"}}]})
+box.commit("src/a.py", "a = 2\n" + BIG)
+script([verdicts({"r1-1": "confirmed"}), triage(doing=["r1-1"])])
+res = review.run(box.ctx)
+tri = invocations("triage")
+r1 = data(box)["rounds"][1]
+h.test_result("a not-landed fix comes back as a round-1 finding in triage's input",
+              len(tri) == 1 and "Not fixed yet: loop leaks" in tri[0]["prompt"]
+              and r1["findings"][0]["repeat_of"] == "r0-1" and r1["findings"][0]["severity"] == "high"
+              and "still open on line 1" in r1["findings"][0]["detail"], str(r1["findings"]))
+op = review.open_findings(box.flow)
+h.test_result("open_findings lists the carried finding, not its original", [f["id"] for f in op] == ["r1-1"], str(op))
+
+# ---- Security Sage joins a fix review only when a fix touched security ---------------------------
+
+sec = {"id": "r0-1", "lens": "Security Sage", "file": "src/auth.py", "severity": "high", "title": "t"}
+plain = {"id": "r0-2", "lens": "Uncle Bob", "file": "src/a.py", "severity": "low", "title": "t"}
+rounds0 = [{"round": 0, "findings": [sec, plain]}]
+h.test_result("sage_wanted: a fixed security finding, or a delta in a security finding's file",
+              review.sage_wanted(rounds0, {"fixed": ["r0-1"]}, ["src/a.py"])
+              and review.sage_wanted(rounds0, {"fixed": ["r0-2"]}, ["src/auth.py"])
+              and not review.sage_wanted(rounds0, {"fixed": ["r0-2"]}, ["src/a.py"]))
 
 # ---- last allowed round: doing_it is sent to one more fix round --------------------------------
 
 box = Box()
 c0 = box.commit("src/a.py", "a = 1\n")
-c1 = box.commit("src/a.py", "a = 2\n")
 stub = {"findings": [], "triage": {}, "measurements": [], "answers": {}, "gut_check": ""}
-box.flow.set_data("review", {"rounds": [dict(stub, round=0, **{"from": box.base, "to": c0}),
-                                        dict(stub, round=1, **{"from": c0, "to": c1})]})
+box.flow.set_data("review", {"rounds": [dict(stub, round=0, **{"from": box.base, "to": c0})]})
 box.commit("src/a.py", "a = 3\n" + BIG)
-assert config.MAX_REVIEW_ROUNDS - 1 == 2
-script(scouts({"Uncle Bob": [{"note": "n"}]}) + [reviewer("Uncle Bob", [finding("late high", "high")]),
-        verdicts({"r2-1": "confirmed"}), triage(doing=["r2-1"])])
+assert config.MAX_REVIEW_ROUNDS - 1 == 1
+fix_out = {"role": "fix_review", "output": {"findings": [finding("late high", "high")]}}
+script([fix_out, verdicts({"r1-1": "confirmed"}), triage(doing=["r1-1"])])
 res = review.run(box.ctx)
-last = data(box)["rounds"][2]
+last = data(box)["rounds"][1]
 op = review.open_findings(box.flow)
 h.test_result("last allowed round: fix_needed true, no human_fix, doing_it open until fixed",
               res.info == {"fix_needed": True, "last_round": True} and last["last_round"] is True
-              and [i["finding_id"] for i in last["triage"]["doing_it"]] == ["r2-1"]
-              and [f["id"] for f in op] == ["r2-1"] and op[0]["reason"] == "not fixed", str(res) + str(op))
+              and [i["finding_id"] for i in last["triage"]["doing_it"]] == ["r1-1"]
+              and [f["id"] for f in op] == ["r1-1"] and op[0]["reason"] == "not fixed", str(res) + str(op))
 box = Box()
 c0 = box.commit("src/a.py", "a = 1\n")
-c1 = box.commit("src/a.py", "a = 2\n")
-box.flow.set_data("review", {"rounds": [dict(stub, round=0, **{"from": box.base, "to": c0}),
-                                        dict(stub, round=1, **{"from": c0, "to": c1})]})
+box.flow.set_data("review", {"rounds": [dict(stub, round=0, **{"from": box.base, "to": c0})]})
 box.commit("src/a.py", "a = 3\n" + BIG)
-script(scouts({"Uncle Bob": [{"note": "n"}]}) + [reviewer("Uncle Bob", [finding("late ask", "medium")]),
-        verdicts({"r2-1": "confirmed"}), triage(needs_you=[question("r2-1")])])
+script([{"role": "fix_review", "output": {"findings": [finding("late ask", "medium")]}},
+        verdicts({"r1-1": "confirmed"}), triage(needs_you=[question("r1-1")])])
 res = review.run(box.ctx)
-questions.apply_reply(box.ctx, "r2-1: fix")
+questions.apply_reply(box.ctx, "r1-1: fix")
 res = review.run(box.ctx)
 h.test_result("last allowed round: a human `fix` answer is fixed like any doing-it item, with no human_fix",
               res.kind == "done" and res.info == {"fix_needed": True, "last_round": True}, str(res))
@@ -619,13 +654,15 @@ h.test_result("light: a later round reads round 0's recorded decision and record
 
 box = Box()
 c0 = box.commit("src/a.py", "ROUND0 = 1\n")
-box.flow.set_data("review", {"rounds": [dict(stub, round=0, **{"from": box.base, "to": c0})]})
+# A later round on the full path is a fix review (#1117); the small follow-up panel is left to the light path.
+box.flow.set_data("review", {"rounds": [dict(stub, round=0, size={"lines": 1, "small": True, "light": True},
+                                             **{"from": box.base, "to": c0})]})
 box.commit("src/a.py", "ROUND0 = 1\n# a comment-only fix\n")
 script(nick_scouts())
 res = review.run(box.ctx)
 called = reviewer_labels()
 text = "".join(p.read_text() for p in (box.flow.path / "steps").glob("*review*.md"))
-h.test_result("small follow-up round: no scout sweep, only the follow-up reviewers, and Carl after them",
+h.test_result("small follow-up round (light path): no scout sweep, only the follow-up reviewers, and Carl after them",
               counts().get("review_scout", 0) == 0 and called == sorted(review.FOLLOW_UP_ALWAYS)
               and counts().get("review_carl") == 1
               and data(box)["rounds"][1]["sweep"] == {} and "no scout sweep" in text, str(counts()))
