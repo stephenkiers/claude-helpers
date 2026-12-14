@@ -354,9 +354,12 @@ to that repo's card. Hide is the only way to remove a repo for now.
   epic, tags, and a summary like "2 questions · waiting 5m". Each row expands to show option mini-cards
   (label, Recommended badge, consequence, option impact, affects chips, supporters, opposers, others line,
   Select this option) and similar decisions. Recommended is marked but never pre-selected; Select this option
-  answers in one click. A Re-sort button appears when the order changes. Re-sort orders by priority, then
-  merge gates first, then fewest open cards, then longest waiting. Answer a card by picking an option or
-  writing a reply. A reply shows its receipt (each card's state before and after, and the answer recorded)
+  only drafts your pick: the card folds to one green line that opens again to change it. You can also write your
+  own answer on any card. A Re-sort button appears when the order changes. Re-sort orders by priority, then
+  merge gates first, then fewest open cards, then longest waiting. Nothing is sent until **Send reply**, which
+  sends every pick and anything you typed or dictated as one reply. A card your words contradict stays open, and
+  you can send with some cards unanswered. A reply shows its receipt (each card's state before and after, and the
+  answer recorded)
   when the orchestrator has run it. Merge gates offer merge, send back and stop. The repo chips at
   the top hide a repo's items, except urgent ones and stops; stops from hidden repos show and count in
   the browser tab-title count, and a hidden repo with a stop still shows its orchestrator banner. Each tab has a search box to find a ticket by number, text or state.

@@ -302,8 +302,9 @@ export function CommitResume(props: {
     return (
       <div className="space-y-1">
         <p className="text-sm text-amber-800" data-testid="stop-commit-refused">
-          The worktree has uncommitted changes, including protected files that a dead driver&apos;s agent may have
-          written. Commit or revert the protected files by hand in the worktree, then resume.
+          The worktree has uncommitted changes, including protected files that a
+          dead driver&apos;s agent may have written. Commit or revert the
+          protected files by hand in the worktree, then resume.
         </p>
         <ul className="list-disc pl-5 text-xs" data-testid="stop-dirty-files">
           {files.map((f) => (

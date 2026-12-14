@@ -112,10 +112,13 @@ The human may read a card hours later with no memory of the ticket, so every que
 alone. Each question has:
 
 - `id`: short and unique.
-- `question`: the decision, one sentence, plain words.
-- `context`: what you were doing when it came up and why it matters, naming the file or behaviour.
+- `question`: the decision as one short question in everyday words, at most 20 words. Ask one thing:
+  no "and if so", no brackets, no option details (the options carry those).
+- `context`: what happens today and why it needs a decision, naming the file or behaviour. At most
+  three short sentences, the first one understandable on its own.
 - `options`: at least two, each with `id`, `label` and `consequence` (what changes in the app or code
-  if chosen, what it costs, and whether it can be undone).
+  if chosen, what it costs, and whether it can be undone). The label is at most 8 words. The
+  consequence is at most three short sentences, the first saying what you get.
 - `affects` (optional, per option): the other tickets this option would change, as `{issue, how}`.
   `issue` is a number taken only from the list under "Other tickets this work may touch", never this
   ticket; `how` is one short line on what changes for that ticket. At most 5 entries. Leave it out when

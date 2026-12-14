@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { getReceipt } from "../api";
+import { composeReply, draftKey, useDrafts } from "../drafts";
 import type { MergeAction, NeedsEntry, Similar } from "../types";
 import { COMMAND_POLL_MS, isTerminal, useCommand } from "../useCommand";
 import { Card } from "./Card";
@@ -38,16 +39,21 @@ function ReplyBox(props: {
   entry: NeedsEntry;
   busy: boolean;
   done: boolean;
+  failed: boolean;
   disabled?: boolean;
+  /** Questions with an unsent pick, out of those on screen. */
+  picked: number;
+  total: number;
   onSubmit: (text: string) => void;
 }) {
-  const { entry, busy, done, disabled, onSubmit } = props;
+  const { entry, busy, done, disabled, picked, total, onSubmit } = props;
   const [text, setText] = useState("");
   const fieldId = `reply-${sanitizeId(entry.repo)}-${entry.issue}`;
 
   useEffect(() => {
-    if (done) setText("");
-  }, [done]);
+    // A refused send keeps what was dictated.
+    if (done && !props.failed) setText("");
+  }, [done, props.failed]);
 
   const isDisabled = disabled || busy;
 
@@ -56,6 +62,12 @@ function ReplyBox(props: {
       <label htmlFor={fieldId} className="block text-sm font-medium">
         Reply
       </label>
+      {picked > 0 && (
+        <p className="text-sm">
+          {picked} of {total} answered. Nothing is sent until you press Send
+          reply.
+        </p>
+      )}
       <textarea
         id={fieldId}
         className="w-full rounded border border-slate-300 p-2"
@@ -67,7 +79,7 @@ function ReplyBox(props: {
       <button
         type="button"
         className="rounded bg-blue-600 px-3 py-1 text-white disabled:opacity-50"
-        disabled={isDisabled || text.trim() === ""}
+        disabled={isDisabled || (picked === 0 && text.trim() === "")}
         onClick={() => onSubmit(text)}
       >
         Send reply
@@ -283,30 +295,15 @@ export function TicketRow(props: {
 }) {
   const { entry, worktree, expanded, onToggle, color, issueUrlBase, readOnly } =
     props;
-  const answer = useCommand(entry.repo);
   const reply = useReplyFlow(entry);
+  const { drafts, update } = useDrafts(entry.repo, entry.issue);
 
-  // Cards whose answer was accepted: kept disabled until a new batch of cards arrives.
-  const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
-  const lastCard = useRef<string | null>(null);
   const seen = useRef<Set<string>>(new Set());
   // R3: the last non-empty similar list per card id from an enriched entry, so precedents in an open row
   // do not vanish when the ticket leaves the server's top 3 (an unenriched entry sends `similar: []`).
   const similarRef = useRef<Map<string, Similar[]>>(new Map());
 
-  useEffect(() => {
-    if (answer.phase === "failed" && lastCard.current) {
-      const failed = lastCard.current;
-      lastCard.current = null;
-      setAnswered((s) => {
-        const next = new Set(s);
-        next.delete(failed);
-        return next;
-      });
-    }
-  }, [answer.phase]);
-
-  // A card id never seen before means a new batch: forget the old receipt and answered marks.
+  // A card id never seen before means a new batch: forget the old receipt.
   const ids = entry.cards.map((c) => c.id);
   const idsKey = ids.join("\n");
   const resetReply = reply.reset;
@@ -318,7 +315,6 @@ export function TicketRow(props: {
     const firstBatch = seen.current.size === 0;
     for (const id of fresh) seen.current.add(id);
     if (firstBatch) return;
-    setAnswered(new Set());
     resetReply();
   }, [idsKey, resetReply]);
 
@@ -329,6 +325,40 @@ export function TicketRow(props: {
       .map((c) => c.card),
   );
   const cards = entry.cards.filter((c) => !settled.has(c.id));
+  const picked = cards.filter((c) => drafts[draftKey(c)]).length;
+
+  const rowId = `${sanitizeId(entry.repo)}-${entry.issue}`;
+  const cardDomId = (id: string) => `card-${rowId}-${sanitizeId(id)}`;
+  const replyDomId = `replybox-${rowId}`;
+
+  // Folding a picked card moves the page under the reader, so bring the next open question to the top
+  // (the reply box once none is left). It runs after the fold has rendered.
+  const [jumpTo, setJumpTo] = useState<string | null>(null);
+  useEffect(() => {
+    if (jumpTo === null) return;
+    document.getElementById(jumpTo)?.scrollIntoView?.({ block: "start" });
+    setJumpTo(null);
+  }, [jumpTo]);
+
+  function nextAfter(id: string): string {
+    const at = cards.findIndex((c) => c.id === id);
+    const next = cards.slice(at + 1).find((c) => !drafts[draftKey(c)]);
+    return next ? cardDomId(next.id) : replyDomId;
+  }
+
+  // A receipt says what flow3 recorded, so its cards' picks are spent: one still open shows as open.
+  const receipt = reply.receipt;
+  const applied = useRef<typeof receipt>(undefined);
+  useEffect(() => {
+    if (!receipt || applied.current === receipt) return;
+    applied.current = receipt;
+    const ids = new Set((receipt.cards ?? []).map((c) => c.card));
+    update((next) => {
+      for (const key of Object.keys(next)) {
+        if (ids.has(key.split("\n")[0] ?? "")) delete next[key];
+      }
+    });
+  });
 
   // Only an enriched entry's list is current, and an empty one there means "nothing found": clear it.
   const enriched = entry.enriched !== false;
@@ -379,42 +409,42 @@ export function TicketRow(props: {
                 ? c.similar
                 : (similarRef.current.get(c.id) ?? c.similar);
               return (
-                <Card
-                  key={c.id}
-                  card={{
-                    ...c,
-                    similar,
-                  }}
-                  disabled={
-                    readOnly || answer.busy || reply.busy || answered.has(c.id)
-                  }
-                  onAnswer={(option) => {
-                    lastCard.current = c.id;
-                    setAnswered((s) => new Set(s).add(c.id));
-                    answer.send({
-                      kind: "answer_option",
-                      payload: { issue: entry.issue, card: c.id, option },
-                    });
-                  }}
-                  onAnswerText={(option, text) =>
-                    // flow3's fast path takes only an exact "card: option" line, so an option that needs text
-                    // goes as a reply the voice model places on the card.
-                    reply.submit(`${c.id}: ${option} — ${text}`)
-                  }
-                  enriched={entry.enriched}
-                  issueUrlBase={issueUrlBase}
-                />
+                <div key={c.id} id={cardDomId(c.id)} className="scroll-mt-4">
+                  <Card
+                    card={{
+                      ...c,
+                      similar,
+                    }}
+                    disabled={readOnly || reply.busy}
+                    draft={drafts[draftKey(c)]}
+                    onDraft={(draft) => {
+                      update((next) => {
+                        if (draft) next[draftKey(c)] = draft;
+                        else delete next[draftKey(c)];
+                      });
+                      if (draft) setJumpTo(nextAfter(c.id));
+                    }}
+                    enriched={entry.enriched}
+                    issueUrlBase={issueUrlBase}
+                  />
+                </div>
               );
             })}
-            <CommandState phase={answer.phase} error={answer.error} />
             {reply.receipt && <Receipt receipt={reply.receipt} />}
-            <ReplyBox
-              entry={entry}
-              busy={reply.busy}
-              done={reply.done}
-              disabled={readOnly}
-              onSubmit={reply.submit}
-            />
+            <div id={replyDomId} className="scroll-mt-4">
+              <ReplyBox
+                entry={entry}
+                busy={reply.busy}
+                done={reply.done}
+                failed={reply.phase === "failed"}
+                disabled={readOnly}
+                picked={picked}
+                total={cards.length}
+                onSubmit={(text) =>
+                  reply.submit(composeReply(cards, drafts, text))
+                }
+              />
+            </div>
             <CommandState
               phase={reply.receipt ? "idle" : reply.phase}
               error={reply.error}
