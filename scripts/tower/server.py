@@ -412,7 +412,8 @@ class TowerApp:
                     row = dict(flow)
                     row["worktree"] = reader.worktree_path(row)
                     ticket = by_issue.get(row.get("issue")) or {}
-                    row["priority"] = ticket.get("priority") or "normal"
+                    prio = ticket.get("priority")
+                    row["priority"] = tickets.PRIORITY_DEFAULT if prio is None else prio
                     row["epic"] = epics.get(row.get("issue") or 0)
                     row["in_state_secs"] = round(timeline.in_state_secs(repo, row, now), 1)
                     row["stale"] = bool(timeline.is_stale(row, now, None))
@@ -664,7 +665,8 @@ class TowerApp:
             all_rows = _with_links(repo, all_rows, flows)
         rows = [t for t in all_rows if t.get("issue") == detail["issue"]]
         ticket = rows[0] if rows else {}
-        detail["priority"] = ticket.get("priority") or "normal"
+        prio = ticket.get("priority")
+        detail["priority"] = tickets.PRIORITY_DEFAULT if prio is None else prio
         detail["epic"] = epic
         try:  # the epic group the ticket shares rulings with (heals.group_of), for "make this a rule"
             group = heals.group_of(repo, detail["issue"])
@@ -750,7 +752,8 @@ class TowerApp:
         if provider is None:
             raise ApiError(400, "no issue provider for %s" % repo)
         try:
-            return addplan.build(repo, issue, provider, title=title, priority=data.get("priority") or "normal",
+            # No (or a null) priority means not given, so an untouched web add never overwrites (#1129 D6).
+            return addplan.build(repo, issue, provider, title=title, priority=data.get("priority"),
                                  requires=links["requires"], related=links["related"])
         except ValueError as exc:
             raise ApiError(400, _one_line(str(exc))) from None

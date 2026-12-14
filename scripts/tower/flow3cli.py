@@ -65,23 +65,24 @@ class Gateway:
         return result
 
     @staticmethod
-    def _prio(priority: Optional[str]) -> Dict[str, str]:
-        return {"FLOW3_PRIORITY": str(priority)} if priority else {}
+    def _prio(priority: Optional[int]) -> Dict[str, str]:
+        # 0 is a real priority: only None (not given) passes no FLOW3_PRIORITY.
+        return {"FLOW3_PRIORITY": str(priority)} if priority is not None else {}
 
-    def run_detached(self, repo_root: str, issue: int, title: str, priority: str,
+    def run_detached(self, repo_root: str, issue: int, title: str, priority: int,
                      repo: Optional[str] = None) -> Dict[str, Any]:
         name = repo if repo is not None else Path(str(repo_root)).name
         return self._go(["run", str(issue), "--repo", name, "--repo-root", str(repo_root),
                          "--title=%s" % title, "--detach"], env_extra=self._prio(priority))
 
-    def resume(self, repo: str, issue: int, priority: Optional[str] = None) -> Dict[str, Any]:
+    def resume(self, repo: str, issue: int, priority: Optional[int] = None) -> Dict[str, Any]:
         return self._go(["resume", repo, str(issue), "--detach"], env_extra=self._prio(priority))
 
-    def commit_resume(self, repo: str, issue: int, priority: Optional[str] = None) -> Dict[str, Any]:
+    def commit_resume(self, repo: str, issue: int, priority: Optional[int] = None) -> Dict[str, Any]:
         return self._go(["resume", repo, str(issue), "--commit", "--detach"],
                         env_extra=self._prio(priority))
 
-    def drive_answered(self, repo: str, issue: int, priority: Optional[str] = None) -> Dict[str, Any]:
+    def drive_answered(self, repo: str, issue: int, priority: Optional[int] = None) -> Dict[str, Any]:
         """Send on a parked flow whose questions are all answered (a detached `drive ... answered`)."""
         return self._go(["drive", repo, str(issue), "answered", "--detach"], env_extra=self._prio(priority))
 
@@ -94,27 +95,27 @@ class Gateway:
         return self._go(["epic", "rule", repo, str(epic)], stdin_bytes=text.encode("utf-8"))
 
 
-    def release_resume(self, repo: str, issue: int, priority: Optional[str] = None) -> Dict[str, Any]:
+    def release_resume(self, repo: str, issue: int, priority: Optional[int] = None) -> Dict[str, Any]:
         return self._go(["resume", repo, str(issue), "--release", "--detach"],
                         env_extra=self._prio(priority))
 
-    def commit_release_resume(self, repo: str, issue: int, priority: Optional[str] = None) -> Dict[str, Any]:
+    def commit_release_resume(self, repo: str, issue: int, priority: Optional[int] = None) -> Dict[str, Any]:
         return self._go(["resume", repo, str(issue), "--commit", "--release", "--detach"],
                         env_extra=self._prio(priority))
 
-    def reply(self, repo: str, issue: int, text: str, priority: Optional[str] = None) -> Dict[str, Any]:
+    def reply(self, repo: str, issue: int, text: str, priority: Optional[int] = None) -> Dict[str, Any]:
         stdin = ("#%d:\n" % issue).encode() + text.encode("utf-8")
         return self._go(["reply", "--repo", repo], stdin_bytes=stdin, env_extra=self._prio(priority),
                         timeout=self.answer_timeout)
 
     def answer_option(self, repo: str, issue: int, card: str, option: str,
-                      priority: Optional[str] = None) -> Dict[str, Any]:
+                      priority: Optional[int] = None) -> Dict[str, Any]:
         return self._go(["answer", str(issue), "--repo", repo],
                         stdin_bytes=("%s: %s\n" % (card, option)).encode(), env_extra=self._prio(priority),
                         timeout=self.answer_timeout)
 
     def merge(self, repo: str, issue: int, action: str, notes: str,
-              priority: Optional[str] = None, expect_head: Optional[str] = None) -> Dict[str, Any]:
+              priority: Optional[int] = None, expect_head: Optional[str] = None) -> Dict[str, Any]:
         if action == "merge":
             decision = ["--merge"]
             if expect_head:

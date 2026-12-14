@@ -234,7 +234,7 @@ def _stamp(item: dict[str, Any]) -> str:
 # ---- the pass -----------------------------------------------------------------------------------------
 
 def _heal_stops(repo: str, doc: dict[str, Any], stops: list[dict[str, Any]], ok: Callable[[dict[str, Any]], bool],
-                gateway: Any, prio: Callable[[int], str], now: datetime, paused: bool, room: int) -> int:
+                gateway: Any, prio: Callable[[int], int], now: datetime, paused: bool, room: int) -> int:
     sent = 0
     resumes = doc.setdefault("resumes", {})
     failed: dict[str, dict[str, Any]] = doc.setdefault("failed", {})
@@ -330,7 +330,7 @@ def _answered_batch(path: Path) -> Optional[dict[str, Any]]:
 
 
 def _heal_answered(repo: str, doc: dict[str, Any], waiting: list[dict[str, Any]], ok: Callable[[dict[str, Any]], bool],
-                   gateway: Any, prio: Callable[[int], str], now: datetime, paused: bool, room: int) -> int:
+                   gateway: Any, prio: Callable[[int], int], now: datetime, paused: bool, room: int) -> int:
     sent = 0
     answered = doc.setdefault("answered", {})
     failed: dict[str, dict[str, Any]] = doc.setdefault("failed", {})
@@ -438,8 +438,9 @@ def run(repo: str, snap: dict[str, Any], rows: list[dict[str, Any]], gateway: An
     ok = _eligible(rows, flows)
     effective = tickets.effective_priorities(rows)
 
-    def prio(issue: int) -> str:
-        return effective.get(issue) or "normal"
+    def prio(issue: int) -> int:
+        v = effective.get(issue)
+        return tickets.PRIORITY_DEFAULT if v is None else v
 
     busy = _inflight(doc, flows, now)
     room = max(0, room - busy)
