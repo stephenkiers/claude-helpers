@@ -425,3 +425,19 @@ test("a second pick while a colour POST is in flight sends nothing", async () =>
   expect(posts("/api/view")).toEqual([{ repo: "alpha", color: "green" }]);
   release(reply({}));
 });
+
+test("Remove is only enabled for an idle repo and posts after a confirm", async () => {
+  await show(snap());
+  const button = (name: string) =>
+    screen.getByRole("button", { name }) as HTMLButtonElement;
+  expect(button("Remove alpha").disabled).toBe(true);
+  fireEvent.click(button("Remove beta"));
+  expect(posts("/api/repo/remove")).toEqual([]);
+  postResult = {
+    body: { ok: true, moved_to: "/x/_removed/beta" },
+    status: 200,
+  };
+  fireEvent.click(button("Confirm removing beta"));
+  await screen.findByText("Removed beta. Its files are in /x/_removed/beta");
+  expect(posts("/api/repo/remove")).toEqual([{ repo: "beta" }]);
+});

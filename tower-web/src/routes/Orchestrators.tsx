@@ -5,6 +5,7 @@ import {
   getSnapshot,
   postCommand,
   registerRepo,
+  removeRepo,
   setRepoShown,
   setView,
 } from "../api";
@@ -47,8 +48,13 @@ function stateLabel(state: OrchestratorState | undefined): string {
   return state?.last_error ? "errored" : "stopped";
 }
 
-function Card(props: { repo: string; snap: Snapshot; refresh: () => void }) {
-  const { repo, snap, refresh } = props;
+function Card(props: {
+  repo: string;
+  snap: Snapshot;
+  refresh: () => void;
+  onRemoved: (message: string) => void;
+}) {
+  const { repo, snap, refresh, onRemoved } = props;
   const state = snap.orchestrators?.[repo];
   const paused = snap.paused?.[repo] === true;
   const shown = snap.view.repos[repo]?.shown !== false;
@@ -96,13 +102,32 @@ function Card(props: { repo: string; snap: Snapshot; refresh: () => void }) {
 
   const shownValue = picked !== undefined ? picked : current;
 
+  const [confirming, setConfirming] = useState(false);
+  const remove = useMutation({
+    mutationFn: () => removeRepo(repo),
+    onSuccess: (done) => {
+      onRemoved(`Removed ${repo}. Its files are in ${done.moved_to}`);
+      refresh();
+    },
+    onSettled: () => setConfirming(false),
+  });
+  // An unreadable flow counts: it might be live, and the server refuses it too.
+  const idle =
+    !alive &&
+    liveFlowCount(snap, repo) === 0 &&
+    (snap.flows[repo] ?? []).every(isReadable) &&
+    openCommandCount(snap.commands?.[repo]) === 0;
+  const records = (snap.flows[repo] ?? []).length;
+  const queued = (snap.tickets?.[repo] ?? []).length;
+
   const busy =
+    remove.isPending ||
     control.isPending ||
     save.isPending ||
     pause.isPending ||
     view.isPending ||
     colour.isPending;
-  const errors = [control, save, pause, view, colour]
+  const errors = [control, save, pause, view, colour, remove]
     .filter((m) => m.isError)
     .map((m) => (m.error as Error).message);
   const btn = "rounded border border-slate-300 px-2 py-1 disabled:opacity-50";
@@ -247,6 +272,47 @@ function Card(props: { repo: string; snap: Snapshot; refresh: () => void }) {
       >
         No colour
       </button>
+      <div className="space-y-1 border-t border-slate-200 pt-2 text-sm">
+        {confirming && idle ? (
+          <>
+            <p className="text-xs text-amber-700">
+              {repo} has {records} flow records and {queued} tickets. They are
+              moved aside, not deleted.
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                className={`${btn} text-red-700`}
+                disabled={busy}
+                onClick={() => remove.mutate()}
+              >
+                Confirm removing {repo}
+              </button>
+              <button
+                type="button"
+                className={btn}
+                onClick={() => setConfirming(false)}
+              >
+                Cancel
+              </button>
+            </div>
+          </>
+        ) : (
+          <button
+            type="button"
+            className={btn}
+            disabled={busy || !idle}
+            title={
+              idle
+                ? undefined
+                : "Needs a stopped orchestrator, no live or unreadable flows and no open commands"
+            }
+            onClick={() => setConfirming(true)}
+          >
+            Remove {repo}
+          </button>
+        )}
+      </div>
       {errors.map((e) => (
         <p key={e} role="alert" className="text-sm text-red-700">
           {e}
@@ -328,6 +394,7 @@ export function Orchestrators() {
     refetchInterval: 5000,
   });
   const refresh = () => qc.invalidateQueries({ queryKey: ["snapshot"] });
+  const [removed, setRemoved] = useState<string | null>(null);
   const data = snap.data;
   // The router does not scroll to client-rendered content, so do it once the cards exist.
   const hash = typeof window === "undefined" ? "" : window.location.hash;
@@ -377,9 +444,20 @@ export function Orchestrators() {
           })}
         </div>
       )}
+      {removed && (
+        <p role="status" className="break-all text-sm">
+          {removed}
+        </p>
+      )}
       <div className="flex gap-4 overflow-x-auto pb-2">
         {data.repos.map((repo) => (
-          <Card key={repo} repo={repo} snap={data} refresh={refresh} />
+          <Card
+            key={repo}
+            repo={repo}
+            snap={data}
+            refresh={refresh}
+            onRemoved={setRemoved}
+          />
         ))}
         <AddRepo refresh={refresh} />
       </div>

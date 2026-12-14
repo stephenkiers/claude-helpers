@@ -328,7 +328,12 @@ the running orchestrator keeps the old path in memory: stop it first. **Add repo
 name and path, even one flow3 has never run. When this Tower was started without start/stop support,
 the page shows the exact `up --live` command to restart it with. A repo chip's menu keeps only the fast
 actions (hide/show, pause/resume, start/stop once the path is known) and an **Open orchestrator** link
-to that repo's card. Hide is the only way to remove a repo for now.
+to that repo's card.
+
+**Remove** takes a repo off the board (`POST /api/repo/remove`). It needs a stopped orchestrator, no live
+or unreadable flows and no open commands, and asks you to confirm. Nothing is deleted: its folders move to
+`~/.claude/flow3/_removed/<repo>-<time>/`. To restore it, move `flow3/` back to `~/.claude/flow3/<repo>`
+and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if flow3 runs in it again.
 
 ## The tabs
 
