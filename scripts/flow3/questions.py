@@ -1551,11 +1551,13 @@ def _decide(ctx: Ctx, q: Dict[str, Any], text: str, by_id: Dict[str, Principle],
             owner: Optional[Owner] = None, stage: str = "", sources: Optional[Sources] = None,
             cache: Optional[Dict[str, Any]] = None, propose: bool = False) -> _Outcome:
     """Who answers this question. Last of all, a question bound for the human is checked against the
-    answers they have already given in this flow (_reuse, #1118), then in the same epic (docs/tower/USING.md
-    "Epic groups")."""
+    answers they have already given in this flow (_reuse, #1118), then whether it is low stakes (_low_stakes,
+    #1118), then against the answers in the same epic (docs/tower/USING.md "Epic groups")."""
     out = _decide_alone(ctx, q, text, by_id, owner, stage, sources, cache, propose)
     if out.answer is None and not is_merged(out.question):
         out.answer = _reuse(ctx, out.question)
+    if out.answer is None and not is_merged(out.question):
+        out.answer = _low_stakes(out.question)
     if out.answer is None and not is_merged(out.question):
         out.answer, out.earlier, out.epic_checked = _epic().consult(ctx, out.question)
     return out
@@ -1605,6 +1607,21 @@ def _reuse(ctx: Ctx, q: Dict[str, Any]) -> Optional[Answer]:
                     reason=found.reason.replace("Taken from your answer", "Taken from your earlier answer", 1))
     _journal_reuse(ctx, answer, "matcher")
     return answer
+
+
+def _low_stakes(q: Dict[str, Any]) -> Optional[Answer]:
+    """
+    The recommended option as a `driver` answer when the asking step marked the question `low_stakes` (stakes.py,
+    #1118), else None. Never for a risk or purpose question, and never without a recommended option that exists.
+    """
+    reason = str(q.get("low_stakes") or "").strip()
+    if not reason or str(q.get("kind") or "") in ("risk", "purpose"):
+        return None
+    opt = _option(q, str(q.get("recommended") or ""))
+    if opt is None:
+        return None
+    return Answer(str(q["id"]), str(opt["id"]), str(opt.get("label") or ""), "driver",
+                  reason="low stakes: %s" % reason)
 
 
 def _journal_reuse(ctx: Ctx, answer: Answer, how: str) -> None:
@@ -1735,6 +1752,8 @@ def _by_who(answer: Answer) -> str:
     if answer.source == "principle":
         return "principle %s" % answer.principle_id
     if answer.source == "driver":
+        if answer.reason.startswith("low stakes: "):
+            return "the driver (low stakes; overrule it at the merge gate)"
         return "the driver (not a question for a person)"
     if answer.source == "epic":
         return "your earlier answer in this epic (ruling %s)" % answer.ruling_id

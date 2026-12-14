@@ -3,6 +3,7 @@
 Table tests for scripts/flow3/finding_route.py (#981 part 1): a review finding is fixed in this PR only when a fix
 guard holds, otherwise filed as a follow-up.
 """
+import dataclasses
 import itertools
 import sys
 from pathlib import Path
@@ -64,6 +65,11 @@ NAMED: List[Tuple[str, Signals, str, bool]] = [
     ("an unknown severity does not count", sig("blocker-ish"), FILE, False),
     ("a widening fix with no fix guard is filed", sig("low", wid=True), FILE, False),
     ("a required finding that widens is fixed, overriding", sig("low", req=True, wid=True), FIX, True),
+    ("#1118: a high finding beyond the ticket is filed, not fixed for its severity",
+     dataclasses.replace(sig("high", out=True), beyond=True), FILE, False),
+    ("#1118: a critical finding beyond the ticket is filed", dataclasses.replace(sig("critical"), beyond=True), FILE, False),
+    ("#1118: a low beyond the ticket inside the PR's files is still a related low",
+     dataclasses.replace(sig("low"), beyond=True), FIX, False),
 ]
 # The related-low rows hold only the related-low guard.
 for name, s, want_guards in [("low inside files, not widening", sig("low"), (RELATED_LOW,)),

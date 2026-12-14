@@ -731,11 +731,14 @@ h.test_result("a finding Carl disputes carries his reason to the checker, the Tr
 # ---- no silent deferral: every deferred finding is a card -------------------------------------------
 
 
-def deferral_round(defer: List[Dict[str, Any]], n_findings: int = 1) -> Box:
+def deferral_round(defer: List[Dict[str, Any]], n_findings: int = 1, file: str = "") -> Box:
+    """A round whose Triage Chief defers `defer`. Its findings name no file by default, so the driver cannot infer a
+    scope for them (#1118) and each deferral stays a card."""
     b = Box()
     b.commit("src/a.py", "x = 1\n")
     script(scouts({"Uncle Bob": [{"note": "n"}]})
-           + [reviewer("Uncle Bob", [finding("thing %d" % i, "low" if i else "high") for i in range(n_findings)]),
+           + [reviewer("Uncle Bob", [finding("thing %d" % i, "low" if i else "high", file=file)
+                                     for i in range(n_findings)]),
               verdicts({"r0-%d" % (i + 1): "confirmed" for i in range(n_findings)}),
               {"role": "triage", "output": {"doing_it": [], "needs_you": [], "needs_measurement": [],
                                             "deferred": defer, "gut_check": ""}}])
@@ -834,7 +837,7 @@ q0 = review._build_question({"question": dict(question("x")["question"], must_as
                             {"id": "x", "lens": "L", "file": "f", "title": "t", "detail": "d"})
 h.test_result("a model-written review question cannot mark itself must-ask", "must_ask" not in q0, str(q0))
 
-# ---- #981: findings the triage scopes are routed; medium beyond is filed without a card ----------------------
+# ---- #981: findings the triage scopes are routed; high beyond is filed without a card (#1118) ----------------------
 from scripts.flow3.followup_match import Marker, finding_key, parse_marker, render_marker  # noqa: E402
 from scripts.flow3.steps import review_route  # noqa: E402
 
@@ -857,7 +860,7 @@ def issue_files(b: Box) -> List[Path]:
 
 BEYOND = {"finding_id": "r0-1", "reason": "another module's problem", "kind": "beyond_ticket", "scope": "beyond",
           "issue_title": "Tidy the b module"}
-box = route_round([finding("b is untidy", "medium", file="src/b.py")], deferred=[dict(BEYOND)])
+box = route_round([finding("b is untidy", "high", file="src/b.py")], deferred=[dict(BEYOND)])
 before = issue_files(box)
 res = review.run(box.ctx)
 rnd = data(box)["rounds"][0]
@@ -865,7 +868,7 @@ d0 = rnd["triage"]["deferred"][0]
 new = [p for p in issue_files(box) if p not in before]
 body = new[0].read_text() if new else ""
 mk = parse_marker(body)
-h.test_result("#981: a medium `beyond` finding is filed with a marker, and no card is asked",
+h.test_result("#981: a high `beyond` finding is filed with a marker, and no card is asked (#1118: high, not medium)",
               res.kind == "done" and res.info.get("fix_needed") is False and questions.open_batch(box.flow) is None
               and len(new) == 1 and "# Tidy the b module" in body and mk is not None
               and mk.key == finding_key("src/b.py", "b is untidy") and d0.get("auto_filed") is True
@@ -892,7 +895,7 @@ for state, want in (({"intent": "file", "title": "t", "key": "k"}, "may or may n
     h.test_result("#981: a resume with a filing already recorded (%s) files nothing again" % sorted(state)[0],
                   calls == [] and want in why, why)
 
-box = route_round([finding("c is odd", "medium", file="src/c.py")], deferred=[dict(BEYOND)])
+box = route_round([finding("c is odd", "high", file="src/c.py")], deferred=[dict(BEYOND)])
 key = finding_key("src/c.py", "c is odd")
 box.ctx.provider.create_issue("Reworded elsewhere", "Body.\n\n" + render_marker(Marker(key, "another-flow", 7, "medium",
                                                                                          ("src/c.py",))))
@@ -903,7 +906,7 @@ h.test_result("#981: an open marker issue from another flow is matched: nothing 
               res.kind == "done" and issue_files(box) == before and questions.open_batch(box.flow) is None
               and "already tracked as #" in d0["reason"], str(d0))
 
-box = route_round([finding("d is odd", "medium", file="src/d.py")], deferred=[dict(BEYOND)])
+box = route_round([finding("d is odd", "high", file="src/d.py")], deferred=[dict(BEYOND)])
 box.ctx.provider.create_issue = cannot_file  # type: ignore[method-assign]
 res = review.run(box.ctx)
 d0 = data(box)["rounds"][0]["triage"]["deferred"][0]
@@ -994,19 +997,36 @@ h.test_result("#981: when the tracker cannot be updated the low stays a card, th
 
 box = route_round([finding("e is odd", "medium", file="src/e.py")],
                   deferred=[{"finding_id": "r0-1", "reason": "later", "kind": "beyond_ticket"}])
+res = review.run(box.ctx)
+d0 = data(box)["rounds"][0]["triage"]["deferred"][0]
+h.test_result("#1118: a deferred item without `scope` whose file the PR does not change is beyond: tracker, no card",
+              res.kind == "done" and questions.open_batch(box.flow) is None and d0.get("scope") == "beyond"
+              and d0.get("scope_inferred") is True and d0.get("on_tracker") is True
+              and "low-severity tracker #" in d0["reason"] and len(tracker_issues(box)) == 1, str(d0))
+
+box = route_round([finding("a is odd", "medium", file="src/a.py")],
+                  deferred=[{"finding_id": "r0-1", "reason": "later", "kind": "not_worth_it"}])
+res = review.run(box.ctx)
+t = data(box)["rounds"][0]["triage"]
+h.test_result("#1118: a deferred item without `scope` in a file the PR changes is its own change: fixed, no card",
+              res.kind == "done" and res.info.get("fix_needed") is True and questions.open_batch(box.flow) is None
+              and [i["finding_id"] for i in t["doing_it"]] == ["r0-1"] and t["doing_it"][0].get("scope") == "own_change",
+              str(t))
+
+box = route_round([finding("m is odd", "medium", file="src/m.py")], deferred=[dict(BEYOND)])
 before = issue_files(box)
 res = review.run(box.ctx)
-cards = (questions.open_batch(box.flow) or {}).get("cards") or []
-cur = data(box)["current"]
-h.test_result("#981: a deferred item without `scope` is carded exactly as before, nothing filed or routed",
-              res.kind == "needs_human" and [c["id"] for c in cards] == ["r0-1"] and issue_files(box) == before
-              and "filed" not in cur and '"route"' not in json.dumps(cur["triage"]), str(cur.get("triage")))
+d0 = data(box)["rounds"][0]["triage"]["deferred"][0]
+h.test_result("#1118: a medium `beyond` finding goes on the low-severity tracker: no follow-up issue, no card",
+              res.kind == "done" and questions.open_batch(box.flow) is None and d0.get("on_tracker") is True
+              and "auto_filed" not in d0 and [p for p in issue_files(box) if p not in before] == tracker_issues(box),
+              str(d0))
 
-box = route_round([finding("f is odd", "medium", file="src/f.py")],
+box = route_round([finding("f is odd", "high", file="src/f.py")],
                   doing=[{"finding_id": "r0-1", "fix": "tidy f", "files": ["src/f.py"], "scope": "beyond"}])
 res = review.run(box.ctx)
 t = data(box)["rounds"][0]["triage"]
-h.test_result("#981: a medium `beyond` the triage put in doing_it is moved out and filed, not fixed here",
+h.test_result("#981: a high `beyond` the triage put in doing_it is moved out and filed, not fixed here (#1118)",
               res.info.get("fix_needed") is False and t["doing_it"] == [] and questions.open_batch(box.flow) is None
               and "filed as #" in t["deferred"][0]["reason"], str(t))
 
@@ -1042,11 +1062,11 @@ new = [p for p in issue_files(box) if p not in before]
 body = new[0].read_text() if new else ""
 mk = parse_marker(body)
 h.test_result("#780: a human-filed record stores its key, the body carries the marker, an unfiled id says so",
-              len(new) == 1 and rec.get("key") == finding_key("src/a.py", "thing 0") and mk is not None
+              len(new) == 1 and rec.get("key") == finding_key("", "thing 0") and mk is not None
               and mk.key == rec["key"] and "r0-7 (not filed)" in body and "r0-7 (not filed) (not filed)" not in body,
               str(rec) + body)
 
-box = route_round([finding("g is odd", "medium", file="src/g.py")], deferred=[dict(BEYOND)])
+box = route_round([finding("g is odd", "high", file="src/g.py")], deferred=[dict(BEYOND)])
 review.run(box.ctx)
 auto = data(box)["rounds"][0]["filed"]["r0-1"]["issue"]
 calls: List[str] = []
@@ -1563,5 +1583,27 @@ h.test_result("round diff: round 0 after a merge from main reads only the ticket
 _d1, _f1 = review.round_change(_mb.ctx, {"round": 1, "from": _mb_first, "to": _mb_fix})
 h.test_result("round diff: a later round after a merge from main reads only the ticket's new work",
               _f1 == ["src/a.py"] and "return 2" in _d1 and "SOMEONE_ELSE" not in _d1, repr(_f1))
+
+# Low stakes (#1118): _ask marks each question whose findings are all low stakes, merged cards by all members.
+from types import SimpleNamespace as _NS  # noqa: E402
+_seen_pr = []
+_real_pr_files = review_route.pr_files
+review_route.pr_files = lambda c, rf: (_seen_pr.append(1), ["src/a.py"])[1]
+try:
+    _by = {"f1": {"severity": "low", "file": "src/a.py"}, "f2": {"severity": "high", "file": "src/a.py"},
+           "f3": {"severity": "nit", "file": "src/a.py"}, "f4": {"severity": "low", "file": "src/z.py"}}
+    _qs = [{"id": "f1", "kind": "detail"}, {"id": "g", "kind": "detail"}, {"id": "f3", "kind": "risk"},
+           {"id": "f4", "kind": "detail"}]
+    review._mark_low_stakes(_NS(cfg=_NS(questions_stakes="low")), _qs, {"g": ["f1", "f2"]}, _by)
+    h.test_result("low stakes: a low own-file finding is marked; a merged card with a high member, a risk card and a "
+                  "file outside the change are not",
+                  [bool(x.get("low_stakes")) for x in _qs] == [True, False, False, False]
+                  and "src/a.py" in _qs[0]["low_stakes"] and len(_seen_pr) == 1, repr(_qs))
+    _qs_off = [{"id": "f1", "kind": "detail"}]
+    review._mark_low_stakes(_NS(cfg=_NS(questions_stakes="off")), _qs_off, {}, _by)
+    h.test_result("low stakes: questions.stakes off marks nothing and lists no files",
+                  "low_stakes" not in _qs_off[0] and len(_seen_pr) == 1)
+finally:
+    review_route.pr_files = _real_pr_files
 
 h.summarize_and_exit()

@@ -12,12 +12,14 @@ The stage keeps its progress in data.implement and is safe to re-enter. It parks
 card is open and picks up from the saved phase when the answers arrive.
 """
 
+import fnmatch
 import json
 import re
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
-from scripts.flow3 import config, gitops, heal, plan_interfaces, prompts, questions, record, repoconfig, schemas, voice
+from scripts.flow3 import (config, gitops, heal, plan_interfaces, prompts, questions, record, repoconfig, schemas,
+                           spec_weaken, voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import work
 from scripts.flow3.types import Answer, CallResult, CallSpec, CheckRun, FlowStop, StageResult
@@ -55,6 +57,12 @@ def ordered_units(plan: Dict[str, Any]) -> List[Dict[str, Any]]:
 def is_protected(path: str, ctx: Ctx) -> bool:
     """True when an agent may never edit `path`: always protected, or under the repo's protected_paths."""
     return repoconfig.is_always_protected(path, ctx.cfg) or gitops.match_protected(path, list(ctx.cfg.protected_paths))
+
+
+def _wanted_for(wanted: List[Dict[str, Any]], path: str) -> List[Dict[str, Any]]:
+    """The plan's existing_test_edits entries that name `path` (exactly or by glob); all of them when none does."""
+    mine = [e for e in wanted if str(e.get("file") or "") == path or fnmatch.fnmatch(path, str(e.get("file") or ""))]
+    return mine or wanted
 
 
 def _slug(text: str) -> str:
@@ -336,11 +344,20 @@ class _Stage:
             d.pop("edit_scope", None)
             self.save()
             return False
-        verdicts = self._judge_edits(pre, post, wanted, scope)
         pending: List[Dict[str, Any]] = []
         changed = self._changed(pre, post, scope)
-        for f in changed:
+        # #1118: an edit that changed only comments and blank lines is applied with no judge and no card.
+        comments = [f for f in changed if self._comment_only(pre, post, f)]
+        for f in comments:
+            d["test_edits"].append({"file": f, "verdict": "comment_only",
+                                    "reason": "only comments or blank lines changed", "applied": True})
+        rest = [f for f in changed if f not in comments]
+        verdicts = self._judge_edits(pre, post, wanted, rest) if rest else {}
+        for f in rest:
             v = verdicts.get(f)
+            if v is None:
+                # #1118: a file the judge left unclassified is judged once more, alone; only a second miss is carded.
+                v = self._judge_edits(pre, post, _wanted_for(wanted, f), [f]).get(f)
             if v is not None and v.get("verdict") == "keeps_or_tightens":
                 d["test_edits"].append({"file": f, "verdict": "keeps_or_tightens",
                                         "reason": str(v.get("reason") or ""), "applied": True})
@@ -387,6 +404,14 @@ class _Stage:
             raise FlowStop("runner", "the test-edit judge returned no usable result",
                            evidence=(result.result_text or result.subtype or "")[:300] or None)
         return {str(e.get("file")): e for e in result.output.get("edits") or [] if isinstance(e, dict)}
+
+    def _comment_only(self, pre: str, post: str, path: str) -> bool:
+        """True when `path` exists at both commits and the edit changed only comments and blank lines."""
+        if not (gitops.git(["ls-tree", pre, "--", path], self.wt) and gitops.git(["ls-tree", post, "--", path], self.wt)):
+            return False
+        before = gitops.git(["show", "%s:%s" % (pre, path)], self.wt, check=False)
+        after = gitops.git(["show", "%s:%s" % (post, path)], self.wt, check=False)
+        return spec_weaken.comment_only(before, after, path)
 
     def _changed(self, ref: str, to: str, paths: List[str]) -> List[str]:
         """Files changed between two commits, limited to `paths`: a commit outside them is not this stage's."""

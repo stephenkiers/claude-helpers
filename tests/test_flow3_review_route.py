@@ -69,8 +69,8 @@ ROWS: List[Row] = [
      ["m-out"], []),
     ("doing_it required stays", [{"finding_id": "m-out", "fix": "f", "scope": "required"}], [], [F_MED_OUT],
      ["m-out"], []),
-    ("doing_it high beyond stays (severity guard)", [{"finding_id": "h", "fix": "f", "scope": "beyond"}], [], [F_HIGH],
-     ["h"], []),
+    ("doing_it high beyond moves to deferred (#1118: severity never fixes beyond the ticket)",
+     [{"finding_id": "h", "fix": "f", "scope": "beyond"}], [], [F_HIGH], [], ["h"]),
     ("doing_it medium beyond moves to deferred", [{"finding_id": "m-in", "fix": "f", "scope": "beyond"}], [],
      [F_MED_IN], [], ["m-in"]),
     ("doing_it low beyond outside stays where the triage put it",
@@ -122,8 +122,15 @@ t = tri(deferred=[{"finding_id": "m-in", "reason": "r", "scope": "beyond"},
                   {"finding_id": "h", "reason": "r", "scope": "beyond", "kind": "non_goal", "non_goal": "N1"}])
 by = {f["id"]: f for f in (F_MED_IN, F_LOW_OUT, F_MED_OUT, F_HIGH)}
 rr.route_triage(t, by, CHANGED)
-h.test_result("auto_file_items: only the medium routed to file; not the low, the unscoped or the non-goal",
-              [i["finding_id"] for i in rr.auto_file_items(t, by)] == ["m-in"], str(t))
+h.test_result("auto_file_items: a medium, a low, the unscoped and the non-goal are none of them (#1118)",
+              rr.auto_file_items(t, by) == [], str(t))
+t = tri(deferred=[{"finding_id": "h", "reason": "r", "scope": "beyond"},
+                  {"finding_id": "m-in", "reason": "r", "scope": "beyond"}])
+by = {f["id"]: f for f in (F_HIGH, F_MED_IN)}
+rr.route_triage(t, by, CHANGED)
+h.test_result("auto_file_items: a high beyond the ticket is filed; the medium goes to the tracker instead (#1118)",
+              [i["finding_id"] for i in rr.auto_file_items(t, by)] == ["h"]
+              and [i["finding_id"] for i in rr.unrelated_low_items(t, by)] == ["m-in"], str(t))
 t = tri(deferred=[{"finding_id": "x", "reason": "r", "scope": "beyond"}])
 bx = {"x": fnd("x", "")}
 rr.route_triage(t, bx, CHANGED)
@@ -160,8 +167,11 @@ LOW_ROWS: List[LowRow] = [
      [F_LOW_IN], ["l-in"]),
     ("a related low (moved to doing_it) is not one", [{"finding_id": "l-in", "reason": "r", "scope": "beyond"}],
      [F_LOW_IN], []),
-    ("a medium is not one (it is auto-filed)", [{"finding_id": "m-in", "reason": "r", "scope": "beyond"}],
-     [F_MED_IN], []),
+    ("a medium is one (#1118)", [{"finding_id": "m-in", "reason": "r", "scope": "beyond"}], [F_MED_IN], ["m-in"]),
+    ("a high is not one (it is auto-filed)", [{"finding_id": "h", "reason": "r", "scope": "beyond"}], [F_HIGH], []),
+    ("a security-flagged medium is not one (it is auto-filed)",
+     [{"finding_id": "s", "reason": "r", "scope": "beyond"}],
+     [dict(fnd("s", file="src/z.py"), lens="Security Sage")], []),
     ("an unscoped low is not one (it stays a card)", [{"finding_id": "l-out", "reason": "r"}], [F_LOW_OUT], []),
     ("a low plan non-goal is not one",
      [{"finding_id": "l-out", "reason": "r", "scope": "beyond", "kind": "non_goal", "non_goal": "N1"}], [F_LOW_OUT],
@@ -176,6 +186,28 @@ for name, deferred, findings, want in LOW_ROWS:
     got_low = [i["finding_id"] for i in rr.unrelated_low_items(t, by)]
     h.test_result("unrelated_low_items: " + name, got_low == want and not (set(got_low) & {
         i["finding_id"] for i in rr.auto_file_items(t, by)}), str(t))
+
+# ---- major and infer_scopes (#1118) ---------------------------------------------------------------
+for f, want in ((fnd("x", "critical"), True), (fnd("x", "high"), True), (fnd("x", ""), True),
+                (fnd("x", "urgent"), True), (fnd("x", "medium"), False), (fnd("x", "low"), False),
+                (fnd("x", "nit"), False), (dict(fnd("x", "low"), lens="Security Sage"), True),
+                (dict(fnd("x", "low"), category="security"), True), (dict(fnd("x", "minor"), security=True), True)):
+    h.test_result("major(%s, %s): %s" % (f["severity"] or "no severity", f.get("lens"), want), rr.major(f) is want)
+
+t = tri(doing=[{"finding_id": "m-out", "fix": "f"}],
+        deferred=[{"finding_id": "l-out", "reason": "r"}, {"finding_id": "l-in", "reason": "r"},
+                  {"finding_id": "m-in", "reason": "r", "kind": "non_goal", "non_goal": "N1"},
+                  {"finding_id": "nofile", "reason": "r"}, {"finding_id": "h", "reason": "r", "scope": "required"}])
+by = {f["id"]: f for f in (F_MED_OUT, F_LOW_OUT, F_LOW_IN, F_MED_IN, fnd("nofile", file=""), F_HIGH)}
+rr.infer_scopes(t, by, ["./src/a.py"])
+sc = {i["finding_id"]: (i.get("scope"), i.get("scope_inferred")) for b in ("doing_it", "deferred") for i in t[b]}
+h.test_result("infer_scopes: outside is beyond, inside is own_change; doing_it, non-goals, file-less and scoped items"
+              " are untouched",
+              sc == {"m-out": (None, None), "l-out": ("beyond", True), "l-in": ("own_change", True),
+                     "m-in": (None, None), "nofile": (None, None), "h": ("required", None)}, str(sc))
+rr.route_triage(t, by, CHANGED)
+h.test_result("infer_scopes: a scope-less low outside the change then reaches the tracker list, not a card",
+              [i["finding_id"] for i in rr.unrelated_low_items(t, by)] == ["l-out"], str(t))
 
 h.test_result("FIX_GUARDS still names the related-low guard", finding_route.RELATED_LOW in finding_route.FIX_GUARDS)
 

@@ -1352,4 +1352,21 @@ h.test_result("reuse: a must_ask card without a rule match is never settled by t
               "r1-4" not in auto_n and [c.get("id") for c in human_n] == ["r1-4"]
               and invocations("epic_matcher") == [], "%r / %r" % (auto_n, human_n))
 
+# Low stakes (#1118): a question the asking step marked low_stakes is settled with its recommendation, no card.
+ctx_l = make_ctx(with_principles=False)
+script([])
+auto_l, human_l = questions.resolve(ctx_l, "review", [q("l1", "architecture", rec="b", low_stakes="low severity, in a.py, which this ticket changes")])
+a_l = auto_l.get("l1")
+h.test_result("low stakes: settled by the driver with the recommended option and no card",
+              a_l is not None and a_l.source == "driver" and a_l.option_id == "b" and human_l == []
+              and a_l.reason.startswith("low stakes: low severity") and questions.open_batch(ctx_l.flow) is None,
+              "%r / %r" % (auto_l, human_l))
+h.test_result("low stakes: the journal names the driver and the merge gate overrule",
+              "low stakes; overrule it at the merge gate" in (ctx_l.flow.path / "journal.md").read_text())
+for kind in ("risk", "purpose"):
+    ctx_k = make_ctx(with_principles=False)
+    script([])
+    auto_k2, human_k2 = questions.resolve(ctx_k, "review", [q("l2", kind, low_stakes="low severity, in a.py", risk="It can lose data.")])
+    h.test_result("low stakes: a %s question is still asked" % kind,
+                  "l2" not in auto_k2 and [c.get("id") for c in human_k2] == ["l2"], "%r / %r" % (auto_k2, human_k2))
 h.summarize_and_exit()

@@ -38,7 +38,8 @@ _TOP_KEYS = ("base", "provider", "install", "format", "commit_hooks", "check", "
              "budget", "models", "questions", "comments", "plan", "tests")
 _CHECK_KEYS = ("fast", "full", "tests", "timeout_secs", "base", "per_unit", "confirm_red", "max_concurrent",
                "max_concurrent_short", "sweep_every")
-_QUESTION_KEYS = ("trust", "epic_answers", "confirm_plan", "panel_stances", "consensus")
+_QUESTION_KEYS = ("trust", "epic_answers", "confirm_plan", "panel_stances", "consensus", "stakes")
+_STAKES = ("off", "low")
 _EPIC_ANSWERS = ("apply", "suggest", "off")
 _CONSENSUS = ("show", "apply")
 _COMMENT_KEYS = ("trust_org_members",)
@@ -62,11 +63,14 @@ NOT_WIDENING: Tuple[str, ...] = (
     "format_cmd", "commit_hooks", "check_per_unit", "check_confirm_red", "check_max_concurrent",
     "check_max_concurrent_short", "check_tests", "check_sweep_every",
     "check_tests_by_pattern", "questions_panel_stances", "plan_split_over_units", "tests_guard",
+    # low is the default, so a file can only keep it or turn it off: it never widens trust past the default.
+    "questions_stakes",
 )
 _TRUST = ("low", "normal")
 Trust = Literal["low", "normal"]
 EpicAnswers = Literal["apply", "suggest", "off"]
 Consensus = Literal["show", "apply"]
+Stakes = Literal["off", "low"]
 ConfigSource = Literal["external", "in_repo"]
 TESTS_PLACEHOLDER = "{files}"
 # For runners that select tests by name and not by path (cargo, go): the files' names without the extension.
@@ -167,6 +171,9 @@ class RepoConfig:
     questions_panel_stances: bool = False
     # Whether to show panel consensus on eligible questions (show) or apply it as an answer (apply).
     questions_consensus: Consensus = "show"
+    # low (default): a review question about low or nit findings only, in files this ticket changes, and not a risk
+    # or purpose question, is settled with its recommended option and listed at the merge gate (#1118). off: carded.
+    questions_stakes: Stakes = "low"
     # Trust GitHub org members as project members when reading issue comments for planning.
     comments_trust_org_members: bool = False
     # A plan with more units than this is offered a split into linked tickets (scripts/flow3/plan_split.py).
@@ -398,6 +405,9 @@ def parse(text: str) -> RepoConfig:
     confirm_plan = _bool(qst, "confirm_plan", "questions.confirm_plan", True)
     panel_stances = _bool(qst, "panel_stances", "questions.panel_stances", False)
     consensus = check_consensus(qst.get("consensus", "show"), panel_stances)
+    stakes = qst.get("stakes", "low")
+    if stakes not in _STAKES:
+        raise ConfigError("questions.stakes: must be off or low, got %r" % (stakes,))
 
     pln = _mapping(raw.get("plan"), "plan")
     _no_unknown(pln, _PLAN_KEYS, "plan.")
@@ -458,6 +468,7 @@ def parse(text: str) -> RepoConfig:
                       questions_confirm_plan=confirm_plan,
                       questions_panel_stances=panel_stances,
                       questions_consensus=cast(Consensus, consensus),
+                      questions_stakes=cast(Stakes, stakes),
                       comments_trust_org_members=comments_trust,
                       plan_split_over_units=split_over, tests_guard=dict(tests_guard or {}))
 
@@ -795,6 +806,8 @@ def render(values: Dict[str, Any]) -> str:
               "  # outside file (<config home>/<owner>.<name>.flow.yaml); in an in-repo .claude/flow.yaml they are capped,",
               "  # and doctor or run warns.",
               "  consensus: %s" % consensus_value,
+              "  # stakes: low (default) settles a review question about low or nit findings in files this ticket",
+              "  # changes with its recommended option, listed at the merge gate; off cards it.",
               "comments:",
               "  trust_org_members: %s" % ("true" if comments_trust_value else "false"),
               "# role -> haiku | sonnet | opus | fable; \"*\" sets every role.",

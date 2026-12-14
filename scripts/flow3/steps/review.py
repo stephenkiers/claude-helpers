@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple, TypedDict, cast
 
 from scripts.flow3 import (config, detach, finding_dedupe, gitops, heal, light_path, mustdo, north_star, plan_interfaces,
-                           principles, prompts, questions, record, schemas, tickets, voice)
+                           principles, prompts, questions, record, schemas, stakes, tickets, voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3.state import FlowDir
 from scripts.flow3.steps import common, review_merge, review_route
@@ -1022,8 +1022,25 @@ def _ask(ctx: Ctx, n: int, triage: Doc, by_id: Dict[str, Doc], views: Optional[D
         _journal_dropped(ctx, lost)
         return [review_merge.strip_group(q) for q in out]
 
+    _mark_low_stakes(ctx, qs, groups, by_id)
     auto, cards = questions.resolve(ctx, STAGE, qs, repair=repair)
     return auto, bool(cards), groups
+
+
+def _mark_low_stakes(ctx: Ctx, qs: List[Doc], groups: Dict[str, List[str]], by_id: Dict[str, Doc]) -> None:
+    """
+    Mark each question whose findings are all low stakes (stakes.py, #1118) with the reason, so questions._decide
+    settles it with the recommended option and no card. The files this PR changes are read once, only when needed.
+    """
+    if str(getattr(ctx.cfg, "questions_stakes", "low")) != "low" or not qs:
+        return
+    changed = review_route.pr_files(ctx, [])
+    for q in qs:
+        members = groups.get(str(q["id"])) or [str(q["id"])]
+        item = {"kind": q.get("kind"), "findings": [by_id[m] for m in members if m in by_id]}
+        reason = stakes.low_stakes(item, ctx, changed)
+        if reason:
+            q["low_stakes"] = reason
 
 
 def _journal_dropped(ctx: Ctx, dropped: List[str]) -> None:

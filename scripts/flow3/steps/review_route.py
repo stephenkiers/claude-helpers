@@ -6,18 +6,24 @@ finding's severity and the files this PR changes, `finding_route.route` decides 
 
 - a `doing_it` item routed to file moves to `deferred` (unless it is low: a low stays where the triage put it);
 - a `deferred` item routed to fix moves to `doing_it`;
-- a deferred item routed to file that is not low and not a plan non-goal is filed as a follow-up issue at once,
-  with a follow-up marker, and is never put to the human as a card. Before filing, it is matched exactly against
-  what this flow already filed (any round) and the open issues that carry a marker; a match files nothing new;
-- a deferred item routed to file that is low and not a plan non-goal (an unrelated low) becomes one line on the
+- a deferred item routed to file that is major (high or critical severity, an unknown severity, or
+  security-flagged) and not a plan non-goal is filed as a follow-up issue at once, with a follow-up marker, and is
+  never put to the human as a card. Before filing, it is matched exactly against what this flow already filed (any
+  round) and the open issues that carry a marker; a match files nothing new;
+- a deferred item routed to file that is not major (medium or low) and not a plan non-goal becomes one line on the
   repo's low-severity tracker issue (scripts/flow3/low_tracker.py), with no card, unless it already matches an open
-  follow-up issue exactly. When the tracker cannot be updated, those items stay cards as before.
+  follow-up issue exactly (#1118: medium beyond-ticket findings joined the lows there). When the tracker cannot be
+  updated, those items stay cards as before.
+
+A finding beyond the ticket is never fixed for its severity alone (finding_route), so a high one is filed too.
 
 A deferral the human chose to file ("file it" on a card, #780) goes through the same exact match, then is
 matched to a card it says it duplicates ("Duplicate of r0-1", "File it together with r0-5") when that card is
 filed; only then is a new issue filed, with each `r<round>-<n>` id in its body replaced by the real issue number.
 
-An item without `scope` (an old record, or one the model left it off) is left exactly as before. `needs_you` items
+A deferred item without `scope` (an old record, or one the model left it off) gets one in `settle` (#1118): `beyond` when
+every file it names is outside the files this PR changes, `own_change` otherwise, marked `scope_inferred`. An item
+that names no file is left exactly as before. `route_triage` itself never infers a scope. `needs_you` items
 are questions the triage could not rule on and are never moved. Filing never stops the flow.
 """
 import re
@@ -66,7 +72,33 @@ def signals(item: Doc, finding: Doc, changed_files: Iterable[str]) -> Optional[f
         required=scope == "required",
         outside_files=finding_route.outside_files(named_files(item, finding), changed_files),
         widens=item.get("widens") is True,
+        beyond=scope == "beyond",
     )
+
+
+def major(f: Doc) -> bool:
+    """A finding that gets its own follow-up issue when filed: high or critical severity, an unknown severity, or
+    security-flagged. Anything else filed goes on the low-severity tracker (#1118)."""
+    sev = str(f.get("severity") or "").strip().lower()
+    known = finding_route.is_low(sev) or sev == "medium"
+    return (finding_route.is_high(sev) or not known or "security" in str(f.get("lens") or "").lower()
+            or bool(f.get("security")) or str(f.get("category") or "").strip().lower() == "security")
+
+
+def infer_scopes(triage: Doc, by_id: Dict[str, Doc], changed_files: Iterable[str]) -> None:
+    """Give each deferred item without a usable `scope` one (#1118): `beyond` when every file it names is outside
+    `changed_files`, else `own_change`; marked `scope_inferred`. Plan non-goals and items that name no file are left
+    alone, and so is doing_it: a scope-less fix the Triage Chief chose is still just fixed."""
+    changed = {finding_route._norm_path(c) for c in changed_files if c and c.strip()}
+    for item in triage["deferred"]:
+        f = by_id.get(str(item.get("finding_id")))
+        if f is None or item.get("scope") in _SCOPES or item.get("kind") == "non_goal":
+            continue
+        files = [finding_route._norm_path(x) for x in named_files(item, f) if x.strip()]
+        if not files:
+            continue
+        item["scope"] = "own_change" if any(x in changed for x in files) else "beyond"
+        item["scope_inferred"] = True
 
 
 def _route_record(item: Doc, finding: Doc, changed_files: Iterable[str]) -> Optional[Doc]:
@@ -109,25 +141,26 @@ def route_triage(triage: Doc, by_id: Dict[str, Doc], changed_files: List[str]) -
 
 
 def auto_file_items(triage: Doc, by_id: Dict[str, Doc]) -> List[Doc]:
-    """The deferred items routed to file that are not low severity and not a plan non-goal: filed with no card."""
+    """The deferred items routed to file that are major (`major`) and not a plan non-goal: filed with no card."""
     out = []
     for item in triage["deferred"]:
         f = by_id.get(str(item.get("finding_id")))
         if f is None or item.get("kind") == "non_goal":
             continue
-        if (item.get("route") or {}).get("action") == finding_route.FILE and not finding_route.is_low(f.get("severity")):
+        if (item.get("route") or {}).get("action") == finding_route.FILE and major(f):
             out.append(item)
     return out
 
 
 def unrelated_low_items(triage: Doc, by_id: Dict[str, Doc]) -> List[Doc]:
-    """The deferred items routed to file that are low and not a plan non-goal: these go on the low tracker."""
+    """The deferred items routed to file that are not major (medium or low) and not a plan non-goal: these go on the
+    low tracker (#1118)."""
     out = []
     for item in triage["deferred"]:
         f = by_id.get(str(item.get("finding_id")))
         if f is None or item.get("kind") == "non_goal":
             continue
-        if (item.get("route") or {}).get("action") == finding_route.FILE and finding_route.is_low(f.get("severity")):
+        if (item.get("route") or {}).get("action") == finding_route.FILE and not major(f):
             out.append(item)
     return out
 
@@ -397,10 +430,12 @@ def track_lows(ctx: Ctx, cur: Doc, items: List[Doc], by_id: Dict[str, Doc], foun
 def settle(ctx: Ctx, cur: Doc, triage: Doc, by_id: Dict[str, Doc], round_files: Iterable[str], save: Save) -> Set[str]:
     """Route the triage, file every auto-file item and put every unrelated low on the low tracker, rewriting each
     one's reason. Returns the ids filed, tracked (or matched, or attempted), which must not be put to the human as
-    cards."""
+    cards. Items without a scope get one first (infer_scopes)."""
+    changed = pr_files(ctx, round_files)
+    infer_scopes(triage, by_id, changed)
     if not any(i.get("scope") in _SCOPES for b in ("doing_it", "deferred") for i in triage[b]):
         return set()
-    route_triage(triage, by_id, pr_files(ctx, round_files))
+    route_triage(triage, by_id, changed)
     items = auto_file_items(triage, by_id)
     lows = unrelated_low_items(triage, by_id)
     if not items and not lows:

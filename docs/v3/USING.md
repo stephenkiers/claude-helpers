@@ -71,6 +71,7 @@ questions:
   confirm_plan: true        # true (default) | false
   panel_stances: false      # false (default) | true: see Questions
   consensus: show           # show (default) | apply: see Questions
+  stakes: low               # low (default) | off: see Questions
 ```
 
 `check.tests` may also be a mapping, for a repo with tests in more than one language:
@@ -193,6 +194,12 @@ the budgets are capped at the defaults. `doctor`, `run` and `resume` print a `WA
 that was ignored. To move a key, copy `.claude/flow.yaml` to the outside path, then delete every key you do not want to grant: everything in the outside file takes effect, including the ignored keys listed here and the command keys. The outside file replaces the in-repo one entirely, and `init` writes a fresh file from detection (with or without `--force`), so copying keeps your edits and `init` does not. Agents can never
 edit `.claude/flow.yaml` or the principles file in a ticket. Command keys from an in-repo file still run as
 written; that gap is open (#729).
+
+`questions.stakes` takes `low` (the default) or `off` (#1118). At `low`, a review question is settled without a card
+when every finding behind it is low or nit severity, names a file this ticket changes, and is not security-flagged,
+and the question is not a `risk` or `purpose` question. The driver takes the recommended option, records it as its own
+answer with the reason, and lists it at the merge gate, where you can overrule it. `off` sends every such question
+to you. The key does not widen trust (an in-repo file can only make it stricter), so it is read from either file.
 
 Above the cards of a plan you always see who advised and why, what was decided without you, and what is worth a
 look. A finding wider than the ticket comes as its own card (fix it here, file it, leave it) only when the plan

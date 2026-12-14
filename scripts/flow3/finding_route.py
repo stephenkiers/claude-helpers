@@ -5,7 +5,8 @@ The rule. A finding is fixed in this PR only when at least one fix guard holds:
 
 - it is a defect in the ticket's own change;
 - it is within the ticket's own requirements (the ticket would not be done without it);
-- it is high or critical severity;
+- it is high or critical severity, unless it is beyond the ticket (#1118: a major beyond-ticket finding is filed as
+  its own follow-up issue, not fixed here);
 - it is a related low: low severity, and its fix stays inside files this PR already changes without widening
   behaviour (so it can only hold when no file guard does).
 
@@ -22,7 +23,7 @@ from typing import Iterable, Optional, Tuple
 __all__ = [
     "FIX", "FILE",
     "OWN_CHANGE", "REQUIRED", "SEVERITY", "RELATED_LOW", "OUTSIDE_FILES", "WIDENS",
-    "FIX_GUARDS", "FILE_GUARDS", "HIGH_SEVERITIES", "LOW_SEVERITIES", "is_low",
+    "FIX_GUARDS", "FILE_GUARDS", "HIGH_SEVERITIES", "LOW_SEVERITIES", "is_low", "is_high",
     "Signals", "Route", "route", "outside_files", "reason_line",
 ]
 
@@ -65,6 +66,8 @@ class Signals:
     required: bool
     outside_files: bool
     widens: bool
+    # The triage called it beyond the ticket: the severity guard does not hold for it (#1118).
+    beyond: bool = False
 
 
 @dataclass(frozen=True)
@@ -81,6 +84,11 @@ def _is_high(severity: Optional[str]) -> bool:
     return str(severity or "").strip().lower() in HIGH_SEVERITIES
 
 
+def is_high(severity: Optional[str]) -> bool:
+    """True when the severity is one of HIGH_SEVERITIES (lower-cased and stripped)."""
+    return _is_high(severity)
+
+
 def is_low(severity: Optional[str]) -> bool:
     """True when the severity is one of LOW_SEVERITIES (lower-cased and stripped)."""
     return str(severity or "").strip().lower() in LOW_SEVERITIES
@@ -88,11 +96,11 @@ def is_low(severity: Optional[str]) -> bool:
 
 def route(sig: Signals) -> Route:
     """Fix when any fix guard holds, otherwise file. The related-low guard never holds beside a file guard, so it
-    never makes `overrode` true."""
+    never makes `overrode` true. The severity guard never holds for a finding beyond the ticket."""
     held = {
         OWN_CHANGE: sig.own_change,
         REQUIRED: sig.required,
-        SEVERITY: _is_high(sig.severity),
+        SEVERITY: _is_high(sig.severity) and not sig.beyond,
         RELATED_LOW: is_low(sig.severity) and not sig.outside_files and not sig.widens,
         OUTSIDE_FILES: sig.outside_files,
         WIDENS: sig.widens,
