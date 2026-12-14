@@ -1370,7 +1370,7 @@ test("an urgent entry in a hidden repo is not shown with an empty query or by a 
   const searchbox = screen.getByRole("searchbox", { name: /search/i });
   fireEvent.change(searchbox, { target: { value: "Urgent hidden" } });
 
-  expect(rowOrder()).toEqual([]);
+  expect(screen.queryAllByTestId(/^ticket-.+-\d+$/)).toHaveLength(0);
 });
 
 test("clearing the query restores every row in the same order as before typing", () => {
