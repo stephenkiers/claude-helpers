@@ -1683,6 +1683,12 @@ box = route_round([finding("m is odd", "medium", file="src/m.py")], deferred=[di
 res = review.run(box.ctx)
 h.test_result("#1117: a medium `beyond` finding raises no alert", res.kind == "done" and alerts(box) == [],
               str(alerts(box)))
+fm = {"id": "r0-9", "file": "src/m.py", "title": "m is odd too", "severity": "medium", "lens": "Uncle Bob",
+      "detail": "d"}
+got_m = review_route.file_followup(box.ctx, data(box)["rounds"][0], {"route": {"reason": "R"}}, fm, [],
+                                   lambda phase: None)
+h.test_result("#1117: filing a medium finding as a follow-up issue raises no alert",
+              "filed as #" in got_m and alerts(box) == [], got_m + str(alerts(box)))
 
 
 def sec_round(severity: str = "high") -> Box:
