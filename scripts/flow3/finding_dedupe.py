@@ -21,7 +21,8 @@ import difflib
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-__all__ = ["TITLE_RATIO", "MIN_FIX_WORDS", "LINE_WINDOW", "normalize", "same_defect", "groups", "collapse", "into", "also_text"]
+__all__ = ["TITLE_RATIO", "MIN_FIX_WORDS", "LINE_WINDOW", "normalize", "same_defect", "groups", "collapse", "into", "against_prior",
+           "also_text"]
 
 Doc = Dict[str, Any]
 
@@ -140,6 +141,30 @@ def into(cur: Doc) -> List[Doc]:
         cur["findings"], cur["dedupe"] = collapse(list(cur.get("findings") or []))
     kept: List[Doc] = cur["findings"]
     return kept
+
+
+def against_prior(cur: Doc, prior_rounds: List[Doc]) -> Dict[str, str]:
+    """
+    Link this round's findings to earlier rounds' (#1118): a finding that `same_defect`s an earlier one records
+    `repeat_of` (the earlier id; the newest earlier round wins), unless it already has one (a not-landed fix).
+    Its own id is kept, so nothing downstream loses it. Runs once per round: the record is `cur["prior_dedupe"]`
+    ({id: earlier id}); a later call (a resumed round) changes nothing. Returns that record.
+    """
+    if "prior_dedupe" in cur:
+        done: Dict[str, str] = cur["prior_dedupe"]
+        return done
+    earlier = [f for rnd in reversed(prior_rounds) if isinstance(rnd, dict)
+               for f in rnd.get("findings") or [] if isinstance(f, dict) and f.get("status") != "refuted"]
+    linked: Dict[str, str] = {}
+    for f in cur.get("findings") or []:
+        if not isinstance(f, dict) or f.get("repeat_of"):
+            continue
+        twin = next((p for p in earlier if same_defect(p, f)), None)
+        if twin is not None:
+            f["repeat_of"] = str(twin.get("id"))
+            linked[str(f.get("id"))] = str(twin.get("id"))
+    cur["prior_dedupe"] = linked
+    return linked
 
 
 def also_text(f: Doc) -> str:

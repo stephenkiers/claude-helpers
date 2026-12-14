@@ -783,5 +783,38 @@ cur = box.flow.data("review").get("current") or {}
 h.test_result("T30: the round keeps the split card's covered ids",
               (cur.get("split_groups") or {}).get("r1-1") == FOUR, str(cur.get("split_groups")))
 
+# ---- T31: file sets that overlap may merge; disjoint ones may not (#1118) --------------------------------
+
+ka = review_merge.structure_key(risk_q("r1-1", "r", "i"), ["src/a.py", "src/b.py"])
+kb = review_merge.structure_key(risk_q("r1-4", "r", "i"), ["src/b.py"])
+kc = review_merge.structure_key(risk_q("r1-5", "r", "i"), ["src/c.py"])
+kd = review_merge.structure_key(dict(risk_q("r1-6", "r", "i"), recommended="leave"), ["src/a.py"])
+h.test_result("T31: overlapping file sets are compatible", review_merge.compatible([ka, kb]))
+h.test_result("T31: disjoint file sets are not", not review_merge.compatible([kb, kc]))
+h.test_result("T31: a different recommendation is not, even on the same file", not review_merge.compatible([ka, kd]))
+acc, rej = review_merge.check_groups([["r1-1", "r1-4"], ["r1-5", "r1-6"]], ["r1-1", "r1-4", "r1-5", "r1-6"],
+                                     {"r1-1": ka, "r1-4": kb, "r1-5": kc, "r1-6": kd}, {"r1-1", "r1-4", "r1-5", "r1-6"})
+h.test_result("T31: check_groups accepts the overlapping pair and rejects the mismatched one",
+              acc.get("r1-1") == ["r1-1", "r1-4"] and rej == [["r1-5", "r1-6"]], repr((acc, rej)))
+
+# ---- T32: deferral cards on one defect become one card without the matcher (#1118) ----------------------
+
+dup = [finding("r1-1"), dict(finding("r1-4"), title=finding("r1-1")["title"])]
+for x in dup:
+    x.update(file=SPEC_FILE, severity="medium")
+tri32: Dict[str, Any] = {"doing_it": [], "needs_you": [], "needs_measurement": [], "gut_check": "",
+                         "deferred": [{"finding_id": "r1-1", "reason": "later", "kind": "beyond_ticket"},
+                                      {"finding_id": "r1-4", "reason": "later", "kind": "beyond_ticket"}]}
+review._deferral_cards(tri32, {str(x["id"]): x for x in dup}, [])
+marks = [i["question"].get("defer_group") for i in tri32["needs_you"]]
+h.test_result("T32: both deferrals become cards marked as one group, and nothing stays deferred",
+              marks == ["r1-1", "r1-1"] and tri32["deferred"] == [], repr(tri32))
+built32 = [(review._build_question(i, x), x, [SPEC_FILE]) for i, x in zip(tri32["needs_you"], dup)]
+qs32, groups32 = review_merge.group(None, 1, built32)  # type: ignore[arg-type]  # no matcher call is made
+h.test_result("T32: one merged card covers both ids and carries no grouping mark",
+              groups32 == {"r1-1": ["r1-1", "r1-4"]} and len(qs32) == 1 and qs32[0].get("must_ask")
+              and [c["finding_id"] for c in qs32[0]["covers"]] == ["r1-1", "r1-4"] and "defer_group" not in qs32[0],
+              repr(qs32))
+
 heal._sleep, runner._sleep = _REAL_SLEEPS
 h.summarize_and_exit()

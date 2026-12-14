@@ -2,9 +2,11 @@
 Merging review cards (#639, PLAN.md 7.5): when several needs_you findings raise the same decision, the human
 answers one merged card instead of many.
 
-Only cards of the same kind, with the same option ids, the same recommended option and the same file set are
-candidates. Critical and security findings are never merged. One matcher call proposes the groups, and the
-driver accepts a group only when its own structural check passes. Any failure means no merging: every finding
+Only cards of the same kind, with the same option ids and the same recommended option, whose file sets overlap
+(#1118; identical sets were required before), are candidates. Critical and security findings are never merged.
+One matcher call proposes the groups, and the driver accepts a group only when its own structural check passes:
+one shape, and file sets that connect through overlaps. Deferral cards the review step already grouped as one
+defect (`defer_group`, finding_dedupe's rules) are merged without the matcher. Any failure means no merging: every finding
 keeps its own card. A merged card carries `covers` and a `split` option; the review step fans its answer out
 to every covered finding.
 """
@@ -37,11 +39,31 @@ def mergeable(f: Doc) -> bool:
 
 
 def structure_key(q: Doc, files: List[str]) -> Key:
-    """What two cards must share to be merged. The recommended option is included, so a group whose
-    members recommend different options is rejected."""
+    """What two cards must share to be merged: kind, option ids and recommended option, plus the file set
+    (compared by overlap, see compatible). The recommended option is included, so a group whose members
+    recommend different options is rejected."""
     options = tuple(sorted(str(o.get("id")) for o in q.get("options") or [] if isinstance(o, dict)))
     return (str(q.get("kind") or ""), options, str(q.get("recommended") or ""),
             frozenset(x.strip() for x in files if x.strip()))
+
+
+def _overlap(a: Key, b: Key) -> bool:
+    """Two file sets overlap; two empty sets count as the same (no file named on either card)."""
+    return bool(a[3] & b[3]) or (not a[3] and not b[3])
+
+
+def compatible(members: List[Key]) -> bool:
+    """One shape (kind, option ids, recommended option), and file sets connected through overlaps (#1118)."""
+    if not members or len({k[:3] for k in members}) != 1:
+        return False
+    reached, todo = {0}, [0]
+    while todo:
+        i = todo.pop()
+        for j, k in enumerate(members):
+            if j not in reached and _overlap(members[i], k):
+                reached.add(j)
+                todo.append(j)
+    return len(reached) == len(members)
 
 
 def identity(ids: List[str]) -> ReviewGroups:
@@ -98,7 +120,8 @@ def check_groups(proposed: List[List[str]], order: List[str], keys: Dict[str, Ke
         if len(members) < 2:
             continue
         used.update(members)  # a rejected group's members stay singletons, and are not offered again
-        if len({keys.get(i) for i in members}) != 1 or keys.get(members[0]) is None:
+        got = [keys.get(i) for i in members]
+        if any(k is None for k in got) or not compatible([k for k in got if k is not None]):
             rejected.append(members)
             continue
         accepted[members[0]] = members
@@ -208,36 +231,66 @@ def merge_question(members: List[Item]) -> Doc:
     return merged
 
 
+def defer_groups(items: List[Item]) -> ReviewGroups:
+    """Deferral cards the review step grouped as one defect (`defer_group`), first id -> members in order;
+    only groups of two or more whose members share one shape (kind, options, recommended option), and never a
+    critical or security finding."""
+    out: Dict[str, List[str]] = {}
+    shapes: Dict[str, set] = {}
+    for q, f, named in items:
+        g = q.get("defer_group")
+        if g and mergeable(f):
+            out.setdefault(str(g), []).append(str(q["id"]))
+            shapes.setdefault(str(g), set()).add(structure_key(q, named)[:3])
+    return {members[0]: members for g, members in out.items() if len(members) > 1 and len(shapes[g]) == 1}
+
+
+def strip_group(q: Doc) -> Doc:
+    """The question without the driver's grouping mark."""
+    return {k: v for k, v in q.items() if k != "defer_group"}
+
+
 def group(ctx: Ctx, n: int, items: List[Item]) -> Tuple[List[Doc], ReviewGroups]:
     """Merge compatible cards. `items` are (built question, finding, named files) in needs_you order.
-    Returns one question per group, and the card id to covered finding ids map."""
+    Returns one question per group, and the card id to covered finding ids map. Deferral cards grouped as one
+    defect are merged first, without the matcher; the rest go to the matcher as before."""
+    fixed = defer_groups(items)
+    items = [(strip_group(q), f, named) for q, f, named in items]
     plain = [q for q, _, _ in items]
     ids = [str(q["id"]) for q in plain]
+    taken = {i for members in fixed.values() for i in members}
+    rest = [i for i in ids if i not in taken]
+    by_id = {str(q["id"]): it for q, it in zip(plain, items)}
+    groups = _matched(ctx, n, [by_id[i] for i in rest], rest)
+    groups.update(fixed)
+    position = {i: p for p, i in enumerate(ids)}
+    ordered: ReviewGroups = {cid: groups[cid] for cid in sorted(groups, key=lambda c: position[c])}
+    out: List[Doc] = []
+    for cid, members in ordered.items():
+        out.append(merge_question([by_id[i] for i in members]) if len(members) > 1 else by_id[cid][0])
+    return out, ordered
+
+
+def _matched(ctx: Ctx, n: int, items: List[Item], ids: List[str]) -> ReviewGroups:
+    """The matcher's groups over `items` (ids in order), checked; every id on its own card when nothing merges."""
     # A card the rebuttal round split (`panel`) keeps its own card: its views and reasoning are its own.
     keys: Dict[str, Key] = {str(q["id"]): structure_key(q, named) for q, f, named in items
                             if mergeable(f) and not q.get("panel")}
-    counts: Dict[Key, int] = {}
-    for k in keys.values():
-        counts[k] = counts.get(k, 0) + 1
-    shared = {i for i, k in keys.items() if counts[k] >= 2}
+    shared = {i for i, k in keys.items() if any(j != i and compatible([k, o]) for j, o in keys.items())}
     if not shared:
-        return plain, identity(ids)
+        return identity(ids)
     views = [_view(q, f, named) for q, f, named in items if str(q["id"]) in shared]
     proposed = propose(ctx, n, views)
     if proposed is None:
-        return plain, identity(ids)
+        return identity(ids)
     # Any mergeable id may appear in a proposal, so a group naming a card that differs in structure is
     # rejected as a whole rather than quietly trimmed (D1).
     groups, rejected = check_groups(proposed, ids, keys, set(keys))
     if not partition_ok(groups, ids):
         record.journal(ctx.flow, "Merging the review cards failed its own check; each finding is asked on its "
                                  "own card.")
-        return plain, identity(ids)
+        return identity(ids)
     for ids_rejected in rejected:
         record.journal(ctx.flow, "The matcher grouped %s, but they differ in kind, options, recommendation or "
                                  "files; they are asked separately." % ", ".join(ids_rejected))
-    by_id = {str(q["id"]): it for q, it in zip(plain, items)}
-    out: List[Doc] = []
-    for cid, members in groups.items():
-        out.append(merge_question([by_id[i] for i in members]) if len(members) > 1 else by_id[cid][0])
-    return out, groups
+    return groups

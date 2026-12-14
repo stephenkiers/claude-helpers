@@ -15,7 +15,8 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3.finding_dedupe import LINE_WINDOW, also_text, collapse, groups, into, normalize, same_defect  # noqa: E402
+from scripts.flow3.finding_dedupe import (LINE_WINDOW, against_prior, also_text, collapse, groups, into,  # noqa: E402
+                                         normalize, same_defect)
 
 h = Harness("flow3 finding dedupe")
 
@@ -151,6 +152,25 @@ cur["findings"].append(f("r1-9", "Unchecked None return from load"))  # a resume
 h.test_result("into: collapses once and records dedupe; a second call changes nothing",
               first == ["r1-1", "r1-2"] and cur["dedupe"]["raw"] == 4
               and [x["id"] for x in into(cur)] == ["r1-1", "r1-2", "r1-9"], repr(cur))
+
+# --- against_prior: a later round's repeat links to the earlier finding (#1118) ------------------------
+r0: Doc = {"findings": [f("r0-1", "Unchecked None return from load()"), f("r0-2", "Helper name misleads"),
+                        f("r0-3", "SQL built from user input", severity="critical", fix=LONG_FIX)]}
+r1: Doc = {"findings": [f("r1-1", "unchecked none return from load"), f("r1-2", "Totally new problem"),
+                        f("r1-3", "SQL built from user input here", severity="critical", fix=LONG_FIX),
+                        f("r1-4", "Helper name misleads", repeat_of="r0-9", source="not_landed")]}
+linked = against_prior(r1, [r0])
+got = {x["id"]: x.get("repeat_of") for x in r1["findings"]}
+h.test_result("against_prior: a repeat records repeat_of; a new, a near-critical and a not-landed one are untouched",
+              linked == {"r1-1": "r0-1"} and got == {"r1-1": "r0-1", "r1-2": None, "r1-3": None, "r1-4": "r0-9"}, repr(got))
+r1["findings"].append(f("r1-9", "Helper name misleads"))
+h.test_result("against_prior: once per round; a resumed round changes nothing",
+              against_prior(r1, [r0]) == {"r1-1": "r0-1"} and "repeat_of" not in r1["findings"][-1], repr(r1))
+r2: Doc = {"findings": [f("r2-1", "Unchecked None return from load")]}
+against_prior(r2, [r0, {"findings": [f("r1-1", "Unchecked None return from load", status="refuted"),
+                                     f("r1-5", "Unchecked None return from load()")]}])
+h.test_result("against_prior: the newest earlier round wins and a refuted one is skipped",
+              r2["findings"][0].get("repeat_of") == "r1-5", repr(r2))
 
 # --- also_text ----------------------------------------------------------------------------------------
 h.test_result("also_text", also_text({"merged": ["r1-7", "r1-9"]}) == " (also r1-7, r1-9)" and also_text({}) == "")

@@ -9,7 +9,7 @@ a stop or a crash) never redoes a finished phase:
     data.review = {"rounds": [<finished round>...], "phase": <last saved phase>, "current": {...} or absent}
 
 `current` is the round in progress: {"round", "from", "to", then, as phases finish, "sweep", "findings",
-"dedupe", "verified", "triage", "answers_in" (answers taken), "measurements"}. When cards were asked, `current` also holds
+"dedupe", "prior_dedupe" (finding id -> the earlier round's id it repeats), "verified", "triage", "answers_in" (answers taken), "measurements"}. When cards were asked, `current` also holds
 "groups" (card id -> the finding ids its answer covers; a missing map means one card per finding),
 "cards_before_merge" and "cards_after_merge" (counts of cards), and "split" (merged card ids the human split).
 """
@@ -683,20 +683,27 @@ def _deferral_cards(triage: Doc, by_id: Dict[str, Doc], non_goals: List[str]) ->
     """
     No finding is deferred silently. Every deferred item that is not a non-goal the human already agreed to
     in the plan moves to `needs_you` as a card nothing but the human may answer, worst severity first, at
-    most MAX_DEFER_CARDS a round. What is over the cap stays deferred and its reason says it was not asked.
+    most MAX_DEFER_CARDS a round. Deferred findings on one defect (finding_dedupe's rules) share one card naming
+    every id (#1118), so the cap counts groups. What is over the cap stays deferred and its reason says it was not
+    asked.
     """
     _apply_non_goal_checks(triage, non_goals, by_id)
     wanted = [i for i in triage["deferred"] if i.get("kind") != "non_goal" and str(i.get("finding_id")) in by_id]
     wanted.sort(key=lambda i: _SEVERITY_ORDER.get(str(by_id[str(i["finding_id"])].get("severity")), 2))
-    for pos, item in enumerate(wanted):
+    item_of = {str(i["finding_id"]): i for i in wanted}
+    for pos, ids in enumerate(finding_dedupe.groups([by_id[str(i["finding_id"])] for i in wanted])):
         if pos >= MAX_DEFER_CARDS:
-            item["reason"] = "%s (not put to you: more than %d findings were deferred this round)" % (
-                item.get("reason"), MAX_DEFER_CARDS)
+            for fid in ids:
+                item_of[fid]["reason"] = "%s (not put to you: more than %d findings were deferred this round)" % (
+                    item_of[fid].get("reason"), MAX_DEFER_CARDS)
             continue
-        f = by_id[str(item["finding_id"])]
-        triage["deferred"].remove(item)
-        triage["needs_you"].append({"finding_id": str(f["id"]), "deferral": dict(item),
-                                    "question": _deferral_question(item, f)})
+        for fid in ids:
+            item, f = item_of[fid], by_id[fid]
+            q = _deferral_question(item, f)
+            if len(ids) > 1:  # review_merge.group merges these into one card without the matcher
+                q["defer_group"] = ids[0]
+            triage["deferred"].remove(item)
+            triage["needs_you"].append({"finding_id": str(f["id"]), "deferral": dict(item), "question": q})
 
 
 
@@ -993,7 +1000,7 @@ def _ask(ctx: Ctx, n: int, triage: Doc, by_id: Dict[str, Doc], views: Optional[D
     if merge:
         qs, groups = review_merge.group(ctx, n, built)
     else:
-        qs, groups = [q for q, _, _ in built], review_merge.identity(list(items))
+        qs, groups = [review_merge.strip_group(q) for q, _, _ in built], review_merge.identity(list(items))
 
     def repair(incomplete: List[Doc]) -> List[Doc]:
         wanted = [str(i["id"]) for i in incomplete]
@@ -1010,7 +1017,7 @@ def _ask(ctx: Ctx, n: int, triage: Doc, by_id: Dict[str, Doc], views: Optional[D
                 out.append(_build_question(_repair_item(items.get(cid, {}), by_id[cid]), by_id[cid], views, lost,
                                            rebutted))
         _journal_dropped(ctx, lost)
-        return out
+        return [review_merge.strip_group(q) for q in out]
 
     auto, cards = questions.resolve(ctx, STAGE, qs, repair=repair)
     return auto, bool(cards), groups
@@ -1583,7 +1590,7 @@ def _finish(ctx: Ctx, cur: Doc, lens_count: int, last: bool) -> StageResult:
                 "cards_before_merge": int(cur.get("cards_before_merge") or 0),
                 "cards_after_merge": int(cur.get("cards_after_merge") or 0), "split": list(cur.get("split") or []),
                 "split_groups": dict(cur.get("split_groups") or {}), "dedupe": dict(cur.get("dedupe") or {}),
-                "north_star_blind": dict(cur.get("north_star_blind") or {}), "filed": dict(cur.get("filed") or {})}
+                "prior_dedupe": dict(cur.get("prior_dedupe") or {}), "north_star_blind": dict(cur.get("north_star_blind") or {}), "filed": dict(cur.get("filed") or {})}
     if cur.get("mode"):
         rnd["mode"] = cur["mode"]
     if "stances" in cur:
@@ -1746,7 +1753,10 @@ def run(ctx: Ctx) -> StageResult:
         cur["promoted"] = list(cur.get("promoted") or []) + [CARL + CARL_AFTER_SUFFIX]
         _save(flow, cur, "carl")
     if "verified" not in cur:  # duplicates in the round collapse once, before the verifier (finding_dedupe, #1053)
-        if (findings := finding_dedupe.into(cur)):
+        findings = finding_dedupe.into(cur)
+        # a finding an earlier round already raised records `repeat_of` (#1118); answers are reused from it later
+        finding_dedupe.against_prior(cur, rounds)
+        if findings:
             _verify(ctx, findings, diff, files)
         cur["verified"] = True
         _save(flow, cur, "verified")

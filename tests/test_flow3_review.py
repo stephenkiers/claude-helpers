@@ -401,6 +401,23 @@ h.test_result("a not-landed fix comes back as a round-1 finding in triage's inpu
 op = review.open_findings(box.flow)
 h.test_result("open_findings lists the carried finding, not its original", [f["id"] for f in op] == ["r1-1"], str(op))
 
+# ---- round 1: a finding round 0 already raised records repeat_of (#1118) ---------------------------
+
+box = Box()
+c0 = box.commit("src/a.py", "a = 1\n")
+seen = dict(finding("cache key ignores the locale"), id="r0-1", status="confirmed")
+box.flow.set_data("review", {"rounds": [{"round": 0, "from": box.base, "to": c0, "findings": [seen], "triage": {},
+                                         "measurements": [], "gut_check": "", "answers": {}}]})
+box.commit("src/a.py", "a = 2\n" + BIG)
+script([{"role": "fix_review", "output": {"findings": [finding("Cache key ignores the locale."),
+                                                        finding("brand new thing", file="src/z.py")]}},
+        verdicts({"r1-1": "confirmed", "r1-2": "confirmed"}), triage(doing=["r1-1", "r1-2"])])
+review.run(box.ctx)
+r1 = data(box)["rounds"][1]
+h.test_result("round 1: the repeat names its round-0 twin, the new finding does not",
+              [(f["id"], f.get("repeat_of")) for f in r1["findings"]] == [("r1-1", "r0-1"), ("r1-2", None)]
+              and r1["prior_dedupe"] == {"r1-1": "r0-1"}, str(r1["findings"]))
+
 # ---- Security Sage joins a fix review only when a fix touched security ---------------------------
 
 sec = {"id": "r0-1", "lens": "Security Sage", "file": "src/auth.py", "severity": "high", "title": "t"}
