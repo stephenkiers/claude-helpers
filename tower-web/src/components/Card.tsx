@@ -239,7 +239,14 @@ export function Card(props: {
       <div className="grid gap-3 md:grid-cols-2">
         {card.why && (
           <Panel title="Context" color="blue">
-            <Brief text={card.why} label="Context" />
+            {/* Separate lines are a list (goal, work, left out): show them all. */}
+            {card.why.includes("\n") ? (
+              <div className="whitespace-pre-line">
+                <RichText text={card.why} />
+              </div>
+            ) : (
+              <Brief text={card.why} label="Context" />
+            )}
           </Panel>
         )}
         {(impact || card.reversible === false) && (

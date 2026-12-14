@@ -198,6 +198,14 @@ export function OptionCard(props: {
           />
         </div>
 
+        {/* Risk: never collapsed, so it is read before picking. */}
+        {typeof option.risk === "string" && option.risk.trim() !== "" && (
+          <div className="rounded-lg border border-red-600 bg-red-50 px-3 py-2 text-sm">
+            <span className="font-semibold text-red-700">Risk: </span>
+            <RichText text={option.risk} />
+          </div>
+        )}
+
         {/* Option impact */}
         {typeof option.impact === "string" && option.impact.trim() !== "" && (
           <div className="text-sm">

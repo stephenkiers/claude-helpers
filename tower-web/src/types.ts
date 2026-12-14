@@ -25,6 +25,8 @@ export interface CardOption {
   needs_text?: boolean;
   /** Per-option impact, #639 */
   impact?: string;
+  /** What can go wrong under this option; always shown in full, apart from the consequence. */
+  risk?: string;
   /** Issues affected by choosing this option, #679. `how` is optional (docs/tower/PLAN.md). */
   affects?: { issue: number; how?: string }[];
 }

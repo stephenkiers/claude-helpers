@@ -302,3 +302,20 @@ test("Select this option button is named after its option and keeps the visible 
   });
   expect(button).toHaveTextContent("Select this option");
 });
+
+test("an option's risk shows in full, with no more button", () => {
+  const risky: CardOption = {
+    ...ALPHA,
+    risk: "Anyone can read it. It stays so until fixed.",
+  };
+  show(baseCard, risky);
+  expect(screen.getByText("Risk:").parentElement).toHaveTextContent(
+    "Risk: Anyone can read it. It stays so until fixed.",
+  );
+  expect(screen.queryByRole("button", { name: /more/i })).toBeNull();
+});
+
+test("no risk, no risk box", () => {
+  show(baseCard, ALPHA);
+  expect(screen.queryByText("Risk:")).toBeNull();
+});

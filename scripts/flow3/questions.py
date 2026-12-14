@@ -486,8 +486,9 @@ def stance_fingerprint(q: Dict[str, Any]) -> str:
     """Stances are given on an option's consequence, so a changed consequence makes a saved stance stale (decision 63).
     The fingerprint includes question text, option id/label, and option consequence. The consequence is compared with
     its whitespace collapsed and its case folded, so a re-wording that only reflows or re-cases it keeps the stances."""
+    # The risk counts as part of the consequence. Without one the fingerprint is the same as before it existed.
     options = sorted([str(o.get("id") or ""), str(o.get("label") or ""),
-                      " ".join(str(o.get("consequence") or "").split()).lower()]
+                      " ".join(("%s %s" % (o.get("consequence") or "", o.get("risk") or "")).split()).lower()]
                      for o in q.get("options") or [] if isinstance(o, dict))
     return hashlib.sha1(json.dumps([str(q.get("question") or ""), options]).encode("utf-8")).hexdigest()
 
@@ -803,6 +804,8 @@ def _card_option(o: Dict[str, Any], allowed: AbstractSet[int], self_issue: int) 
         opt["needs_text"] = True
     if _filled(o.get("impact")):
         opt["impact"] = str(o["impact"]).strip()
+    if _filled(o.get("risk")):
+        opt["risk"] = str(o["risk"]).strip()
     kept, _ = filter_affects(o.get("affects"), allowed, self_issue)
     if kept:
         opt["affects"] = [dict(a) for a in kept]
@@ -826,7 +829,7 @@ def _glossary(card: Dict[str, Any], owner: Optional[Owner]) -> str:
              str(card.get("impact") or "")]
     for opt in card.get("options") or []:
         if isinstance(opt, dict):
-            parts += [str(opt.get("label") or ""), str(opt.get("consequence") or "")]
+            parts += [str(opt.get("label") or ""), str(opt.get("consequence") or ""), str(opt.get("risk") or "")]
     text = " ".join(parts)
     ids = [str(i) for i in (owner or {}).get("unit_ids") or []]
     named = [i for i in ids if re.search(r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % re.escape(i), text)]
@@ -1184,7 +1187,8 @@ def _fact(ctx: Ctx, q: Dict[str, Any], sources: Optional[Sources] = None, stage:
 def _prompt_question(q: Dict[str, Any]) -> Dict[str, Any]:
     return {"id": q.get("id"), "question": q.get("question"), "context": q.get("context"),
             "kind": q.get("kind"),
-            "options": [{"id": o.get("id"), "label": o.get("label"), "consequence": o.get("consequence")}
+            "options": [{"id": o.get("id"), "label": o.get("label"), "consequence": o.get("consequence"),
+                         **({"risk": o["risk"]} if o.get("risk") else {})}
                         for o in _options(q)],
             "recommended": q.get("recommended")}
 
@@ -1514,7 +1518,7 @@ def _protected_named(ctx: Ctx, q: Dict[str, Any]) -> List[str]:
     parts = [str(q.get("question") or "")]
     for opt in q.get("options") or []:
         if isinstance(opt, dict):
-            parts += [str(opt.get("label") or ""), str(opt.get("consequence") or "")]
+            parts += [str(opt.get("label") or ""), str(opt.get("consequence") or ""), str(opt.get("risk") or "")]
     named: List[str] = []
     for part in parts:
         for sentence in _SENTENCE_END.split(part):
@@ -2018,6 +2022,8 @@ def _render_card(card: Dict[str, Any], shared_risks: Optional[Set[str]] = None) 
                       "  - What changes: %s" % opt.get("consequence")]
         else:
             lines.append("- `%s` %s: %s" % (opt.get("id"), opt.get("label"), opt.get("consequence")))
+        if _filled(opt.get("risk")):
+            lines.append("  - **Risk:** %s" % opt["risk"])
         for a in opt.get("affects") or []:
             if isinstance(a, dict):
                 lines.append("  - Affects #%s: %s" % (a.get("issue"), a.get("how")))

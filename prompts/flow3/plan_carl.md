@@ -67,7 +67,8 @@ If your advice follows a comment, name the comment by its number.
 - `risks`: what could go wrong if the plan follows the panel where you disagree.
 - `questions`: decisions a human must make that the panel missed, or that an expert answered for the
   human without saying so. Same format as the other experts used: `id` (prefix it with `carl-`),
-  `question`, `context`, `options` (at least two, each with `id`, `label`, `consequence`),
+  `question`, `context`, `options` (at least two, each with `id`, `label`, `consequence`, and `risk` for what can go wrong
+  under it, when something can),
   `recommended`, `kind` (purpose, architecture, behaviour, risk, detail or fact), `reversible`, and
   your own entry in `expert_views` with `criticisms` of the options you reject. Add `outcome` (a line
   or two on what the human gets under the recommended option) and `impact`: one sentence, in business

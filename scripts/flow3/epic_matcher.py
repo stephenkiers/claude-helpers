@@ -53,7 +53,8 @@ def _ruling_view(row: Ruling) -> Dict[str, Any]:
 def _options_view(raw: Any) -> List[Dict[str, str]]:
     """Options as the matcher reads them: string id, label and consequence; anything not a dict is dropped."""
     return [{"id": str(o.get("id") or ""), "label": str(o.get("label") or ""),
-             "consequence": str(o.get("consequence") or "")}
+             "consequence": str(o.get("consequence") or ""),
+             **({"risk": str(o["risk"])} if o.get("risk") else {})}
             for o in raw or [] if isinstance(o, dict)]
 
 

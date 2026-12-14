@@ -691,6 +691,12 @@ same = review_merge.merge_question([(risk_q("r1-1", "same risk", "same"), findin
                                     (risk_q("r1-4", "same risk", "same"), finding("r1-4"), [SPEC_FILE])])
 h.test_result("T25: an identical risk is shown once, unprefixed", same.get("risk") == "same risk", str(same.get("risk")))
 
+pair = [risk_q("r1-1", "a", "b"), risk_q("r1-4", "a", "b")]
+for q, text in zip(pair, ("breaks one", "breaks two")):
+    q["options"][0]["risk"] = text
+got = review_merge.merge_question([(q, finding(q["id"]), [SPEC_FILE]) for q in pair])["options"][0].get("risk")
+h.test_result("T25: a merged option keeps every member's risk", got == "r1-1: breaks one r1-4: breaks two", str(got))
+
 # ---- T26: each option's impact is restated for the whole group (review fix 3) ----------------------------
 
 opts = {o["id"]: o for o in m["options"]}

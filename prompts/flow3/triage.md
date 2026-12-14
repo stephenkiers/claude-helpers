@@ -20,6 +20,8 @@ and you must respect them).
   in one sentence, why it came up, options with consequences, your recommendation, kind, and `impact`: one sentence, in business terms, on what the human gains or risks depending on the answer, not what the code does). One option
   must have the id `fix` (do what the reviewer suggests) and one must have the id `leave` (leave it
   as it is, with what that costs); leaving as-is must always be a real option. Other options are fine.
+  An option that can go wrong also gets `risk`: one or two short sentences, shown in a red box, kept out of
+  `consequence`.
   Every option also gets `impact`: one sentence, in business terms, on what the human gets or risks by
   picking it (not what the code does). This includes `leave`. The question also gets
   `recommendation_reason`: `why_this` (why the recommended option), `relied_on` (at least one

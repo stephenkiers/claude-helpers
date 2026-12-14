@@ -357,7 +357,7 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   receipt; it does not hide the button.
 - **Needs you.** One collapsible row per ticket, the top one expanded. The tag row shows repo pill, stage,
   epic, tags, and a summary like "2 questions · waiting 5m". Each row expands to show option mini-cards
-  (label, Recommended badge, consequence, option impact, affects chips, a vote tally such as "2 for, 1 against,
+  (label, Recommended badge, consequence, a red **Risk** box when the option has one (never cut), option impact, affects chips, a vote tally such as "2 for, 1 against,
   1 prefer another, 1 no view" (the last two are omitted when zero) that opens the reasons, Select this option) and similar
   decisions. Recommended is marked but never pre-selected; Select this option only drafts your pick. Words you
   type on a card count as that card's answer as you type; the card folds only when you press "Use ...", and a

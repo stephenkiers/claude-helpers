@@ -35,6 +35,7 @@
     --color-slate-500: #ccc;
     --color-slate-600: #d4d4d4;
     --color-slate-700: #e0e0e0;
+    --color-red-50: var(--color-red-950);
     --color-red-500: var(--color-red-300);
     --color-red-600: var(--color-red-300);
     --color-red-700: var(--color-red-300);
