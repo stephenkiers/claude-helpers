@@ -203,7 +203,7 @@ export function Card(props: {
     setEditing(true);
     const words = value.trim();
     if (words) onDraft({ text: words });
-    else if (draft && !draft.option) onDraft(null);
+    else if ((draft && !draft.option) || sentOpen) onDraft(null);
   }
 
   if (draft && !editing) {

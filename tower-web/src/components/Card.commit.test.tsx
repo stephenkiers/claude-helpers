@@ -77,6 +77,17 @@ test("a sent card left open shows that it was sent and keeps its words in the ow
   ).toHaveValue("kept words");
 });
 
+test("emptying the own answer box of a sent card left open removes the sent words", async () => {
+  const onDraft = vi.fn();
+  render(
+    <Card card={card} onDraft={onDraft} sentOpen={{ text: "kept words" }} />,
+  );
+  await userEvent.clear(
+    screen.getByRole("textbox", { name: "Write my own answer" }),
+  );
+  expect(onDraft).toHaveBeenLastCalledWith(null);
+});
+
 test("a folded picked card keeps its question and the Hard to undo marker", () => {
   render(<Card card={card} draft={{ option: "b" }} onDraft={() => {}} />);
   expect(screen.getByText("Question text Zed?")).toBeInTheDocument();

@@ -145,6 +145,8 @@ export function useCommand(
     error,
     /** True when the status lookup for the followed command failed. */
     statusError: target !== null && status.isError,
+    /** True when the status lookup completed and the server has no record of the command (404). */
+    statusMissing: target !== null && status.isSuccess && status.data === null,
     /** True while the command is on its way (sending, queued or running). */
     busy: phase === "sending" || phase === "queued" || phase === "running",
     /** True once the command was accepted and has not failed: do not offer it again. */
