@@ -117,8 +117,10 @@ function ReplyBox(props: {
       </label>
       {picked > 0 && !busy && (
         <p className="text-sm">
-          {picked} of {total} picked, not sent. Nothing is sent until you press
-          Send reply.
+          <span>
+            {picked} of {total} picked, not sent
+          </span>
+          . Nothing is sent until you press Send reply.
         </p>
       )}
       <textarea
