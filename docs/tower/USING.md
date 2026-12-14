@@ -443,6 +443,24 @@ The page can notify you when a new item needs you, if the browser allows notific
 
 ## Merge gates
 
+Expanding a merge-gate card shows a recap above the buttons:
+
+- A verdict. Red: the base branch already has a commit naming the issue, or the branch conflicts with it.
+  Amber: review findings left unfixed, a failed check, a branch that moved since ship, or something that
+  could not be worked out. Green: none of these was found, which is not proof the branch is safe.
+- Commits behind and ahead of `origin/<base>`, conflicting files, the date the branch last had the base,
+  the last commit date, cost and the pull request.
+- What changed, the check results, review findings, anything deferred or decided, and the files changed.
+
+**Conflicts.** A card whose branch conflicts with its base has no Merge button; Send back and Stop stay.
+`flow3 merge --merge` on the command line is unchanged: it still tries to resolve conflicts itself.
+
+**Copy** in a card's header opens Claude in the worktree with a first message naming the ticket and the gate,
+stop or questions it is at.
+
+It is read from the flow's records and the local checkout. Tower calls no forge and fetches nothing, so the
+comparison is only as new as the "last fetched" time it shows.
+
 A merge-gate row shows the short sha it will merge (the first 7 characters of the recorded head). Merge
 checks that the branch has not moved since you looked. The check covers moves made before the decision is
 handled; the merge stage may still merge base into the branch before merging, so the merged commit is not

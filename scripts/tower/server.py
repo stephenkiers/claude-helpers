@@ -343,7 +343,7 @@ class TowerApp:
             "/api/snapshot": self.snapshot, "/api/precedents": self._precedents, "/api/timeline": self._timeline,
             "/api/receipt": self._receipt, "/api/flow": self._flow, "/api/flow-log": self._flow_log, "/api/disk": self._disk,
             "/api/check-queue": self._check_queue, "/api/check-queue/limits": self._check_limits,
-            "/api/command": self._command_status}
+            "/api/command": self._command_status, "/api/merge-gate": self._merge_gate}
         posts: Dict[str, Callable[[Dict[str, Any]], Any]] = {
             "/api/command": self._command, "/api/view": self._view, "/api/orchestrator": self._orchestrator,
             "/api/repo": self._register_repo, "/api/repo/remove": self._remove_repo, "/api/add-plan": self._add_plan,
@@ -668,6 +668,13 @@ class TowerApp:
         detail["in_state_secs"] = round(timeline.in_state_secs(repo, detail, now), 1)
         detail["head"] = self._head_of(repo, name, {repo: [detail]}, {})
         return detail
+
+    def _merge_gate(self, query: Dict[str, List[str]]) -> Any:
+        repo = self._repo(self._param(query, "repo"))
+        try:
+            return reader.merge_recap(repo, self._param(query, "flow"))
+        except reader.FlowDetailError as exc:
+            raise ApiError(exc.status, exc.message)
 
     def _flow_log(self, query: Dict[str, List[str]]) -> Any:
         repo = self._repo(self._param(query, "repo"))

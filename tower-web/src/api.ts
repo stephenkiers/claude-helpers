@@ -11,6 +11,7 @@ import type {
   DiskRow,
   FlowDetail,
   LineupTicket,
+  MergeRecap,
   Priority,
   Receipt,
   Snapshot,
@@ -173,6 +174,11 @@ export function getTimeline(
 export function getPrecedents(repo: string): Promise<Decision[]> {
   const q = new URLSearchParams({ repo });
   return request<Decision[]>(`/api/precedents?${q.toString()}`);
+}
+
+export function getMergeRecap(repo: string, flow: string): Promise<MergeRecap> {
+  const q = new URLSearchParams({ repo, flow });
+  return request<MergeRecap>(`/api/merge-gate?${q.toString()}`);
 }
 
 export function getFlow(repo: string, flow: string): Promise<FlowDetail> {

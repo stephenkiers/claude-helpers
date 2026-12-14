@@ -1,18 +1,22 @@
 import { useState } from "react";
 
-function shellQuote(text: string): string {
-  return `'${text.replace(/'/g, "'\\''")}'`;
-}
-
-export function CopyFlowCommand(props: { worktree: string | null }) {
+export function CopyFlowCommand(props: {
+  command: string | null;
+  label?: string;
+  text?: string;
+  className?: string;
+}) {
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
-  if (!props.worktree) return null;
-  const command = `cd ${shellQuote(props.worktree)} && claude`;
+  const { command } = props;
+  if (!command) return null;
   return (
     <button
       type="button"
-      aria-label="Copy command to open this flow in Claude"
-      className="relative z-10 rounded border border-slate-300 px-2 py-1 text-xs"
+      aria-label={props.label ?? "Copy command to open this flow in Claude"}
+      className={
+        props.className ??
+        "relative z-10 rounded border border-slate-300 px-2 py-1 text-xs"
+      }
       onClick={async () => {
         try {
           if (!navigator.clipboard) throw new Error("no clipboard");
@@ -27,7 +31,7 @@ export function CopyFlowCommand(props: { worktree: string | null }) {
         ? "Copied"
         : state === "failed"
           ? "Copy failed"
-          : "Copy"}
+          : (props.text ?? "Copy")}
     </button>
   );
 }
