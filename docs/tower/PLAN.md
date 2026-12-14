@@ -149,8 +149,8 @@ the opposers of an option) and `Expert.stance`, from lane A's `questions.py`; ca
   handled, not that the merged commit equals it, since the merge stage may still merge base into the branch before
   merging. Send back and Stop are not blocked by a moved branch. The `/api/flow` drawer still reads the live head
   and logs a warning when it cannot. Each row shows a tag row (repo pill, stage, epic, tags, summary like "2 questions · waiting 5m"),
-  then option mini-cards (label, Recommended badge, consequence, option impact, affects chips, supporters ✓, opposers ✗,
-  others line, Select this option), then similar decisions. Card order: context, "Why it matters" impact line (impact,
+  then option mini-cards (described in USING.md, "Needs you": a vote tally that opens the reasons, Select this option),
+  then similar decisions. Card order: context, "Why it matters" impact line (impact,
   else risk, else outcome), "Hard to undo" when reversible is false, the decision, the option mini-cards, similar decisions.
   One dictation box per ticket sends free text for that ticket only. After a reply the receipt shows how each card was taken.
   Merge gates and stops get their own actions inside their rows. There is no per-repo count block any more. A search box

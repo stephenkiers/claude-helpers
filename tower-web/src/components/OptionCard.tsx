@@ -7,7 +7,7 @@ import { Brief, RichText, sentences } from "./RichText";
 
 interface Voice {
   expert: Expert;
-  side: "for" | "against" | "other";
+  side: "for" | "against" | "other" | "none";
   verdict: string;
   text: string;
 }
@@ -38,7 +38,7 @@ function voices(card: QuestionCard, option: CardOption): Voice[] {
       const pick = picks(expert);
       return {
         expert,
-        side: "other",
+        side: pick ? "other" : "none",
         verdict: pick ? `Recommends instead: ${pick}` : "No view",
         text: expert.why ?? "",
       };
@@ -55,10 +55,12 @@ function Votes(props: { card: QuestionCard; option: CardOption }) {
   const pro = by("for");
   const con = by("against");
   const other = by("other");
+  const none = by("none");
   const tally = [
     `${pro.length} for`,
     `${con.length} against`,
-    other.length > 0 ? `${other.length} neutral` : "",
+    other.length > 0 ? `${other.length} prefer another` : "",
+    none.length > 0 ? `${none.length} no view` : "",
   ]
     .filter(Boolean)
     .join(", ");
@@ -134,7 +136,7 @@ function Votes(props: { card: QuestionCard; option: CardOption }) {
                     )}
                   </div>
                   <div className="font-bold">{v.verdict}</div>
-                  <Brief text={v.text} />
+                  <Brief text={v.text} label={v.expert.who} />
                 </div>
               </li>
             );
@@ -190,13 +192,16 @@ export function OptionCard(props: {
 
         {/* Consequence */}
         <div className="leading-relaxed">
-          <Brief text={option.consequence} />
+          <Brief
+            text={option.consequence}
+            label={`${option.label}, consequence`}
+          />
         </div>
 
         {/* Option impact */}
         {typeof option.impact === "string" && option.impact.trim() !== "" && (
           <div className="text-sm">
-            <Brief text={option.impact} />
+            <Brief text={option.impact} label={`${option.label}, impact`} />
           </div>
         )}
 

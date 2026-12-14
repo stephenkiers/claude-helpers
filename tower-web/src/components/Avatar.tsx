@@ -24,7 +24,7 @@ const FALLBACK: RepoColor[] = [
   "yellow",
 ];
 
-export function colorFor(who: string): RepoColor | "slate" {
+function colorFor(who: string): RepoColor | "slate" {
   const known = COLORS[who];
   if (known) return known;
   let hash = 0;
@@ -33,7 +33,7 @@ export function colorFor(who: string): RepoColor | "slate" {
 }
 
 /** "North Star Nick" -> "NSN"; a one-word name keeps two letters ("Rachel" -> "Ra"). */
-export function initials(who: string): string {
+function initials(who: string): string {
   const words = who.split(/[\s-]+/).filter(Boolean);
   if (words.length === 1) return (words[0] ?? "").slice(0, 2);
   return words

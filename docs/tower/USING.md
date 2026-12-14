@@ -357,16 +357,20 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   receipt; it does not hide the button.
 - **Needs you.** One collapsible row per ticket, the top one expanded. The tag row shows repo pill, stage,
   epic, tags, and a summary like "2 questions · waiting 5m". Each row expands to show option mini-cards
-  (label, Recommended badge, consequence, option impact, affects chips, supporters, opposers, others line,
-  Select this option) and similar decisions. Recommended is marked but never pre-selected; Select this option
-  only drafts your pick: the card folds to one green line that opens again to change it. The last box on every
+  (label, Recommended badge, consequence, option impact, affects chips, a vote tally such as "2 for, 1 against,
+  1 prefer another, 1 no view" (the last two are omitted when zero) that opens the reasons, Select this option) and similar
+  decisions. Recommended is marked but never pre-selected; Select this option only drafts your pick. Words you
+  type on a card count as that card's answer as you type; the card folds only when you press "Use ...", and a
+  folded card shows the question, your pick and "Hard to undo" where it applies. It opens again to change it. The last box on every
   card is **Write my own answer**. **Reject** hides an option from the card; it is listed at the end with
   **Restore**. Rejecting is only a view filter in this browser and is never sent. A Re-sort button appears when the order changes. Re-sort orders by priority, then
   merge gates first, then fewest open cards, then longest waiting. Nothing is sent until **Send reply**, which
   sends every pick and anything you typed or dictated as one reply. A card your words contradict stays open, and
   you can send with some cards unanswered. A reply shows its receipt (each card's state before and after, and the
   answer recorded)
-  when the orchestrator has run it. Merge gates offer merge, send back and stop; a conflicting one offers update from main instead of merge. The repo chips at
+  when the orchestrator has run it. After sending, picks are cleared only for cards the receipt says were
+  answered; words on cards still open are kept, and the card says it was sent but left open. Merge gates offer
+  merge, send back and stop; a conflicting one offers update from main instead of merge. The repo chips at
   the top hide a repo's items, except urgent ones and stops; stops from hidden repos show and count in
   the browser tab-title count, and a hidden repo with a stop still shows its orchestrator banner. Each tab has a search box to find a ticket by number, text or state.
 - **Board.** One column per stage (queued, worktree, plan, spec tests, implement, review, fix, ship,
