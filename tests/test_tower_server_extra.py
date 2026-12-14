@@ -55,7 +55,7 @@ def add_open_batch(flow: FlowDir, card_ids: List[str]) -> None:
     cards = [{"id": cid, "status": "open", "kind": "choice", "themes": ["auth"], "question": "Which %s?" % cid,
               "options": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}]} for cid in card_ids]
     (flow.path / "questions.json").write_text(json.dumps(
-        {"stage": "plan", "created": "2026-01-01T00:00:00+00:00", "status": "open", "cards": cards}))
+        {"stage": "plan", "created": NOW.isoformat(), "status": "open", "cards": cards}))
 
 
 WT = TMP / "wt" / "alpha-1"
@@ -670,7 +670,7 @@ h.test_result("top and the first 3 entries agree", top == entries[:3])
 h.test_result("needs.top is capped at ENRICH_LIMIT", len(top) == tower_server.ENRICH_LIMIT, str(len(top)))
 card_tsx = (ROOT / "tower-web" / "src" / "components" / "Card.tsx").read_text()
 h.test_result("Card.tsx's muted line names the same cap as ENRICH_LIMIT",
-              "Similar past decisions load for the %d highest-priority tickets." % tower_server.ENRICH_LIMIT
+              "Similar past decisions load for the first %d tickets in Needs you order." % tower_server.ENRICH_LIMIT
               in card_tsx)
 h.test_result("precedents.similar runs only for cards of the first 3 entries",
               sorted(similar_calls) == ["d1", "d2", "d3"], str(similar_calls))

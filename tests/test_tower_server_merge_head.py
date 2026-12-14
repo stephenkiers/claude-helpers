@@ -8,6 +8,7 @@ import _test_harness  # noqa: F401  (isolates direct runs)
 import json
 import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, List
 
@@ -42,7 +43,7 @@ for n in range(1, 4):
     card = {"id": "d%d" % n, "status": "open", "kind": "choice", "themes": ["auth"], "question": "Which?",
             "options": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}]}
     (flow.path / "questions.json").write_text(json.dumps(
-        {"stage": "plan", "created": "2026-01-01T00:00:00+00:00", "status": "open", "cards": [card]}))
+        {"stage": "plan", "created": datetime.now(timezone.utc).isoformat(), "status": "open", "cards": [card]}))
     flow.event("start", note="fake")
     tickets.add(REPO, n, title="Waiting %d" % n, priority="urgent")
 

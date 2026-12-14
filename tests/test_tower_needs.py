@@ -15,8 +15,8 @@ Assumed interface for scripts/tower/needs.py (the implementer must conform; this
              the mapping) means 30. Ticket state is not consulted.
   view       {"repos": {"alpha": {"shown": False}}}. A repo is hidden only when its entry has "shown" False;
              a repo absent from view["repos"] (or an empty view {}) is shown. A hidden repo's items are left
-             out of the result entirely (not even counted in "rest") unless the ticket's priority is
-             100 (urgent), in which case they are treated exactly like a shown repo's.
+             out of the result entirely (not even counted in "rest"), whatever their priority or kind
+             (#1130, D4).
   now        a timezone-aware datetime. waiting_secs of an entry = now - the entry's "since", in seconds.
   top        how many entries are returned in full.
 
@@ -25,9 +25,9 @@ Assumed interface for scripts/tower/needs.py (the implementer must conform; this
   "cards" holds all of the ticket's open cards for a question (the card dicts, in snapshot order) and is []
   for a merge_gate or a stop. Extra keys (title, flow, stage, since, reason, ...) are allowed and untested.
 
-  Order of "top" (then "rest" is whatever does not fit): priority (urgent, high, normal, low), then merge
-  gates before other kinds, then fewer open cards first, then longer waiting first. Where a stop sorts
-  relative to a question at the same priority is not specified and not tested.
+  Order of "top" (then "rest" is whatever does not fit): score, highest first (#1130, scripts/flow3/score.py:
+  priority + age 5*(2^days-1) + quick return + merge gate 10 + broken merge 100), then merge gates before
+  other kinds, then questions before stops, then fewer open cards first, then longer waiting first.
 
   "rest" counts the entries not in "top" as {repo: {kind: count}}; repos and kinds with a zero count are
   absent. Entries are counted per ticket (not per card).
@@ -108,16 +108,16 @@ def run(snaps, tickets=None, view=None, top=3):
 res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 1)]),
            "beta": snap("beta", questions=[question("beta", 7, 2)])},
           {"beta": [tk(7, "urgent")]}, {"repos": {"beta": {"shown": False}}})
-h.test_result("an urgent ticket in a hidden repo is still returned",
-              ("beta", 7) in order(res) and order(res)[0] == ("beta", 7), str(res))
-h.test_result("the urgent hidden entry says priority urgent",
-              [e["priority"] for e in res["top"] if e["issue"] == 7] == [100], str(res))
+h.test_result("an urgent ticket in a hidden repo is not returned (#1130, D4)",
+              order(res) == [("alpha", 1)] and res["rest"] == {}, str(res))
+h.test_result("the hidden urgent ticket is in no entry either",
+              [e["issue"] for e in res.get("entries", res["top"])] == [1], str(res))
 
-res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 1, hours=50)], gates=[gate("alpha", 2, hours=0.1)])})
-h.test_result("a merge gate outranks a question at the same priority (even one with fewer cards, waiting longer)",
+res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 1, hours=20)], gates=[gate("alpha", 2, hours=0.1)])})
+h.test_result("a merge gate outranks a question at the same priority waiting under a day longer (kind +10)",
               order(res) == [("alpha", 2), ("alpha", 1)] and res["top"][0]["kind"] == "merge_gate", str(res))
 
-res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 4, hours=30), question("alpha", 2, 1, hours=1)])})
+res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 4, hours=3), question("alpha", 2, 1, hours=1)])})
 h.test_result("a ticket with one open card outranks one with four at the same priority and kind",
               order(res) == [("alpha", 2), ("alpha", 1)], str(res))
 
@@ -129,8 +129,8 @@ h.test_result("a hidden repo's non-urgent ticket is excluded entirely (not in to
               order(res) == [("alpha", 1)] and res["rest"] == {}, str(res))
 
 res = run({"alpha": snap("alpha", stops=[stop("alpha", 5)])}, {}, {"repos": {"alpha": {"shown": False}}})
-h.test_result("a stop in a hidden repo is still returned (a failed ticket is never hidden)",
-              order(res) == [("alpha", 5)], str(res))
+h.test_result("a stop in a hidden repo is not returned (#1130, D4: a hidden repo is never shown)",
+              order(res) == [] and res["rest"] == {}, str(res))
 
 res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 1)])}, {"alpha": [tk(1, "high")]},
           {"repos": {"alpha": {"shown": True}}})
@@ -147,11 +147,17 @@ h.test_result("waiting_secs is now minus since, in seconds",
 res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 1), question("alpha", 2, 1), question("alpha", 3, 1)],
                          gates=[gate("alpha", 4)])},
           {"alpha": [tk(1, "low"), tk(2, "normal"), tk(3, "high"), tk(4, "low")]})
-h.test_result("priority is the first sort key (high, normal, then the low gate, then the low question)",
+h.test_result("at equal age the score follows priority (high, normal, then the low gate, then the low question)",
               [e["issue"] for e in res["top"]] == [3, 2, 4], str(res))
 h.test_result("priority beats merge gate and card count: a high 4-card question outranks a normal gate",
               order(run({"alpha": snap("alpha", questions=[question("alpha", 1, 4)], gates=[gate("alpha", 2)])},
                         {"alpha": [tk(1, "high")]})) == [("alpha", 1), ("alpha", 2)])
+
+res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 1, hours=96), question("alpha", 2, 1, hours=0.1)])},
+          {"alpha": [tk(1, "normal"), tk(2, "urgent")]})
+h.test_result("age beats priority: a normal question 4 days old (30+75) outranks a fresh urgent one (100)",
+              order(res) == [("alpha", 1), ("alpha", 2)]
+              and [e["score"] for e in res["top"]] == [105, 100], str(res))
 
 res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 1)]),
            "beta": snap("beta", questions=[question("beta", 1, 1)])}, {"alpha": [tk(1, "low")]})
