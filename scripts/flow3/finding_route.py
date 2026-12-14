@@ -24,7 +24,7 @@ __all__ = [
     "FIX", "FILE",
     "OWN_CHANGE", "REQUIRED", "SEVERITY", "RELATED_LOW", "OUTSIDE_FILES", "WIDENS",
     "FIX_GUARDS", "FILE_GUARDS", "HIGH_SEVERITIES", "LOW_SEVERITIES", "is_low", "is_high",
-    "Signals", "Route", "route", "outside_files", "reason_line",
+    "Signals", "Route", "route", "norm_path", "outside_files", "reason_line",
 ]
 
 FIX = "fix"
@@ -112,7 +112,8 @@ def route(sig: Signals) -> Route:
                  overrode=action == FIX and bool(file_guards))
 
 
-def _norm_path(path: str) -> str:
+def norm_path(path: str) -> str:
+    """A repo path compared the routing way: stripped, with any leading `./` removed."""
     p = path.strip()
     while p.startswith("./"):
         p = p[2:]
@@ -121,11 +122,11 @@ def _norm_path(path: str) -> str:
 
 def outside_files(fix_files: Iterable[str], changed_files: Iterable[str]) -> bool:
     """True when a fix file is not among the files this PR changed. No fix files known gives False."""
-    changed = {_norm_path(c) for c in changed_files if c and c.strip()}
+    changed = {norm_path(c) for c in changed_files if c and c.strip()}
     for f in fix_files:
         if not f or not f.strip():
             continue
-        if _norm_path(f) not in changed:
+        if norm_path(f) not in changed:
             return True
     return False
 

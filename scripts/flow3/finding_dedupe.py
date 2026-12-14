@@ -21,6 +21,8 @@ import difflib
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from scripts.flow3 import stakes
+
 __all__ = ["TITLE_RATIO", "MIN_FIX_WORDS", "LINE_WINDOW", "normalize", "same_defect", "groups", "collapse", "into", "against_prior",
            "also_text"]
 
@@ -67,8 +69,7 @@ def _negation_differs(ta: str, tb: str) -> bool:
 
 def _strict(f: Doc) -> bool:
     """A critical or security finding: it merges only on an exact title, detail, fix and line match."""
-    return (f.get("severity") == "critical" or "security" in str(f.get("lens") or "").lower()
-            or bool(f.get("security")) or normalize(str(f.get("category") or "")) == "security")
+    return f.get("severity") == "critical" or stakes.is_security(f)
 
 
 def same_defect(a: Doc, b: Doc) -> bool:

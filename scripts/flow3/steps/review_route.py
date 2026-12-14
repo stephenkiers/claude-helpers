@@ -29,7 +29,7 @@ are questions the triage could not rule on and are never moved. Filing never sto
 import re
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 
-from scripts.flow3 import finding_route, gitops, low_tracker, low_tracker_issue, north_star, record
+from scripts.flow3 import finding_route, gitops, low_tracker, low_tracker_issue, north_star, record, stakes
 from scripts.flow3.context import Ctx
 from scripts.flow3.followup_match import Candidate, Marker, exact_match, finding_key, render_marker
 from scripts.flow3.provider import ProviderError
@@ -81,20 +81,19 @@ def major(f: Doc) -> bool:
     security-flagged. Anything else filed goes on the low-severity tracker (#1118)."""
     sev = str(f.get("severity") or "").strip().lower()
     known = finding_route.is_low(sev) or sev == "medium"
-    return (finding_route.is_high(sev) or not known or "security" in str(f.get("lens") or "").lower()
-            or bool(f.get("security")) or str(f.get("category") or "").strip().lower() == "security")
+    return finding_route.is_high(sev) or not known or stakes.is_security(f)
 
 
 def infer_scopes(triage: Doc, by_id: Dict[str, Doc], changed_files: Iterable[str]) -> None:
     """Give each deferred item without a usable `scope` one (#1118): `beyond` when every file it names is outside
     `changed_files`, else `own_change`; marked `scope_inferred`. Plan non-goals and items that name no file are left
     alone, and so is doing_it: a scope-less fix the Triage Chief chose is still just fixed."""
-    changed = {finding_route._norm_path(c) for c in changed_files if c and c.strip()}
+    changed = {finding_route.norm_path(c) for c in changed_files if c and c.strip()}
     for item in triage["deferred"]:
         f = by_id.get(str(item.get("finding_id")))
         if f is None or item.get("scope") in _SCOPES or item.get("kind") == "non_goal":
             continue
-        files = [finding_route._norm_path(x) for x in named_files(item, f) if x.strip()]
+        files = [finding_route.norm_path(x) for x in named_files(item, f) if x.strip()]
         if not files:
             continue
         item["scope"] = "own_change" if any(x in changed for x in files) else "beyond"

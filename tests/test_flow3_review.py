@@ -31,11 +31,11 @@ os.environ["FLOW3_FAKE_LOG"] = str(LOG)
 from _test_harness import Harness  # noqa: E402
 from _template_repo import seeded_repo  # noqa: E402
 
-from scripts.flow3 import config, context, heal, mergegate, questions, repoconfig, runner  # noqa: E402
+from scripts.flow3 import config, context, heal, mergegate, questions, repoconfig, runner, stakes  # noqa: E402
 from scripts.flow3.provider import ProviderError  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3 import retry  # noqa: E402
-from scripts.flow3.steps import common, review  # noqa: E402
+from scripts.flow3.steps import common, review, review_route  # noqa: E402
 from scripts.flow3.steps import plan as plan_mod  # noqa: E402
 from scripts.flow3.types import FlowStop, StageResult  # noqa: E402
 
@@ -427,6 +427,30 @@ h.test_result("sage_wanted: a fixed security finding, or a delta in a security f
               review.sage_wanted(rounds0, {"fixed": ["r0-1"]}, ["src/a.py"])
               and review.sage_wanted(rounds0, {"fixed": ["r0-2"]}, ["src/auth.py"])
               and not review.sage_wanted(rounds0, {"fixed": ["r0-2"]}, ["src/a.py"]))
+flagged = {"id": "r0-3", "lens": "Uncle Bob", "file": "./src/keys.py", "severity": "medium", "title": "t",
+           "security": True}
+rounds_flag = [{"round": 0, "findings": [flagged, plain]}]
+h.test_result("sage_wanted: a security flag with a plain lens counts (#1117)",
+              review.sage_wanted(rounds_flag, {"fixed": ["r0-3"]}, ["src/a.py"]))
+h.test_result("sage_wanted: paths are normalised on both sides (./src/keys.py against src/keys.py)",
+              review.sage_wanted(rounds_flag, {"fixed": ["r0-2"]}, ["src/keys.py"])
+              and review.sage_wanted(rounds0, {"fixed": ["r0-2"]}, ["./src/auth.py"]))
+
+# ---- a later-round fix_review finding keeps its security flag (#1117) ----------------------------
+
+box = Box()
+c0 = box.commit("src/a.py", "a = 1\n")
+box.flow.set_data("review", {"rounds": [{"round": 0, "from": box.base, "to": c0, "findings": [], "triage": {},
+                                         "measurements": [], "gut_check": "", "answers": {}}]})
+box.commit("src/a.py", "a = 2\n" + BIG)
+script([{"role": "fix_review", "output": {"findings": [dict(finding("token logged", "low"), security=True)]}},
+        verdicts({"r1-1": "confirmed"}), triage(doing=["r1-1"])])
+review.run(box.ctx)
+kept = data(box)["rounds"][1]["findings"][0]
+h.test_result("a fix_review finding flagged security keeps the flag, is never low stakes, and is major",
+              kept.get("security") is True and kept["lens"] == review.FIX_REVIEW
+              and stakes.low_stakes({"kind": "detail", "findings": [kept]}, box.ctx, ["src/a.py"]) is None
+              and review_route.major(kept), str(kept))
 
 # ---- last allowed round: doing_it is sent to one more fix round --------------------------------
 

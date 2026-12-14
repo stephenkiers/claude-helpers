@@ -55,6 +55,15 @@ NOT_LOW = [
 for name, it in NOT_LOW:
     h.test_result("not low stakes: %s" % name, stakes.low_stakes(it, LOW, CHANGED) is None)
 
+# One security predicate (#1117): each signal alone makes a finding security-flagged, and so never low stakes.
+for name, sig in (("lens only", {"lens": "Security Sage"}), ("flag only", {"security": True}),
+                  ("category only", {"category": " Security "})):
+    fnd = f(**sig)
+    h.test_result("is_security: %s" % name,
+                  stakes.is_security(fnd) and stakes.low_stakes(item("architecture", fnd), LOW, CHANGED) is None)
+h.test_result("is_security: a plain finding is not security-flagged",
+              not stakes.is_security(f(security=False, category="style")))
+
 h.test_result("questions.stakes off: nothing is low stakes",
               stakes.low_stakes(item("architecture", f()), OFF, CHANGED) is None)
 h.test_result("no changed files: nothing is low stakes",

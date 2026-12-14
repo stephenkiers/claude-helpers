@@ -14,7 +14,7 @@ to every covered finding.
 import json
 from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple, TypedDict
 
-from scripts.flow3 import prompts, questions, record, schemas
+from scripts.flow3 import prompts, questions, record, schemas, stakes
 from scripts.flow3.context import Ctx
 from scripts.flow3.types import CallSpec, FlowStop
 
@@ -35,7 +35,7 @@ ReviewGroups = Dict[str, List[str]]
 
 def mergeable(f: Doc) -> bool:
     """Critical and security findings always keep their own card."""
-    return f.get("severity") != "critical" and "security" not in str(f.get("lens") or "").lower()
+    return f.get("severity") != "critical" and not stakes.is_security(f)
 
 
 def structure_key(q: Doc, files: List[str]) -> Key:

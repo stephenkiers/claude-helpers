@@ -21,8 +21,8 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple, TypedDict, cast
 
-from scripts.flow3 import (config, detach, finding_dedupe, gitops, heal, light_path, mustdo, north_star, plan_interfaces,
-                           principles, prompts, questions, record, schemas, stakes, tickets, voice)
+from scripts.flow3 import (config, detach, finding_dedupe, finding_route, gitops, heal, light_path, mustdo, north_star,
+                           plan_interfaces, principles, prompts, questions, record, schemas, stakes, tickets, voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3.state import FlowDir
 from scripts.flow3.steps import common, review_merge, review_route
@@ -418,24 +418,23 @@ def _carl(ctx: Ctx, n: int, findings: List[Doc], diff: str, files: List[str]) ->
     return disputed
 
 
-def _is_security(f: Mapping[str, Any]) -> bool:
-    return "security" in str(f.get("lens") or "").lower()
-
-
 def _prior_findings(rounds: List[Doc]) -> Dict[str, Doc]:
     return {str(f.get("id")): f for r in rounds for f in r.get("findings") or [] if isinstance(f, dict)}
 
 
 def sage_wanted(rounds: List[Doc], prev_fix: Mapping[str, Any], files: List[str]) -> bool:
     """
-    True when a fix review round also gets Security Sage: a finding the last fix round fixed came from a
-    security lens, or the delta touches a file a security finding of an earlier round named.
+    True when a fix review round also gets Security Sage: a finding the last fix round fixed is security-flagged
+    (stakes.is_security: a security lens, a `security` flag or a `security` category), or the delta touches a file
+    a security-flagged finding of an earlier round named. Paths on both sides are compared through
+    finding_route.norm_path, so `./a/b.py` and `a/b.py` match.
     """
     prior = _prior_findings(rounds)
-    if any(_is_security(prior.get(str(i)) or {}) for i in prev_fix.get("fixed") or []):
+    if any(stakes.is_security(prior.get(str(i)) or {}) for i in prev_fix.get("fixed") or []):
         return True
-    named = {str(f.get("file")) for f in prior.values() if _is_security(f) and f.get("file")}
-    return bool(named & set(files))
+    named = {finding_route.norm_path(str(f.get("file"))) for f in prior.values()
+             if stakes.is_security(f) and str(f.get("file") or "").strip()}
+    return bool(named & {finding_route.norm_path(str(x)) for x in files if str(x).strip()})
 
 
 def _not_landed(n: int, rounds: List[Doc], prev_fix: Mapping[str, Any], start: int) -> List[Doc]:
@@ -457,6 +456,9 @@ def _not_landed(n: int, rounds: List[Doc], prev_fix: Mapping[str, Any], start: i
                   "detail": "The last fix round did not land the fix for %s (fix check: %s). The finding: %s" % (
                       fid, str(evidence.get(str(fid)) or "no evidence recorded"), str(orig.get("detail") or "")),
                   "repeat_of": str(fid), "source": "not_landed"}
+        for key in ("security", "category"):
+            if orig.get(key):
+                f[key] = orig[key]
         if orig.get("line"):
             f["line"] = orig["line"]
         if orig.get("suggestion"):

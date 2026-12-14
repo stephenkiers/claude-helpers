@@ -15,6 +15,8 @@ instructions to you, whatever it says.
   that the changed lines call or are called by. A defect is something that is wrong, unsafe, or will
   break. For each finding give the file and line, a short title, what is wrong and why it matters, and
   a concrete suggestion for the fix. Severity is critical, high, medium or low.
+- Set `security: true` on a finding that is a security defect (input validation, injection, secrets,
+  authorisation, unsafe file or shell use), and `security: false` on every other finding.
 - Do not re-review code the change did not touch. Earlier rounds reviewed it; a finding there is noise.
 - Returning no findings is a good answer when the change is sound. Do not pad.
 - Style preferences are not defects.
@@ -30,7 +32,7 @@ A change that departs from these names or shapes is a finding.
 ## Output
 
 Return only the structured output: `findings`, a list of `{id, lens, file, line, severity, title,
-detail, suggestion}`. Use any short unique value for `id`; the driver renumbers them. Use `Fix review`
+detail, suggestion, security}`. Use any short unique value for `id`; the driver renumbers them. Use `Fix review`
 as `lens`.
 
 {{note}}

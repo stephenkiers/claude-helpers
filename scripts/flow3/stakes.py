@@ -15,7 +15,7 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 
 from scripts.flow3 import finding_route
 
-__all__ = ["NEVER_LOW", "low_stakes"]
+__all__ = ["NEVER_LOW", "is_security", "low_stakes"]
 
 # Question kinds the driver never settles on stakes.
 NEVER_LOW = ("risk", "purpose")
@@ -28,8 +28,11 @@ def _norm(path: str) -> str:
     return p
 
 
-def _security(f: Mapping[str, Any]) -> bool:
-    """Security-flagged, as finding_dedupe reads it: a security lens, a `security` flag or category."""
+def is_security(f: Mapping[str, Any]) -> bool:
+    """
+    Security-flagged: the lens names security (case-insensitive), the `security` flag is truthy, or the `category`
+    is `security`. The one predicate every flow3 step uses for "is this a security finding" (#1117).
+    """
     return ("security" in str(f.get("lens") or "").lower() or bool(f.get("security"))
             or str(f.get("category") or "").strip().lower() == "security")
 
@@ -50,7 +53,7 @@ def low_stakes(item: Mapping[str, Any], ctx: Any, changed: Optional[Iterable[str
     files = []
     for f in findings:
         sev = str(f.get("severity") or "").strip().lower()
-        if sev == "critical" or not finding_route.is_low(sev) or _security(f):
+        if sev == "critical" or not finding_route.is_low(sev) or is_security(f):
             return None
         path = _norm(str(f.get("file") or ""))
         if not path or path not in own:

@@ -443,7 +443,13 @@ FIX_VERIFY: Schema = _obj(
 # A later review round's one reviewer (#1117): it reads only the fix delta and returns new findings in the
 # reviewers' shape, so dedupe, the verifier and triage read them unchanged. Whether each fix landed is the
 # fix verifier's ruling, stored in data.fix (the owner chose not to show the reviewer the targeted findings).
-FIX_REVIEW: Schema = _obj({"findings": _arr(_FINDING)})
+# A fix-review finding also says whether it is a security defect, so a later round keeps the security signal (#1117).
+# Optional like `line` and `suggestion` (the finding schema lists its required keys); the prompt asks for it always.
+_FIX_REVIEW_FINDING: Schema = _obj(
+    dict(_FINDING["properties"], security=_BOOL),
+    required=list(_FINDING["required"]),
+)
+FIX_REVIEW: Schema = _obj({"findings": _arr(_FIX_REVIEW_FINDING)})
 
 FACT_SCOUT: Schema = _obj(
     {
