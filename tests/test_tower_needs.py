@@ -12,11 +12,11 @@ Assumed interface for scripts/tower/needs.py (the implementer must conform; this
              open cards, but the reader already filters to open ones, so every card listed counts).
   tickets    {repo: [ticket dict as scripts.tower.tickets.load(repo) returns]}. The priority of an entry is
              the "priority" of the ticket with the same (repo, issue); no such ticket (or repo missing from
-             the mapping) means "normal". Ticket state is not consulted.
+             the mapping) means 30. Ticket state is not consulted.
   view       {"repos": {"alpha": {"shown": False}}}. A repo is hidden only when its entry has "shown" False;
              a repo absent from view["repos"] (or an empty view {}) is shown. A hidden repo's items are left
              out of the result entirely (not even counted in "rest") unless the ticket's priority is
-             "urgent", in which case they are treated exactly like a shown repo's.
+             100 (urgent), in which case they are treated exactly like a shown repo's.
   now        a timezone-aware datetime. waiting_secs of an entry = now - the entry's "since", in seconds.
   top        how many entries are returned in full.
 
@@ -111,7 +111,7 @@ res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 1)]),
 h.test_result("an urgent ticket in a hidden repo is still returned",
               ("beta", 7) in order(res) and order(res)[0] == ("beta", 7), str(res))
 h.test_result("the urgent hidden entry says priority urgent",
-              [e["priority"] for e in res["top"] if e["issue"] == 7] == ["urgent"], str(res))
+              [e["priority"] for e in res["top"] if e["issue"] == 7] == [100], str(res))
 
 res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 1, hours=50)], gates=[gate("alpha", 2, hours=0.1)])})
 h.test_result("a merge gate outranks a question at the same priority (even one with fewer cards, waiting longer)",
@@ -155,12 +155,12 @@ h.test_result("priority beats merge gate and card count: a high 4-card question 
 
 res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 1)]),
            "beta": snap("beta", questions=[question("beta", 1, 1)])}, {"alpha": [tk(1, "low")]})
-h.test_result("priority is looked up per (repo, issue); the same issue number elsewhere defaults to normal",
-              order(res) == [("beta", 1), ("alpha", 1)] and [e["priority"] for e in res["top"]] == ["normal", "low"],
+h.test_result("priority is looked up per (repo, issue); the same issue number elsewhere defaults to 30",
+              order(res) == [("beta", 1), ("alpha", 1)] and [e["priority"] for e in res["top"]] == [30, 10],
               str(res))
 
 res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 1)])}, {"alpha": [tk(99, "urgent")]})
-h.test_result("a ticket the tower never recorded is normal priority", res["top"][0]["priority"] == "normal", str(res))
+h.test_result("a ticket the tower never recorded is priority 30", res["top"][0]["priority"] == 30, str(res))
 
 res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 3)])})
 e = res["top"][0]

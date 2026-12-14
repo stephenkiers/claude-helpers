@@ -159,11 +159,11 @@ try:
     cmd("alpha", "set_priority", {"issue": 13, "priority": "urgent"})
     res = orch_a.tick(NOW + timedelta(seconds=1))
     h.test_result("3. the raised ticket launches first", res["launched"] == [13], str(res))
-    h.test_result("3. gateway launch carries the new priority", gw.named("run_detached", "alpha") == [("run_detached", "alpha", 13, "urgent")],
+    h.test_result("3. gateway launch carries the new priority", gw.named("run_detached", "alpha") == [("run_detached", "alpha", 13, 100)],
                   str(gw.calls))
     st, snap, _ = get("/api/snapshot")
     pri = {t["issue"]: t["priority"] for t in snap["tickets"]["alpha"]}
-    h.test_result("3. snapshot shows the priority", pri.get(13) == "urgent" and pri.get(11) == "normal", str(pri))
+    h.test_result("3. snapshot shows the priority", pri.get(13) == 100 and pri.get(11) == 30, str(pri))
 
     # 4. pause stops launches (beta: three slots)
     cmd("beta", "pause", {"paused": True})
