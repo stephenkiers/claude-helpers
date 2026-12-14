@@ -1,8 +1,11 @@
 """Tower needs-you ordering: one entry per ticket that is waiting on the human, sorted.
 
-Order: priority (a number 0-100, higher first), then merge gates before other kinds, then questions
-before stops (a stop is only a "look at this" and sorts after a question at the same priority),
-then fewer open cards first, then longer waiting first. Each entry's ``epic`` names the epic tickets requiring it.
+Order: the score (``scripts/flow3/score.py``), highest first; then merge gates before other kinds, then
+questions before stops, then fewer open cards first, then longer waiting first. The score is the ticket's
+effective (inherited) priority plus age plus quick return plus kind plus broken merge, in whole numbers. Each
+entry carries ``score`` and ``score_parts``; ``priority`` stays the ticket's stored priority. A repo hidden in
+the view (``shown: false``) is left out entirely: nothing from it is shown or counted.
+Each entry's ``epic`` names the epic tickets requiring it.
 With ``with_entries=True`` the result also has ``entries``: every waiting ticket, sorted, sharing the
 dict objects of ``top`` (the snapshot sends all of them as rows; ``top``/``rest`` keep their cap).
 Merge-gate entries also carry ``head`` (the flow's recorded ship head, or None); other kinds have no ``head`` key.
@@ -12,7 +15,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from .tickets import PRIORITY_DEFAULT, PRIORITY_URGENT, epic_labels, read_priority
+from scripts.flow3 import score
+
+from .tickets import PRIORITY_DEFAULT, effective_priorities, epic_labels, read_priority
 from .util import parse_iso
 
 # Within one ticket the most actionable item wins.
@@ -28,9 +33,22 @@ def _waiting(since: Any, now: datetime) -> float:
 
 
 def _sort_key(e: dict[str, Any]) -> tuple[int, int, int, int, float]:
-    kind = e["kind"]
-    return (-e["priority"], 0 if kind == "merge_gate" else 1,
-            1 if kind == "stop" else 0, len(e["cards"]), -e["waiting_secs"])
+    return score.order_key(e["score"], e["kind"], len(e["cards"]), e["waiting_secs"])
+
+
+def _plain_requires(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rows whose ``requires`` is a list of ints. The server's linked rows carry ``requires`` as dicts
+    (``{"issue", "met", ...}``), which ``effective_priorities`` would otherwise silently ignore."""
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        req = row.get("requires") if isinstance(row, dict) else None
+        if not isinstance(req, list):
+            out.append(row)
+            continue
+        plain = [r["issue"] for r in req if isinstance(r, dict) and isinstance(r.get("issue"), int)]
+        plain += [r for r in req if isinstance(r, int) and not isinstance(r, bool)]
+        out.append({**row, "requires": plain})
+    return out
 
 
 def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str, Any]]],
@@ -39,9 +57,12 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
     repos_view = (view or {}).get("repos") or {}
     entries: list[dict[str, Any]] = []
     for repo, snap in snapshots.items():
-        prio_by_issue = {t.get("issue"): read_priority(t.get("priority")) for t in tickets.get(repo, [])}
+        if (repos_view.get(repo) or {}).get("shown") is False:
+            continue  # a hidden repo is never shown or counted, stops and priority 100 included
+        rows = [t for t in tickets.get(repo, []) if isinstance(t, dict)]
+        prio_by_issue = {t.get("issue"): read_priority(t.get("priority")) for t in rows}
+        effective = effective_priorities(_plain_requires(rows))  # type: ignore[arg-type]
         epic_by_issue = epic_labels(tickets.get(repo, []))
-        hidden = (repos_view.get(repo) or {}).get("shown") is False
         best: dict[Any, dict[str, Any]] = {}
         for key, kind in _KIND_SOURCE:
             items = snap.get(key) or []
@@ -53,9 +74,7 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
                 if issue in best:
                     continue
                 priority = prio_by_issue.get(issue, PRIORITY_DEFAULT)
-                # A stop is never hidden: a quietly failed ticket must always reach the human.
-                if hidden and priority < PRIORITY_URGENT and kind != "stop":
-                    continue
+                parts = score.score_item(item, kind, effective.get(issue, PRIORITY_DEFAULT), now)
                 cards = [c for c in item.get("cards") or [] if c.get("status", "open") == "open"] \
                     if kind == "question" else []
                 best[issue] = {
@@ -69,6 +88,8 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
                     "dirty_protected": item.get("dirty_protected") or [],
                     "git_in_progress": item.get("git_in_progress") or "",
                     "last_refusal": item.get("last_refusal") or "",
+                    "score": parts.total, "score_parts": parts.as_dict(),
+                    "last_answer": item.get("last_answer") or "",
                 }
                 if kind == "merge_gate":
                     best[issue]["head"] = item.get("head")

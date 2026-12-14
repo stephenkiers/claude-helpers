@@ -1,6 +1,7 @@
 """
 The inbox (PLAN.md section 10): every flow's state, cost and elapsed time, and everything that is
-waiting for the human, grouped as questions, merge gates and stops, oldest first.
+waiting for the human, grouped as questions, merge gates and stops. Each section is sorted by the Needs You
+score (`scripts/flow3/score.py`), highest first, with the shared tie-breakers.
 
 `collect` gathers plain data (what `inbox --json` prints); `render` turns it into text.
 
@@ -19,9 +20,10 @@ read-only liveness probe and tolerant event reader.
 
 import re
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
-from scripts.flow3 import dead_driver, mainsweep, questions, record, reply_state, state
+from scripts.flow3 import dead_driver, mainsweep, questions, record, reply_state, score, state, tickets
+from scripts.flow3.types import HUMAN_ANSWER
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
 
@@ -75,6 +77,25 @@ def last_ts(events: List[Dict[str, Any]], kind: str) -> str:
         if row.get("kind") == kind and row.get("ts"):
             return str(row["ts"])
     return ""
+
+
+def last_human_answer(events: Sequence[Mapping[str, Any]], at: str) -> str:
+    """The ts of the latest human_answer event at or before `at`; '' when there is none or `at` does not parse.
+    Times are compared parsed, not as strings."""
+    limit = score.parse_moment(at)
+    if limit is None:
+        return ""
+    best = ""
+    best_at = None
+    for row in events:
+        if row.get("kind") != HUMAN_ANSWER:
+            continue
+        when = score.parse_moment(row.get("ts"))
+        if when is None or when > limit:
+            continue
+        if best_at is None or when >= best_at:
+            best, best_at = str(row.get("ts")), when
+    return best
 
 
 def blocked_view(raw: Any, released: Any = None) -> Optional[Dict[str, Any]]:
@@ -157,8 +178,9 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
         batch = questions.open_batch(flow)
         item: Dict[str, Any] = dict(base)
         if batch is None:
+            # No batch: the arrival is a guess, so no quick-return bonus (last_answer '').
             item.update(since=last_ts(events, "park") or row["last_activity"], cards=[], markdown="",
-                        note="parked, but no open question batch is recorded")
+                        note="parked, but no open question batch is recorded", last_answer="", answered_at="")
         else:
             cards = [c for c in batch.get("cards") or [] if isinstance(c, dict) and c.get("status") == "open"]
             if cards:  # a reply on file that did not release the flow says why (#984)
@@ -167,13 +189,18 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
                     reply_state.replies_on_file(flow.path)) or ""
             else:
                 note = "every question is answered; the flow continues when the answer is sent"
-            item.update(since=str(batch.get("created") or "") or row["last_activity"], cards=cards,
-                        markdown=questions.render_md(batch), note=note)
+            arrived = str(batch.get("created") or "")
+            item.update(since=arrived or row["last_activity"], cards=cards,
+                        markdown=questions.render_md(batch), note=note,
+                        last_answer=last_human_answer(events, arrived) if arrived else "",
+                        answered_at=str(batch.get("answered_at") or ""))
         return ("questions", item)
     if row["status"] == "merge_gate":
         item = dict(base)
         head = flow.data("ship").get("head")
-        item.update(since=last_ts(events, "merge_gate") or row["last_activity"],
+        gate_at = last_ts(events, "merge_gate")
+        item.update(since=gate_at or row["last_activity"],
+                    last_answer=last_human_answer(events, gate_at) if gate_at else "",
                     created=row["created"],
                     see="%s gate %d" % (DRIVER, row["issue"]),
                     head=head if isinstance(head, str) and _HEAD_RE.fullmatch(head) else None)
@@ -183,7 +210,8 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
         if stop.get("cls") == "split":  # finished on purpose: its sub-tickets carry the work, nothing to show
             return None
         item = dict(base)
-        stopped_at = last_ts(events, "stop") or row["last_activity"]
+        stop_event_at = last_ts(events, "stop")
+        stopped_at = stop_event_at or row["last_activity"]
         wt = stop.get("worktree")
         if not (isinstance(wt, str) and wt):
             wt = flow.get("worktree")
@@ -194,7 +222,8 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
                     git_in_progress=record.git_in_progress(flow), last_refusal=last_refusal(stop.get("tried")),
                     cls=str(stop.get("cls") or ""),
                     reason=str(stop.get("reason") or ""), evidence=stop.get("evidence"),
-                    resume_command=str(stop.get("resume_command") or ""))
+                    resume_command=str(stop.get("resume_command") or ""),
+                    last_answer=last_human_answer(events, stop_event_at) if stop_event_at else "")
         item["dirty_protected"] = record.protected_dirty(flow, item["dirty"])
         return ("stops", item)
     if row["status"] == "running":
@@ -219,7 +248,8 @@ def _dead_driver_item(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str,
     item.update(since=row["last_activity"] or row["created"], stale=False, blocked=None, worktree=wt,
                 dirty=record.uncommitted(wt or ""), git_in_progress=record.git_in_progress(flow),
                 last_refusal=None, cls="driver-died", reason=dead_driver.describe(last, tail),
-                evidence=str(log) if log.is_file() else None, resume_command=resume_command(flow), log_tail=tail)
+                evidence=str(log) if log.is_file() else None, resume_command=resume_command(flow), log_tail=tail,
+                last_answer="")
     item["dirty_protected"] = record.protected_dirty(flow, item["dirty"])
     return ("stops", item)
 
@@ -252,9 +282,25 @@ def _failed_read(flow: FlowDir, events: List[Dict[str, Any]]) -> str:
     return "its question, stop or ship records"
 
 
-def collect(repo: Optional[str], now: Optional[datetime] = None) -> Dict[str, Any]:
-    """Everything the inbox shows, as plain data. `repo` None means every repo."""
+_SECTION_KIND = {"questions": "question", "merge_gates": "merge_gate", "stops": "stop"}
+
+
+def _waiting_secs(item: Mapping[str, Any], moment: datetime) -> float:
+    since = score.parse_moment(item.get("since"))
+    return (moment - since).total_seconds() if since is not None else 0.0
+
+
+def collect(repo: Optional[str], now: Optional[datetime] = None, *,
+            skip_repos: FrozenSet[str] = frozenset()) -> Dict[str, Any]:
+    """Everything the inbox shows, as plain data. `repo` None means every repo.
+
+    A flow whose repo is in `skip_repos` is left out of the flows, the sections and the day's cost; the result's
+    `hidden_repos` names the skipped repos that have flows. Each item carries `score` and `score_parts` (the
+    ticket's effective priority from the repo's ticket registry), and each section is sorted by `score.order_key`.
+    """
     moment = now or datetime.now(timezone.utc)
+    effective: Dict[str, Dict[int, int]] = {}
+    hidden: set = set()
     today = moment.astimezone(timezone.utc).date().isoformat()
     flows: List[Dict[str, Any]] = []
     waiting_q: List[Dict[str, Any]] = []
@@ -265,6 +311,10 @@ def collect(repo: Optional[str], now: Optional[datetime] = None) -> Dict[str, An
     today_cost = 0.0
     today_flows = 0
     for flow in FlowDir.all(repo):
+        repo_name = flow.path.parent.name
+        if repo_name in skip_repos:
+            hidden.add(repo_name)
+            continue
         events: Optional[List[Dict[str, Any]]] = None
         try:
             events = flow.events()
@@ -281,6 +331,12 @@ def collect(repo: Optional[str], now: Optional[datetime] = None) -> Dict[str, An
                                "severity": ev.get("severity"), "title": ev.get("title"), "how": ev.get("how"),
                                "ts": ev.get("ts")})
         if item is not None:
+            if repo_name not in effective:
+                effective[repo_name] = dict(tickets.effective_priorities(tickets.load(repo_name)))
+            priority = effective[repo_name].get(int(item[1].get("issue") or 0), tickets.PRIORITY_DEFAULT)
+            parts = score.score_item(item[1], _SECTION_KIND[item[0]], priority, moment)
+            item[1]["score"] = parts.total
+            item[1]["score_parts"] = parts.as_dict()
             groups[item[0]].append(item[1])
         spent = 0.0
         for ev in events:
@@ -292,10 +348,13 @@ def collect(repo: Optional[str], now: Optional[datetime] = None) -> Dict[str, An
         today_cost += spent
         if spent > 0:
             today_flows += 1
-    for group in (waiting_q, gates, stops):
-        group.sort(key=lambda r: str(r.get("since") or ""))
+    for section, group in groups.items():
+        kind = _SECTION_KIND[section]
+        group.sort(key=lambda r: score.order_key(
+            int(r["score"]), kind, len(r.get("cards") or []) if kind == "question" else 0, _waiting_secs(r, moment)))
     return {"generated": moment.isoformat(), "repo": repo, "flows": flows, "questions": waiting_q,
             "merge_gates": gates, "stops": stops, "alerts": alerts, "main_red": mainsweep.red_lines(repo),
+            "hidden_repos": sorted(hidden),
             "today": {"date": today, "cost_usd": round(today_cost, 4), "flows": today_flows}}
 
 
@@ -338,12 +397,17 @@ def render(data: Dict[str, Any]) -> str:
     if red:  # a red regression sweep of the default branch (#792): loud, above everything else
         out += ["DEFAULT BRANCH RED (%d)" % len(red)] + ["  " + line for line in red] + [""]
     qs, gates, stops = data["questions"], data["merge_gates"], data["stops"]
+    hidden = data.get("hidden_repos") or []
+    hidden_line = ("Hidden in Tower, not listed: %s. Use --repo NAME to see one." % ", ".join(hidden)) if hidden else ""
     if not (qs or gates or stops):
         out.append("Nothing is waiting for you.")
+        if hidden_line:
+            out += ["", hidden_line]
         return "\n".join(out) + "\n"
     out.append("QUESTIONS (%d)" % len(qs))
     for q in qs:
-        out += ["", "=== #%s %s (waiting since %s) ===" % (q["issue"], q["title"], q["since"][:19]), ""]
+        out += ["", "=== #%s %s (waiting since %s, score %s) ===" % (q["issue"], q["title"], q["since"][:19],
+                                                                   q.get("score", 0)), ""]
         if q["markdown"]:
             out.append(q["markdown"].rstrip())
         if q["note"]:
@@ -355,14 +419,15 @@ def render(data: Dict[str, Any]) -> str:
         out.append("  (none)")
     out += ["", "MERGE GATES (%d)" % len(gates)]
     for g in gates:
-        out.append("  #%s %s (waiting since %s)" % (g["issue"], g["title"], g["since"][:19]))
+        out.append("  #%s %s (waiting since %s, score %s)" % (g["issue"], g["title"], g["since"][:19],
+                                                              g.get("score", 0)))
         out.append("    see the gate screen: %s" % g["see"])
         out.append("    then: %s merge %d --merge | --send-back NOTES | --stop" % (DRIVER, g["issue"]))
     if not gates:
         out.append("  (none)")
     out += ["", "STOPS (%d)" % len(stops)]
     for s in stops:
-        out.append("  #%s %s (stopped %s)" % (s["issue"], s["title"], s["since"][:19]))
+        out.append("  #%s %s (stopped %s, score %s)" % (s["issue"], s["title"], s["since"][:19], s.get("score", 0)))
         out.append("    class: %s" % s["cls"])
         out.append("    why:   %s" % s["reason"])
         out.append("    evidence: %s" % (s["evidence"] or "none recorded"))
@@ -375,4 +440,6 @@ def render(data: Dict[str, Any]) -> str:
         out.append("    resume: %s" % s["resume_command"])
     if not stops:
         out.append("  (none)")
+    if hidden_line:
+        out += ["", hidden_line]
     return "\n".join(out) + "\n"

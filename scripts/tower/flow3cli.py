@@ -75,8 +75,11 @@ class Gateway:
         return self._go(["run", str(issue), "--repo", name, "--repo-root", str(repo_root),
                          "--title=%s" % title, "--detach"], env_extra=self._prio(priority))
 
-    def resume(self, repo: str, issue: int, priority: Optional[int] = None) -> Dict[str, Any]:
-        return self._go(["resume", repo, str(issue), "--detach"], env_extra=self._prio(priority))
+    def resume(self, repo: str, issue: int, priority: Optional[int] = None, *, auto: bool = False) -> Dict[str, Any]:
+        """A detached `flow3 resume`. ``auto`` marks Tower's own heal resume (``--auto``), which is not recorded
+        as a human answer (#1130)."""
+        return self._go(["resume", repo, str(issue), "--detach"] + (["--auto"] if auto else []),
+                        env_extra=self._prio(priority))
 
     def commit_resume(self, repo: str, issue: int, priority: Optional[int] = None) -> Dict[str, Any]:
         return self._go(["resume", repo, str(issue), "--commit", "--detach"],

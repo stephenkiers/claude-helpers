@@ -185,7 +185,7 @@ class FakeGateway:
         self.calls.append(("run_detached", str(repo_root), issue, title, priority, repo))
         return self._ret("run_detached")
 
-    def resume(self, repo: str, issue: int, priority: Optional[str] = None) -> Dict[str, Any]:
+    def resume(self, repo: str, issue: int, priority: Optional[str] = None, *, auto: bool = False) -> Dict[str, Any]:
         self.calls.append(("resume", repo, issue))
         self.prios.append(("resume", issue, priority))
         if issue == 99 and "resume99" in self.raise_on:

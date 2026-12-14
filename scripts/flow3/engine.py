@@ -18,7 +18,9 @@ from scripts.flow3.stages import StageFn
 from scripts.flow3.state import FlowDir
 from scripts.flow3.steps import work
 from scripts.flow3.types import (COMMIT_FAILED_STAGE, REFUSED_STAGE, Action, Event, FlowStop, StageResult, StopInfo,
-                                 resume_bookkeeping)
+                                 not_driver_activity)
+# Kept importable here: not_driver_activity builds on it, and ticket_metrics must share the same predicate.
+from scripts.flow3.types import resume_bookkeeping  # noqa: F401
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
 
 __all__ = ["StageFn", "ResumeRefused", "resume_refusal", "run_flow", "resume_command", "protected_commit_refusal",
@@ -751,7 +753,7 @@ def _record_dead_driver(flow: FlowDir) -> None:
     rows = list(events)
     # Every trailing resume bookkeeping row (driver_start pins, refusals, failed commits) is skipped, from this resume
     # and from any earlier refused or crashed resume, so `last` is the dead driver's last real event.
-    while rows and resume_bookkeeping(rows[-1]):
+    while rows and not_driver_activity(rows[-1]):
         rows.pop()
     # A dead driver that wrote only its own driver_start leaves nothing after the skip; its last event is that pin.
     pins = [e for e in events if e.get("kind") == "driver_start"]

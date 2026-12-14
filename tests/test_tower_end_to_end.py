@@ -66,7 +66,7 @@ class FakeGateway:
         self.calls.append(("run_detached", repo, issue, priority))
         return self._ok("run")
 
-    def resume(self, repo: str, issue: int, priority: Any = None) -> Dict[str, Any]:
+    def resume(self, repo: str, issue: int, priority: Any = None, *, auto: bool = False) -> Dict[str, Any]:
         self.calls.append(("resume", repo, issue))
         return self._ok("resume")
 
