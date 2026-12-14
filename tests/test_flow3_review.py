@@ -1700,6 +1700,9 @@ try:
     h.test_result("verify_basis: an answer the driver gave, or no answer, does not",
                   stakes.verify_basis({"type": "human_answer", "ref": "q-d"}, _ls.ctx, _rules) is None
                   and stakes.verify_basis({"type": "human_answer", "ref": "q-none"}, _ls.ctx, _rules) is None)
+    h.test_result("#1117: triage is shown the human's own answers in this flow, never the driver's",
+                  review._answers_text(_ls.ctx) == "- q-h: Keep it? -> Keep the helper"
+                  and review._answers_text(Box().ctx) == "(none)", review._answers_text(_ls.ctx))
     _pr.append_decision(_ls.ctx.repo, {"flow": "old-flow", "id": "q7", "source": "human", "answer_text": "Use the cache"})
     _pr.append_decision(_ls.ctx.repo, {"flow": "old-flow", "id": "q8", "source": "driver", "answer_text": "Guessed"})
     h.test_result("verify_basis: a human answer in the decision log checks out",
