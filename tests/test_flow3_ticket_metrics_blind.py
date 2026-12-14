@@ -230,6 +230,16 @@ doc = {"data": {"review": {"rounds": [
                               {"id": "r1-3", "severity": "critical", "status": "refuted"}]}]},
     "fix": {"rounds": [{"fixed": ["r0-1"]}, {"fixed": ["r1-1"], "regressions": [{"id": "x"}]}]}}}
 check("T11c later findings", tm._followup_counts(doc), (2, 1, 2))
+# F33: at gate uses the merge gate's own rules: a regression a later fix round fixed, a regression recorded twice,
+# and a later finding carried into the next round as not landed are each counted once or not at all.
+doc33 = {"data": {"review": {"rounds": [
+    {"round": 0, "findings": []},
+    {"round": 1, "findings": [{"id": "r1-1", "severity": "high", "bucket": "doing_it"}]},
+    {"round": 2, "findings": [{"id": "r2-1", "severity": "high", "bucket": "doing_it", "source": "not_landed",
+                               "repeat_of": "r1-1"}]}]},
+    "fix": {"rounds": [{"fixed": [], "regressions": [{"id": "g0-1"}, {"id": "g0-2"}]},
+                       {"fixed": ["g0-1"], "regressions": [{"id": "g0-2"}]}]}}}
+check("F33 at gate counts what the gate lists open", tm._followup_counts(doc33), (2, 2, 2))
 check("T11c no later round", tm._followup_counts({"data": {"review": {"rounds": [{"round": 0}]}}}), (None, None, None))
 
 # T12

@@ -71,7 +71,7 @@ questions:
   confirm_plan: true        # true (default) | false
   panel_stances: false      # false (default) | true: see Questions
   consensus: show           # show (default) | apply: see Questions
-  stakes: low               # low (default) | off: see Questions
+  stakes: low               # low (default) | off (quoted or not): see Questions
 ```
 
 `check.tests` may also be a mapping, for a repo with tests in more than one language:

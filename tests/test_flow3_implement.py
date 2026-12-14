@@ -609,13 +609,23 @@ for before, after, path, want in (
         ("def t():\n    if a:\n        x()\n    y()\n", "def t():\n    if a:\n        x()\n        y()\n", "t.py",
          False),  # indentation is code
         (OLD, OLD, "t.py", False),  # no change at all
-        ("it('a', () => { expect(1).toBe(1); });\n", "/* why */\nit('a', () => { expect(1).toBe(1); }); // ok\n",
+        ("it('a', () => { expect(1).toBe(1); });\n", "// why\nit('a', () => { expect(1).toBe(1); });\n",
          "a.test.ts", True),
+        ("it('a', () => { expect(1).toBe(1); });\n", "it('a', () => { expect(1).toBe(1); }); // ok\n",
+         "a.test.ts", False),  # #1117 F1: only whole-line comments count outside Python
         ("it('a', () => { expect(1).toBe(1); });\n", "it('a', () => { expect(1).toBe(2); });\n", "a.test.ts", False),
-        ("run x\n", "# note\nrun x  # again\n", "t.sh", True),
-        ("def f(:\n  # a\n", "def f(:\n  # b\n", "bad.py", True)):  # untokenizable Python falls back to a text strip
+        ("run x\n", "# note\nrun x\n", "t.sh", True),
+        ("run x\n", "run x  # again\n", "t.sh", False),  # #1117 F1: a comment after code is not counted
+        ("def f(:\n  # a\n", "def f(:\n  # b\n", "bad.py", False)):  # #1117 F1: untokenizable Python fails closed
     h.test_result("comment_only(%r -> %r, %s) is %s" % (before[:24], after[:24], path, want),
                   spec_weaken.comment_only(before, after, path) is want)
+
+# #1117 F31: _wanted_for matches the plan's entries with gitops.match_any, like the rest of flow3.
+_w31 = [{"file": "tests/**/test_x.py", "why": "glob"}, {"file": "tests/unit/", "why": "dir"}, {"file": "b.py", "why": "b"}]
+h.test_result("F31: _wanted_for finds a `**` glob and a directory entry, and falls back to all when none names it",
+              [e["why"] for e in implement._wanted_for(_w31, "tests/a/b/test_x.py")] == ["glob"]
+              and [e["why"] for e in implement._wanted_for(_w31, "tests/unit/test_y.py")] == ["dir"]
+              and implement._wanted_for(_w31, "other.py") == _w31)
 
 # #928: a check fixer that edits a test which existed before the flow goes to the edit judge.
 def fixer_box(name: str, verdict: Dict[str, Any]) -> Box:

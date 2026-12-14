@@ -406,6 +406,8 @@ def parse(text: str) -> RepoConfig:
     panel_stances = _bool(qst, "panel_stances", "questions.panel_stances", False)
     consensus = check_consensus(qst.get("consensus", "show"), panel_stances)
     stakes = qst.get("stakes", "low")
+    if stakes is False:  # YAML 1.1 reads a bare `off` as false; mean "off", as written (#1117 F10)
+        stakes = "off"
     if stakes not in _STAKES:
         raise ConfigError("questions.stakes: must be off or low, got %r" % (stakes,))
 

@@ -12,7 +12,6 @@ The stage keeps its progress in data.implement and is safe to re-enter. It parks
 card is open and picks up from the saved phase when the answers arrive.
 """
 
-import fnmatch
 import json
 import re
 from pathlib import Path, PurePosixPath
@@ -60,8 +59,9 @@ def is_protected(path: str, ctx: Ctx) -> bool:
 
 
 def _wanted_for(wanted: List[Dict[str, Any]], path: str) -> List[Dict[str, Any]]:
-    """The plan's existing_test_edits entries that name `path` (exactly or by glob); all of them when none does."""
-    mine = [e for e in wanted if str(e.get("file") or "") == path or fnmatch.fnmatch(path, str(e.get("file") or ""))]
+    """The plan's existing_test_edits entries that name `path` (exactly, as a directory, or by glob with
+    gitops.match_any's rules, #1117 F31); all of them when none does."""
+    mine = [e for e in wanted if gitops.match_any(path, [str(e.get("file") or "")])]
     return mine or wanted
 
 

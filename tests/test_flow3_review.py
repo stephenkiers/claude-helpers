@@ -1201,6 +1201,18 @@ why = review_route.file_deferral(box.ctx, cur, {"deferral": {"reason": "later", 
 h.test_result("#780: a filed body has each filed id replaced by its number",
               len(calls) == 1 and why == "you chose to file it: filed as #999" and "Like #31, see r1-9 (not filed)" in bodies[0]
               and "r0-1" not in bodies[0], why + str(bodies))
+# F36: the end-to-end case above names no file (a finding with one is routed, not carded, since #1118), so check
+# the key of a human-filed finding with a real path here: it is keyed by that path, and the body's marker agrees.
+cur = {}
+f4 = dict(f1, id="r1-4", title="the cache never drops stale entries", file="src/cache/store.py")
+why = review_route.file_deferral(box.ctx, cur, {"deferral": {"reason": "later"}}, f4, lambda phase: None)
+rec4 = cur.get("filed", {}).get("r1-4") or {}
+mk4 = parse_marker(bodies[-1]) if len(bodies) == 2 else None
+h.test_result("F36: a human-filed finding with a file is keyed by its file and title, and its marker carries that key",
+              len(calls) == 2 and why == "you chose to file it: filed as #999"
+              and rec4.get("key") == finding_key("src/cache/store.py", "the cache never drops stale entries")
+              and rec4.get("key") != finding_key("", "the cache never drops stale entries")
+              and mk4 is not None and mk4.key == rec4.get("key"), why + str(rec4) + str(bodies[-1:]))
 
 # ---- F35: Severity-order deferral with out-of-order input -----------
 # Test that deferrals are ordered by severity regardless of input order

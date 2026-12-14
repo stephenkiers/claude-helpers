@@ -179,4 +179,15 @@ h.test_result("also_text: a line equal to the keeper's is not repeated",
                                                                                  {"id": "r1-9", "line": 9}]})
               == " (also r1-7, r1-9 at line 9)")
 
+# #1117 F32: a not-landed finding absorbed into a model finding still names the original it carries.
+nl_kept, _ = collapse([f("r1-1", "Loop leaks a handle"),
+                       dict(f("r1-2", "Loop leaks a handle"), source="not_landed", repeat_of="r0-1")])
+h.test_result("F32: the keeper of an absorbed not-landed finding takes its source and repeat_of",
+              [(k["id"], k.get("source"), k.get("repeat_of")) for k in nl_kept] == [("r1-1", "not_landed", "r0-1")],
+              str(nl_kept))
+own_kept, _ = collapse([dict(f("r1-1", "Loop leaks a handle"), repeat_of="r0-7"),
+                        dict(f("r1-2", "Loop leaks a handle"), source="not_landed", repeat_of="r0-1")])
+h.test_result("F32: a keeper with its own repeat_of keeps it",
+              own_kept[0].get("repeat_of") == "r0-7" and own_kept[0].get("source") is None, str(own_kept))
+
 h.summarize_and_exit()

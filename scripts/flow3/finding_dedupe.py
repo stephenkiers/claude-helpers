@@ -109,7 +109,8 @@ def collapse(findings: List[Doc]) -> Tuple[List[Doc], Doc]:
     The kept findings (the first of each group, in original order) and a record
     {"raw": N, "distinct": M, "merged": {keeper_id: [merged ids]}}. A keeper gets `merged` (any ids it already
     held come first), `merged_from` (each absorbed copy's own id, line and detail; missing keys omitted) and the
-    worst severity in its group. Its own line and detail are kept, and a Carl challenge stays on the finding it
+    worst severity in its group. A keeper that absorbed a not-landed finding takes its `source` and `repeat_of` when it
+    has no `repeat_of` of its own (#1117 F32). Its own line and detail are kept, and a Carl challenge stays on the finding it
     was made on: a merged copy's challenge is not moved to the keeper. The input is not changed.
     """
     by_id = {str(f.get("id")): f for f in findings}
@@ -129,6 +130,11 @@ def collapse(findings: List[Doc]) -> Tuple[List[Doc], Doc]:
             merged[g[0]] = ids
             keeper["severity"] = min((str(x.get("severity") or "low") for x in [keeper] + rest),
                                      key=lambda s: _SEVERITY_RANK.get(s, 3))
+            # #1117 F32: a not-landed finding absorbed into another still carries its original, so the gate and the
+            # PR text list the defect once (gate_open.carried_ids reads `source` and `repeat_of`).
+            landed = next((r for r in rest if r.get("source") == "not_landed" and r.get("repeat_of")), None)
+            if landed is not None and keeper.get("source") != "not_landed" and not keeper.get("repeat_of"):
+                keeper["source"], keeper["repeat_of"] = "not_landed", landed["repeat_of"]
         kept.append(keeper)
     return kept, {"raw": len(findings), "distinct": len(kept), "merged": merged}
 

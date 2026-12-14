@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from scripts.flow3 import gitops, state
+from scripts.flow3 import gate_open, gitops, state
 from scripts.flow3.paths import is_test_path
 from scripts.flow3.types import resume_bookkeeping
 
@@ -458,17 +458,20 @@ def _round0_size(doc: Any) -> Optional[Dict[str, Any]]:
 
 def _followup_counts(doc: Any) -> Tuple[Optional[int], Optional[int], Optional[int]]:
     """(findings, majors, at gate) of the review rounds after round 0; None each when the flow had none.
-    At gate counts later-round findings no fix round fixed, plus the regressions the last fix check found."""
+    At gate is what the merge gate lists as open, by its own rules (gate_open, #1117 F33): later-round *doing it*
+    findings no fix round fixed and no later round carried, plus every regression a fix check found that no fix
+    round fixed."""
     rounds = _dig(doc, 'data', 'review', 'rounds')
-    later = [r for r in rounds or [] if isinstance(r, dict) and _is_int(r.get('round')) and r['round'] >= 1]
+    review = [r for r in rounds or [] if isinstance(r, dict)]
+    later = [r for r in review if _is_int(r.get('round')) and r['round'] >= 1]
     fixes = [r for r in _dig(doc, 'data', 'fix', 'rounds') or [] if isinstance(r, dict)]
-    regressions = sum(len(r.get('regressions') or []) for r in fixes)
+    regressions = len(gate_open.open_regressions(fixes))
     if not later:
         return None, None, (regressions or None)
-    fixed = {str(i) for r in fixes for i in r.get('fixed') or []}
+    shut = gate_open.fixed_ids(fixes) | gate_open.carried_ids(review)
     live = [f for r in later for f in r.get('findings') or [] if isinstance(f, dict) and f.get('status') != 'refuted']
     majors = [f for f in live if f.get('severity') in ('critical', 'high')]
-    open_ = [f for f in live if f.get('bucket') == 'doing_it' and str(f.get('id')) not in fixed]
+    open_ = [f for f in live if f.get('bucket') == 'doing_it' and str(f.get('id')) not in shut]
     return len(live), len(majors), len(open_) + regressions
 
 
