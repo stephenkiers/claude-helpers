@@ -39,7 +39,7 @@ function setup(props: {
 }
 
 test("PrioritySelect is labeled Priority for #N", () => {
-  setup({ repo: "alpha", issue: 13, value: "normal" });
+  setup({ repo: "alpha", issue: 13, value: 30 });
   expect(
     screen.getByRole("combobox", { name: /Priority for #13/ }),
   ).toBeInTheDocument();
@@ -50,12 +50,12 @@ test("sending set_priority with chosen value", async () => {
   setup({
     repo: "alpha",
     issue: 13,
-    value: "normal",
+    value: 30,
     onChosen,
   });
   const select = screen.getByRole("combobox");
-  await userEvent.selectOptions(select, "high");
-  expect(onChosen).toHaveBeenCalledWith("high");
+  await userEvent.selectOptions(select, "65");
+  expect(onChosen).toHaveBeenCalledWith(65);
   await waitFor(() => {
     const posts = fetchMock.mock.calls
       .filter((c) => String(c[0]) === "/api/command")
@@ -63,13 +63,13 @@ test("sending set_priority with chosen value", async () => {
     expect(posts).toContainEqual({
       repo: "alpha",
       kind: "set_priority",
-      payload: { issue: 13, priority: "high" },
+      payload: { issue: 13, priority: 65 },
     });
   });
 });
 
 test("disabled turns the select off", () => {
-  setup({ repo: "alpha", issue: 13, value: "normal", disabled: true });
+  setup({ repo: "alpha", issue: 13, value: 30, disabled: true });
   expect(screen.getByRole("combobox")).toBeDisabled();
 });
 
@@ -99,23 +99,23 @@ test("reused for another ticket, it shows that ticket's value and reports a fail
       <PrioritySelect
         repo="alpha"
         issue={issue}
-        value="normal"
+        value={30}
         onFailed={onFailed}
       />
     </QueryClientProvider>
   );
   const { rerender } = render(ui(13));
-  await userEvent.selectOptions(screen.getByRole("combobox"), "high");
-  expect(screen.getByRole("combobox")).toHaveValue("high");
+  await userEvent.selectOptions(screen.getByRole("combobox"), "65");
+  expect(screen.getByRole("combobox")).toHaveValue("65");
 
   // The panel now shows #14: #13's optimistic choice does not carry over.
   rerender(ui(14));
-  expect(screen.getByRole("combobox", { name: /#14/ })).toHaveValue("normal");
+  expect(screen.getByRole("combobox", { name: /#14/ })).toHaveValue("30");
 
   fail = true;
   await waitFor(() => expect(onFailed).toHaveBeenCalledWith("alpha", 13), {
     timeout: 3000,
   });
   expect(onFailed).not.toHaveBeenCalledWith("alpha", 14);
-  expect(screen.getByRole("combobox", { name: /#14/ })).toHaveValue("normal");
+  expect(screen.getByRole("combobox", { name: /#14/ })).toHaveValue("30");
 });

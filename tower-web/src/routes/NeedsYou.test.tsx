@@ -9,7 +9,7 @@
 //       needs: { top: NeedsEntry[]; rest: Record<repo, Record<kind, number>>; entries?: NeedsEntry[] };
 //       counts: Record<string, unknown> }
 //     NeedsEntry = { repo: string; issue: number; kind: "question" | "merge_gate" | "stop";
-//                    priority: "urgent" | "high" | "normal" | "low"; cards: QuestionCard[];
+//                    priority: 100 | "high" | "normal" | "low"; cards: QuestionCard[];
 //                    waiting_secs: number; title: string; flow: string; stage: string; since: string;
 //                    reason: string | null }
 //     (QuestionCard: see components/Card.test.tsx.)
@@ -88,7 +88,7 @@ function entry(over: Partial<NeedsEntry> = {}): NeedsEntry {
     repo: "alpha",
     issue: 12,
     kind: "question",
-    priority: "normal",
+    priority: 30,
     cards: [card("q1")],
     waiting_secs: 60,
     title: "Ticket twelve",
@@ -301,7 +301,7 @@ test("hiding a repo removes its tickets unless urgent", () => {
       repo: "alpha",
       issue: 2,
       title: "Alpha urgent",
-      priority: "urgent",
+      priority: 100,
     }),
     entry({ repo: "beta", issue: 3, title: "Beta normal" }),
   ];
@@ -596,7 +596,7 @@ test("the copy button reports success and failure", async () => {
         title: "Ticket twelve",
         stage: "plan",
         status: "waiting_human",
-        priority: "normal",
+        priority: 30,
         epic: null,
         in_state_secs: 1,
         stale: false,
@@ -843,7 +843,7 @@ test("copy button is named Copy command to open this flow in Claude", () => {
         title: "Ticket twelve",
         stage: "plan",
         status: "waiting_human",
-        priority: "normal",
+        priority: 30,
         epic: null,
         in_state_secs: 1,
         stale: false,
@@ -1095,7 +1095,7 @@ test("a new urgent ticket the server lists first renders last and collapsed", ()
   rerender(
     ui(
       snapEntries([
-        entry({ issue: 3, priority: "urgent" }),
+        entry({ issue: 3, priority: 100 }),
         entry({ issue: 1 }),
         entry({ issue: 2 }),
       ]),
@@ -1281,9 +1281,9 @@ test("with zero entries and an empty query, Nothing is waiting message is shown"
 
 test("when the search hides an entry with priority urgent, the status line includes N urgent hidden", () => {
   const entries = [
-    entry({ issue: 1, priority: "urgent", title: "Critical" }),
-    entry({ issue: 2, priority: "normal", title: "Normal" }),
-    entry({ issue: 3, priority: "urgent", title: "Another critical" }),
+    entry({ issue: 1, priority: 100, title: "Critical" }),
+    entry({ issue: 2, priority: 30, title: "Normal" }),
+    entry({ issue: 3, priority: 100, title: "Another critical" }),
   ];
   render(ui(snapEntries(entries)));
   const searchbox = screen.getByRole("searchbox", { name: /search/i });
@@ -1334,11 +1334,11 @@ test("kind:merge_gate filters by kind, and status: matches the Board vocabulary"
 
 test("an urgent entry in a hidden repo stays visible with an empty query and search can filter it out", () => {
   const entries = [
-    entry({ issue: 1, priority: "urgent", title: "Urgent visible" }),
+    entry({ issue: 1, priority: 100, title: "Urgent visible" }),
     entry({
       repo: "beta",
       issue: 99,
-      priority: "urgent",
+      priority: 100,
       title: "Urgent hidden",
     }),
   ];

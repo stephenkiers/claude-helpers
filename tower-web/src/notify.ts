@@ -1,3 +1,4 @@
+import { PRIORITY_DEFAULT, PRIORITY_URGENT } from "./priority";
 import {
   isReadable,
   type NeedsKind,
@@ -65,7 +66,7 @@ export function allNeeds(snapshot: Snapshot): NeedItem[] {
         repo,
         issue: r.issue,
         kind,
-        priority: ticket?.priority ?? r.priority ?? "normal",
+        priority: ticket?.priority ?? r.priority ?? PRIORITY_DEFAULT,
         title: r.title,
       });
     }
@@ -84,7 +85,7 @@ export function isNotifiable(
 ): boolean {
   return (
     snapshot.view.repos[entry.repo]?.shown !== false ||
-    entry.priority === "urgent"
+    entry.priority >= PRIORITY_URGENT
   );
 }
 

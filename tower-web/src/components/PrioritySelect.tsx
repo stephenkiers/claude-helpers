@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { PRIORITIES, toPriority } from "../priority";
+import { PRESETS, toPriority } from "../priority";
 import type { Priority } from "../types";
 import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
@@ -86,11 +86,15 @@ export function PrioritySelect(props: {
             );
           }}
         >
-          {PRIORITIES.map((p) => (
-            <option key={p} value={p}>
-              {p}
+          {PRESETS.map((p) => (
+            <option key={p.label} value={p.value}>
+              {`${p.label} (${p.value})`}
             </option>
           ))}
+          {/* A number that is not a preset is shown as itself, so the control never hides it. */}
+          {PRESETS.some((p) => p.value === displayedValue) ? null : (
+            <option value={displayedValue}>{displayedValue}</option>
+          )}
         </select>
       </label>
       {/* Another ticket's command state is not shown under this one. */}

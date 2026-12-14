@@ -8,11 +8,10 @@ import { PrioritySelect } from "../components/PrioritySelect";
 import { SearchBox } from "../components/SearchBox";
 import { type BoardItem, TicketCard } from "../components/TicketCard";
 import { Timeline } from "../components/Timeline";
-import { PRIORITIES, toPriority } from "../priority";
+import { BANDS, band, toPriority } from "../priority";
 import { matchesQuery, type SearchFields } from "../search";
 import {
   isReadable,
-  type Priority,
   type Snapshot,
   type UnreadableFlowRow,
 } from "../types";
@@ -128,10 +127,10 @@ function unreadableRows(snap: Snapshot): UnreadableFlowRow[] {
 }
 
 function sortItems(items: BoardItem[], order: string): BoardItem[] {
-  const rank = (p: Priority) => PRIORITIES.indexOf(p);
   return [...items].sort((a, b) => {
+    // Higher priority first.
     if (order === "priority" && a.priority !== b.priority) {
-      return rank(a.priority) - rank(b.priority);
+      return b.priority - a.priority;
     }
     return a.created < b.created ? -1 : a.created > b.created ? 1 : 0;
   });
@@ -142,7 +141,6 @@ function boardFields(i: BoardItem): SearchFields {
     issue: i.issue,
     title: i.title,
     stage: i.stage,
-    priority: i.priority,
     repo: i.repo,
     status: i.status,
     epic: i.epic,
@@ -197,11 +195,12 @@ export function Board() {
 
   const [query, setQuery] = useState("");
   const [epic, setEpic] = useState("");
+  // A band label from BANDS, or "" for all.
   const [priority, setPriority] = useState("");
   const [needsMe, setNeedsMe] = useState(false);
   const [order, setOrder] = useState("priority");
   const [selected, setSelected] = useState<string | null>(null);
-  const [chosen, setChosen] = useState<Record<string, Priority>>({});
+  const [chosen, setChosen] = useState<Record<string, number>>({});
   const forget = (key: string | null) => {
     if (key === null) return;
     setChosen((c) => {
@@ -240,7 +239,7 @@ export function Board() {
     (i) =>
       !hiddenRepo(i.repo) &&
       (epic === "" || i.epic === epic) &&
-      (priority === "" || i.priority === priority) &&
+      (priority === "" || band(i.priority) === priority) &&
       (!needsMe || (i.status !== null && NEEDS_ME.has(i.status))),
   );
 
@@ -287,7 +286,7 @@ export function Board() {
           label="Priority"
           value={priority}
           onChange={setPriority}
-          options={PRIORITIES}
+          options={[...BANDS]}
           all="All"
         />
         <label className="flex items-center gap-1 text-sm">

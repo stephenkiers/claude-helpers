@@ -1,4 +1,5 @@
 import { cardPrompt, claudeCommand } from "../claudePrompts";
+import { PRIORITY_URGENT } from "../priority";
 import type { NeedsEntry } from "../types";
 import { CopyFlowCommand } from "./CopyFlowCommand";
 import { IssueLink } from "./IssueLink";
@@ -40,7 +41,7 @@ export function TicketHeader(props: {
   } = props;
 
   const tagText: string[] = [];
-  if (entry.priority === "urgent") {
+  if (entry.priority >= PRIORITY_URGENT) {
     tagText.push("Urgent");
   }
   tagText.push(entry.stage);

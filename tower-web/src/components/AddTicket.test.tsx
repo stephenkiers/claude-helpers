@@ -4,8 +4,8 @@ import { afterEach, expect, test, vi } from "vitest";
 import type { AddPlan } from "../types";
 import { AddTicket } from "./AddTicket";
 
-const root = { issue: 123, title: "Root", priority: "normal" as const };
-const dep = { issue: 234, title: "Dep", priority: "normal" as const };
+const root = { issue: 123, title: "Root", priority: 30 };
+const dep = { issue: 234, title: "Dep", priority: 30 };
 
 const withOffer: AddPlan = {
   issue: 123,
