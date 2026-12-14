@@ -117,6 +117,16 @@ beforeEach(() => {
     const u = String(url);
     if (u === "/api/command") return json({ id: "cmd1" });
     if (u.startsWith("/api/receipt")) return receiptResponse();
+    if (u.startsWith("/api/command?"))
+      return json({
+        id: "cmd1",
+        kind: "reply",
+        status: "ok",
+        receipt_id: "cmd1",
+        detail: null,
+        submitted_at: null,
+        finished_at: null,
+      });
     return json({});
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -221,6 +231,7 @@ test("a card the receipt leaves open is shown as sent but still open, with its t
   render(ui(snap([entry({ cards: [card("q1"), card("q2")] })])));
   const t = within(screen.getByTestId("ticket-alpha-12"));
   await pickOption(t, /Beta q1/);
+  await pickOption(t, /Alpha q2/);
   await userEvent.type(
     t.getByRole("textbox", { name: /reply/i }),
     "half thought",
