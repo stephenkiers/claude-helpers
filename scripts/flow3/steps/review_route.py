@@ -117,7 +117,7 @@ def _route_record(item: Doc, finding: Doc, changed_files: Iterable[str]) -> Opti
 
 
 def _carry(item: Doc) -> Doc:
-    return {k: item[k] for k in ("scope", "widens", "files", "issue_title", "issue_body") if k in item}
+    return {k: item[k] for k in ("scope", "scope_inferred", "widens", "files", "issue_title", "issue_body") if k in item}
 
 
 def route_triage(triage: Doc, by_id: Dict[str, Doc], changed_files: List[str]) -> None:

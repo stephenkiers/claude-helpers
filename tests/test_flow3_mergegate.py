@@ -153,6 +153,25 @@ for needle, label in [("local://g1-origin/pr/1", "PR url"), ("Write the X module
 h.test_result("screen shows the principle decision and how to overrule it",
               "P3" in text and "Use retries?" in text and "overrule" in text)
 
+b = Box("g1s")  # #1117: items whose scope the driver inferred are listed at the gate with what became of them
+b.flow.set_data("review", {"rounds": [{
+    "findings": [{"id": "r0-1", "title": "Tidy loop", "file": "src/a.py"},
+                 {"id": "r0-2", "title": "Old helper", "file": "lib/b.py"},
+                 {"id": "r0-3", "title": "Stated scope", "file": "src/a.py"}],
+    "triage": {"doing_it": [{"finding_id": "r0-1", "scope": "own_change", "scope_inferred": True},
+                            {"finding_id": "r0-3", "scope": "own_change"}],
+               "deferred": [{"finding_id": "r0-2", "reason": "R", "scope": "beyond", "scope_inferred": True}]},
+    "filed": {"r0-2": {"issue": 77}}}]})
+b.flow.set_data("fix", {"rounds": [{"fixed": ["r0-1"], "open": []}]})
+si = mergegate.screen(b.ctx)
+part = si.split("Scope inferred by the driver (2)")[-1].split("\n\n")[0] if "Scope inferred by the driver (2)" in si else ""
+h.test_result("gate: a section lists each item whose scope the driver inferred, with its files and outcome",
+              "r0-1 (Tidy loop): inferred own_change from the files it names (src/a.py); fixed" in part
+              and "r0-2 (Old helper): inferred beyond from the files it names (lib/b.py); filed as #77" in part
+              and "r0-3" not in part, si)
+h.test_result("gate: no scope-inferred section when nothing was inferred",
+              "Scope inferred" not in mergegate.screen(Box("g1t").ctx))
+
 b = Box("g1b")
 b.flow.set_data("review", {"rounds": [
     {"findings": [{"id": "F1", "title": "Null deref", "bucket": "doing_it"}]},

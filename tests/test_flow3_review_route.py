@@ -216,6 +216,13 @@ h.test_result("#1117 F8: with no merge base every scope-less deferral with a fil
               [(i["finding_id"], i.get("scope")) for i in t["deferred"]] == [("l-out", "own_change"),
                                                                              ("l-in", "own_change")], str(t))
 
+t = tri(deferred=[{"finding_id": "l-in", "reason": "r"}])
+rr.infer_scopes(t, by, CHANGED)
+rr.route_triage(t, by, CHANGED)
+h.test_result("#1117: a scope-less deferral naming a PR file is moved to doing it, still marked scope_inferred",
+              [(i["finding_id"], i.get("scope"), i.get("scope_inferred")) for i in t["doing_it"]]
+              == [("l-in", "own_change", True)] and t["deferred"] == [], str(t))
+
 _rounds = [{"filed": {"a": {"issue": 4}, "b": {"issue": 5, "matched": True}, "c": {"intent": "file"}}}]
 h.test_result("#1117: own_filings is the issues this flow filed itself, not ones it matched or only intended",
               rr.own_filings(_rounds, {"filed": {"d": {"issue": 9}, "e": {"issue": 6, "matched": "likely"}}})

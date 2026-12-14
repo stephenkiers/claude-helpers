@@ -193,6 +193,37 @@ def _north_star_unread(ctx: Ctx) -> List[str]:
     return lines
 
 
+def _scope_inferred(ctx: Ctx) -> List[str]:
+    """
+    Every review item whose scope the driver inferred from the files it names (#1117, review_route.infer_scopes), in
+    any bucket of any round, with what became of it: fixed, still open, filed, deferred, or asked you.
+    """
+    titles = _finding_titles(ctx)
+    files_of = {str(f.get("id")): str(f.get("file") or "") for r in ctx.flow.data("review").get("rounds") or []
+                for f in _d(r).get("findings") or [] if isinstance(f, dict)}
+    fixed = {str(i) for r in ctx.flow.data("fix").get("rounds") or [] for i in _d(r).get("fixed") or []}
+    lines: List[str] = []
+    for rnd in ctx.flow.data("review").get("rounds") or []:
+        triage, filed = _d(_d(rnd).get("triage")), _d(_d(rnd).get("filed"))
+        for bucket in ("doing_it", "deferred", "needs_you"):
+            for item in triage.get(bucket) or []:
+                if not (isinstance(item, dict) and item.get("scope_inferred")):
+                    continue
+                fid = str(item.get("finding_id"))
+                if bucket == "doing_it":
+                    what = "fixed" if fid in fixed else "still open"
+                elif bucket == "needs_you":
+                    what = "asked you"
+                elif isinstance(_d(filed.get(fid)).get("issue"), int):
+                    what = "filed as #%d" % _d(filed.get(fid))["issue"]
+                else:
+                    what = "deferred: %s" % item.get("reason")
+                named = [str(x) for x in item.get("files") or [] if x] or [files_of.get(fid) or "no file"]
+                lines.append("  - %s: inferred %s from the files it names (%s); %s"
+                             % (_named([fid], titles), item.get("scope"), ", ".join(named), what))
+    return lines
+
+
 def _measurements(ctx: Ctx) -> List[str]:
     lines: List[str] = []
     for rnd in ctx.flow.data("review").get("rounds") or []:
@@ -308,6 +339,9 @@ def screen(ctx: Ctx) -> str:
         out += _section("North Star lenses Nick could not read", unread)
     out += _section("Deferred, with reasons", _deferred(ctx))
     out += _section("Measurements not run", _measurements(ctx))
+    inferred = _scope_inferred(ctx)
+    if inferred:
+        out += _section("Scope inferred by the driver (%d)" % len(inferred), inferred)
     out += _section("Existing tests edited without asking you", _test_edits(ctx))
     widened = _widened(ctx)
     if widened:
