@@ -377,4 +377,17 @@ h.test_result("#984: with no driver.log the item has no evidence and an empty ta
               gone["evidence"] is None and gone["log_tail"] == [] and "driver.log has no output" in gone["reason"]
               and "evidence: none recorded" in inbox.render({**late, "stops": [gone]}), json.dumps(gone))
 
+# #1117: a high finding filed as a follow-up is an alert at the top of `status`, above the flow list.
+FlowDir.find(REPO, 5).event(record.FOLLOWUP_ALERT, finding="r0-2", issue=88, severity="high",
+                            title="Token is logged", how="filed")
+alerted = inbox.collect(REPO)
+table = inbox.status_table(alerted)
+h.test_result("#1117: a followup_alert is collected and shown in an ALERTS block before FLOWS",
+              [(a["issue"], a["followup"]) for a in alerted["alerts"]] == [(5, 88)]
+              and table.startswith("ALERTS: HIGH/CRITICAL FINDINGS FILED AS FOLLOW-UPS (1)\n")
+              and "[high] Token is logged -> #88 (filed)" in table
+              and table.index("ALERTS") < table.index("FLOWS"), table)
+h.test_result("#1117: with no alerts, status starts with FLOWS",
+              inbox.status_table(dict(alerted, alerts=[])).startswith("FLOWS"))
+
 h.summarize_and_exit()

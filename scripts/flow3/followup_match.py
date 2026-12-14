@@ -10,18 +10,29 @@ An exact match is a candidate issue (open, or already filed by this flow) whose 
 failing that, an unmarked candidate whose normalised title equals the finding's. A finding whose title
 normalises to nothing has no key and never matches.
 
+A likely match (#1118) is looser and is tried only when no exact match exists: an open issue (any issue, not
+only one flow3 filed) whose title shares most of its words with the finding's title. `likely_match` scores the
+overlap of the two titles' word sets (Jaccard, stop words and words under 3 characters left out), adds
+BASENAME_BONUS when the finding file's basename appears as a word of the issue title, and takes the best score at
+or above LIKELY_THRESHOLD. No model is called.
+
 The review step's filing (scripts/flow3/steps/review_route.py) calls it.
 """
 import hashlib
 import json
+import posixpath
 import re
 from dataclasses import dataclass
-from typing import Any, Iterable, List, Optional, Tuple
+from typing import Any, FrozenSet, Iterable, List, Optional, Protocol, Tuple
 
 __all__ = [
+    "BASENAME_BONUS",
     "Candidate",
+    "LIKELY_THRESHOLD",
     "Marker",
     "exact_match",
+    "likely_match",
+    "likely_score",
     "finding_key",
     "normal_file",
     "normal_title",
@@ -158,3 +169,62 @@ def same_file_candidates(files: Iterable[str], candidates: Iterable[Candidate]) 
         if m is not None and any(normal_file(f) in wanted for f in m.files):
             out.append(c)
     return sorted(out, key=lambda c: c.number)
+
+
+# A likely match scores at least this (Jaccard of title words, plus the basename bonus).
+LIKELY_THRESHOLD = 0.6
+# Added when the finding file's basename (without extension, 3+ characters) is a word of the issue title.
+BASENAME_BONUS = 0.15
+_STOP_WORDS: FrozenSet[str] = frozenset(
+    "a an the of in on to for is are be it this that and or not with by from at as".split())
+
+
+class Titled(Protocol):
+    """Anything with an issue number and a title (provider.OpenItem, Candidate)."""
+    @property
+    def number(self) -> int: ...
+
+    @property
+    def title(self) -> str: ...
+
+
+def _words(title: str) -> FrozenSet[str]:
+    return frozenset(w for w in normal_title(title).split() if len(w) >= 3 and w not in _STOP_WORDS)
+
+
+def _score(file: str, want: FrozenSet[str], item_title: str) -> float:
+    have = _words(item_title)
+    if not want or not have:
+        return 0.0
+    score = len(want & have) / len(want | have)
+    stem = posixpath.splitext(posixpath.basename(normal_file(file)))[0]
+    stem_words = set(normal_title(stem).split()) if len(stem) >= 3 else set()
+    if stem_words and stem_words <= set(normal_title(item_title).split()):
+        score += BASENAME_BONUS
+    return score
+
+
+def likely_match(file: str, title: str, items: Iterable[Titled]) -> Optional[int]:
+    """
+    The number of the open issue whose title most likely names the same finding, or None. Score: shared title
+    words over all title words of the two (stop words and words under 3 characters left out), plus
+    BASENAME_BONUS when the finding file's basename without extension (3+ characters) is a word of the issue
+    title. The best score at or above LIKELY_THRESHOLD wins, the lowest number on a tie. A title with no words
+    left never matches.
+    """
+    want = _words(title)
+    if not want:
+        return None
+    best: Optional[Tuple[float, int]] = None
+    for it in items:
+        score = _score(file, want, it.title)
+        if score + 1e-9 < LIKELY_THRESHOLD:
+            continue
+        if best is None or score > best[0] + 1e-9 or (abs(score - best[0]) <= 1e-9 and it.number < best[1]):
+            best = (score, int(it.number))
+    return None if best is None else best[1]
+
+
+def likely_score(file: str, title: str, item: Titled) -> float:
+    """The score likely_match gives `item` (for the record), rounded to 2 places."""
+    return round(_score(file, _words(title), item.title), 2)

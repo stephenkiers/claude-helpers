@@ -239,7 +239,7 @@ def defer_groups(items: List[Item]) -> ReviewGroups:
     shapes: Dict[str, set] = {}
     for q, f, named in items:
         g = q.get("defer_group")
-        if g and mergeable(f):
+        if g and mergeable(f) and not q.get("no_merge"):
             out.setdefault(str(g), []).append(str(q["id"]))
             shapes.setdefault(str(g), set()).add(structure_key(q, named)[:3])
     return {members[0]: members for g, members in out.items() if len(members) > 1 and len(shapes[g]) == 1}
@@ -275,7 +275,7 @@ def _matched(ctx: Ctx, n: int, items: List[Item], ids: List[str]) -> ReviewGroup
     """The matcher's groups over `items` (ids in order), checked; every id on its own card when nothing merges."""
     # A card the rebuttal round split (`panel`) keeps its own card: its views and reasoning are its own.
     keys: Dict[str, Key] = {str(q["id"]): structure_key(q, named) for q, f, named in items
-                            if mergeable(f) and not q.get("panel")}
+                            if mergeable(f) and not q.get("panel") and not q.get("no_merge")}
     shared = {i for i, k in keys.items() if any(j != i and compatible([k, o]) for j, o in keys.items())}
     if not shared:
         return identity(ids)

@@ -248,6 +248,7 @@ def collect(repo: Optional[str], now: Optional[datetime] = None) -> Dict[str, An
     waiting_q: List[Dict[str, Any]] = []
     gates: List[Dict[str, Any]] = []
     stops: List[Dict[str, Any]] = []
+    alerts: List[Dict[str, Any]] = []
     groups = {"questions": waiting_q, "merge_gates": gates, "stops": stops}
     today_cost = 0.0
     today_flows = 0
@@ -261,6 +262,12 @@ def collect(repo: Optional[str], now: Optional[datetime] = None) -> Dict[str, An
             flows.append(unreadable_row(flow.name, flow.path.parent.name, exc, source))
             continue
         flows.append(row)
+        if row["status"] != "done":
+            for ev in record.followup_alerts(events):
+                alerts.append({"flow": row["name"], "repo": row["repo"], "issue": row["issue"],
+                               "finding": ev.get("finding"), "followup": ev.get("issue"),
+                               "severity": ev.get("severity"), "title": ev.get("title"), "how": ev.get("how"),
+                               "ts": ev.get("ts")})
         if item is not None:
             groups[item[0]].append(item[1])
         spent = 0.0
@@ -276,7 +283,7 @@ def collect(repo: Optional[str], now: Optional[datetime] = None) -> Dict[str, An
     for group in (waiting_q, gates, stops):
         group.sort(key=lambda r: str(r.get("since") or ""))
     return {"generated": moment.isoformat(), "repo": repo, "flows": flows, "questions": waiting_q,
-            "merge_gates": gates, "stops": stops, "main_red": mainsweep.red_lines(repo),
+            "merge_gates": gates, "stops": stops, "alerts": alerts, "main_red": mainsweep.red_lines(repo),
             "today": {"date": today, "cost_usd": round(today_cost, 4), "flows": today_flows}}
 
 
@@ -296,8 +303,15 @@ def _flow_line(row: Dict[str, Any]) -> str:
 
 
 def status_table(data: Dict[str, Any]) -> str:
-    """The flow list and the day's total (what `status` prints)."""
-    lines = ["FLOWS"]
+    """The flow list and the day's total (what `status` prints), after any alerts for high or critical review
+    findings filed as follow-up issues (#1117), which come first."""
+    lines: List[str] = []
+    alerts = data.get("alerts") or []
+    if alerts:
+        lines.append("ALERTS: HIGH/CRITICAL FINDINGS FILED AS FOLLOW-UPS (%d)" % len(alerts))
+        lines += [record.alert_line(a["issue"], a["flow"], dict(a, issue=a.get("followup"))) for a in alerts]
+        lines.append("")
+    lines.append("FLOWS")
     lines += [_flow_line(r) for r in data["flows"]] or ["  (none)"]
     today = data["today"]
     lines.append("")

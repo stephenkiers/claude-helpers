@@ -849,4 +849,15 @@ h.test_result("#1077: a guard crash is one line and the gate still renders its c
               section == "  test guard: unavailable (RuntimeError: index locked)"
               and "merge  |  send back with notes  |  stop" in crashed, section)
 
+# #1117: a high finding filed as a follow-up is an alert at the top of the merge gate, before what changed.
+b = Box("g-alert")
+b.flow.event(record.FOLLOWUP_ALERT, finding="r0-1", issue=42, severity="critical", title="Secret in the log",
+             how="filed")
+alert_text = mergegate.screen(b.ctx)
+h.test_result("#1117: the merge gate opens with the follow-up alert section",
+              "ALERTS: high/critical findings filed as follow-up issues" in alert_text
+              and "[critical] Secret in the log -> #42 (filed)" in alert_text
+              and alert_text.index("ALERTS") < alert_text.index("What changed"), alert_text[:600])
+h.test_result("#1117: with no alert the section is absent", "ALERTS" not in mergegate.screen(Box("g-noalert").ctx))
+
 h.summarize_and_exit()

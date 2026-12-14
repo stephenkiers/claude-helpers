@@ -651,6 +651,43 @@ def _deferral_question(item: Doc, f: Doc) -> Doc:
     }
 
 
+PRIVATE_OPTION = "file_private"
+PRIVATE_SECURITY_OPTIONS = (common.FIX_OPTION, PRIVATE_OPTION, common.LEAVE_OPTION)
+
+
+def _private_security_question(item: Doc, f: Doc) -> Doc:
+    """
+    The card for a security finding beyond the ticket on a repository that is not private (#1117): filing it as an
+    issue would publish an unfixed vulnerability, so flow3 files nothing and asks. Fix it here (recommended), report
+    it privately later, or leave it. A must-ask risk card that is never merged with another (`no_merge`), never
+    settled on low stakes and never reused.
+    """
+    visibility = str(item.get("visibility") or "unknown")
+    where = "%s%s" % (f.get("file") or "(no file)", (":%s" % f["line"]) if f.get("line") else "")
+    return {
+        "question": "A reviewer found a security problem outside this change: %s. This repository is %s, so flow3 "
+                    "did not file it as an issue. What should happen to it?" % (
+                        str(f.get("title") or "").rstrip("."), visibility),
+        "context": "%s reported it in %s (severity %s): %s" % (f.get("lens"), where, f.get("severity"),
+                                                              f.get("detail")),
+        "options": [
+            {"id": common.FIX_OPTION, "label": "Fix it in this PR now",
+             "consequence": "A fixer fixes it in this change: %s Nothing is published about it beyond the fix "
+                            "itself." % _fix_text(f)},
+            {"id": PRIVATE_OPTION, "label": "File it privately later",
+             "consequence": "flow3 files nothing. It is listed at the merge gate as yours to report privately (for "
+                            "example as a private security advisory)."},
+            {"id": common.LEAVE_OPTION, "label": "Leave as-is",
+             "consequence": "Nothing is fixed and nothing is filed. It is listed at the merge gate."},
+        ],
+        "recommended": common.FIX_OPTION, "kind": "risk", "reversible": True, "must_ask": True, "no_merge": True,
+        "risk": "This repository is %s; filing it as an issue would publish an unfixed vulnerability." % visibility,
+        "outcome": "A security problem is fixed before anyone outside can read about it.",
+        "expert_views": [{"expert": str(f.get("lens")), "favours": common.FIX_OPTION, "why": str(f.get("title"))}],
+        "themes": ["review", "deferral", "security"],
+    }
+
+
 def _apply_non_goal_checks(triage: Doc, non_goals: List[str], by_id: Dict[str, Doc]) -> None:
     """
     Validate and apply non-goal deferrals. A deferral may skip its card as a `non_goal` only when it names
@@ -690,6 +727,11 @@ def _deferral_cards(triage: Doc, by_id: Dict[str, Doc], non_goals: List[str]) ->
     asked.
     """
     _apply_non_goal_checks(triage, non_goals, by_id)
+    for item in [i for i in triage["deferred"] if i.get("private_security") and str(i.get("finding_id")) in by_id]:
+        # Held security findings (review_route.hold_private_security) always get their own card, outside the cap.
+        triage["deferred"].remove(item)
+        triage["needs_you"].append({"finding_id": str(item["finding_id"]), "deferral": dict(item),
+                                    "question": _private_security_question(item, by_id[str(item["finding_id"])])})
     wanted = [i for i in triage["deferred"] if i.get("kind") != "non_goal" and str(i.get("finding_id")) in by_id]
     wanted.sort(key=lambda i: _SEVERITY_ORDER.get(str(by_id[str(i["finding_id"])].get("severity")), 2))
     item_of = {str(i["finding_id"]): i for i in wanted}
@@ -1488,6 +1530,13 @@ def _apply_answers(ctx: Ctx, cur: Doc, triage: Doc, answers: Dict[str, Answer], 
                     note += " Human note: %s" % a.text.strip()
                 triage["doing_it"].append({"finding_id": fid, "fix": note,
                                            "files": _named_files(item, f) or [str(f.get("file") or "")]})
+            elif (item.get("deferral") or {}).get("private_security"):
+                private = a.option_id == PRIVATE_OPTION
+                triage["deferred"].append({
+                    "finding_id": fid, "private_security": True,
+                    "kind": "private_security" if private else "beyond_ticket",
+                    "reason": "you chose to report it privately; flow3 filed nothing" if private
+                    else "you answered: %s" % (a.text or a.option_id)})
             elif a.option_id in (common.FILE_OPTION, common.FILE_START_OPTION) and item.get("deferral"):
                 file = _file_and_start if a.option_id == common.FILE_START_OPTION else _file_deferral
                 triage["deferred"].append({"finding_id": fid, "reason": file(ctx, cur, item, f),

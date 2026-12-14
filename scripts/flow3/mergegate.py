@@ -287,6 +287,10 @@ def screen(ctx: Ctx) -> str:
     ship = ctx.flow.data("ship")
     out = ["MERGE GATE  #%s  %s" % (ctx.flow.get("issue"), ctx.flow.get("title")),
            "Pull request: %s" % (ship.get("url") or "(none recorded)")]
+    alerts = record.followup_alerts(ctx.flow.events())
+    if alerts:
+        out += _section("ALERTS: high/critical findings filed as follow-up issues",
+                        [record.alert_line(ctx.flow.get("issue"), ctx.flow.name, ev) for ev in alerts])
     hold = _sweep_hold(ctx)
     if hold:
         out += _section("Default branch", ["  " + hold, "  Merges are held until a sweep is green, or use --while-red."])

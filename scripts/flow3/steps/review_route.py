@@ -9,7 +9,11 @@ finding's severity and the files this PR changes, `finding_route.route` decides 
 - a deferred item routed to file that is major (high or critical severity, an unknown severity, or
   security-flagged) and not a plan non-goal is filed as a follow-up issue at once, with a follow-up marker, and is
   never put to the human as a card. Before filing, it is matched exactly against what this flow already filed (any
-  round) and the open issues that carry a marker; a match files nothing new;
+  round) and the open issues that carry a marker, then by a likely title match against every open issue
+  (followup_match.likely_match, #1117); a match files nothing new and writes nothing to the matched issue. A high or
+  critical one raises a `followup_alert` event shown at the top of the inbox and the merge gate. A security finding
+  is filed only when the repository is private; otherwise it is held for a card (`private_security`), since an issue
+  would publish an unfixed vulnerability;
 - a deferred item routed to file that is not major (medium or low) and not a plan non-goal becomes one line on the
   repo's low-severity tracker issue (scripts/flow3/low_tracker.py), with no card, unless it already matches an open
   follow-up issue exactly (#1118: medium beyond-ticket findings joined the lows there). When the tracker cannot be
@@ -27,12 +31,14 @@ that names no file is left exactly as before. `route_triage` itself never infers
 are questions the triage could not rule on and are never moved. Filing never stops the flow.
 """
 import re
-from typing import Any, Callable, Dict, Iterable, List, Optional, Set
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
-from scripts.flow3 import finding_route, gitops, low_tracker, low_tracker_issue, north_star, record, stakes
+from scripts.flow3 import finding_route, gitops, low_tracker, low_tracker_issue, north_star, profile, record, stakes
 from scripts.flow3.context import Ctx
-from scripts.flow3.followup_match import Candidate, Marker, exact_match, finding_key, render_marker
-from scripts.flow3.provider import ProviderError
+from scripts.flow3.followup_match import (Candidate, Marker, exact_match, finding_key, likely_match, likely_score,
+                                          render_marker)
+from scripts.flow3.provider import OpenItem, ProviderError
 from scripts.flow3.steps import common
 
 Doc = Dict[str, Any]
@@ -84,10 +90,12 @@ def major(f: Doc) -> bool:
     return finding_route.is_high(sev) or not known or stakes.is_security(f)
 
 
-def infer_scopes(triage: Doc, by_id: Dict[str, Doc], changed_files: Iterable[str]) -> None:
+def infer_scopes(triage: Doc, by_id: Dict[str, Doc], changed_files: Iterable[str], base_known: bool = True) -> None:
     """Give each deferred item without a usable `scope` one (#1118): `beyond` when every file it names is outside
-    `changed_files`, else `own_change`; marked `scope_inferred`. Plan non-goals and items that name no file are left
-    alone, and so is doing_it: a scope-less fix the Triage Chief chose is still just fixed."""
+    `changed_files`, else `own_change`; marked `scope_inferred`. With no merge base (`base_known` False) the PR's
+    files are not known, so inference fails closed: every such item is `own_change` (fixed here), never `beyond`
+    (#1117, F8). Plan non-goals and items that name no file are left alone, and so is doing_it: a scope-less fix the
+    Triage Chief chose is still just fixed."""
     changed = {finding_route.norm_path(c) for c in changed_files if c and c.strip()}
     for item in triage["deferred"]:
         f = by_id.get(str(item.get("finding_id")))
@@ -96,7 +104,7 @@ def infer_scopes(triage: Doc, by_id: Dict[str, Doc], changed_files: Iterable[str
         files = [finding_route.norm_path(x) for x in named_files(item, f) if x.strip()]
         if not files:
             continue
-        item["scope"] = "own_change" if any(x in changed for x in files) else "beyond"
+        item["scope"] = "own_change" if not base_known or any(x in changed for x in files) else "beyond"
         item["scope_inferred"] = True
 
 
@@ -191,6 +199,57 @@ def existing_match(finding: Doc, item: Doc, filed_this_flow: Iterable[Candidate]
                        list(filed_this_flow) + list(open_followups))
 
 
+def own_filings(rounds: Iterable[Doc], cur: Doc) -> Set[int]:
+    """The issue numbers this flow filed itself (not matched) in any round: a likely match never points at them,
+    since the exact match against this flow's own filings already ran."""
+    out: Set[int] = set()
+    for rnd in list(rounds) + [cur]:
+        for rec in (rnd.get("filed") or {}).values():
+            if isinstance(rec, dict) and type(rec.get("issue")) is int and not rec.get("matched"):
+                out.add(rec["issue"])
+    return out
+
+
+def likely_existing(finding: Doc, issues: Iterable[OpenItem], exclude: Iterable[int]) -> Optional[Tuple[int, float]]:
+    """(number, score) of the open issue whose title likely names this finding (followup_match.likely_match), leaving
+    out `exclude`; None when no title scores high enough. Read-only: nothing is written to the matched issue."""
+    skip = set(exclude)
+    pool = [i for i in issues if i.number not in skip]
+    file, title = str(finding.get("file") or ""), str(finding.get("title") or "")
+    number = likely_match(file, title, pool)
+    if number is None:
+        return None
+    return number, likely_score(file, title, next(i for i in pool if i.number == number))
+
+
+def _likely_record(ctx: Ctx, fid: str, title: str, key: str, hit: Tuple[int, float]) -> Doc:
+    record.journal(ctx.flow, "Review finding %s looks already tracked as #%d (title match %.2f); not filed again."
+                   % (fid, hit[0], hit[1]))
+    return {"issue": hit[0], "title": title, "key": key, "matched": "likely", "score": hit[1]}
+
+
+def _tracked_as(got: Doc) -> str:
+    if got.get("matched") == "likely":
+        return "likely already tracked as #%s (title match), not filed" % got["issue"]
+    return "%s #%s" % ("already tracked as" if got.get("matched") else "filed as", got["issue"])
+
+
+def _alert(ctx: Ctx, got: Doc, fid: str, f: Doc, save: Save) -> None:
+    """One `followup_alert` event and an ALERT journal line for a high or critical finding that was filed, matched or
+    could not be filed; once per finding (`alerted`), so a resume never repeats it."""
+    sev = str(f.get("severity") or "").strip().lower()
+    if not finding_route.is_high(sev) or got.get("alerted") or not (got.get("issue") or "error" in got):
+        return
+    how = "failed" if not got.get("issue") else {True: "matched", "likely": "likely"}.get(got.get("matched"), "filed")
+    issue = got.get("issue") if got.get("issue") else None
+    title = str(got.get("title") or f.get("title") or "")
+    ctx.flow.event("followup_alert", finding=fid, issue=issue, severity=sev, title=title, how=how)
+    record.journal(ctx.flow, "ALERT: %s review finding %s (%s) %s." % (
+        sev, fid, title, "could NOT be filed" if issue is None else _tracked_as(got)))
+    got["alerted"] = True
+    save("filing")
+
+
 def _pr_number(ctx: Ctx) -> Optional[int]:
     raw = ctx.flow.get("pr") or (ctx.flow.data("ship") or {}).get("pr")
     try:
@@ -264,10 +323,13 @@ def _issue_body(ctx: Ctx, item: Doc, f: Doc, key: str, why: str, numbers: Option
         common.sanitize_body(raw), f.get("lens"), ctx.issue, " (%s)" % where if where else "", why, marker)
 
 
-def file_followup(ctx: Ctx, cur: Doc, item: Doc, f: Doc, open_followups: List[Candidate], save: Save) -> str:
+def file_followup(ctx: Ctx, cur: Doc, item: Doc, f: Doc, open_followups: List[Candidate], save: Save,
+                  issues: Iterable[OpenItem] = ()) -> str:
     """
-    File (or match) the follow-up issue for one auto-filed finding and return its reason line. Records intent before
-    filing and saves after each change, and re-checks `cur["filed"]` first, so a resume never files twice.
+    File (or match) the follow-up issue for one auto-filed finding and return its reason line. The exact match runs
+    first, then a likely title match against every open issue in `issues` (#1117); either files nothing. Records
+    intent before filing and saves after each change, and re-checks `cur["filed"]` first, so a resume never files
+    twice. A high or critical finding raises one `followup_alert` (_alert).
     """
     filed: Doc = cur.setdefault("filed", {})
     fid = str(f["id"])
@@ -277,9 +339,13 @@ def file_followup(ctx: Ctx, cur: Doc, item: Doc, f: Doc, open_followups: List[Ca
         title = str(item.get("issue_title") or "").strip() or str(f.get("title") or "")[:80]
         rounds = ctx.flow.data(STAGE).get("rounds") or []
         match = existing_match(f, item, filed_candidates(rounds, cur), open_followups)
+        hit = likely_existing(f, issues, own_filings(rounds, cur)) if match is None else None
         if match is not None:
             filed[fid] = {"issue": match, "title": title, "key": key, "matched": True}
             record.journal(ctx.flow, "Review finding %s is already tracked as #%d; not filed again." % (fid, match))
+            save("filing")
+        elif hit is not None:
+            filed[fid] = _likely_record(ctx, fid, title, key, hit)
             save("filing")
         else:
             filed[fid] = {"intent": "file", "title": title, "key": key}
@@ -290,8 +356,9 @@ def file_followup(ctx: Ctx, cur: Doc, item: Doc, f: Doc, open_followups: List[Ca
             filed[fid] = result
             save("filing")
     got = filed[fid]
+    _alert(ctx, got, fid, f, save)
     if got.get("issue"):
-        return "%s; %s #%s" % (why, "already tracked as" if got.get("matched") else "filed as", got["issue"])
+        return "%s; %s" % (why, _tracked_as(got))
     if "error" not in got:
         return "%s; filing stopped part way, so it may or may not be filed: check before filing it again" % why
     return "%s; it could NOT be filed (%s); the draft is at %s" % (why, got.get("error"), got.get("draft"))
@@ -318,7 +385,12 @@ def file_deferral(ctx: Ctx, cur: Doc, item: Doc, f: Doc, save: Save) -> str:
         dup = dup_match(fid, refs, rounds, cur) if match is None else None
         if match is None and dup is None:
             match = existing_match(f, d, [], open_followups(ctx))
-        if match is not None or dup is not None:
+        hit = likely_existing(f, open_issues(ctx), own_filings(rounds, cur)) if match is None and dup is None \
+            else None
+        if hit is not None:
+            filed[fid] = _likely_record(ctx, fid, title, key, hit)
+            save("filing")
+        elif match is not None or dup is not None:
             number = match if match is not None else int((dup or {})["issue"])
             filed[fid] = {"issue": number, "title": title, "key": key, "matched": True}
             if dup is not None:
@@ -340,6 +412,8 @@ def file_deferral(ctx: Ctx, cur: Doc, item: Doc, f: Doc, save: Save) -> str:
     if got.get("issue"):
         if not got.get("matched"):
             return "you chose to file it: filed as #%s" % got["issue"]
+        if got.get("matched") == "likely":
+            return "you chose to file it: %s" % _tracked_as(got)
         same = " (it duplicates %s)" % got["duplicates"] if got.get("duplicates") else ""
         return "you chose to file it: already tracked as #%s%s" % (got["issue"], same)
     if "error" not in got:
@@ -360,6 +434,14 @@ def pr_files(ctx: Ctx, round_files: Iterable[str]) -> List[str]:
     return sorted(out)
 
 
+def merge_base_known(ctx: Ctx) -> bool:
+    """Whether the merge base with the default branch can be read, so pr_files covers the whole PR."""
+    try:
+        return bool(north_star.merge_base(ctx))
+    except (gitops.GitError, OSError):
+        return False
+
+
 def open_followups(ctx: Ctx) -> List[Candidate]:
     """Open follow-up issues to match against; none when the provider cannot list them (journalled, never fatal)."""
     try:
@@ -370,11 +452,59 @@ def open_followups(ctx: Ctx) -> List[Candidate]:
         return []
 
 
+def open_issues(ctx: Ctx) -> List[OpenItem]:
+    """Every open issue (titles only) for the likely-duplicate search; none when the provider cannot list them
+    (journalled, never fatal)."""
+    try:
+        return [i for i in ctx.provider.list_open(FOLLOWUP_LIMIT) if i.kind == "issue"]
+    except (ProviderError, NotImplementedError) as exc:
+        record.journal(ctx.flow, "Could not list open issues (%s); only exact follow-up matches are checked."
+                       % (exc or type(exc).__name__))
+        return []
+
+
+def repo_visibility(ctx: Ctx) -> str:
+    """The repository's visibility state from profile.remote_visibility: private, public, unknown or none; unknown
+    when it cannot be read."""
+    try:
+        return profile.remote_visibility(Path(ctx.repo_root))[0]
+    except Exception:  # noqa: BLE001 - any failure fails closed: the finding is not published
+        return "unknown"
+
+
+def hold_private_security(ctx: Ctx, cur: Doc, items: List[Doc], by_id: Dict[str, Doc], save: Save) -> List[Doc]:
+    """
+    The auto-file items that may be filed. A security finding (stakes.is_security) is filed only when the repository
+    is private: on a public, unknown or remote-less repository an issue would publish an unfixed vulnerability, so
+    the item is marked `private_security` (with its `visibility`), journalled, and left in `deferred` for a card.
+    The visibility is read once per round and kept in `cur["visibility"]`.
+    """
+    out = []
+    for item in items:
+        fid = str(item["finding_id"])
+        if not stakes.is_security(by_id[fid]) or fid in (cur.get("filed") or {}):
+            out.append(item)
+            continue
+        if "visibility" not in cur:
+            cur["visibility"] = repo_visibility(ctx)
+            save("visibility")
+        state = str(cur["visibility"])
+        if state == "private":
+            out.append(item)
+            continue
+        item["private_security"] = True
+        item["visibility"] = state
+        record.journal(ctx.flow, "Review finding %s is a security finding and the repository is %s; it is not filed "
+                                 "as an issue but asked as a card." % (fid, state))
+    return out
+
+
 def track_lows(ctx: Ctx, cur: Doc, items: List[Doc], by_id: Dict[str, Doc], found: List[Candidate],
-               save: Save) -> Set[str]:
+               save: Save, issues: Iterable[OpenItem] = ()) -> Set[str]:
     """
     Put the unrelated lows on the repo's low tracker in one edit, rewriting each one's reason, and return their ids.
-    One already tracked exactly as an open follow-up issue is not added; its reason names that issue. Intent is
+    One already tracked exactly as an open follow-up issue, or likely tracked by an open issue's title (`issues`,
+    #1117), is not added; its reason names that issue. Intent is
     recorded in `cur["low_tracker"]` before the edit and the result after it, so a resume reuses the result; the key
     check on the tracker keeps a repeated edit from adding a line twice. When the tracker cannot be updated the
     failure is journalled and the remaining items are left exactly as they were (they become cards).
@@ -382,13 +512,20 @@ def track_lows(ctx: Ctx, cur: Doc, items: List[Doc], by_id: Dict[str, Doc], foun
     done: Set[str] = set()
     lines: Dict[str, str] = {}
     rounds = ctx.flow.data(STAGE).get("rounds") or []
+    issues = list(issues)
     for item in items:
         f = by_id[str(item["finding_id"])]
         why = str((item.get("route") or {}).get("reason") or "an unrelated low-severity finding")
         match = existing_match(f, item, filed_candidates(rounds, cur), found)
+        hit = likely_existing(f, issues, own_filings(rounds, cur)) if match is None else None
         key = finding_key(str(f.get("file") or ""), str(f.get("title") or ""))
         if match is not None:
             item["reason"] = "%s; already tracked as #%d" % (why, match)
+            item["auto_filed"] = True
+            done.add(str(f["id"]))
+        elif hit is not None:
+            item["reason"] = "%s; likely already tracked as #%d (title match), not added" % (why, hit[0])
+            item["likely_issue"] = {"issue": hit[0], "score": hit[1]}
             item["auto_filed"] = True
             done.add(str(f["id"]))
         elif key:
@@ -431,18 +568,24 @@ def settle(ctx: Ctx, cur: Doc, triage: Doc, by_id: Dict[str, Doc], round_files: 
     one's reason. Returns the ids filed, tracked (or matched, or attempted), which must not be put to the human as
     cards. Items without a scope get one first (infer_scopes)."""
     changed = pr_files(ctx, round_files)
-    infer_scopes(triage, by_id, changed)
+    known = merge_base_known(ctx)
+    if not known and any(i.get("scope") not in _SCOPES and i.get("kind") != "non_goal" for i in triage["deferred"]):
+        record.journal(ctx.flow, "The merge base is missing, so the files this PR changes are not known; every "
+                                 "deferred finding without a scope is fixed in this PR, none filed as beyond it.")
+    infer_scopes(triage, by_id, changed, known)
     if not any(i.get("scope") in _SCOPES for b in ("doing_it", "deferred") for i in triage[b]):
         return set()
     route_triage(triage, by_id, changed)
-    items = auto_file_items(triage, by_id)
+    items = hold_private_security(ctx, cur, auto_file_items(triage, by_id), by_id, save)
     lows = unrelated_low_items(triage, by_id)
     if not items and not lows:
         return set()
     found = open_followups(ctx)
+    issues = open_issues(ctx)
     for item in items:
         f = by_id[str(item["finding_id"])]
-        item["reason"] = file_followup(ctx, cur, item, f, found, save)
+        item["reason"] = file_followup(ctx, cur, item, f, found, save, issues)
         item["auto_filed"] = True
         item.setdefault("kind", "beyond_ticket")
-    return {str(i["finding_id"]) for i in items} | (track_lows(ctx, cur, lows, by_id, found, save) if lows else set())
+    return {str(i["finding_id"]) for i in items} | (
+        track_lows(ctx, cur, lows, by_id, found, save, issues) if lows else set())

@@ -1630,4 +1630,122 @@ try:
 finally:
     review_route.pr_files = _real_pr_files
 
+# ---- #1117: likely duplicates, alerts for filed high findings, security findings held on a non-private repo ---------
+from scripts.flow3 import record as record_mod  # noqa: E402
+from scripts.flow3.steps import ship as ship_mod  # noqa: E402
+
+
+def alerts(b: Box) -> List[Dict[str, Any]]:
+    return record_mod.followup_alerts(b.flow.events())
+
+
+box = route_round([finding("Cache key ignores the locale", "high", file="src/k.py")], deferred=[dict(BEYOND)])
+pre = box.ctx.provider.create_issue("cache key ignores locale!", "Written by a person, no marker.")
+before = issue_files(box)
+res = review.run(box.ctx)
+rnd = data(box)["rounds"][0]
+d0 = rnd["triage"]["deferred"][0]
+h.test_result("#1117: a high `beyond` finding whose title likely names an open issue files nothing and records it",
+              res.kind == "done" and issue_files(box) == before and rnd["filed"]["r0-1"].get("matched") == "likely"
+              and rnd["filed"]["r0-1"].get("issue") == pre
+              and ("likely already tracked as #%d (title match)" % pre) in d0["reason"]
+              and "looks already tracked as #%d" % pre in (box.flow.path / "journal.md").read_text(), str(rnd["filed"]))
+h.test_result("#1117: a likely match on a high finding still raises one alert, saying how it was handled",
+              [(a.get("issue"), a.get("how")) for a in alerts(box)] == [(pre, "likely")], str(alerts(box)))
+
+
+def cannot_list(limit: int) -> List[Any]:
+    raise ProviderError("listing is down")
+
+
+box = route_round([finding("Cache key ignores the locale", "high", file="src/k.py")], deferred=[dict(BEYOND)])
+box.ctx.provider.create_issue("cache key ignores locale!", "Written by a person, no marker.")
+box.ctx.provider.list_open = cannot_list  # type: ignore[method-assign]
+before = issue_files(box)
+res = review.run(box.ctx)
+d0 = data(box)["rounds"][0]["triage"]["deferred"][0]
+h.test_result("#1117: when open issues cannot be listed the finding is still filed and the failure journalled",
+              res.kind == "done" and len(issue_files(box)) == len(before) + 1 and "filed as #" in d0["reason"]
+              and "Could not list open issues (listing is down)" in (box.flow.path / "journal.md").read_text(),
+              str(d0))
+
+box = route_round([finding("b is untidy", "high", file="src/b.py")], deferred=[dict(BEYOND)])
+res = review.run(box.ctx)
+first = alerts(box)
+cur = data(box)["rounds"][0]
+f1 = {"id": "r0-1", "file": "src/b.py", "title": "b is untidy", "severity": "high", "lens": "Uncle Bob", "detail": "d"}
+review_route.file_followup(box.ctx, cur, {"route": {"reason": "R"}}, f1, [], lambda phase: None)
+h.test_result("#1117: a high filing writes exactly one followup_alert, and a resume writes no second one",
+              len(first) == 1 and first[0].get("how") == "filed" and first[0].get("severity") == "high"
+              and len(alerts(box)) == 1 and cur["filed"]["r0-1"].get("alerted") is True, str(alerts(box)))
+
+box = route_round([finding("m is odd", "medium", file="src/m.py")], deferred=[dict(BEYOND)])
+res = review.run(box.ctx)
+h.test_result("#1117: a medium `beyond` finding raises no alert", res.kind == "done" and alerts(box) == [],
+              str(alerts(box)))
+
+
+def sec_round(severity: str = "high") -> Box:
+    b = Box()
+    b.commit("src/a.py", "x = 1\n")
+    script(scouts({"Uncle Bob": [{"note": "n"}], review.SAGE: [{"note": "n"}]})
+           + [reviewer("Uncle Bob", []), reviewer(review.SAGE, [finding("token is logged", severity, file="src/s.py")]),
+              verdicts({"r0-1": "confirmed"}),
+              {"role": "triage", "output": {"doing_it": [], "needs_you": [], "needs_measurement": [],
+                                            "deferred": [dict(BEYOND)], "gut_check": ""}}])
+    return b
+
+
+_real_visibility = review_route.repo_visibility
+try:
+    for state in ("public", "unknown", None):
+        if state is None:
+            review_route.repo_visibility = _real_visibility
+        else:
+            review_route.repo_visibility = lambda c, s=state: s  # type: ignore[misc]
+        box = sec_round()
+        before = issue_files(box)
+        res = review.run(box.ctx)
+        card = ((questions.open_batch(box.flow) or {}).get("cards") or [{}])[0]
+        d0 = (data(box).get("current") or (data(box).get("rounds") or [{}])[-1]).get("triage")
+        label = state or "a local origin (real lookup)"
+        h.test_result("#1117: a security finding on a %s repository files nothing and asks a private-handling card"
+                      % label,
+                      res.kind == "needs_human" and issue_files(box) == before and card.get("id") == "r0-1"
+                      and [o["id"] for o in card.get("options", [])] == ["fix", "file_private", "leave"]
+                      and card.get("recommended") == "fix" and card.get("kind") == "risk"
+                      and card.get("must_ask") is True and alerts(box) == [], json.dumps(card)[:500] + str(d0))
+    questions.apply_reply(box.ctx, "r0-1: file_private")
+    res = review.run(box.ctx)
+    d0 = data(box)["rounds"][0]["triage"]["deferred"][0]
+    left = "\n".join(ship_mod._left(box.ctx))
+    h.test_result("#1117: `file_private` keeps the finding deferred as private_security and files nothing",
+                  res.kind == "done" and issue_files(box) == before and d0.get("kind") == "private_security"
+                  and d0.get("private_security") is True, str(d0))
+    h.test_result("#1117: the PR text names a held security finding by id only",
+                  "held for private handling (r0-1)" in left and "token is logged" not in left, left)
+
+    review_route.repo_visibility = lambda c: "private"
+    box = sec_round()
+    before = issue_files(box)
+    res = review.run(box.ctx)
+    h.test_result("#1117: a security finding on a private repository is filed like any other, with no card",
+                  res.kind == "done" and len(issue_files(box)) == len(before) + 1
+                  and questions.open_batch(box.flow) is None, str(res))
+finally:
+    review_route.repo_visibility = _real_visibility
+
+box = route_round([finding("e is odd", "medium", file="src/e.py")], deferred=[{"finding_id": "r0-1", "reason": "later",
+                                                                              "kind": "beyond_ticket"}])
+_real_mb = review_route.merge_base_known
+review_route.merge_base_known = lambda c: False
+try:
+    res = review.run(box.ctx)
+finally:
+    review_route.merge_base_known = _real_mb
+d0 = (data(box).get("current") or (data(box).get("rounds") or [{}])[-1]).get("triage") or {}
+h.test_result("#1117 F8: with no merge base a scope-less deferral is own_change (fixed or asked here), never filed",
+              all(i.get("scope") == "own_change" for i in d0.get("deferred", []) + d0.get("needs_you", []))
+              and "merge base is missing" in (box.flow.path / "journal.md").read_text(), str(d0))
+
 h.summarize_and_exit()

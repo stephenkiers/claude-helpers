@@ -20,6 +20,7 @@ from _test_harness import Harness  # noqa: E402
 from scripts.flow3 import finding_route  # noqa: E402
 from scripts.flow3.followup_match import Candidate, Marker, finding_key, render_marker  # noqa: E402
 from scripts.flow3.steps import review_route as rr  # noqa: E402
+from scripts.flow3.provider import OpenItem  # noqa: E402
 
 h = Harness("Flow v3 review routing")
 
@@ -208,6 +209,22 @@ h.test_result("infer_scopes: outside is beyond, inside is own_change; doing_it, 
 rr.route_triage(t, by, CHANGED)
 h.test_result("infer_scopes: a scope-less low outside the change then reaches the tracker list, not a card",
               [i["finding_id"] for i in rr.unrelated_low_items(t, by)] == ["l-out"], str(t))
+
+t = tri(deferred=[{"finding_id": "l-out", "reason": "r"}, {"finding_id": "l-in", "reason": "r"}])
+rr.infer_scopes(t, by, [], base_known=False)
+h.test_result("#1117 F8: with no merge base every scope-less deferral with a file is own_change, never beyond",
+              [(i["finding_id"], i.get("scope")) for i in t["deferred"]] == [("l-out", "own_change"),
+                                                                             ("l-in", "own_change")], str(t))
+
+_rounds = [{"filed": {"a": {"issue": 4}, "b": {"issue": 5, "matched": True}, "c": {"intent": "file"}}}]
+h.test_result("#1117: own_filings is the issues this flow filed itself, not ones it matched or only intended",
+              rr.own_filings(_rounds, {"filed": {"d": {"issue": 9}, "e": {"issue": 6, "matched": "likely"}}})
+              == {4, 9})
+_open = [OpenItem(4, "Cache key ignores locale", "issue"), OpenItem(11, "cache key ignores the locale!", "issue")]
+_f = {"file": "src/a.py", "title": "Cache key ignores the locale"}
+h.test_result("#1117: likely_existing skips this flow's own filings and returns the next best with its score",
+              rr.likely_existing(_f, _open, {4}) == (11, 1.0) and rr.likely_existing(_f, _open, {4, 11}) is None,
+              str(rr.likely_existing(_f, _open, {4})))
 
 h.test_result("FIX_GUARDS still names the related-low guard", finding_route.RELATED_LOW in finding_route.FIX_GUARDS)
 

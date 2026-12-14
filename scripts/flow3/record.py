@@ -44,6 +44,25 @@ def journal(flow: FlowDir, text: str) -> None:
 
 # -- step records ----------------------------------------------------------------------------
 
+FOLLOWUP_ALERT = "followup_alert"
+_ALERT_HOW = {"filed": "filed", "matched": "already tracked", "likely": "likely already tracked", "failed": "NOT FILED"}
+
+
+def followup_alerts(events: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The `followup_alert` events of one flow (#1117): a high or critical review finding filed as a follow-up issue,
+    matched to an open one, or that could not be filed."""
+    return [ev for ev in events if ev.get("kind") == FOLLOWUP_ALERT]
+
+
+def alert_line(flow_issue: Any, flow_name: str, ev: Dict[str, Any]) -> str:
+    """One alert line: `#<flow issue> <flow name>: [<severity>] <title> -> #<follow-up> (<how>)`."""
+    issue = ev.get("issue") if ev.get("issue") is not None else ev.get("followup")
+    how = str(ev.get("how") or "filed")
+    target = "#%s" % issue if issue else "(no issue)"
+    return "  #%s %s: [%s] %s -> %s (%s)" % (flow_issue, flow_name, ev.get("severity") or "?", ev.get("title") or "",
+                                             target, _ALERT_HOW.get(how, how))
+
+
 def write_step_record(flow: FlowDir, stage: str, sections: List[Tuple[str, str]]) -> Path:
     """steps/<nn>-<stage>.md. A second call for the same stage appends its sections."""
     position = STAGES.index(stage) + 1 if stage in STAGES else len(STAGES) + 1
