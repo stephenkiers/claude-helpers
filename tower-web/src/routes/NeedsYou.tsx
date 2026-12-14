@@ -182,7 +182,8 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   // Count urgent entries that are hidden by the search
   const urgentHidden = waiting.filter(
     ({ entry }) =>
-      entry.priority >= PRIORITY_URGENT && !matchesQuery(needsFields(entry), query),
+      entry.priority >= PRIORITY_URGENT &&
+      !matchesQuery(needsFields(entry), query),
   ).length;
 
   // Render OrchestratorNotice for each repo in serverShown

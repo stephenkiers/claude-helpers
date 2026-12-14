@@ -875,3 +875,37 @@ test("a queued epic has no Close button", async () => {
   expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
   expect(screen.queryByText("ready to close")).toBeNull();
 });
+
+// Spec 18 (#1129): priority is not searched; the Priority filter works by band.
+test("searching urgent or priority:urgent does not match a ticket by its priority alone", async () => {
+  await show(
+    snap({ alpha: [flow({ issue: 1, priority: 100, title: "Fix parser" })] }),
+  );
+  const searchbox = within(screen.getByTestId("filters")).getByRole(
+    "searchbox",
+    { name: /search/i },
+  );
+  fireEvent.change(searchbox, { target: { value: "urgent" } });
+  expect(screen.queryAllByTestId(/^card-/)).toHaveLength(0);
+  fireEvent.change(searchbox, { target: { value: "priority:urgent" } });
+  expect(screen.queryAllByTestId(/^card-/)).toHaveLength(0);
+  fireEvent.change(searchbox, { target: { value: "parser" } });
+  expect(screen.queryAllByTestId(/^card-/)).toHaveLength(1);
+});
+
+test("the high band filter shows tickets at 65 and 80 and hides one at 30", async () => {
+  await show(
+    snap({
+      alpha: [
+        flow({ issue: 1, priority: 65 }),
+        flow({ issue: 2, priority: 80 }),
+        flow({ issue: 3, priority: 30 }),
+      ],
+    }),
+  );
+  fireEvent.change(
+    within(screen.getByTestId("filters")).getByLabelText("Priority"),
+    { target: { value: "high" } },
+  );
+  expect(cardsIn("implement").sort()).toEqual(["card-alpha-1", "card-alpha-2"]);
+});

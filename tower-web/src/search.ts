@@ -32,13 +32,7 @@ const LINK_KEYS = {
 } as const;
 type LinkKey = (typeof LINK_KEYS)[keyof typeof LINK_KEYS];
 
-export const PREFIX_KEYS = [
-  "status",
-  "stage",
-  "repo",
-  "epic",
-  "kind",
-] as const;
+export const PREFIX_KEYS = ["status", "stage", "repo", "epic", "kind"] as const;
 export type PrefixKey = (typeof PREFIX_KEYS)[number];
 
 // Compile-time check that PrefixKey extends keyof SearchFields

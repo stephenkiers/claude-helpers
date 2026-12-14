@@ -9,7 +9,7 @@
 //       needs: { top: NeedsEntry[]; rest: Record<repo, Record<kind, number>>; entries?: NeedsEntry[] };
 //       counts: Record<string, unknown> }
 //     NeedsEntry = { repo: string; issue: number; kind: "question" | "merge_gate" | "stop";
-//                    priority: 100 | "high" | "normal" | "low"; cards: QuestionCard[];
+//                    priority: number (0-100); cards: QuestionCard[];
 //                    waiting_secs: number; title: string; flow: string; stage: string; since: string;
 //                    reason: string | null }
 //     (QuestionCard: see components/Card.test.tsx.)
@@ -20,7 +20,7 @@
 //     button with aria-expanded whose name contains the title (#681). A collapsed row's body stays mounted
 //     but hidden.
 //   - Entries of a repo that the view hides (view.repos[repo].shown === false) are NOT rendered unless the
-//     entry's priority is "urgent" or it is a stop. The component filters itself; it does not rely on the server having done it.
+//     entry's priority is >= 100 (PRIORITY_URGENT) or it is a stop. The component filters itself; it does not rely on the server having done it.
 //   - Question entry: one textbox with accessible name /reply/i and a button named "Send reply". Sending POSTs
 //     /api/command {repo, kind: "reply", payload: {issue, text}} via api.postCommand. From the send until the
 //     receipt exists, the textbox and the Send button are disabled. The receipt is fetched with
@@ -1678,4 +1678,18 @@ test("a ticket with new work after being set aside is active again", async () =>
     ),
   );
   expect(expandedOf(1)).toBe("true");
+});
+
+// Spec 18 (#1129): priority is not searched on Needs You either.
+test("searching urgent or priority:urgent does not match an entry by its priority alone", () => {
+  render(
+    ui(snapEntries([entry({ issue: 1, priority: 100, title: "Fix parser" })])),
+  );
+  const searchbox = screen.getByRole("searchbox", { name: /search/i });
+  fireEvent.change(searchbox, { target: { value: "urgent" } });
+  expect(screen.queryAllByTestId(/^ticket-.+-\d+$/)).toHaveLength(0);
+  fireEvent.change(searchbox, { target: { value: "priority:urgent" } });
+  expect(screen.queryAllByTestId(/^ticket-.+-\d+$/)).toHaveLength(0);
+  fireEvent.change(searchbox, { target: { value: "parser" } });
+  expect(rowOrder()).toEqual(["ticket-alpha-1"]);
 });

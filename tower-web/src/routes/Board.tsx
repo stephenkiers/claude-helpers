@@ -10,11 +10,7 @@ import { type BoardItem, TicketCard } from "../components/TicketCard";
 import { Timeline } from "../components/Timeline";
 import { BANDS, band, toPriority } from "../priority";
 import { matchesQuery, type SearchFields } from "../search";
-import {
-  isReadable,
-  type Snapshot,
-  type UnreadableFlowRow,
-} from "../types";
+import { isReadable, type Snapshot, type UnreadableFlowRow } from "../types";
 
 const COLUMNS = [
   "needs_action",

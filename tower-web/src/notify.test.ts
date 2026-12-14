@@ -167,9 +167,7 @@ test("isNotifiable: shown, hidden, hidden-urgent", () => {
   const s = snap([], ["beta"]);
   expect(isNotifiable(s, entry())).toBe(true);
   expect(isNotifiable(s, entry({ repo: "beta" }))).toBe(false);
-  expect(isNotifiable(s, entry({ repo: "beta", priority: 100 }))).toBe(
-    true,
-  );
+  expect(isNotifiable(s, entry({ repo: "beta", priority: 100 }))).toBe(true);
 });
 
 test("a hidden item that later becomes shown does not notify as new", () => {

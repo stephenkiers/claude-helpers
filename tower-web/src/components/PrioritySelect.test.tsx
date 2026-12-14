@@ -119,3 +119,36 @@ test("reused for another ticket, it shows that ticket's value and reports a fail
   expect(onFailed).not.toHaveBeenCalledWith("alpha", 14);
   expect(screen.getByRole("combobox", { name: /#14/ })).toHaveValue("30");
 });
+
+// Spec 16 (#1129): a number that is not a preset is shown as itself next to the four presets,
+// and choosing a preset sends a number.
+test("value 70 is selected as its own option beside the four presets", () => {
+  setup({ repo: "alpha", issue: 13, value: 70 });
+  const select = screen.getByRole("combobox") as HTMLSelectElement;
+  expect(select).toHaveValue("70");
+  const labels = [...select.options].map((o) => o.textContent);
+  expect(labels).toEqual(
+    expect.arrayContaining([
+      "urgent (100)",
+      "high (65)",
+      "normal (30)",
+      "low (10)",
+    ]),
+  );
+  expect(select.selectedOptions[0]?.value).toBe("70");
+});
+
+test("choosing high (65) sends set_priority with the number 65", async () => {
+  setup({ repo: "alpha", issue: 13, value: 70 });
+  await userEvent.selectOptions(
+    screen.getByRole("combobox"),
+    screen.getByRole("option", { name: "high (65)" }),
+  );
+  await waitFor(() => {
+    const payloads = fetchMock.mock.calls
+      .filter((c) => String(c[0]) === "/api/command")
+      .map((c) => JSON.parse(String((c[1] as RequestInit).body)).payload);
+    expect(payloads).toContainEqual({ issue: 13, priority: 65 });
+    expect(typeof payloads[0]?.priority).toBe("number");
+  });
+});
