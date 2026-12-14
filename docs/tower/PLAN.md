@@ -111,8 +111,9 @@ flow3 the number is turned into a band where `FLOW3_PRIORITY` is read (100 urgen
 normal, 0-29 low). A change applies at the next step Tower starts. It decides, in order: which queued ticket the
 orchestrator launches next, which parked ticket it resumes next, the server order of `needs.entries` (which
 the needs-you view adopts on first load and on Re-sort; between those, new arrivals, priority-100 ones included, are
-appended to the sticky order), and (ticket T12) who gets the next free model slot inside flow3. A ticket at
-priority 100 notifies even when its repo is hidden.
+appended to the sticky order), and (ticket T12) who gets the next free model slot inside flow3. `needs.entries`
+and `flow3 inbox` order by score, not priority alone (#1130): effective priority plus age, quick return, kind and
+broken-merge bonuses, defined in `scripts/flow3/score.py`. A hidden repo is never shown, counted or notified.
 
 ## Timers
 
