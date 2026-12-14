@@ -87,7 +87,7 @@ Rows in `$FLOW3_HOME/<repo>/tickets.json` carry a `source` field (`tower`, `flow
 
 Tower `add` on a row flow3 started is decided by the flow directory: a live flow is adopted, a done flow is refused, and no flow directory (an abandoned start) means the row is replaced by a fresh Tower queued row. Rows are never pruned; once a repo passes about 1,000 rows, old done and removed rows should be compacted.
 
-If flow3 could not write a registry row when a flow was created (the registry lock was busy or the write failed; flow creation only warns), the flow is missing from the registry until the running orchestrator's periodic backfill records it, within about one minute (every 12 ticks at a 5 s poll, live mode only). Until then the flow gets normal priority and does not appear in registry-based views. Its status still comes from its flow directory `state.json`.
+If flow3 could not write a registry row when a flow was created (the registry lock was busy or the write failed; flow creation only warns), the flow is missing from the registry until the running orchestrator's periodic backfill records it, within about one minute (every 12 ticks at a 5 s poll, live mode only). Until then the flow gets priority 30 and does not appear in registry-based views. Its status still comes from its flow directory `state.json`.
 
 ## Rules that hold everywhere
 
@@ -105,11 +105,14 @@ If flow3 could not write a registry row when a flow was created (the registry lo
 
 ## Priority
 
-A ticket has one of `urgent`, `high`, `normal` (default), `low`. It decides, in order: which queued ticket the
+A ticket's priority is a whole number 0-100, default 30; higher goes first (#1129). The words `urgent`,
+`high`, `normal` and `low` are accepted as input for 100, 65, 30 and 10; only numbers are stored. Inside
+flow3 the number is turned into a band where `FLOW3_PRIORITY` is read (100 urgent, 65-99 high, 30-64
+normal, 0-29 low). A change applies at the next step Tower starts. It decides, in order: which queued ticket the
 orchestrator launches next, which parked ticket it resumes next, the server order of `needs.entries` (which
-the needs-you view adopts on first load and on Re-sort; between those, new arrivals, urgent ones included, are
-appended to the sticky order), and (ticket T12) who gets the next free model slot inside flow3. An `urgent`
-ticket notifies even when its repo is hidden.
+the needs-you view adopts on first load and on Re-sort; between those, new arrivals, priority-100 ones included, are
+appended to the sticky order), and (ticket T12) who gets the next free model slot inside flow3. A ticket at
+priority 100 notifies even when its repo is hidden.
 
 ## Timers
 
@@ -156,13 +159,14 @@ the opposers of an option) and `Expert.stance`, from lane A's `questions.py`; ca
   Merge gates and stops get their own actions inside their rows. There is no per-repo count block any more. A search box
   finds tickets by number, text or state.
 - **Board.** Columns are stages. A card shows the issue, title, priority, time in state and a stale mark.
-  Click to set priority. Filter by repo, epic, priority and search. Order by priority or by arrival.
+  Click to set priority (presets 100/65/30/10, other numbers shown as is). Filter by repo, epic, priority band
+  and search (search does not match priority). Order by priority or by arrival.
 - **Precedents.** One repo at a time: every decision with its question, answer, kind, themes and date. A
   decision can be retired from suggestion.
 - **Repos.** A chip per repo: show or hide (view only) and pause (the orchestrator starts nothing new).
 - **Disk.** Worktree sizes beside ticket state, with a suggested action. Nothing is deleted.
 - **Copy command.** Each ticket has the shell line that opens Claude in its worktree.
-- **Notifications.** A browser notification when a shown repo, or an urgent ticket anywhere, gains an item.
+- **Notifications.** A browser notification when a shown repo, or a priority-100 ticket anywhere, gains an item.
 
 ## Building it safely
 

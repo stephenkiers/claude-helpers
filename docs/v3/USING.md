@@ -425,13 +425,21 @@ tests are written before the implementation and cannot pass such a hook. Only th
 ## One ticket
 
 ```
-run <issue> --repo-root <project> [--title TEXT] [--detach]
+run <issue> --repo-root <project> [--title TEXT] [--priority N] [--detach]
+priority <issue> <n> [--repo-root <project> | --repo R]
 wait <issue> [--timeout SECONDS] [--grace SECONDS] [--json] [--repo-root <project>]
 ```
 
 `--detach` creates the flow, starts a background driver and returns at once. Without it the driver runs in
 the foreground and prints each stage. `resume <issue>` (or `resume <repo> <issue>`) continues a flow that was
 interrupted. A flow holds a lock, so two drivers never run the same flow.
+
+A ticket's priority is a whole number 0-100; higher runs first. Input may also be one of `urgent`, `high`,
+`normal` or `low` in any case (stored as 100, 65, 30 and 10; only numbers are stored, and old word rows are
+still read). `run --priority N` sets it before the flow starts; a new flow without it gets 30, and an existing
+ticket keeps its stored number. `priority <issue> <n>` only sets the number and never starts a flow; it
+prints the repo key it wrote to and the ticket's state, and exits 1 when there is no ticket or flow for the
+issue. A change takes effect at the next step Tower starts; a driver already running keeps its launch value.
 
 `wait` blocks until no driver holds the flow's run lock and its state has settled (stopped, waiting, merge-gate,
 done or died). A freshly launched detached driver that has not yet taken the lock counts as holding it, for a
