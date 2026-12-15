@@ -36,7 +36,7 @@ export function sentences(text: string): string[] {
 }
 
 /** The first sentence, with the rest behind "more". */
-export function Brief(props: { text: string }) {
+export function Brief(props: { text: string; label?: string }) {
   const [open, setOpen] = useState(false);
   const [first, ...rest] = sentences(props.text);
   if (!first) return null;
@@ -47,6 +47,11 @@ export function Brief(props: { text: string }) {
         <button
           type="button"
           aria-expanded={open}
+          aria-label={
+            props.label === undefined
+              ? undefined
+              : `${open ? "less" : "more"}: ${props.label}`
+          }
           onClick={() => setOpen(!open)}
           className="ml-2 cursor-pointer text-sm text-blue-700 underline"
         >

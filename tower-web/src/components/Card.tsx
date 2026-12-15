@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { Draft } from "../drafts";
 import type { CardOption, QuestionCard } from "../types";
 import { pickImpact } from "./cardView";
@@ -31,10 +31,98 @@ function Panel(props: {
   );
 }
 
+/** The folded view of a picked card: the question, the pick under it, and "Hard to undo". */
+function PickedSummary(props: {
+  card: QuestionCard;
+  draft: Draft;
+  onOpen: () => void;
+}) {
+  const { card, draft } = props;
+  const chosen = card.options.find((o) => o.id === draft.option);
+  return (
+    <section>
+      <button
+        type="button"
+        aria-expanded={false}
+        title={card.decision}
+        onClick={props.onOpen}
+        className="flex w-full cursor-pointer items-center gap-3 rounded-xl border-2 border-green-600 px-4 py-2 text-left"
+      >
+        <span aria-hidden="true" className="text-xl font-bold text-green-600">
+          ✓
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="line-clamp-2 block text-sm text-slate-600">
+            <RichText text={card.decision} />
+          </span>
+          <span className="block">
+            <span className="font-semibold">
+              {chosen ? chosen.label : "Your answer"}
+            </span>
+            {draft.text && <span>: {draft.text}</span>}
+          </span>
+          {card.reversible === false && (
+            <span className="block font-medium text-amber-800">
+              Hard to undo
+            </span>
+          )}
+        </span>
+        <span className="text-sm underline">Change</span>
+      </button>
+    </section>
+  );
+}
+
+/** A label, a textarea and a "Use" button. The caller sets the ids, classes and labels. */
+function TextAnswer(props: {
+  textId: string;
+  labelId?: string;
+  label: ReactNode;
+  labelClassName: string;
+  value: string;
+  rows: number;
+  textClassName: string;
+  disabled?: boolean;
+  onChange: (value: string) => void;
+  useLabel: string;
+  useEmpty: boolean;
+  buttonClassName: string;
+  onUse: () => void;
+}) {
+  return (
+    <>
+      <label
+        htmlFor={props.textId}
+        id={props.labelId}
+        className={props.labelClassName}
+      >
+        {props.label}
+      </label>
+      <textarea
+        id={props.textId}
+        className={props.textClassName}
+        rows={props.rows}
+        value={props.value}
+        disabled={props.disabled}
+        onChange={(ev) => props.onChange(ev.target.value)}
+      />
+      <button
+        type="button"
+        className={props.buttonClassName}
+        disabled={props.disabled || props.useEmpty}
+        onClick={props.onUse}
+      >
+        {props.useLabel}
+      </button>
+    </>
+  );
+}
+
 /**
  * One question card. Each option is rendered as an OptionCard mini-card.
- * Picking only records a draft; the row sends every draft in one reply. A picked card folds to one
- * green line that opens again to change it. An option with `needs_text` asks for the text first.
+ * Picking records a draft; the row sends every draft in one reply. Typing in an own-answer or
+ * needs_text box counts as the card's answer as you type. A picked card folds to one green summary
+ * that opens again to change it. "Use ..." commits the answer and calls `onDone`.
  * The last box is always the reader's own answer. A rejected option moves to a list at the end.
  */
 export function Card(props: {
@@ -42,12 +130,17 @@ export function Card(props: {
   disabled?: boolean;
   draft?: Draft;
   onDraft: (draft: Draft | null) => void;
+  /** Called after the reader explicitly commits an answer. Not called while typing, on clear or on reject. */
+  onDone?: () => void;
+  /** A reply for this card was sent but the question is still open. The row passes no draft then. */
+  sentOpen?: { text?: string };
   rejected?: string[];
   onRejected?: (ids: string[]) => void;
   enriched?: boolean;
   issueUrlBase?: string | null;
 }) {
-  const { card, disabled, draft, onDraft, enriched, issueUrlBase } = props;
+  const { card, disabled, draft, onDraft, enriched, issueUrlBase, sentOpen } =
+    props;
   const rejected = props.rejected ?? [];
   const shown = card.options.filter((o) => !rejected.includes(o.id));
   const hidden = card.options.filter((o) => rejected.includes(o.id));
@@ -55,13 +148,29 @@ export function Card(props: {
   const [own, setOwn] = useState<string | null>(null);
   const [textFor, setTextFor] = useState<string | null>(null);
   const [text, setText] = useState("");
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const focusOnOpen = useRef(false);
 
-  function choose(next: Draft | null) {
+  useEffect(() => {
+    if (editing && focusOnOpen.current) {
+      focusOnOpen.current = false;
+      headingRef.current?.focus({ preventScroll: true });
+    }
+  }, [editing]);
+
+  /** Closes the text boxes. `done` marks an explicit commit (not a clear), which calls onDone. */
+  function settle(next: Draft | null, done: boolean) {
     onDraft(next);
     setEditing(false);
     setTextFor(null);
     setText("");
     setOwn(null);
+    if (done) props.onDone?.();
+  }
+
+  function reopen() {
+    focusOnOpen.current = true;
+    setEditing(true);
   }
 
   function reject(o: CardOption) {
@@ -76,43 +185,44 @@ export function Card(props: {
       setText(draft?.option === o.id ? (draft.text ?? "") : "");
       return;
     }
-    choose({ option: o.id });
+    settle({ option: o.id }, true);
+  }
+
+  /** Typing in a needs_text box counts as that option's answer while it has words. */
+  function typeNeeds(o: CardOption, value: string) {
+    setText(value);
+    setEditing(true);
+    const words = value.trim();
+    if (words) onDraft({ option: o.id, text: words });
+    else if (draft?.option === o.id) onDraft(null);
+  }
+
+  /** Typing in the own-answer box counts as the card's answer while it has words. */
+  function typeOwn(value: string) {
+    setOwn(value);
+    setEditing(true);
+    const words = value.trim();
+    if (words) onDraft({ text: words });
+    else if ((draft && !draft.option) || sentOpen) onDraft(null);
   }
 
   if (draft && !editing) {
-    const chosen = card.options.find((o) => o.id === draft.option);
-    return (
-      <section>
-        <button
-          type="button"
-          aria-expanded={false}
-          title={card.decision}
-          onClick={() => setEditing(true)}
-          className="flex w-full cursor-pointer items-center gap-3 rounded-xl border-2 border-green-600 px-4 py-2 text-left"
-        >
-          <span aria-hidden="true" className="text-xl font-bold text-green-600">
-            ✓
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="font-semibold">
-              {chosen ? chosen.label : "Your answer"}
-            </span>
-            {draft.text && <span>: {draft.text}</span>}
-          </span>
-          <span className="text-sm underline">Change</span>
-        </button>
-      </section>
-    );
+    return <PickedSummary card={card} draft={draft} onOpen={reopen} />;
   }
 
   const impact = pickImpact(card);
   const ownPicked = Boolean(draft && !draft.option);
-  const ownText = own ?? (ownPicked ? (draft?.text ?? "") : "");
+  const ownText =
+    own ?? (ownPicked ? (draft?.text ?? "") : (sentOpen?.text ?? ""));
   const ownId = `own-answer-${card.id}`;
 
   return (
     <section className="space-y-4 rounded-xl border border-slate-300 p-4">
-      <h4 className="text-2xl font-semibold leading-snug">
+      <h4
+        ref={headingRef}
+        tabIndex={-1}
+        className="text-2xl font-semibold leading-snug"
+      >
         {sentences(card.decision).map((q, i) => (
           <span key={i} className="block">
             <RichText text={q} />
@@ -120,10 +230,23 @@ export function Card(props: {
         ))}
       </h4>
 
+      {sentOpen && (
+        <p className="text-sm font-medium text-blue-800">
+          Sent, but this question is still open.
+        </p>
+      )}
+
       <div className="grid gap-3 md:grid-cols-2">
         {card.why && (
           <Panel title="Context" color="blue">
-            <Brief text={card.why} />
+            {/* Separate lines are a list (goal, work, left out): show them all. */}
+            {card.why.includes("\n") ? (
+              <div className="whitespace-pre-line">
+                <RichText text={card.why} />
+              </div>
+            ) : (
+              <Brief text={card.why} label="Context" />
+            )}
           </Panel>
         )}
         {(impact || card.reversible === false) && (
@@ -133,7 +256,7 @@ export function Card(props: {
                 {impact.label && (
                   <span className="text-slate-500">({impact.label}) </span>
                 )}
-                <Brief text={impact.text} />
+                <Brief text={impact.text} label="Impact" />
               </>
             )}
             {card.reversible === false && (
@@ -164,28 +287,22 @@ export function Card(props: {
               />
               {textFor === o.id && (
                 <div className="space-y-1 p-2">
-                  <label
-                    htmlFor={fieldId}
-                    className="block text-xs font-medium"
-                  >
-                    {o.label}: details
-                  </label>
-                  <textarea
-                    id={fieldId}
-                    className="w-full rounded border border-slate-300 p-2"
-                    rows={2}
+                  <TextAnswer
+                    textId={fieldId}
+                    label={`${o.label}: details`}
+                    labelClassName="block text-xs font-medium"
                     value={text}
+                    rows={2}
+                    textClassName="w-full rounded border border-slate-300 p-2"
                     disabled={disabled}
-                    onChange={(ev) => setText(ev.target.value)}
+                    onChange={(value) => typeNeeds(o, value)}
+                    useLabel={`Use ${o.label}`}
+                    useEmpty={text.trim() === ""}
+                    buttonClassName="rounded bg-blue-600 px-3 py-1 text-white disabled:opacity-50"
+                    onUse={() =>
+                      settle({ option: o.id, text: text.trim() }, true)
+                    }
                   />
-                  <button
-                    type="button"
-                    className="rounded bg-blue-600 px-3 py-1 text-white disabled:opacity-50"
-                    disabled={disabled || text.trim() === ""}
-                    onClick={() => choose({ option: o.id, text: text.trim() })}
-                  >
-                    Use {o.label}
-                  </button>
                 </div>
               )}
             </div>
@@ -195,25 +312,23 @@ export function Card(props: {
           aria-labelledby={ownId}
           className={`flex min-w-0 flex-col gap-3 rounded-xl border border-t-4 p-4 ${ownPicked ? "border-green-600" : "border-slate-300"}`}
         >
-          <label htmlFor={`${ownId}-text`} id={ownId}>
-            <span className="text-lg font-semibold">Write my own answer</span>
-          </label>
-          <textarea
-            id={`${ownId}-text`}
-            className="w-full rounded-lg border border-slate-300 p-2"
-            rows={3}
+          <TextAnswer
+            textId={`${ownId}-text`}
+            labelId={ownId}
+            label={
+              <span className="text-lg font-semibold">Write my own answer</span>
+            }
+            labelClassName=""
             value={ownText}
+            rows={3}
+            textClassName="w-full rounded-lg border border-slate-300 p-2"
             disabled={disabled}
-            onChange={(ev) => setOwn(ev.target.value)}
+            onChange={typeOwn}
+            useLabel="Use my answer"
+            useEmpty={ownText.trim() === ""}
+            buttonClassName={`w-full cursor-pointer rounded-lg px-3 py-2 text-sm font-medium text-white disabled:opacity-50 ${ownPicked ? "bg-green-700" : "bg-blue-600"}`}
+            onUse={() => settle({ text: ownText.trim() }, true)}
           />
-          <button
-            type="button"
-            className={`w-full cursor-pointer rounded-lg px-3 py-2 text-sm font-medium text-white disabled:opacity-50 ${ownPicked ? "bg-green-700" : "bg-blue-600"}`}
-            disabled={disabled || ownText.trim() === ""}
-            onClick={() => choose({ text: ownText.trim() })}
-          >
-            Use my answer
-          </button>
         </fieldset>
       </div>
 
@@ -222,7 +337,7 @@ export function Card(props: {
           type="button"
           className="cursor-pointer text-sm underline disabled:opacity-50"
           disabled={disabled}
-          onClick={() => choose(null)}
+          onClick={() => settle(null, false)}
         >
           Clear my pick
         </button>

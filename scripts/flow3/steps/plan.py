@@ -393,7 +393,7 @@ def _raised_text(d: Dict[str, Any]) -> str:
         for q in (d["advice"].get(name) or {}).get("questions") or []:
             if not isinstance(q, dict) or not q.get("question"):
                 continue
-            opts = "; ".join("%s (%s)" % (o.get("label") or "?", o.get("consequence") or "?") for o in q.get("options") or []
+            opts = "; ".join("%s (%s)" % (o.get("label") or "?", " Risk: ".join(str(x) for x in (o.get("consequence") or "?", o.get("risk")) if x)) for o in q.get("options") or []
                              if isinstance(o, dict))
             lines.append("- %s (kind %s): %s%s" % (name, q.get("kind") or "unstated", q.get("question"),
                                                     " Options: " + opts if opts else ""))

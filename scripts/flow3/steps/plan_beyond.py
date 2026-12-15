@@ -67,15 +67,18 @@ def _question(bid: str, b: Doc) -> Doc:
     finding = str(b.get("finding") or "").strip()
     raised = _names(b.get("raised_by")) or "the panel"
     title = _title(b)
-    leave = str(b.get("leave_risk") or "").strip() or "The finding stays as it is."
+    risk = str(b.get("leave_risk") or "").strip()
+    leave = risk or "The finding stays as it is."
     cost = str(b.get("fix_cost") or "").strip() or "This ticket grows to include the fix, and the change is larger to review."
     options = [
         {"id": common.FIX_OPTION, "label": "Fix it in this ticket", "consequence": cost},
         {"id": common.FILE_OPTION, "label": "File it as its own issue",
          "consequence": "This ticket stays as scoped. The driver will try to file a new issue titled \"%s\"; if "
-                        "filing fails, the draft is kept and you can file it by hand. Until that issue is done: %s" % (title, leave)},
+                        "filing fails, the draft is kept and you can file it by hand." % title,
+         **({"risk": "Until that issue is done: %s" % risk} if risk else {})},
         {"id": common.LEAVE_OPTION, "label": "Leave it",
-         "consequence": "Nothing is changed and nothing is filed. %s" % leave},
+         "consequence": "Nothing is changed and nothing is filed.%s" % ("" if risk else " " + leave),
+         **({"risk": risk} if risk else {})},
     ]
     return common.decision_card(
         "beyond-%s" % bid,

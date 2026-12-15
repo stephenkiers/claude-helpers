@@ -25,6 +25,8 @@ export interface CardOption {
   needs_text?: boolean;
   /** Per-option impact, #639 */
   impact?: string;
+  /** What can go wrong under this option; always shown in full, apart from the consequence. */
+  risk?: string;
   /** Issues affected by choosing this option, #679. `how` is optional (docs/tower/PLAN.md). */
   affects?: { issue: number; how?: string }[];
 }
@@ -395,6 +397,12 @@ export interface TimelineRow {
 export interface Receipt {
   command: string;
   issue: number;
+  /** Optional outcome fields the server sends with a receipt (scripts/tower/orchestrator.py `_receipt`). */
+  status?: string;
+  ok?: boolean;
+  error?: string | null;
+  dry_run?: boolean;
+  kind?: string;
   cards: {
     card: string;
     question: string;

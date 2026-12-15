@@ -514,6 +514,7 @@ def _deferral_question(item: Doc, f: Doc) -> Doc:
     reason = str(item.get("reason") or "").strip() or "no reason given"
     why = str(item.get("recommended_why") or "").strip() or reason
     where = "%s%s" % (f.get("file") or "(no file)", (":%s" % f["line"]) if f.get("line") else "")
+    risk = str(item.get("leave_risk") or "").strip()
     return {
         "question": "A reviewer found this and it would not be fixed in this change: %s. What should happen to it?"
                     % str(f.get("title") or "").rstrip("."),
@@ -525,11 +526,13 @@ def _deferral_question(item: Doc, f: Doc) -> Doc:
              "consequence": "A fixer makes the change now: %s %s" % (
                  _fix_text(f), str(item.get("fix_cost") or "It adds to this pull request.").strip())},
             {"id": common.FILE_OPTION, "label": "File it as its own issue",
-             "consequence": "The driver files an issue now, so it is tracked, and this change goes on without it. "
-                            "Until that issue is done: %s" % (str(item.get("leave_risk") or reason).strip())},
+             "consequence": "The driver files an issue now, so it is tracked, and this change goes on without it."
+                            + ("" if risk else " Until that issue is done: %s" % reason),
+             **({"risk": "Until that issue is done: %s" % risk} if risk else {})},
             {"id": common.LEAVE_OPTION, "label": "Leave it",
              "consequence": "Nothing is fixed and nothing is filed. It is listed at the merge gate and in the pull "
-                            "request text. %s" % str(item.get("leave_risk") or "").strip()},
+                            "request text.",
+             **({"risk": risk} if risk else {})},
         ],
         "recommended": rec, "kind": "behaviour", "reversible": True, "must_ask": True,
         "outcome": why,
@@ -619,7 +622,7 @@ def _build_question(item: Doc, f: Doc, views: Optional[Mapping[str, List[Doc]]] 
         "A reviewer (%s) reported this in %s: %s" % (f.get("lens"), f.get("file"), f.get("detail")))
     q.pop("covers", None)
     # `split` is reserved for merged cards (#639); a model-supplied one on a single finding is dropped.
-    options = [{k: o[k] for k in ("id", "label", "consequence", "impact", "needs_text") if k in o}
+    options = [{k: o[k] for k in ("id", "label", "consequence", "impact", "risk", "needs_text") if k in o}
                for o in q.get("options") or []
                if isinstance(o, dict) and o.get("id") and o.get("id") != questions.SPLIT_OPTION]
     have = {str(o["id"]) for o in options}

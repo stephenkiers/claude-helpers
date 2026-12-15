@@ -60,7 +60,8 @@ def _view(q: Doc, f: Doc, files: List[str]) -> Doc:
     return {
         "finding_id": str(f.get("id") or q.get("id")), "kind": q.get("kind"), "question": q.get("question"),
         "context": q.get("context"), "files": files,
-        "options": [{"id": o.get("id"), "label": o.get("label"), "consequence": o.get("consequence")}
+        "options": [{"id": o.get("id"), "label": o.get("label"), "consequence": o.get("consequence"),
+                     **({"risk": o["risk"]} if o.get("risk") else {})}
                     for o in q.get("options") or [] if isinstance(o, dict)],
         "title": f.get("title"), "detail": f.get("detail"), "lens": f.get("lens"),
     }
@@ -157,6 +158,15 @@ def merge_question(members: List[Item]) -> Doc:
             o["consequence"] = "%s This applies to all %d findings." % (o.get("consequence") or "", count)
             if str(o.get("impact") or "").strip():
                 o["impact"] = "%s This applies to all %d findings." % (str(o["impact"]).strip(), count)
+        # Every member's own risk for this option, so a merged card never hides a second finding's risk.
+        risks = _dedupe([{"id": str(q["id"]), "text": str(m.get("risk") or "").strip()}
+                         for q, _, _ in members for m in q.get("options") or []
+                         if isinstance(m, dict) and m.get("id") == o.get("id") and str(m.get("risk") or "").strip()],
+                        ("text",))
+        if len(risks) > 1:
+            o["risk"] = " ".join("%s: %s" % (r["id"], r["text"]) for r in risks)
+        elif risks:
+            o["risk"] = risks[0]["text"]
         options.append(o)
     options.append({
         "id": questions.SPLIT_OPTION, "label": "Ask me about each finding separately",

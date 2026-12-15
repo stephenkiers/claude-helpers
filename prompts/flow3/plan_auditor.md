@@ -82,7 +82,7 @@ Check that the plan took account of them: a comment from a project member that c
   can simply be fixed, `unasked_question` when the fix needs a human decision nobody was asked.
 - `questions`: one complete question per `unasked_question` gap, with `id`, `question` (one plain
   question of at most 20 words, no brackets, one thing only), `context` (what the plan does now and why it matters, naming the file or behaviour),
-  `options` (at least two, each with `id`, `label`, `consequence`), `recommended`, `kind` (purpose,
+  `options` (at least two, each with `id`, `label`, `consequence`, and `risk` when picking it can go wrong), `recommended`, `kind` (purpose,
   architecture, behaviour, risk, detail or fact), `reversible`, `expert_views` (you may list
   yourself), `themes`, `impact` (one sentence, in business terms, on what the human gains or risks depending on the answer, not what the code does), and `risk` for kind risk. If a fact can be checked by reading the code, check
   it yourself instead of asking.
