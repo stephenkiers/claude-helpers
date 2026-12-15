@@ -10,7 +10,7 @@ import hashlib
 import json
 from typing import Any, Dict, List, Optional
 
-from scripts.flow3 import heal, prompts, record, schemas
+from scripts.flow3 import gate_open, heal, prompts, record, schemas
 from scripts.flow3.context import Ctx
 from scripts.flow3.types import CallSpec
 
@@ -75,7 +75,8 @@ def still_open(flow: Any) -> List[Doc]:
         f = findings.get(fid) or regressed.get(fid, {})
         out.append({"id": fid, "title": str(f.get("title") or ""), "detail": str(f.get("detail") or ""),
                     "file": str(f.get("file") or ""), "severity": str(f.get("severity") or ""),
-                    "why": (gate_open.regression_reason(regressed[fid]) if fid in regressed else open_reason(fid, last)), "asked": fid in asked,
+                    "why": gate_open.regression_reason(regressed[fid]) if fid in regressed else open_reason(fid, last),
+                    "asked": fid in asked,
                     "copies": [str(i) for i in f.get("merged") or []]})
     return out
 
