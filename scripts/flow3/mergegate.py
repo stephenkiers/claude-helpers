@@ -14,8 +14,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-from scripts.flow3 import (checks, config, finding_dedupe, gate_checks, gitops, heal, mainsweep, north_star,
-                           panel_decided, record, repoconfig, ticket_metrics)
+from scripts.flow3 import (checks, config, finding_dedupe, finding_summary, gate_checks, gitops, heal, mainsweep,
+                           north_star, panel_decided, record, repoconfig, ticket_metrics)
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import BaseMoved, ProviderError
 from scripts.flow3.types import FlowStop, StageResult
@@ -132,43 +132,22 @@ def _findings(ctx: Ctx) -> List[str]:
         lines.append("  Spec test files a fixer edited under an automatic release: " + ", ".join(auto))
     if not rounds and not review:
         return lines
-    asked = {str(k) for r in review for k, a in _d(r.get("answers")).items()
-             if _d(a).get("source") == "human" and _d(a).get("option_id") == "fix"}
-    done = {str(i) for i in fixed}
-    still: List[str] = []
-    for rnd in review:
-        for f in rnd.get("findings") or []:
-            fid = str(_d(f).get("id"))
-            if _d(f).get("bucket") == "doing_it" and fid not in done and fid not in still:
-                still.append(fid)
-    for i in (rounds[-1].get("open") or []) if rounds else []:
-        if str(i) not in still and str(i) not in done and str(i) not in gone:
-            still.append(str(i))
-    if not still:
+    items = finding_summary.still_open(ctx.flow)
+    if not items:
         lines.append("  Open: none")
         return lines
-    lines.append("  Open (%d), not fixed:" % len(still))
-    last = rounds[-1] if rounds else {}
-    for fid in still:
-        why = open_reason(fid, last)
-        lines.append("  - %s (%s)%s%s%s" % (fid, titles.get(fid, ""), also.get(fid, ""), (": " + why) if why else "",
-                                          ": YOU ANSWERED `fix`, and it was not done" if fid in asked else ""))
+    lines.append("  Open (%d), not fixed:" % len(items))
+    grouped = finding_summary.problems(ctx.flow, items)
+    for n, p in enumerate(grouped, 1):
+        lines.append("  %d. %s" % (n, p["headline"]))
+        lines += ["       %s" % point for point in p["points"]]
+    if grouped:
+        lines.append("  Each finding:")
+    for i in items:
+        why = i["why"]
+        lines.append("  - %s (%s)%s%s%s" % (i["id"], i["title"], also.get(i["id"], ""), (": " + why) if why else "",
+                                          ": YOU ANSWERED `fix`, and it was not done" if i["asked"] else ""))
     return lines
-
-
-def open_reason(fid: str, fix_round: Dict[str, Any]) -> str:
-    """
-    Why a finding is still open, from what the latest fix round recorded (data.fix.rounds[-1]): the round
-    lists every finding it was given and did not fix (a fixer declined or was blocked, the fix verify did
-    not call it addressed, or its files are protected) under `open`, and the fix step record gives each
-    one's cause. A reason the round recorded for the finding (`reasons`, e.g. a reverted spec test edit) comes
-    first. "" when the round does not name it.
-    """
-    if _d(_d(fix_round).get("reasons")).get(fid):
-        return str(_d(_d(fix_round).get("reasons"))[fid])
-    if fid in {str(i) for i in _d(fix_round).get("open") or []}:
-        return "the last fix round was given it and left it open (the fix step record says why)"
-    return ""
 
 
 def _deferred(ctx: Ctx) -> List[str]:

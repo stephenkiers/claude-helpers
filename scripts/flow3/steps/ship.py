@@ -8,7 +8,7 @@ already exists and reuses it.
 
 from typing import Any, Dict, List, Optional
 
-from scripts.flow3 import gitops, heal, prompts, questions, record, schemas, ticket_metrics
+from scripts.flow3 import finding_summary, gitops, heal, prompts, questions, record, schemas, ticket_metrics
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import PullRequest
 from scripts.flow3.steps import implement, review
@@ -87,7 +87,14 @@ def _with_left(ctx: Ctx, body: str) -> str:
     left = _left(ctx)
     if not left:
         return body
-    return body.rstrip() + "\n\n## Review findings not fixed in this change\n\n" + "\n".join(left) + "\n"
+    listed = "\n".join(left)
+    short: List[str] = []
+    for n, p in enumerate(finding_summary.problems(ctx.flow), 1):
+        short.append("%d. **%s**" % (n, _clean(p["headline"])))
+        short += ["   - " + _clean(point) for point in p["points"]]
+    if short:
+        listed = "\n".join(short) + "\n\n<details><summary>Every finding</summary>\n\n" + listed + "\n\n</details>"
+    return body.rstrip() + "\n\n## Review findings not fixed in this change\n\n" + listed + "\n"
 
 
 def _diff_stat(ctx: Ctx) -> str:
@@ -184,6 +191,7 @@ def run(ctx: Ctx) -> StageResult:
     check = heal.check(ctx, "fast")
     gitops.push(wt, branch)
     head = gitops.head_sha(wt)
+    finding_summary.ensure(ctx)  # for the PR text and the merge card; a failure never stops the ship
 
     pr: Optional[PullRequest] = ctx.provider.find_pr(branch)
     reused = pr is not None

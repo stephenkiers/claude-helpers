@@ -131,6 +131,29 @@ export interface NeedsEntry {
 }
 
 /** GET /api/merge-gate, from scripts/tower/mergecard.py `build`. */
+export interface UnfixedItem {
+  id: string;
+  title: string;
+  copies: string[];
+  asked: boolean;
+  tried: boolean;
+  why: string;
+}
+
+export interface UnfixedFindings {
+  /** Empty when there is no plain-words grouping; the items are then listed one by one. */
+  problems: {
+    headline: string;
+    points: string[];
+    finding_ids: string[];
+    severity: string;
+    count: number;
+    tried: boolean;
+    asked: boolean;
+  }[];
+  items: UnfixedItem[];
+}
+
 export interface MergeRecap {
   level: "ok" | "warn" | "danger";
   warnings: string[];
@@ -148,6 +171,7 @@ export interface MergeRecap {
     fetched_at: string | null;
   };
   sections: { title: string; lines: string[] }[];
+  unfixed?: UnfixedFindings;
   cost_usd: number | null;
   pr_url: string | null;
 }

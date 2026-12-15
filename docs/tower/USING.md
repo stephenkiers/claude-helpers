@@ -454,7 +454,11 @@ Expanding a merge-gate card shows a recap above the buttons:
   could not be worked out. Green: none of these was found, which is not proof the branch is safe.
 - Commits behind and ahead of `origin/<base>`, conflicting files, the date the branch last had the base,
   the last commit date, cost and the pull request.
-- What changed, the check results, review findings, anything deferred or decided, and the files changed.
+- Unfixed review findings, in the verdict box, grouped into problems in plain words with a report count;
+  finding ids are under **Technical details**. flow3 writes the grouping with one model call at ship and keeps
+  it only if it lists every finding exactly once. Without one (an older flow, or a failed call) each finding is
+  its own bullet.
+- What changed, the check results, fixed findings, anything deferred or decided, and the files changed.
 
 **Conflicts.** A card whose branch conflicts with its base has no Merge button; Send back and Stop stay, and
 **Update from main** (the button names the base) takes Merge's place. It merges the base into the branch, runs the

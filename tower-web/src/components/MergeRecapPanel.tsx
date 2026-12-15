@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { getMergeRecap } from "../api";
 import type { MergeRecap, NeedsEntry } from "../types";
+import { UnfixedList } from "./UnfixedList";
 
 const TONES: Record<MergeRecap["level"], { box: string; title: string }> = {
   danger: {
@@ -17,7 +18,7 @@ const TONES: Record<MergeRecap["level"], { box: string; title: string }> = {
   },
 };
 
-const OPEN_BY_DEFAULT = ["What changed", "Check", "Review findings"];
+const OPEN_BY_DEFAULT = ["What changed", "Check"];
 
 function when(iso: string | null): string {
   if (!iso) return "unknown";
@@ -85,6 +86,7 @@ export function MergeRecapPanel({ entry }: { entry: NeedsEntry }) {
             ))}
           </ul>
         )}
+        {recap.unfixed && <UnfixedList unfixed={recap.unfixed} />}
       </div>
       <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">
         {rows(recap).map(([name, value]) => (
