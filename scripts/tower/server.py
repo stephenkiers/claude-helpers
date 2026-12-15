@@ -32,7 +32,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from scripts.workflow import check_queue
 
-from . import (addplan, colors, commands, disk, heals, issue_links, lineup, needs, orchestrator, precedents, reader,
+from . import (addplan, colors, commands, disk, heals, issue_links, lineup, needs, orchestrator, precedents, reader, refs,
                tickets, timeline, timings)
 from .paths import repo_dir, tower_home
 from .store import LockBusy, atomic_write_json, locked, read_json
@@ -343,7 +343,8 @@ class TowerApp:
             "/api/snapshot": self.snapshot, "/api/precedents": self._precedents, "/api/timeline": self._timeline,
             "/api/receipt": self._receipt, "/api/flow": self._flow, "/api/flow-log": self._flow_log, "/api/disk": self._disk,
             "/api/check-queue": self._check_queue, "/api/check-queue/limits": self._check_limits,
-            "/api/command": self._command_status, "/api/merge-gate": self._merge_gate}
+            "/api/command": self._command_status, "/api/merge-gate": self._merge_gate,
+            "/api/ref": self._ref}
         posts: Dict[str, Callable[[Dict[str, Any]], Any]] = {
             "/api/command": self._command, "/api/view": self._view, "/api/orchestrator": self._orchestrator,
             "/api/repo": self._register_repo, "/api/repo/remove": self._remove_repo, "/api/add-plan": self._add_plan,
@@ -627,6 +628,15 @@ class TowerApp:
     def _check_limit(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Queue a change of one repo's per-repo check limit as a command."""
         return self._submit(self._repo(data.get("repo")), "check_limit", {"value": data.get("value")})
+
+    def _ref(self, query: Dict[str, List[str]]) -> Any:
+        """Where ``<target>#<number>`` on a card of ``repo`` points, or ``{"ref": null}``. Read-only."""
+        repo = self._repo(self._param(query, "repo"))
+        number = self._param(query, "number")
+        if not re.fullmatch(r"[1-9][0-9]{0,6}", number):
+            raise ApiError(400, "invalid number")
+        target = (query.get("target") or [""])[0]
+        return {"ref": refs.lookup(repo, target, int(number), config_home())}
 
     def _precedents(self, query: Dict[str, List[str]]) -> Any:
         return precedents.load(self._repo(self._param(query, "repo")))

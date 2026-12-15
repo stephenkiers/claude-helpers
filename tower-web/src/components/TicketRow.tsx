@@ -21,6 +21,7 @@ import { Card } from "./Card";
 import { CommandState } from "./CommandState";
 import { MergeRecapPanel, useMergeRecap } from "./MergeRecapPanel";
 import { Receipt } from "./Receipt";
+import { RefRepo } from "./RefLink";
 import { flowHref, StopActions, StopSummary } from "./StopDetail";
 import { TicketHeader } from "./TicketHeader";
 
@@ -506,7 +507,7 @@ export function TicketRow(props: {
           </p>
         )}
         {entry.kind === "question" && (
-          <>
+          <RefRepo.Provider value={entry.repo}>
             {cards.map((c) => {
               // The retained list stands in only while the entry is unenriched.
               const similar = enriched
@@ -572,7 +573,7 @@ export function TicketRow(props: {
                 Stop waiting
               </button>
             )}
-          </>
+          </RefRepo.Provider>
         )}
         {entry.kind === "merge_gate" && (
           <>
