@@ -617,6 +617,24 @@ two review rounds after the first, or at the first round alone when that round r
 (the light path, #945; the decision is recorded on round 0 and never recomputed). The last review round is followed by a fix round that is not reviewed
 again (the check gate still runs); anything still open is listed at the merge gate.
 
+**The must-do list (#1176).** Some items must not ship unseen. The driver keeps them in flow data `mustdo`
+(`scripts/flow3/mustdo.py`), one item per thing, each `open`, `fixed` or `dispositioned`:
+
+- `answer`: a finding the human answered `fix` on;
+- `sendback`: one point of a send-back note. The note is split without a model: bullet or numbered lines are one
+  point each, else each line, else each sentence. Points get ids `sb<N>-<i>`;
+- `cap`: a critical or high finding of the last review round that is still not fixed when the review rounds run out.
+
+An item is `fixed` only when the fix verifier says so; the verifier rules on each send-back point as it does on a
+finding. A send-back is handled only when every one of its points is closed, not when its fix unit commits.
+
+Before ship, and after any fix round a send-back drove, the fix stage asks one card if any item is still open. It
+lists the open items and offers: try again (one more fix round on them; a note given with it becomes new send-back
+points), file a follow-up issue (the item records the issue), leave as-is (a reason is required; a choice without one
+is asked again), or take over by hand (the flow stops with the worktree and the `resume <issue> --commit` command).
+Every option except try again records a disposition on each open item; try again asks again if items stay open. A
+review round that is the last one routes to fix while any item is open, so the card is always reached.
+
 ### 7.7 Ship
 
 The driver commits, pushes, and opens the PR through the provider, following the repo's config. One cheap call writes the title
@@ -626,7 +644,8 @@ re-run first.
 ### 7.8 Merge
 
 The merge gate is one screen for the human: what changed, check result, findings fixed and open,
-what was deferred and why, every decision that was `assumed` or answered by a principle (overrule
+what was deferred and why, the must-do list (one line per item: fixed, open, or how it was dispositioned with
+its reason), every decision that was `assumed` or answered by a principle (overrule
 any of them here), cost and time. Options: merge, send back with notes (returns to fix), finish (one more fix round on Sonnet over every open fix item, not reviewed, or finish by hand), stop. Reviews are capped but fixing never is: a review after a send-back that finds things to fix still gets its fix round (#1176).
 
 After approval, `mergegate.py`:
