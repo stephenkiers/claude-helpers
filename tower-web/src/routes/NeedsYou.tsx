@@ -1,9 +1,17 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { OrchestratorNotice } from "../components/OrchestratorNotice";
 import { SearchBox } from "../components/SearchBox";
 import { TicketRow } from "../components/TicketRow";
 import { type Drafts, isPicked } from "../drafts";
 import { groupByEpic } from "../epicGroups";
+import {
+  keyOf,
+  pickActive,
+  ticketDomId,
+  useJump,
+  useJumpOnActiveChange,
+  useSetAside,
+} from "../focus";
 import { insertAtRank, useInFlight } from "../inflight";
 import { matchesQuery, type SearchFields } from "../search";
 import type { NeedsEntry, Snapshot } from "../types";
@@ -12,10 +20,6 @@ function visible(snapshot: Snapshot, e: NeedsEntry): boolean {
   const hidden = snapshot.view.repos[e.repo]?.shown === false;
   // A stop is never hidden (scripts/tower/needs.py): a quietly failed ticket must reach the human.
   return !hidden || e.priority === "urgent" || e.kind === "stop";
-}
-
-function keyOf(e: NeedsEntry): string {
-  return `${e.repo}#${e.issue}`;
 }
 
 function hasDraft(key: string): boolean {
@@ -90,9 +94,11 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   // idempotent and a StrictMode double render writes the same values. Keep any write added here idempotent.
   const lastSeen = useRef<Map<string, NeedsEntry>>(new Map());
   for (const entry of serverList) lastSeen.current.set(keyOf(entry), entry);
-  // Keys that already got the expanded default; a key gets it once, the first time it is the listed top.
-  const defaulted = useRef<Set<string>>(new Set());
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  // Rows the reader opened by hand. The active ticket is open too (see focus.ts); a row collapsed by hand is
+  // set aside, so the next ticket becomes the active one.
+  const [openByHand, setOpenByHand] = useState<ReadonlySet<string>>(new Set());
+  const aside = useSetAside();
+  const jump = useJump();
 
   // Tickets with a command on its way. Their rows stay mounted but hidden, so a failure brings back the
   // typed text and the error.
@@ -114,7 +120,7 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
       if (!live) {
         const using =
           typed.current.has(key) ||
-          (opened.current.has(key) && expanded.has(key)) ||
+          (opened.current.has(key) && openByHand.has(key)) ||
           hasDraft(key);
         if (sent || !using) drop.push(key);
       } else if (sent && !flight) {
@@ -149,12 +155,18 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   );
   const shown = matching.filter((d) => !flights.has(d.key));
 
-  const top = waiting[0]?.key;
-  useEffect(() => {
-    if (top === undefined || defaulted.current.has(top)) return;
-    defaulted.current.add(top);
-    setExpanded((prev) => new Set(prev).add(top));
-  }, [top]);
+  const activeRow = pickActive(waiting, aside.isAside);
+  const active = activeRow?.key;
+  const isExpanded = (key: string) => key === active || openByHand.has(key);
+  useJumpOnActiveChange(
+    activeRow
+      ? {
+          key: activeRow.key,
+          id: ticketDomId(activeRow.entry.repo, activeRow.entry.issue),
+        }
+      : undefined,
+    jump,
+  );
 
   // Changed rows: every listed row that left the snapshot, plus every listed live row whose index differs
   // from its index in the server's (filtered) order. The count is positional (the plan's "keys whose position
@@ -190,18 +202,23 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
       <TicketRow
         entry={entry}
         worktree={worktreeOf(snapshot, entry)}
-        expanded={expanded.has(key)}
+        expanded={isExpanded(key)}
+        setAside={aside.isAside(entry) && !isExpanded(key)}
         onToggle={() => {
           opened.current.add(key);
-          setExpanded((prev) => {
+          const opening = !isExpanded(key);
+          setOpenByHand((prev) => {
             const next = new Set(prev);
-            if (next.has(key)) {
-              next.delete(key);
-            } else {
-              next.add(key);
-            }
+            if (opening) next.add(key);
+            else next.delete(key);
             return next;
           });
+          if (opening) {
+            aside.release(key);
+            jump(ticketDomId(entry.repo, entry.issue));
+          } else {
+            aside.setAside(entry);
+          }
         }}
         color={snapshot.repo_meta?.[entry.repo]?.color ?? null}
         issueUrlBase={snapshot.repo_meta?.[entry.repo]?.issue_url_base ?? null}

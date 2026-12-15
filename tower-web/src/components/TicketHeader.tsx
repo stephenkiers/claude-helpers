@@ -23,6 +23,8 @@ export function TicketHeader(props: {
   readOnly?: boolean;
   /** Questions with a pick the reader has not sent yet. */
   unsent?: number;
+  /** The reader collapsed this ticket by hand; it waits, collapsed, in its ranked place. */
+  setAside?: boolean;
 }) {
   const {
     entry,
@@ -42,6 +44,9 @@ export function TicketHeader(props: {
     tagText.push("Urgent");
   }
   tagText.push(entry.stage);
+  if (props.setAside) {
+    tagText.push("set aside");
+  }
   if (entry.epic) {
     tagText.push(entry.epic);
   }

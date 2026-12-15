@@ -355,7 +355,7 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   agent was stopped by the commit), **Commit and resume** refuses protected files and lists them; commit or
   revert them by hand in the worktree, then resume. Tower's Commit and resume shows that refusal in the
   receipt; it does not hide the button.
-- **Needs you.** One collapsible row per ticket, the top one expanded. The tag row shows repo pill, stage,
+- **Needs you.** One collapsible row per ticket. The first ticket you have not set aside is the active one: it is expanded and scrolled to the top. Collapsing a ticket sets it aside for this browser tab (it keeps its place as a one-line row tagged "set aside"), and the next ticket becomes active and scrolls into view; expand a set-aside row to bring it back. A set-aside ticket re-expands by itself when new work arrives on it (a new question, merge gate or stop). Sending a reply, or a ticket leaving the list, moves you to the next ticket the same way, and committing a pick scrolls the next open question (or the reply box) to the top. The tag row shows repo pill, stage,
   epic, tags, and a summary like "2 questions · waiting 5m". Each row expands to show option mini-cards
   (label, Recommended badge, consequence, a red **Risk** box when the option has one (never cut), option impact, affects chips, a vote tally such as "2 for, 1 against,
   1 prefer another, 1 no view" (the last two are omitted when zero) that opens the reasons, Select this option) and similar
