@@ -10,6 +10,8 @@ from typing import Optional, Tuple
 from scripts.flow3.config import MAX_REVIEW_ROUNDS
 from scripts.flow3.types import Action, Event, FlowState, make_stop
 
+LOOP_EXTRA_ROUNDS = 2  # review rounds past the cap before a never-finishing fix loop is stopped (#1187)
+
 # Stages whose completion simply moves to the next stage.
 _NEXT = {
     "worktree": "plan",
@@ -70,6 +72,12 @@ def step(state: FlowState, event: Event, resume_command: str) -> Tuple[FlowState
             # is not reviewed again. A send-back's own fix is reviewed (the fix step reports after_last_review
             # false for it), and the review after it is capped like any other (#1176).
             return _run(state, "ship")
+        if stage == "fix" and state.review_round >= MAX_REVIEW_ROUNDS + LOOP_EXTRA_ROUNDS:
+            # A fix stage that never reports after_last_review would loop review and fix forever (#1187). Past the
+            # cap plus a fixed margin, stop and hand it to the human; taking over is the escape hatch.
+            stop = make_stop("human", f"review and fix are still looping after {state.review_round} review rounds; "
+                             "take over by hand", state.stage, resume_command)
+            return dataclasses.replace(state, status="stopped", stop=stop), Action("stop", stop=stop)
         if stage in _NEXT:
             return _run(state, _NEXT[stage])
         if stage == "review":
