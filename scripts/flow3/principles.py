@@ -268,7 +268,7 @@ def mark_overruled(repo: str, flow_name: str, question_id: str, new_answer: str,
     append_decision(repo, base)
 
 
-def _superseded(rows: List[Dict[str, Any]]) -> Set[Tuple[Any, Any]]:
+def superseded(rows: List[Dict[str, Any]]) -> Set[Tuple[Any, Any]]:
     """(flow, id) pairs that a later overrule record replaced."""
     return {(r.get("flow"), r.get("id")) for r in rows if r.get("overruled")}
 
@@ -279,7 +279,7 @@ def prior_decisions(repo: str, themes: List[str], limit: int = 5) -> List[Dict[s
     if not wanted:
         return []
     rows = read_decisions(repo)
-    replaced = _superseded(rows)
+    replaced = superseded(rows)
     out: List[Dict[str, Any]] = []
     for row in reversed(rows):
         if not row.get("overruled") and (row.get("flow"), row.get("id")) in replaced:

@@ -26,7 +26,7 @@ os.environ.pop("FLOW3_LIMIT_CEILING_SECS", None)
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import context, gitops, heal, mergegate, questions, runner  # noqa: E402
+from scripts.flow3 import context, gitops, heal, mergegate, questions, runner, spec_weaken  # noqa: E402
 from scripts.flow3.types import CheckRun  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import FlowStop  # noqa: E402
@@ -571,8 +571,61 @@ h.test_result("#812: the kept file is recorded as kept",
 b = edit_box("e-unclassified", NEWTIGHT, [])
 res = implement.run(b.ctx)
 card = card_of(b) if res.kind == "needs_human" else {}
-h.test_result("an edit the judge did not classify counts as weakens: reverted and asked",
-              res.kind == "needs_human" and b.read("tests/test_old.py") == OLD and card.get("kind") == "risk", str(res))
+h.test_result("an edit the judge did not classify twice counts as weakens: reverted and asked (#1118: judged again alone)",
+              res.kind == "needs_human" and b.read("tests/test_old.py") == OLD and card.get("kind") == "risk"
+              and labels(b) == ["test-edits", "edit-judge", "edit-judge"], "%s %s" % (res, labels(b)))
+
+# #1118: the second, single-file judge call classifies what the first left out.
+b = mkbox("e-rejudged", mkplan(two=False, edits=EDITS), files={"tests/test_old.py": OLD})
+b.script([w("test-edits", "tests/test_old.py", NEWTIGHT), {"role": "edit_judge", "output": {"edits": []}},
+          {"role": "edit_judge", "output": {"edits": [{"file": "tests/test_old.py", "verdict": "keeps_or_tightens",
+                                                       "reason": "adds one"}]}},
+          w("unit-u1", "src/a.py")])
+res = implement.run(b.ctx)
+h.test_result("#1118: a file the judge left unclassified is judged once more alone; a pass there applies it, no card",
+              res.kind == "done" and questions.open_batch(b.flow) is None and b.read("tests/test_old.py") == NEWTIGHT
+              and labels(b) == ["test-edits", "edit-judge", "edit-judge", "unit-u1"]
+              and b.flow.data("implement")["test_edits"][0]["verdict"] == "keeps_or_tightens", str(labels(b)))
+
+# #1118: a comment-only edit is applied with no judge and no card.
+NEWCOMMENT = "def test_old():\n    # why these hold\n    assert 1 == 1  # one\n\n    assert 2 == 2\n"
+b = mkbox("e-comment", mkplan(two=False, edits=EDITS), files={"tests/test_old.py": OLD})
+b.script([w("test-edits", "tests/test_old.py", NEWCOMMENT), w("unit-u1", "src/a.py")])
+res = implement.run(b.ctx)
+h.test_result("#1118: a comment-only edit to an existing test is applied with no judge call and no card",
+              res.kind == "done" and questions.open_batch(b.flow) is None and b.read("tests/test_old.py") == NEWCOMMENT
+              and labels(b) == ["test-edits", "unit-u1"]
+              and b.flow.data("implement")["test_edits"][0] == {"file": "tests/test_old.py", "verdict": "comment_only",
+                                                                 "reason": "only comments or blank lines changed",
+                                                                 "applied": True},
+              "%s %s" % (labels(b), b.flow.data("implement")["test_edits"]))
+
+# #1118: comment_only, one table: (before, after, path, expected).
+for before, after, path, want in (
+        (OLD, NEWCOMMENT, "t.py", True),
+        (OLD, NEWWEAK, "t.py", False),  # an assert is gone
+        ("def test_a():\n    assert x == 1\n", "def test_a():\n    assert x == 2\n", "t.py", False),
+        ('s = "# a"\n', 's = "# b"\n', "t.py", False),  # a hash inside a string is code
+        ("def t():\n    if a:\n        x()\n    y()\n", "def t():\n    if a:\n        x()\n        y()\n", "t.py",
+         False),  # indentation is code
+        (OLD, OLD, "t.py", False),  # no change at all
+        ("it('a', () => { expect(1).toBe(1); });\n", "// why\nit('a', () => { expect(1).toBe(1); });\n",
+         "a.test.ts", True),
+        ("it('a', () => { expect(1).toBe(1); });\n", "it('a', () => { expect(1).toBe(1); }); // ok\n",
+         "a.test.ts", False),  # #1117 F1: only whole-line comments count outside Python
+        ("it('a', () => { expect(1).toBe(1); });\n", "it('a', () => { expect(1).toBe(2); });\n", "a.test.ts", False),
+        ("run x\n", "# note\nrun x\n", "t.sh", True),
+        ("run x\n", "run x  # again\n", "t.sh", False),  # #1117 F1: a comment after code is not counted
+        ("def f(:\n  # a\n", "def f(:\n  # b\n", "bad.py", False)):  # #1117 F1: untokenizable Python fails closed
+    h.test_result("comment_only(%r -> %r, %s) is %s" % (before[:24], after[:24], path, want),
+                  spec_weaken.comment_only(before, after, path) is want)
+
+# #1117 F31: _wanted_for matches the plan's entries with gitops.match_any, like the rest of flow3.
+_w31 = [{"file": "tests/**/test_x.py", "why": "glob"}, {"file": "tests/unit/", "why": "dir"}, {"file": "b.py", "why": "b"}]
+h.test_result("F31: _wanted_for finds a `**` glob and a directory entry, and falls back to all when none names it",
+              [e["why"] for e in implement._wanted_for(_w31, "tests/a/b/test_x.py")] == ["glob"]
+              and [e["why"] for e in implement._wanted_for(_w31, "tests/unit/test_y.py")] == ["dir"]
+              and implement._wanted_for(_w31, "other.py") == _w31)
 
 # #928: a check fixer that edits a test which existed before the flow goes to the edit judge.
 def fixer_box(name: str, verdict: Dict[str, Any]) -> Box:

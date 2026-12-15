@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from _test_harness import Harness  # noqa: E402
-from scripts.flow3.spec_weaken import release_for, weakened  # noqa: E402
+from scripts.flow3.spec_weaken import comment_only, release_for, weakened  # noqa: E402
 
 h = Harness("flow3 spec_weaken")
 
@@ -58,5 +58,29 @@ RELEASE = [
 for name, named, human, want_release in RELEASE:
     got_release = release_for(named, SPEC, config, human)
     h.test_result("release_for: %s" % name, got_release == want_release, str(got_release))
+
+# #1117 F1: comment_only fails closed. The cases reviewers reproduced, each a real code change that a string-blind
+# comment strip read as comment-only: (name, before, after, path).
+BYPASS = [
+    ("a `//` inside a string", "expect(f()).toBe('a');\n", "expect(f()).toBe('a // b');\n", "a.test.ts"),
+    ("a URL literal", "const u = 'http://x/a';\nexpect(get(u)).toBe(1);\n",
+     "const u = 'http://x/b';\nexpect(get(u)).toBe(1);\n", "a.test.ts"),
+    ("a deletion after a `#` in a string", 'echo "a#b" && test -f x\n', 'echo "a#b"\n', "t.sh"),
+    ("a deletion between two glob literals", 'const a = "src/*.ts";\nexpect(1).toBe(1);\nconst b = "lib/**/x";\n',
+     'const a = "src/*.ts";\nconst b = "lib/**/x";\n', "a.test.ts"),
+    ("a snapshot file", "exports[`a`] = `1`; // x\n", "exports[`a`] = `2`; // x\n", "a.snap"),
+    ("a glob `/*` then a changed line", "run src/*\nassert_ok 1\n", "run src/*\nassert_ok 2\n", "t.bats"),
+    ("Python that does not tokenize", "def f(:\n    assert x == 1  # a\n", "def f(:\n    pass  # a\n", "t.py"),
+    ("a `#` inside a Python string", 's = "x # y"\n', 's = "x # z"\n', "t.py"),
+]
+for name, before, after, path in BYPASS:
+    h.test_result("#1117 F1: comment_only is False for %s" % name, comment_only(before, after, path) is False)
+KEEP = [
+    ("a whole-line `//` comment", "expect(1).toBe(1);\n", "// why\nexpect(1).toBe(1);\n", "a.test.ts"),
+    ("a Python comment after code", "assert x == 1\n", "assert x == 1  # why\n", "t.py"),
+    ("a whole-line `#` comment in shell", "run x\n", "  # why\nrun x\n", "t.sh"),
+]
+for name, before, after, path in KEEP:
+    h.test_result("#1117 F1: comment_only is True for %s" % name, comment_only(before, after, path) is True)
 
 h.summarize_and_exit()

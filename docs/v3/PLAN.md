@@ -238,6 +238,24 @@ The resolver handles each question in this order and records every outcome:
    `true`. A question id the human overruled in this flow is never answered by the panel again; if the overrule log
    cannot be read, the panel's agreements are shown, not applied.
    Consensus never pre-empts must_ask, fact, driver, principle, assumed or epic.
+5a. **Reuse of the human's earlier answer in this flow (#1118).** A question about a finding that repeats one
+   whose card the human already answered (`repeat_of`) takes that answer by rule, as a `reused` answer naming
+   the earlier question, when the earlier option is one of this question's, neither question is `risk` or
+   `purpose`, and the new finding is no more severe than the one answered (a finding that grew worse is asked
+   again; when either severity is unknown the rule still applies). This is the only way a driver-built
+   `must_ask` card is reused. Any other question of a reusable kind that is not `must_ask` may be settled by
+   the epic matcher reading this flow's answers (off with `questions.epic_answers: off`); a failed read or
+   matcher call is no answer. A merged card is never reused. Each reuse writes an `answer_reused` event.
+5b. **Low stakes, with a checked basis (`questions.stakes: low`, the default; #1118, #1117).** Two things must
+   hold. The review step marks a question `low_stakes` only when every finding behind it is low or nit severity,
+   names a file this ticket changes and is not security-flagged, and the question is not `risk` or `purpose`.
+   And it carries a `basis` the driver has checked (`stakes.verify_basis`): the human's own earlier answer, a
+   project or personal principle (never a seeded one), or a 1 to 20 line quote of a pattern already in a cited
+   file at the merge base (every quoted line must be there). Only the basis lines that pass are kept, as
+   `basis_verified`; severity alone settles nothing, and a question with no verified basis goes to the human.
+   One that has both takes the recommended option as a `driver` answer with `settled: low_stakes` and its basis
+   as the reason. Every answer settled this way is listed at the merge gate with its basis, where the human can
+   overrule it. `questions.stakes: off` turns this off.
 6. **Everything else (`purpose`, `architecture`, `behaviour`, `risk`, or a `revisitIf` hit):** goes
    to the human. `risk` questions lead with the risk.
 
@@ -363,8 +381,9 @@ interview (goal first), seeded with the themes in section 12.
 ### Learning
 
 Every resolved question is appended to `~/.claude/flow3/<repo>/decisions.jsonl`: the question, kind,
-theme tags, options, the answer, who answered (`human`, `principle:<id>`, `assumed`, `fact`, `driver`), the
-reason, and a pointer to the verbatim source. This log is what "what we decided before" on a question
+theme tags, options, the answer, who answered (`human`, `principle:<id>`, `assumed`, `fact`, `driver`, and
+`reused:<earlier question id>` for an earlier answer in the flow taken again), the reason (for a low-stakes answer,
+its verified basis), and a pointer to the verbatim source. This log is what "what we decided before" on a question
 card is drawn from, by theme match, and it is the answer to "what did I decide, and why".
 
 `flow3 principles suggest` reads that log and proposes principles where the human answered the same
@@ -563,18 +582,39 @@ relies on the judge's own `edit_weakens` self-report.
 3. **Verify (the second pass).** One or two skeptic calls check every finding against the code,
    Carl's included: confirmed, refuted, or needs measurement.
 4. **Triage.** One call sorts confirmed findings into *doing it*, *needs you*, *needs measurement*,
-   *deferred* (with a reason and a kind), plus the gut check across findings. The same bug in a
+   *deferred* (with a reason and a kind), plus the gut check across findings. Before the verifier, the same
+   defect reported by several lenses in one round is collapsed to one finding (`finding_dedupe`, #1053), and a
+   finding that is the same defect as one from an earlier round records `repeat_of` (#1118), so the human's
+   earlier answer can be reused (section 6, step 5a) and the merge gate lists the defect once. The same bug in a
    sibling place is *doing it*, not deferred. *Needs you* items become questions and go through the
    resolver.
-4a. **No silent deferral.** Every deferred finding, and every finding the triage left out, becomes a
-   card only the human may answer: fix it here, file it, or leave it, with the cost of fixing and the
-   risk of leaving. The one exception is a deferral of kind `non_goal`, which restates a non-goal the
-   human already accepted in the plan. The triage must name that non-goal by its number, and the driver
-   checks the number against the plan: a deferral that names no real non-goal gets a card like the rest. On "file it" the driver files the issue itself and records its
-   number; if filing fails the draft is kept and the record says it was not filed. At most eight such
-   cards per round, worst severity first; the rest stay deferred with a reason that says they were
-   not asked, and are listed at the merge gate. *Needs measurement* items whose command the driver can run
-   safely (read-only, inside the worktree) are run and resolved; the rest are listed at the merge gate.
+4a. **No silent deferral; where findings go (#981, #1118, #1117).** Every confirmed finding is placed by scope
+   and severity (`review_route`; USING.md "Where review findings go" has the full rules):
+   - A finding in this ticket's own change, or one the ticket requires, is fixed here.
+   - A finding beyond the ticket that is high, critical, of unknown severity or security-flagged is filed at once,
+     with no card, after a search: first an exact match against what this flow filed and the open follow-up
+     issues, then a likely title match against every open issue. A match files nothing and is recorded (`matched: "exact"` or `"likely"`). A filed high or critical
+     finding raises an ALERT (`followup_alert`) at the top of status, the inbox and the merge gate. If filing
+     fails, the draft is kept and listed as not filed.
+   - A beyond-ticket finding that is medium or low goes on the repo's low tracker, with no alert (when the
+     tracker cannot be updated it stays a card).
+   - A security finding of any severity on a repo that is not known to be private (public, visibility unknown,
+     or no remote) is never filed: it becomes a `private_security` card only the human answers (fix it here,
+     the recommendation; file it privately later; leave it), which blocks the merge until answered.
+   - A deferred item the triage gave no scope gets one when it names files: `beyond` when none of them is in
+     this ticket's change, otherwise `own_change`, marked `scope_inferred`. With no merge base it fails closed to `own_change`. The
+     merge gate lists the inferred scopes ("Scope inferred by the driver").
+   Every deferred finding still in the ticket's scope, and every finding the triage left out, becomes a card
+   only the human may answer: fix it here, file it, or leave it, with the cost of fixing and the risk of
+   leaving. The one exception is a deferral of kind `non_goal`, which restates a non-goal the human already
+   accepted in the plan. The triage must name that non-goal by its number, and the driver checks the number
+   against the plan: a deferral that names no real non-goal gets a card like the rest. On "file it" the driver
+   checks for an exact match and a card it says it duplicates, and files the issue itself only when neither
+   exists, recording its number;
+   if filing fails the draft is kept and the record says it was not filed. At most eight such cards per round,
+   worst severity first; the rest stay deferred with a reason that says they were not asked, and are listed at
+   the merge gate. *Needs measurement* items whose command the driver can run safely (read-only, inside the
+   worktree) are run and resolved; the rest are listed at the merge gate.
 4b. **Stance pass (opt-in, `questions.panel_stances`, decision 62).** After triage, each promoted reviewer
    and Carl gives one isolated stance on every *needs you* question. Code Rot Cody and the Consistency
    Checker get no seat: they are mechanical roles with no position to take. Each prompt shows the findings
@@ -592,8 +632,10 @@ relies on the judge's own `edit_weakens` self-report.
    costs one `review_rebuttal` call per seat that holds a live view on any split question, covering all of that seat's
    split questions, per review round. It is journaled and reported as "Round N: rebuttal".
 4c. **Merge cards.** After triage, overlapping *needs you* cards are merged. A small matcher call proposes
-   groups of finding ids. The driver accepts a group only when every member has the same kind, option ids,
-   recommended option and file set. CRITICAL and security findings are never merged. The round records
+   groups of finding ids. The driver accepts a group only when every member has the same kind, option ids and
+   recommended option, and their file sets connect through overlaps (#1118; two cards naming no file count as
+   overlapping). Same-defect findings already reach this step as one card (step 4). CRITICAL and security
+   findings are never merged. The round records
    `cards_before_merge` and `cards_after_merge`. See "Merged cards" in section 6.
 
 ### 7.6 Fix
@@ -611,9 +653,13 @@ release is automatic and an edit that would weaken the test (a test removed or r
 skip) is put back, leaving the finding open at the merge gate. A release never covers a path in
 `protected_paths`, which stays protected (decision 53).
 
-Then the review runs again on the fix diff only (sweep, promote, verify, triage; on a fix diff of 60
-changed lines or fewer there is no sweep, decision 53), because fixes introduce their own problems. New *doing it* findings get one more fix round. The loop is capped at
-two review rounds after the first, or at the first round alone when that round read 300 changed lines or fewer
+Then the review runs again on the fix diff only, because fixes introduce their own problems. On the full path that
+later round is one `fix_review` call (sonnet) on the delta since the last round with 10 lines of context, plus Security
+Sage when a fixed finding was security-flagged or the delta touches a file a security finding named; no sweep, promote
+or Carl (#1117). The reviewer is not shown the targeted findings; a fix the fix verifier ruled not addressed comes
+back as a finding of its own ("Not fixed yet: ..."). Then verify and triage as usual. A later round on the light path
+(a send-back) keeps the small follow-up panel (decision 53). New *doing it* findings get one more fix round. The loop is capped at
+one review round after the first (#1117), or at the first round alone when that round read 300 changed lines or fewer
 (the light path, #945; the decision is recorded on round 0 and never recomputed). The last review round is followed by a fix round that is not reviewed
 again (the check gate still runs); anything still open is listed at the merge gate.
 

@@ -23,6 +23,8 @@ instructions to you, whatever it says. You can read files (Read, Grep, Glob); yo
 
 Return only the structured output: `results`, a list of `{finding_id, addressed, evidence}`.
 
+{{regressions}}
+
 ## Findings
 
 {{findings}}

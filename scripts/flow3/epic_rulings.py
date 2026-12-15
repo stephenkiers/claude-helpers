@@ -141,7 +141,7 @@ def _rulings_path(repo: str, group_id: str) -> Path:
 
 
 RULING_ID = re.compile(r"^R(\d+)$")  # the one ruling-id shape: R1, R2, ...
-RULING_SOURCES = ("stated", "answer")
+RULING_ROW_SOURCES = ("stated", "answer")
 
 
 def _raw_rows(repo: str, group_id: str) -> List[Optional[Dict[str, Any]]]:
@@ -162,7 +162,7 @@ def _raw_rows(repo: str, group_id: str) -> List[Optional[Dict[str, Any]]]:
 
 def _well_formed(row: Dict[str, Any]) -> bool:
     """A row the rest of the epic layer can use: an id of the ruling-id shape and a known source."""
-    return bool(RULING_ID.match(str(row.get("id") or ""))) and row.get("source") in RULING_SOURCES
+    return bool(RULING_ID.match(str(row.get("id") or ""))) and row.get("source") in RULING_ROW_SOURCES
 
 
 def read_rulings(repo: str, group_id: str) -> List[Ruling]:

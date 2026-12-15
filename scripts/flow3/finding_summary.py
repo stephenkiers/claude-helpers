@@ -10,7 +10,7 @@ import hashlib
 import json
 from typing import Any, Dict, List, Optional
 
-from scripts.flow3 import heal, prompts, record, schemas
+from scripts.flow3 import gate_open, heal, prompts, record, schemas
 from scripts.flow3.context import Ctx
 from scripts.flow3.types import CallSpec
 
@@ -53,20 +53,30 @@ def still_open(flow: Any) -> List[Doc]:
     review = [r for r in flow.data("review").get("rounds") or [] if isinstance(r, dict)]
     findings = {str(f.get("id")): f for r in review for f in r.get("findings") or [] if isinstance(f, dict)}
     gone = {str(i) for f in findings.values() for i in f.get("merged") or []}
-    done = {str(i) for r in rounds for i in r.get("fixed") or [] if str(i) not in gone}
+    done = {i for i in gate_open.fixed_ids(rounds) if i not in gone}
     asked = {str(k) for r in review for k, a in _d(r.get("answers")).items()
              if _d(a).get("source") == "human" and _d(a).get("option_id") == "fix"}
-    ids = [fid for fid, f in findings.items() if f.get("bucket") == "doing_it" and fid not in done]
+    # A fix that did not land is raised again in the next review round (#1117); only that finding is listed.
+    carried = gate_open.carried_ids(review)
+    ids = [fid for fid, f in findings.items() if f.get("bucket") == "doing_it" and fid not in done and fid not in carried]
     for i in (rounds[-1].get("open") or []) if rounds else []:
-        if str(i) not in ids and str(i) not in done and str(i) not in gone:
+        if str(i) not in ids and str(i) not in done and str(i) not in gone and str(i) not in carried:
             ids.append(str(i))
     last = rounds[-1] if rounds else {}
+    # Regressions a fix check found in a fix: no review round read that fix, so they are open until fixed.
+    regressed: Dict[str, Doc] = {}
+    for g in gate_open.open_regressions(rounds):
+        gid = str(g["id"])
+        if gid not in ids:
+            ids.append(gid)
+            regressed[gid] = g
     out: List[Doc] = []
     for fid in ids:
-        f = findings.get(fid, {})
+        f = findings.get(fid) or regressed.get(fid, {})
         out.append({"id": fid, "title": str(f.get("title") or ""), "detail": str(f.get("detail") or ""),
                     "file": str(f.get("file") or ""), "severity": str(f.get("severity") or ""),
-                    "why": open_reason(fid, last), "asked": fid in asked,
+                    "why": gate_open.regression_reason(regressed[fid]) if fid in regressed else open_reason(fid, last),
+                    "asked": fid in asked,
                     "copies": [str(i) for i in f.get("merged") or []]})
     return out
 

@@ -214,6 +214,34 @@ spend = tm.flow_spend([call(1.0), ev(2, "stage_start", stage="plan"), call(2.0, 
                        ev(4, "stage_start", stage="implement"), call(4.0, parsed=True, timed_out=True)])
 check("T11 spend", (spend.cost_usd, spend.plan_cost_usd, spend.unpriced_calls, spend.calls), (7.0, 2.0, 2, 4))
 
+# T11b: review rounds after round 0 are priced apart (#1117); a fix stage between them is not counted.
+spend = tm.flow_spend([ev(1, "stage_start", stage="review"), ev(1, "review_round", round=0), call(3.0),
+                       ev(2, "stage_end", stage="review", outcome="done"), ev(2, "stage_start", stage="fix"), call(5.0),
+                       ev(3, "stage_end", stage="fix", outcome="done"), ev(3, "stage_start", stage="review"),
+                       ev(3, "review_round", round=1), call(0.5), call(0.25),
+                       ev(4, "stage_end", stage="review", outcome="done"), ev(4, "stage_start", stage="ship"), call(1.0)])
+check("T11b later review spend", (spend.cost_usd, spend.followup_review_cost_usd), (9.75, 0.75))
+
+# T11c: what later review rounds found, and what of it reached the merge gate (#1117, owner's decision Q2).
+doc = {"data": {"review": {"rounds": [
+    {"round": 0, "findings": [{"id": "r0-1", "severity": "high", "bucket": "doing_it"}]},
+    {"round": 1, "findings": [{"id": "r1-1", "severity": "high", "bucket": "doing_it"},
+                              {"id": "r1-2", "severity": "low", "bucket": "doing_it"},
+                              {"id": "r1-3", "severity": "critical", "status": "refuted"}]}]},
+    "fix": {"rounds": [{"fixed": ["r0-1"]}, {"fixed": ["r1-1"], "regressions": [{"id": "x"}]}]}}}
+check("T11c later findings", tm._followup_counts(doc), (2, 1, 2))
+# F33: at gate uses the merge gate's own rules: a regression a later fix round fixed, a regression recorded twice,
+# and a later finding carried into the next round as not landed are each counted once or not at all.
+doc33 = {"data": {"review": {"rounds": [
+    {"round": 0, "findings": []},
+    {"round": 1, "findings": [{"id": "r1-1", "severity": "high", "bucket": "doing_it"}]},
+    {"round": 2, "findings": [{"id": "r2-1", "severity": "high", "bucket": "doing_it", "source": "not_landed",
+                               "repeat_of": "r1-1"}]}]},
+    "fix": {"rounds": [{"fixed": [], "regressions": [{"id": "g0-1"}, {"id": "g0-2"}]},
+                       {"fixed": ["g0-1"], "regressions": [{"id": "g0-2"}]}]}}}
+check("F33 at gate counts what the gate lists open", tm._followup_counts(doc33), (2, 2, 2))
+check("T11c no later round", tm._followup_counts({"data": {"review": {"rounds": [{"round": 0}]}}}), (None, None, None))
+
 # T12
 home = Path(temp_dir(prefix="flow3-metrics-home-"))
 os.environ["FLOW3_HOME"] = str(home)

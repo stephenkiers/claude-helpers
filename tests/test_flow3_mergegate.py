@@ -153,6 +153,25 @@ for needle, label in [("local://g1-origin/pr/1", "PR url"), ("Write the X module
 h.test_result("screen shows the principle decision and how to overrule it",
               "P3" in text and "Use retries?" in text and "overrule" in text)
 
+b = Box("g1s")  # #1117: items whose scope the driver inferred are listed at the gate with what became of them
+b.flow.set_data("review", {"rounds": [{
+    "findings": [{"id": "r0-1", "title": "Tidy loop", "file": "src/a.py"},
+                 {"id": "r0-2", "title": "Old helper", "file": "lib/b.py"},
+                 {"id": "r0-3", "title": "Stated scope", "file": "src/a.py"}],
+    "triage": {"doing_it": [{"finding_id": "r0-1", "scope": "own_change", "scope_inferred": True},
+                            {"finding_id": "r0-3", "scope": "own_change"}],
+               "deferred": [{"finding_id": "r0-2", "reason": "R", "scope": "beyond", "scope_inferred": True}]},
+    "filed": {"r0-2": {"issue": 77}}}]})
+b.flow.set_data("fix", {"rounds": [{"fixed": ["r0-1"], "open": []}]})
+si = mergegate.screen(b.ctx)
+part = si.split("Scope inferred by the driver (2)")[-1].split("\n\n")[0] if "Scope inferred by the driver (2)" in si else ""
+h.test_result("gate: a section lists each item whose scope the driver inferred, with its files and outcome",
+              "r0-1 (Tidy loop): inferred own_change from the files it names (src/a.py); fixed" in part
+              and "r0-2 (Old helper): inferred beyond from the files it names (lib/b.py); filed as #77" in part
+              and "r0-3" not in part, si)
+h.test_result("gate: no scope-inferred section when nothing was inferred",
+              "Scope inferred" not in mergegate.screen(Box("g1t").ctx))
+
 b = Box("g1b")
 b.flow.set_data("review", {"rounds": [
     {"findings": [{"id": "F1", "title": "Null deref", "bucket": "doing_it"}]},
@@ -177,6 +196,45 @@ h.test_result("gate: open count is distinct items and a keeper shows its merged 
               "Open (2), not fixed" in dd and dd.count("(also r0-3, r0-5)") == 1
               and "Fixed: r0-4 (Bad name) (also r0-6)" in dd
               and "- r0-3" not in dd and "- r0-5" not in dd and "- r0-6" not in dd, dd)
+b = Box("g1n")  # #1117: a fix that did not land is raised again as a later finding; only that one is listed
+b.flow.set_data("review", {"rounds": [
+    {"findings": [{"id": "r0-1", "title": "Leak", "bucket": "doing_it"}]},
+    {"findings": [{"id": "r1-1", "title": "Not fixed yet: Leak", "bucket": "doing_it", "repeat_of": "r0-1",
+                   "source": "not_landed"}]}]})
+b.flow.set_data("fix", {"rounds": [{"fixed": [], "open": ["r0-1"]}, {"fixed": ["r1-1"], "open": []}]})
+nl = mergegate.screen(b.ctx)
+h.test_result("gate: a not-landed original fixed through its carrier is not listed open",
+              "Open: none" in nl and "- r0-1" not in nl, nl)
+b = Box("g1g")  # a regression the last fix check found is listed open by its id, with where it is
+b.flow.set_data("review", {"rounds": [{"last_round": True,
+                                       "findings": [{"id": "r1-1", "title": "Leak", "bucket": "doing_it"}]}]})
+b.flow.set_data("fix", {"rounds": [{"fixed": ["r1-1"], "open": [], "regressions": [
+    {"id": "g1-1", "title": "Caller now passes None", "severity": "high", "file": "src/a.py"}]}]})
+gr = mergegate.screen(b.ctx)
+h.test_result("gate: a regression the last fix check found is listed open by id, title and file",
+              "Open (1), not fixed" in gr and "- g1-1 (Caller now passes None)" in gr
+              and "fix introduced" in gr and "src/a.py" in gr, gr)
+b2 = Box("g1r")  # #1117 F2: a send-back fix round records no regressions; the earlier one's stay open until fixed
+b2.flow.set_data("review", {"rounds": [{"findings": [{"id": "r1-1", "title": "Leak", "bucket": "doing_it"}]}]})
+reg = {"id": "g1-1", "title": "Caller now passes None", "severity": "high", "file": "src/a.py"}
+b2.flow.set_data("fix", {"rounds": [{"fixed": ["r1-1"], "open": [], "regressions": [reg]},
+                                    {"fixed": [], "open": [], "regressions": []}]})
+sb = mergegate.screen(b2.ctx)
+h.test_result("gate: a regression an earlier fix check found stays open after a send-back fix round",
+              "Open (1), not fixed" in sb and "- g1-1 (Caller now passes None)" in sb and "fix round 0" in sb, sb)
+b2.flow.set_data("fix", {"rounds": [{"fixed": ["r1-1"], "open": [], "regressions": [reg]},
+                                    {"fixed": ["g1-1"], "open": [], "regressions": []}]})
+sf = mergegate.screen(b2.ctx)
+h.test_result("gate: a regression a later fix round fixed is not open", "Open: none" in sf and "- g1-1" not in sf, sf)
+b2 = Box("g1o")  # #1117 F3: the round after a not-landed fix has no doing_it (its carrier was refuted)
+b2.flow.set_data("review", {"rounds": [
+    {"findings": [{"id": "r0-1", "title": "Leak", "bucket": "doing_it"}]},
+    {"findings": [{"id": "r1-1", "title": "Not fixed yet: Leak", "status": "refuted", "repeat_of": "r0-1",
+                   "source": "not_landed"}]}]})
+b2.flow.set_data("fix", {"rounds": [{"fixed": [], "open": ["r0-1"], "not_landed": ["r0-1"]}]})
+cr = mergegate.screen(b2.ctx)
+h.test_result("gate: a carried original is not listed again through the last fix round's open list",
+              "Open: none" in cr and "- r0-1" not in cr, cr)
 h.test_result("gate: an open finding the last fix round recorded says why",
               "L1 (Late one): " + finding_summary.open_reason("L1", {"open": ["L1"]}) in late, late)
 for fid, rnd, want in [("L1", {"open": ["L1"]}, True), ("L1", {"open": ["L2"]}, False), ("L1", {}, False),
@@ -830,5 +888,16 @@ section = crashed.split("\nTests added (inform only)\n", 1)[1].split("\n\n", 1)[
 h.test_result("#1077: a guard crash is one line and the gate still renders its choices",
               section == "  test guard: unavailable (RuntimeError: index locked)"
               and "merge  |  send back with notes  |  stop" in crashed, section)
+
+# #1117: a high finding filed as a follow-up is an alert at the top of the merge gate, before what changed.
+b = Box("g-alert")
+b.flow.event(record.FOLLOWUP_ALERT, finding="r0-1", issue=42, severity="critical", title="Secret in the log",
+             how="filed")
+alert_text = mergegate.screen(b.ctx)
+h.test_result("#1117: the merge gate opens with the follow-up alert section",
+              "ALERTS: high/critical findings filed as follow-up issues" in alert_text
+              and "[critical] Secret in the log -> #42 (filed)" in alert_text
+              and alert_text.index("ALERTS") < alert_text.index("What changed"), alert_text[:600])
+h.test_result("#1117: with no alert the section is absent", "ALERTS" not in mergegate.screen(Box("g-noalert").ctx))
 
 h.summarize_and_exit()

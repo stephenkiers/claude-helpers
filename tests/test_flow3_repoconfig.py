@@ -483,6 +483,15 @@ h.test_result("template round trip keeps questions.confirm_plan false",
 h.test_result("template writes confirm_plan true by default",
               repoconfig.parse(repoconfig.render({"check": {"full": "x"}})).questions_confirm_plan is True)
 
+# questions.stakes: YAML 1.1 reads an unquoted `off` as false (#1117 F10)
+h.test_result("F10: questions.stakes: off (unquoted) parses as off",
+              repoconfig.parse("check: {full: x}\nquestions:\n  stakes: off\n").questions_stakes == "off")
+h.test_result("F10: questions.stakes: \"off\" (quoted) parses as off, and the default is low",
+              repoconfig.parse('check: {full: x}\nquestions:\n  stakes: "off"\n').questions_stakes == "off"
+              and repoconfig.parse("check: {full: x}\n").questions_stakes == "low")
+h.test_result("F10: questions.stakes: true is still rejected",
+              raises(BASE_YAML + "questions:\n  stakes: true\n", "questions.stakes"))
+
 # questions.panel_stances
 h.test_result("questions.panel_stances defaults to False",
               repoconfig.parse("check: {full: x}\n").questions_panel_stances is False)

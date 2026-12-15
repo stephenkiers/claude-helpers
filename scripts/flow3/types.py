@@ -45,11 +45,15 @@ QUESTION_KINDS: Tuple[str, ...] = ("purpose", "architecture", "behaviour", "risk
 # Kinds that always go to the human unless a principle may decide them (see questions.py).
 HUMAN_KINDS: Tuple[str, ...] = ("purpose", "architecture", "behaviour", "risk")
 # Who answered a question.
-ANSWER_SOURCES: Tuple[str, ...] = ("human", "principle", "assumed", "fact", "driver", "epic", "consensus")
-AnswerSource = Literal["human", "principle", "assumed", "fact", "driver", "epic", "consensus"]
+ANSWER_SOURCES: Tuple[str, ...] = ("human", "principle", "assumed", "fact", "driver", "epic", "consensus", "reused")
+AnswerSource = Literal["human", "principle", "assumed", "fact", "driver", "epic", "consensus", "reused"]
+# The sources that carry the id of the earlier answer they took: an epic ruling, or an earlier question in this flow.
+RULING_SOURCES: Tuple[str, ...] = ("epic", "reused")
 # Where a fact was settled: "" (not a fact, or a decision file from before this field existed), or
 # the source a fact scout may name.
 SETTLED_FROM: Tuple[str, ...] = ("", "repo", "ticket_body", "comment", "plan")
+# How the driver settled a question without the human, when it did so on stakes (#1117): "" or "low_stakes".
+SETTLED_HOW: Tuple[str, ...] = ("", "low_stakes")
 SettledFrom = Literal["", "repo", "ticket_body", "comment", "plan"]
 
 FLOW_STATUSES: Tuple[str, ...] = ("running", "waiting_human", "merge_gate", "stopped", "done")
@@ -389,11 +393,17 @@ class Answer:
     # `text` is what the asking step receives and may include guess wording; `shape` is the verbatim
     # contract recorded in the plan's interfaces. "" means record `text`.
     shape: str = ""
-    ruling_id: str = ""  # the epic ruling reused, when source == "epic" (docs/tower/USING.md "Epic groups")
+    # the epic ruling reused, when source == "epic" (docs/tower/USING.md "Epic groups"); the earlier question id in
+    # this flow, when source == "reused" (#1118)
+    ruling_id: str = ""
     # the voters, when source == "consensus"
     consensus_experts: Tuple[str, ...] = ()
     # True when the human answered through `approve-panel` (#708): the answer is still the human's.
     in_group: bool = False
+    # "low_stakes" when the driver settled a low-stakes question on a verified basis (stakes.py, #1117); "" otherwise.
+    settled: str = ""
+    # The verified basis lines behind a low-stakes answer (stakes.verify_basis), one per finding it covers.
+    basis: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         """Validate the answer. Each rule below raises ValueError when broken:
@@ -401,11 +411,12 @@ class Answer:
         1. source must be in ANSWER_SOURCES.
         2. settled_from must be in SETTLED_FROM.
         3. a non-empty settled_from is only allowed when source == 'fact'.
-        4. source == 'epic' requires a non-empty ruling_id.
-        5. a non-empty ruling_id is only allowed when source == 'epic'.
+        4. source 'epic' or 'reused' requires a non-empty ruling_id.
+        5. a non-empty ruling_id is only allowed when source is 'epic' or 'reused'.
         6. source == 'consensus' requires at least 3 voters in consensus_experts, each non-blank and distinct
            (compared without surrounding whitespace and case), and a non-empty option_id.
         7. any other source with non-empty consensus_experts is invalid.
+        8. settled must be in SETTLED_HOW; "low_stakes" only with source 'driver' and at least one basis line.
 
         consensus_experts may be given as any iterable of names (a list, a generator); it is stored as a tuple of str.
         A plain string is rejected rather than split into letters.
@@ -414,16 +425,24 @@ class Answer:
             raise ValueError("consensus_experts must be a sequence of names, not one string")
         if not isinstance(self.consensus_experts, tuple) or not all(isinstance(x, str) for x in self.consensus_experts):
             object.__setattr__(self, "consensus_experts", tuple(str(x) for x in self.consensus_experts))
+        if isinstance(self.basis, str):
+            raise ValueError("basis must be a sequence of lines, not one string")
+        if not isinstance(self.basis, tuple) or not all(isinstance(x, str) for x in self.basis):
+            object.__setattr__(self, "basis", tuple(str(x) for x in self.basis))
+        if self.settled not in SETTLED_HOW:
+            raise ValueError(f"unknown settled: {self.settled!r}")
+        if self.settled and (self.source != "driver" or not self.basis):
+            raise ValueError("a low-stakes answer must be the driver's and name its basis")
         if self.source not in ANSWER_SOURCES:
             raise ValueError(f"unknown answer source: {self.source!r}")
         if self.settled_from not in SETTLED_FROM:
             raise ValueError(f"unknown settled_from: {self.settled_from!r}")
         if self.settled_from and self.source != "fact":
             raise ValueError(f"settled_from {self.settled_from!r} is only valid for a fact, not {self.source!r}")
-        if self.source == "epic" and not self.ruling_id:
-            raise ValueError("an epic answer requires the ruling_id it reuses")
-        if self.ruling_id and self.source != "epic":
-            raise ValueError("only an epic answer may name a ruling_id")
+        if self.source in RULING_SOURCES and not self.ruling_id:
+            raise ValueError("an %s answer requires the ruling_id it reuses" % self.source)
+        if self.ruling_id and self.source not in RULING_SOURCES:
+            raise ValueError("only an epic answer may name a ruling_id (or a reused one, naming the earlier question)")
         if self.source == "consensus":
             if len(self.consensus_experts) < 3:
                 raise ValueError(f"a consensus answer requires at least 3 voters, got {len(self.consensus_experts)}")

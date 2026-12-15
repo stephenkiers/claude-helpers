@@ -21,7 +21,10 @@ import difflib
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-__all__ = ["TITLE_RATIO", "MIN_FIX_WORDS", "LINE_WINDOW", "normalize", "same_defect", "groups", "collapse", "into", "also_text"]
+from scripts.flow3 import stakes
+
+__all__ = ["TITLE_RATIO", "MIN_FIX_WORDS", "LINE_WINDOW", "normalize", "same_defect", "groups", "collapse", "into", "against_prior",
+           "also_text"]
 
 Doc = Dict[str, Any]
 
@@ -66,8 +69,7 @@ def _negation_differs(ta: str, tb: str) -> bool:
 
 def _strict(f: Doc) -> bool:
     """A critical or security finding: it merges only on an exact title, detail, fix and line match."""
-    return (f.get("severity") == "critical" or "security" in str(f.get("lens") or "").lower()
-            or bool(f.get("security")) or normalize(str(f.get("category") or "")) == "security")
+    return f.get("severity") == "critical" or stakes.is_security(f)
 
 
 def same_defect(a: Doc, b: Doc) -> bool:
@@ -107,7 +109,8 @@ def collapse(findings: List[Doc]) -> Tuple[List[Doc], Doc]:
     The kept findings (the first of each group, in original order) and a record
     {"raw": N, "distinct": M, "merged": {keeper_id: [merged ids]}}. A keeper gets `merged` (any ids it already
     held come first), `merged_from` (each absorbed copy's own id, line and detail; missing keys omitted) and the
-    worst severity in its group. Its own line and detail are kept, and a Carl challenge stays on the finding it
+    worst severity in its group. A keeper that absorbed a not-landed finding takes its `source` and `repeat_of` when it
+    has no `repeat_of` of its own (#1117 F32). Its own line and detail are kept, and a Carl challenge stays on the finding it
     was made on: a merged copy's challenge is not moved to the keeper. The input is not changed.
     """
     by_id = {str(f.get("id")): f for f in findings}
@@ -127,6 +130,11 @@ def collapse(findings: List[Doc]) -> Tuple[List[Doc], Doc]:
             merged[g[0]] = ids
             keeper["severity"] = min((str(x.get("severity") or "low") for x in [keeper] + rest),
                                      key=lambda s: _SEVERITY_RANK.get(s, 3))
+            # #1117 F32: a not-landed finding absorbed into another still carries its original, so the gate and the
+            # PR text list the defect once (gate_open.carried_ids reads `source` and `repeat_of`).
+            landed = next((r for r in rest if r.get("source") == "not_landed" and r.get("repeat_of")), None)
+            if landed is not None and keeper.get("source") != "not_landed" and not keeper.get("repeat_of"):
+                keeper["source"], keeper["repeat_of"] = "not_landed", landed["repeat_of"]
         kept.append(keeper)
     return kept, {"raw": len(findings), "distinct": len(kept), "merged": merged}
 
@@ -140,6 +148,30 @@ def into(cur: Doc) -> List[Doc]:
         cur["findings"], cur["dedupe"] = collapse(list(cur.get("findings") or []))
     kept: List[Doc] = cur["findings"]
     return kept
+
+
+def against_prior(cur: Doc, prior_rounds: List[Doc]) -> Dict[str, str]:
+    """
+    Link this round's findings to earlier rounds' (#1118): a finding that `same_defect`s an earlier one records
+    `repeat_of` (the earlier id; the newest earlier round wins), unless it already has one (a not-landed fix).
+    Its own id is kept, so nothing downstream loses it. Runs once per round: the record is `cur["prior_dedupe"]`
+    ({id: earlier id}); a later call (a resumed round) changes nothing. Returns that record.
+    """
+    if "prior_dedupe" in cur:
+        done: Dict[str, str] = cur["prior_dedupe"]
+        return done
+    earlier = [f for rnd in reversed(prior_rounds) if isinstance(rnd, dict)
+               for f in rnd.get("findings") or [] if isinstance(f, dict) and f.get("status") != "refuted"]
+    linked: Dict[str, str] = {}
+    for f in cur.get("findings") or []:
+        if not isinstance(f, dict) or f.get("repeat_of"):
+            continue
+        twin = next((p for p in earlier if same_defect(p, f)), None)
+        if twin is not None:
+            f["repeat_of"] = str(twin.get("id"))
+            linked[str(f.get("id"))] = str(twin.get("id"))
+    cur["prior_dedupe"] = linked
+    return linked
 
 
 def also_text(f: Doc) -> str:

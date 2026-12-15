@@ -31,7 +31,8 @@ as-is with a reason, take over by hand). Every answer but try again records a di
 Done carries {"after_last_review": bool}: true when the review round it fixed was the last one (its
 `last_round`) and no send-back drove this fix, so the driver ships instead of reviewing again (#945).
 
-The stage writes data.fix = {"rounds": [{review_round, fixed, open, sendback_fixed, sendback_open, head}]}, one entry per run. Its
+The stage writes data.fix = {"rounds": [{review_round, fixed, open, sendback_fixed, sendback_open, head, evidence, not_landed}]}, one entry per
+run; `not_landed` is the findings the fix check ruled not addressed (a later review round raises them again). Its
 working state lives in data.fix_progress, which is empty between runs, so a resumed run does not redo a
 finished unit or a finished verify.
 """
@@ -43,7 +44,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, cast
 
-from scripts.flow3 import gitops, heal, mustdo, plan_interfaces, prompts, questions, record, schemas, spec_weaken, voice
+from scripts.flow3 import config, gitops, heal, mustdo, plan_interfaces, prompts, questions, record, schemas, spec_weaken, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import common
 from scripts.flow3.steps import implement as implement_stage
@@ -415,19 +416,32 @@ class _Stage:
         diff = work.cap(gitops.git(["diff", p["start_head"], "HEAD"], self.wt))
         files = [f for f in gitops.git(["diff", "--name-only", p["start_head"], "HEAD"], self.wt).splitlines() if f]
         view = [{k: p["items"][i][k] for k in ("id", "title", "detail", "file", "line", "fix")} for i in ids]
+        wanted = self.regressions_wanted()
         prompt = prompts.render("fix_verify", findings=json.dumps(view, indent=2),
-                                files=work.list_text(files, "(the fixers changed no files)"), diff=diff or "(empty diff)")
+                                files=work.list_text(files, "(the fixers changed no files)"), diff=diff or "(empty diff)",
+                                regressions=REGRESSIONS_TEXT if wanted else "")
         spec = CallSpec(role="fix_verify", prompt=prompt, schema=schemas.FIX_VERIFY, cwd=self.wt,
                         tools=work.READ_TOOLS, allowed_tools=work.READ_TOOLS, label="fix-verify-%d" % p["attempt"])
         result = heal.call(ctx, spec)
         if not result.ok or not isinstance(result.output, dict):
             raise FlowStop("runner", "the fix verifier returned no usable result",
                            evidence=(result.result_text or result.subtype or "")[:300] or None)
+        if wanted:  # the latest verify's list wins: it read the fix as it is now
+            p["regressions"] = _regressions(result.output.get("regressions"), p["review_round"])
         out: Dict[str, Tuple[bool, str]] = {}
         for r in result.output.get("results") or []:
             if isinstance(r, dict) and str(r.get("finding_id")) in ids:
                 out.setdefault(str(r["finding_id"]), (r.get("addressed") is True, str(r.get("evidence") or "")))
         return out
+
+    def regressions_wanted(self) -> bool:
+        """True when no review round will read this fix: the round it fixes was the last one (light path or
+        the round cap), and no send-back drove it. Then the fix check also looks for regressions."""
+        if self.p.get("sendback"):
+            return False
+        reviews = self.ctx.flow.data("review").get("rounds") or []
+        last = bool(reviews and isinstance(reviews[-1], dict) and reviews[-1].get("last_round"))
+        return last or int(self.p.get("review_round") or 0) >= config.MAX_REVIEW_ROUNDS - 1
 
     # -- the loop ---------------------------------------------------------------------------
 
@@ -474,12 +488,37 @@ class _Stage:
                  "open": [i for i in p["todo"] if i not in notes] + list(p.get("blocked") or []) + list(reverted),
                  "sendback_fixed": [i for i in p["fixed"] if i in notes],
                  "sendback_open": [i for i in p["todo"] if i in notes],
-                 "head": gitops.head_sha(self.wt), "reasons": reverted, "spec_auto_edited": sorted(set(p.get("auto_edited") or []))}
+                 "head": gitops.head_sha(self.wt), "reasons": reverted, "spec_auto_edited": sorted(set(p.get("auto_edited") or [])),
+                 # the fix check's evidence per finding, and the fixes it ruled not addressed: the next review
+                 # round raises those again (#1117)
+                 "evidence": dict(p.get("evidence") or {}), "not_landed": list(p["todo"]),
+                 # defects the last fix check found the fix introduced; no review reads them, so the merge
+                 # gate lists them as open
+                 "regressions": list(p.get("regressions") or [])}
         if p.get("finish"):
             entry["finished_by"] = p["finish"]
         p["result"] = entry
         self.save()
         return publish(ctx, p)
+
+
+REGRESSIONS_TEXT = """## Regressions
+
+No review round reads this fix after you, so also list, under `regressions`, each defect the fix itself
+introduced in the code it touches or the code that calls it: a real bug, a broken caller, a lost check.
+Use the reviewers' finding shape (id, lens, file, line, severity, title, detail, suggestion). Do not
+re-raise the findings above, and do not report problems the fix did not cause. Leave `regressions`
+empty when you find none.
+"""
+
+
+def _regressions(raw: Any, review_round: int) -> List[Doc]:
+    """The verifier's regressions, renumbered g<round>-<k> under the lens "Fix check"."""
+    out: List[Doc] = []
+    for f in raw if isinstance(raw, list) else []:
+        if isinstance(f, dict) and str(f.get("title") or "").strip():
+            out.append(dict(f, id="g%d-%d" % (review_round, len(out) + 1), lens="Fix check", source="fix_check"))
+    return out
 
 
 def publish(ctx: Ctx, p: Doc) -> StageResult:

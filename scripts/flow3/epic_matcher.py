@@ -63,7 +63,7 @@ def _human_only(item: Dict[str, Any]) -> Dict[str, Any]:
     return {"must_ask": True} if item.get("must_ask") is True else {}
 
 
-def _view_of_question(q: Dict[str, Any]) -> Dict[str, Any]:
+def view_of_question(q: Dict[str, Any]) -> Dict[str, Any]:
     """A question as a step returned it, in the shape the matcher reads."""
     return {**_human_only(q), "id": str(q.get("id") or ""), "kind": str(q.get("kind") or ""),
             "question": str(q.get("question") or ""), "context": str(q.get("context") or ""),
@@ -89,24 +89,31 @@ def _fenced(text: str) -> str:
     return text.replace("</rulings>", "<rulings>").replace("</question>", "<question>")
 
 
-def _suffix(row: Ruling) -> int:
-    """The numeric part of a ruling id (R7 is 7), or 0 when it has none."""
+def _suffix(row: Ruling) -> Optional[int]:
+    """The numeric part of an epic ruling id (R7 is 7), or None when the id is not one (a flow ruling's plain
+    question id such as `r1-3`, #1117 F27)."""
     match = RULING_ID.match(str(row.get("id") or ""))
-    return int(match.group(1)) if match else 0
+    return int(match.group(1)) if match else None
 
 
 def _window(rulings: List[Ruling]) -> Tuple[List[Ruling], int]:
     """
     What one matcher call is shown: every stated rule and the oldest MAX_PROMPT_RULINGS answered rulings,
-    order kept. Also returns the ledger version this covers in full when some answered rulings were left
-    out (every ruling up to it was shown), or 0 when nothing was left out.
+    order kept. Also returns the version this covers in full when some answered rulings were left out, or 0 when
+    nothing was left out. For epic rulings the version is the ledger's (every ruling up to it was shown). For a
+    flow's own rulings (ids with no ruling number, given oldest first; flow_rulings.rulings_of) the order is their
+    position and the version is the number of answers shown, so a new answer always makes a new version.
     """
-    answered = sorted((r for r in rulings if r.get("source") != "stated"), key=_suffix)
+    answered = [r for r in rulings if r.get("source") != "stated"]
+    numbered = all(_suffix(r) is not None for r in answered)
+    if numbered:
+        answered.sort(key=lambda r: _suffix(r) or 0)
     if len(answered) <= MAX_PROMPT_RULINGS:
         return rulings, 0
     oldest = set(str(r.get("id")) for r in answered[:MAX_PROMPT_RULINGS])
     shown = [r for r in rulings if r.get("source") == "stated" or str(r.get("id")) in oldest]
-    return shown, _suffix(answered[MAX_PROMPT_RULINGS]) - 1
+    nxt = _suffix(answered[MAX_PROMPT_RULINGS])
+    return shown, (nxt - 1) if numbered and nxt is not None else MAX_PROMPT_RULINGS
 
 
 def _tries(card: Dict[str, Any], version: int) -> Tuple[int, float]:
@@ -240,7 +247,7 @@ def consult(ctx: Ctx, q: Dict[str, Any]) -> Tuple[Optional[Answer], Optional[Epi
         if not rows:
             return None, None, 0
         active = active_rulings(rows)
-        answer, note, checked = judge_checked(ctx, active, _view_of_question(q), mode)
+        answer, note, checked = judge_checked(ctx, active, view_of_question(q), mode)
         # When the prompt could not hold every ruling, the question is checked only up to the last one
         # shown; the sweep checks the card against the rest.
         return answer, note, (_window(active)[1] or ledger_version(rows)) if checked else 0
@@ -341,7 +348,7 @@ def sweep(doc: Dict[str, Any], build_ctx: BuildCtx, launch: Launch,
                     continue
                 cid = str(card.get("id") or "")
                 others = [r for r in active if not (r.get("flow") == flow.name and r.get("question_id") == cid)
-                          and _suffix(r) > checked_at]
+                          and (_suffix(r) or 0) > checked_at]
                 kept = _kept_note(card, active_ids)
                 if not others:
                     # Nothing new to check against: the card is checked at this version, and its note stays.
