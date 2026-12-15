@@ -112,13 +112,12 @@ def big_plan(n=6):
 
 
 GOOD_SPLIT = {"tickets": [
-    {"title": "Split A", "summary": "The first half.", "units": ["u1", "u2", "u3"], "after": [], "tests": ["t1"]},
-    {"title": "Split B", "summary": "The second half.", "units": ["u4", "u5"], "after": [0], "tests": []},
-    {"title": "Split C", "summary": "The last part.", "units": ["u6"], "after": [1], "tests": []},
+    {"title": "Split A", "summary": "The first half.", "units": ["u1", "u2", "u3"], "after": []},
+    {"title": "Split B", "summary": "The second half.", "units": ["u4", "u5"], "after": [0]},
+    {"title": "Split C", "summary": "The last part.", "units": ["u6"], "after": [1]},
 ], "why": "Each half ships alone."}
-BAD_SPLIT = {"tickets": [{"title": "All", "summary": "", "units": ["u1"], "after": [], "tests": []},
-                         {"title": "Rest", "summary": "", "units": ["u2"], "after": [], "tests": []}], "why": ""}
-READY_OK = {"role": "plan_split_ready", "output": {"gaps": []}}
+BAD_SPLIT = {"tickets": [{"title": "All", "summary": "", "units": ["u1"], "after": []},
+                         {"title": "Rest", "summary": "", "units": ["u2"], "after": []}], "why": ""}
 
 
 def split_call(output, label=None):
@@ -222,7 +221,7 @@ h.test_result("the card is the split question, tagged split, asked of the synthe
 h.test_result("the split card does not count as a plan question (the confirm card still follows on continue)",
               not d.get("human_cards"), repr(d.get("human_cards")))
 
-script([READY_OK])
+script([])
 plan_split_step.take_answer(ctx, d, human("split"), saver(ctx))
 stop = stop_of(lambda: plan_split_step.check(ctx, d, Settle(), saver(ctx)))
 filed = d["split"].get("filed") or []
@@ -237,8 +236,6 @@ h.test_result("each ticket depends on the tickets in its after", deps == [(), (a
 h.test_result("each ticket's title and body come from ticket_bodies",
               [ctx.provider.get_issue(n).title for n in nums] == ["Split A", "Split B", "Split C"]
               and "Split from #%d." % ctx.issue in issue_text(ctx, a) and "Part 6" in issue_text(ctx, c))
-h.test_result("filing runs the readiness call first, for the filed tickets",
-              len(invocations("plan_split_ready")) == 1, repr(invocations("plan_split_ready")))
 h.test_result("each ticket is linked as a sub-issue of the original",
               ctx.provider.sub_issues(ctx.issue) == nums and all(r.get("linked") for r in filed),
               repr(ctx.provider.sub_issues(ctx.issue)))
@@ -248,7 +245,7 @@ stop2 = stop_of(lambda: plan_split_step.check(ctx, dict(ctx.flow.data("plan")), 
 after = sorted(p.name for p in (ctx.provider.data / "issues").glob("*.md"))
 h.test_result("re-entry raises the same stop and files nothing new",
               stop2 is not None and stop2.cls == "human" and stop2.reason == stop.reason and before == after
-              and invocations("plan_split") == [], repr(stop2))
+              and invocations() == [], repr(stop2))
 
 # ---- the same path through plan.run: the split card comes before the confirm card ---------------------
 ctx = make_ctx(confirm=True)
@@ -273,11 +270,11 @@ ctx = make_ctx()
 script(plan_run_calls(), default={"output": {"advice": ["x"]}})
 plan.run(ctx)
 questions.apply_reply(ctx, "%s: split" % plan_split.SPLIT_ID)
-script([READY_OK])
+script([])
 stop = stop_of(lambda: plan.run(ctx))
 h.test_result("plan.run: split files the tickets and stops the flow as human",
               stop is not None and stop.cls == "human" and len(ctx.provider.sub_issues(ctx.issue)) == 3
-              and invocations("plan_split") == [], repr(stop))
+              and invocations() == [], repr(stop))
 
 # ---- continue: None, never asked again -------------------------------------------------------------
 ctx = make_ctx()

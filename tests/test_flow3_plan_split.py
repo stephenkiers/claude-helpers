@@ -29,7 +29,7 @@ def plan_of(*units: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def ticket(title: str, units: List[str], after: Tuple[Any, ...] = (), summary: str = "S") -> Dict[str, Any]:
-    return {"title": title, "summary": summary, "units": units, "after": list(after), "tests": []}
+    return {"title": title, "summary": summary, "units": units, "after": list(after)}
 
 
 # -- oversize -------------------------------------------------------------------------------------
@@ -161,17 +161,14 @@ MD_PLAN = {"goal": "Ship *fast* `now`", "units": [
 MD_SPLIT = {"tickets": [ticket("Fix `foo` & *bar*", ["a"], summary="First # part"),
                         ticket("Then b", ["b"], [0], summary="Second")], "why": ""}
 bodies = ticket_bodies(944, MD_PLAN, MD_SPLIT)
-BODY_PARTS = ("First # part", "Split from #944.", "## Work", "- Add `foo` [x] *bold* (src/_under_score_.py, docs/#hash.md)",
-              "## Goal", "Ship *fast* `now`")
-work_two = bodies[1]["body"].split("## Work", 1)[1].split("\n## ", 1)[0] if "## Work" in bodies[1]["body"] else ""
+BODY_ONE = ("First # part\n\nSplit from #944.\n\n## Work\n\n"
+            "- Add `foo` [x] *bold* (src/_under_score_.py, docs/#hash.md)\n\n## Goal\n\nShip *fast* `now`\n")
 BODIES: List[Tuple[str, bool]] = [
     ("one body per ticket", len(bodies) == 2),
-    ("keys are title, body, after, tests, decided",
-     all(set(b) == {"title", "body", "after", "tests", "decided"} for b in bodies)),
+    ("keys are title, body, after", all(set(b) == {"title", "body", "after"} for b in bodies)),
     ("title with markdown characters comes through unchanged", bodies[0]["title"] == "Fix `foo` & *bar*"),
-    ("first body: summary, split from, work with files, goal", all(p in bodies[0]["body"] for p in BODY_PARTS)),
-    ("second body's work names its own unit only",
-     "- Plain (b.py)" in work_two and "- Add `foo`" not in work_two),
+    ("first body: summary, split from, work with files, goal", bodies[0]["body"] == BODY_ONE),
+    ("second body names its own unit only", "- Plain (b.py)" in bodies[1]["body"] and "foo" not in bodies[1]["body"]),
     ("second body says where it was split from", "Split from #944." in bodies[1]["body"]),
     ("after indexes carry over", bodies[0]["after"] == [] and bodies[1]["after"] == [0]),
 ]
