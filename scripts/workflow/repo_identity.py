@@ -7,7 +7,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
-from typing import Optional
+from typing import Dict, Optional, Tuple
 
 
 def config_home() -> Path:
@@ -24,7 +24,45 @@ def config_home() -> Path:
     return Path.home() / ".claude" / "claude-helpers"
 
 
+_ORIGIN_CACHE: Dict[Tuple[str, str, int, int], str] = {}
+
+
+def _config_stamp(repo_root: Path) -> Optional[Tuple[str, int, int]]:
+    """(common git dir, mtime_ns, size) of the repo's own config file, read without running git; None when it
+    cannot be found cheaply (a bare or nested path), so the caller does not cache. A remote edit rewrites it."""
+    git = repo_root / ".git"
+    try:
+        if git.is_dir():
+            common = git
+        elif git.is_file():
+            gitdir = Path(git.read_text().split("gitdir:", 1)[1].strip())
+            if not gitdir.is_absolute():
+                gitdir = repo_root / gitdir
+            link = gitdir / "commondir"
+            common = (gitdir / link.read_text().strip()).resolve() if link.is_file() else gitdir
+        else:
+            return None
+        st = (common / "config").stat()
+    except (OSError, IndexError):
+        return None
+    return str(common), st.st_mtime_ns, st.st_size
+
+
 def _origin_url(repo_root: Path) -> str:
+    """_read_origin_url, remembered per repo until its git config file changes (one `git remote` per repo, not
+    one per call). Nothing is remembered when the config file cannot be found."""
+    stamp = _config_stamp(repo_root)
+    if stamp is None:
+        return _read_origin_url(repo_root)
+    key = (str(repo_root),) + stamp
+    if key not in _ORIGIN_CACHE:
+        if len(_ORIGIN_CACHE) > 512:
+            _ORIGIN_CACHE.clear()
+        _ORIGIN_CACHE[key] = _read_origin_url(repo_root)
+    return _ORIGIN_CACHE[key]
+
+
+def _read_origin_url(repo_root: Path) -> str:
     """
     The origin remote's URL with any trailing '/' removed, or '' when there is none. Userinfo is stripped
     from `scheme://user[:pw]@host/...` and from scp-style `user@host:path`. Other URLs (local paths, paths

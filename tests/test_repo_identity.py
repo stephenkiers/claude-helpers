@@ -105,4 +105,34 @@ repo_identity.config_home()
 h.test_result("config_home does not create anything under HOME", not (TMP / "never-home").exists())
 os.environ["HOME"] = str(TMP / "home")
 
+# ---- origin URL is read once per config state (#speed) -------------------------------------------------
+calls = []
+_real_read = repo_identity._read_origin_url
+repo_identity._read_origin_url = lambda r: (calls.append(1), _real_read(r))[1]
+try:
+    cached = TMP / "cached"
+    sh(["git", "init", "-q", str(cached)], TMP)
+    sh(["git", "remote", "add", "origin", "git@github.com:acme/one.git"], cached)
+    first = [repo_identity.repo_key(cached) for _ in range(3)]
+    h.test_result("repeat repo_key calls read origin once", len(calls) == 1 and set(first) == {"acme.one"},
+                  (len(calls), first))
+    sh(["git", "remote", "set-url", "origin", "git@github.com:acme/twin.git"], cached)
+    h.test_result("a remote edit is seen on the next call", repo_identity.repo_key(cached) == "acme.twin",
+                  repo_identity.repo_key(cached))
+    sh(["git", "remote", "remove", "origin"], cached)
+    h.test_result("a removed origin is seen on the next call", repo_identity._origin_url(cached) == "")
+    sh(["git", "-C", str(cached), "-c", "user.name=t", "-c", "user.email=t@x.invalid", "commit", "-q",
+        "--allow-empty", "-m", "i"], TMP)
+    sh(["git", "remote", "add", "origin", "git@github.com:acme/wt.git"], cached)
+    linked = TMP / "cached-linked"
+    sh(["git", "worktree", "add", "-q", "-b", "side", str(linked)], cached)
+    n = len(calls)
+    k1 = repo_identity.repo_key(linked)
+    sh(["git", "remote", "set-url", "origin", "git@github.com:acme/wt2.git"], cached)
+    h.test_result("a linked worktree sees an edit made from the main checkout",
+                  k1 == "acme.wt" and repo_identity.repo_key(linked) == "acme.wt2" and len(calls) > n,
+                  (k1, repo_identity.repo_key(linked)))
+finally:
+    repo_identity._read_origin_url = _real_read
+
 h.summarize_and_exit()
