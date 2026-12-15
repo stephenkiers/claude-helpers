@@ -5,7 +5,8 @@ Input: the latest review round's `doing_it` findings that no earlier fix round f
 round's too: its fix round is not reviewed again, the flow goes on to ship), plus unhandled
 send-back notes from the merge gate. Findings that share a file are fixed together as one unit; a finding
 with no file is a unit of its own with no file limit (protected paths still hold). Send-back notes become
-one more unit with no file limit, because a human's free-text note rarely names files reliably.
+one more unit with no file limit, because a human's free-text note rarely names files reliably; each point of
+the note (mustdo.split_sendback) is a must-do item the verifier rules on like a finding.
 
 Each unit is one `fixer` write call through work.run_unit_checked. The fast check runs once per attempt,
 after that attempt's last unit (healed by the fixer rounds in work.check_fixer), or after every unit when
@@ -23,10 +24,14 @@ finding. Findings it does not call addressed get one more round (units rebuilt f
 more verify). A finding still unaddressed is left out of `fixed`, which is what review.open_findings reads
 to list it at the merge gate.
 
+The must-do list (mustdo.py, #1176): after a round that fixed the last review round, a round a send-back drove,
+or a retry, the pre-ship gate asks one card while any must-do item is open (try again, file a follow-up, leave
+as-is with a reason, take over by hand). Every answer but try again records a disposition on each open item.
+
 Done carries {"after_last_review": bool}: true when the review round it fixed was the last one (its
 `last_round`) and no send-back drove this fix, so the driver ships instead of reviewing again (#945).
 
-The stage writes data.fix = {"rounds": [{review_round, fixed, open, head}]}, one entry per run. Its
+The stage writes data.fix = {"rounds": [{review_round, fixed, open, sendback_fixed, sendback_open, head}]}, one entry per run. Its
 working state lives in data.fix_progress, which is empty between runs, so a resumed run does not redo a
 finished unit or a finished verify.
 """
@@ -38,8 +43,9 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, cast
 
-from scripts.flow3 import gitops, heal, plan_interfaces, prompts, questions, record, schemas, spec_weaken, voice
+from scripts.flow3 import gitops, heal, mustdo, plan_interfaces, prompts, questions, record, schemas, spec_weaken, voice
 from scripts.flow3.context import Ctx
+from scripts.flow3.steps import common
 from scripts.flow3.steps import implement as implement_stage
 from scripts.flow3.steps import review as review_stage
 from scripts.flow3.steps import work
@@ -50,6 +56,8 @@ PROGRESS = "fix_progress"
 SENDBACK_UNIT = "sendback"
 MAX_ATTEMPTS = 2
 MAX_QUESTION_ROUNDS = 3
+GATE_RETRY = "retry"
+GATE_HAND = "hand"
 
 Doc = Dict[str, Any]
 
@@ -184,6 +192,26 @@ def _item_text(item: Doc, note: str) -> str:
     return "\n".join(rows)
 
 
+def _note_text(item: Doc, note: str) -> str:
+    rows = ["- Point %s: %s" % (item["id"], item["fix"])]
+    if note:
+        rows.append("  An earlier attempt did not do this. The checker said: %s" % note)
+    return "\n".join(rows)
+
+
+def _save(ctx: Ctx, p: Doc) -> None:
+    # All release keys (work.RELEASE_KEYS), including the resume release's role, come only from the stored
+    # record, which work.set_released writes. Whatever release keys this stage's in-memory progress holds
+    # are dropped here, so a stale copy never overwrites the stored release.
+    stored = ctx.flow.data(PROGRESS)
+    base = {k: v for k, v in p.items() if k not in work.RELEASE_KEYS}
+    kept: Dict[str, Any] = {"released": list(stored.get("released") or [])}
+    for k in work.RELEASE_KEYS:
+        if k != "released" and stored.get(k) is not None:
+            kept[k] = stored.get(k)
+    ctx.flow.set_data(PROGRESS, {**base, **kept})
+
+
 class _Stage:
     def __init__(self, ctx: Ctx, p: Doc) -> None:
         self.ctx = ctx
@@ -191,16 +219,7 @@ class _Stage:
         self.p = p
 
     def save(self) -> None:
-        # All release keys (work.RELEASE_KEYS), including the resume release's role, come only from the stored
-        # record, which work.set_released writes. Whatever release keys this stage's in-memory progress holds
-        # are dropped here, so a stale copy never overwrites the stored release.
-        stored = self.ctx.flow.data(PROGRESS)
-        base = {k: v for k, v in self.p.items() if k not in work.RELEASE_KEYS}
-        kept: Dict[str, Any] = {"released": list(stored.get("released") or [])}
-        for k in work.RELEASE_KEYS:
-            if k != "released" and stored.get(k) is not None:
-                kept[k] = stored.get(k)
-        self.ctx.flow.set_data(PROGRESS, {**base, **kept})
+        _save(self.ctx, self.p)
 
     def _release(self, paths: List[str]) -> None:
         """Set (or, with []), end the spec-test release. Written at once so protected_paths sees it."""
@@ -213,16 +232,20 @@ class _Stage:
 
     def units(self) -> List[Doc]:
         p = self.p
-        out = group_units([p["items"][i] for i in p["todo"]], "a%d" % p["attempt"])
-        if p["sendback"] and p["attempt"] == 1:
-            out.append({"id": SENDBACK_UNIT, "files": [], "ids": []})
+        out = group_units([p["items"][i] for i in p["todo"] if not p["items"][i].get("sendback")], "a%d" % p["attempt"])
+        notes = [i for i in p["todo"] if p["items"][i].get("sendback")]
+        if notes:
+            # A send-back note's points are one unit with no file limit: a human's note rarely names files reliably.
+            out.append({"id": SENDBACK_UNIT if p["attempt"] == 1 else "%s-a%d" % (SENDBACK_UNIT, p["attempt"]),
+                        "files": [], "ids": notes})
         return out
 
     def prompt(self, unit: Doc) -> str:
         p = self.p
-        if unit["id"] == SENDBACK_UNIT:
-            body = ("- Notes from the human reviewing this change before merge. Act on them:\n%s"
-                    % work.cap(p["sendback"], 8000))
+        if str(unit["id"]).startswith(SENDBACK_UNIT):
+            body = ("- Notes from the human reviewing this change before merge. Act on each point:\n%s"
+                    % work.cap("\n".join(_note_text(p["items"][i], p["evidence"].get(i, "") if p["attempt"] > 1 else "")
+                                         for i in unit["ids"]), 8000))
         else:
             body = "\n".join(_item_text(p["items"][i], p["evidence"].get(i, "") if p["attempt"] > 1 else "")
                              for i in unit["ids"])
@@ -289,9 +312,6 @@ class _Stage:
         u["commit"] = head if head != u.get("base") else None
         u["summary"] = summary
         p["phase"] = "units"
-        if uid == SENDBACK_UNIT:
-            ctx.flow.set_data("sendback", {"notes": p["sendback"], "handled": True})
-            p["sendback_done"] = True
         self.save()
         return False
 
@@ -449,8 +469,11 @@ class _Stage:
     def finish(self) -> StageResult:
         ctx, p = self.ctx, self.p
         reverted = dict(p.get("reverted") or {})
-        entry = {"review_round": p["review_round"], "fixed": list(p["fixed"]),
-                 "open": list(p["todo"]) + list(p.get("blocked") or []) + list(reverted),
+        notes = {i for i, item in p["items"].items() if item.get("sendback")}
+        entry = {"review_round": p["review_round"], "fixed": [i for i in p["fixed"] if i not in notes],
+                 "open": [i for i in p["todo"] if i not in notes] + list(p.get("blocked") or []) + list(reverted),
+                 "sendback_fixed": [i for i in p["fixed"] if i in notes],
+                 "sendback_open": [i for i in p["todo"] if i in notes],
                  "head": gitops.head_sha(self.wt), "reasons": reverted, "spec_auto_edited": sorted(set(p.get("auto_edited") or []))}
         if p.get("finish"):
             entry["finished_by"] = p["finish"]
@@ -460,7 +483,10 @@ class _Stage:
 
 
 def publish(ctx: Ctx, p: Doc) -> StageResult:
-    """Append the round entry (once), write the record, and clear the working state."""
+    """
+    Append the round entry (once), write the record, update the must-do list, run the pre-ship gate, and clear
+    the working state. Safe to re-enter: a gate waiting for the human returns needs_human again.
+    """
     flow = ctx.flow
     data = flow.data(STAGE)
     rounds = list(data.get("rounds") or [])
@@ -468,45 +494,216 @@ def publish(ctx: Ctx, p: Doc) -> StageResult:
     if len(rounds) == p["stage_run"]:
         data["rounds"] = rounds + [entry]
         flow.set_data(STAGE, data)
-    given = [_item_text(i, "") for i in p["items"].values()]
+    if not p.get("recorded"):
+        _write_record(ctx, p, entry)
+        # The review round this fixed was the last one (light path or round cap) and no send-back drove it. A retry
+        # from the pre-ship gate goes where the round it retries was going.
+        reviews = flow.data("review").get("rounds") or []
+        after_last = bool(reviews and reviews[-1].get("last_round")) and not p.get("sendback")
+        if p.get("finish"):  # a finish round is the last: it ships without a review (#1176)
+            after_last = True
+            flow.set_data("finish", {"model": p["finish"], "done": True})
+            record.journal(flow, "Finished by %s, not reviewed." % p["finish"])
+        if "after_last" in p:
+            after_last = bool(p["after_last"])
+        p["after_last"] = after_last
+        mustdo.mark_fixed(flow, mustdo.fixed_finding_ids(flow) + list(entry.get("sendback_fixed") or []))
+        if after_last:
+            added = mustdo.add_cap(flow)
+            if added:
+                record.journal(flow, "Serious findings still open at the review cap, added to the must-do list: %s."
+                               % ", ".join(added))
+        # The gate runs before ship, and after any round a send-back drove (so a send-back cannot loop through
+        # review and fix unseen).
+        p["gating"] = bool(after_last or p.get("sendback") or p.get("retry"))
+        p["recorded"] = True
+        _save(ctx, p)
+    if p.get("gating"):
+        held = _gate(ctx, p)
+        if held is not None:
+            return held
+    flow.set_data(PROGRESS, {})
+    return StageResult("done", {"after_last_review": bool(p["after_last"])})
+
+
+def _write_record(ctx: Ctx, p: Doc, entry: Doc) -> None:
+    flow = ctx.flow
+    given = [_item_text(i, "") for i in p["items"].values() if not i.get("sendback")]
     if p["sendback"]:
-        given.append("- Send-back notes from the merge gate:\n%s" % work.cap(p["sendback"], 2000))
+        given.append("- Send-back points from the merge gate:\n%s" % work.cap(p["sendback"], 2000))
     units = ["%s: commit %s. %s" % (uid, u.get("commit") or "(no change)", u.get("summary", ""))
              for uid, u in p["units"].items()]
     sections = [("Given", "\n".join(given) or "(nothing to fix)"),
                 ("Did", "%s\n\n%s" % (work.list_text(units, "(no units ran)"), work.list_text(p["log"], ""))),
-                ("Fixed", work.list_text(entry["fixed"])),
-                ("Left open", work.list_text(entry["open"]))]
+                ("Fixed", work.list_text(list(entry["fixed"]) + list(entry.get("sendback_fixed") or []))),
+                ("Left open", work.list_text(list(entry["open"]) + list(entry.get("sendback_open") or [])))]
     record.write_step_record(flow, STAGE, sections)
     record.journal(flow, "Fix round for review round %d: %d fixed, %d left open%s." % (
         entry["review_round"], len(entry["fixed"]), len(entry["open"]),
-        "; send-back notes handled" if p["sendback"] else ""))
-    flow.set_data(PROGRESS, {})
-    # The review round this fixed was the last one (light path or round cap) and no send-back drove it.
-    reviews = flow.data("review").get("rounds") or []
-    after_last = bool(reviews and reviews[-1].get("last_round")) and not p.get("sendback")
-    if p.get("finish"):  # a finish round is the last: it ships without a review (#1176)
-        after_last = True
-        flow.set_data("finish", {"model": p["finish"], "done": True})
-        record.journal(flow, "Finished by %s, not reviewed." % p["finish"])
-    return StageResult("done", {"after_last_review": after_last})
+        "; send-back points done %d, not done %d" % (len(entry.get("sendback_fixed") or []),
+                                                     len(entry.get("sendback_open") or [])) if p["sendback"] else ""))
 
 
-def _fresh(ctx: Ctx) -> Doc:
-    """The working state for a new run; it carries its own result when there is nothing to fix."""
+# -- the pre-ship gate (#1176) ------------------------------------------------------------------
+
+def gate_question(card_id: str, rows: List[Doc], retried: bool, note: str = "") -> Doc:
+    """The one card that lists the open must-do items and asks what to do before this ships."""
+    listing = ["%d. %s" % (k, mustdo.plain(r)) for k, r in enumerate(rows, 1)]
+    if note:
+        listing.append(note)
+    opts = [
+        {"id": GATE_RETRY, "label": "Try again",
+         "consequence": "One more fix round on just these items, with any note you add; then this question "
+                        "comes back for whatever is still open."},
+        {"id": common.FILE_OPTION, "label": "File a follow-up issue",
+         "consequence": "One issue listing these items is filed (or name an existing one as #N), and this goes on "
+                        "without them."},
+        {"id": common.LEAVE_OPTION, "label": "Leave as-is (say why)",
+         "consequence": "This goes on without them; your reason is shown at the merge gate. A reason is required."},
+        {"id": GATE_HAND, "label": "Take over by hand",
+         "consequence": "The flow stops; you finish them in the worktree, commit, and resume the flow."},
+    ]
+    rec = common.FILE_OPTION if retried else GATE_RETRY
+    return {"id": card_id,
+            "question": "%d item%s this ticket must not ship without %s still open. What should happen?"
+                        % (len(rows), "" if len(rows) == 1 else "s", "is" if len(rows) == 1 else "are"),
+            "context": "\n".join(listing), "options": opts, "recommended": rec, "kind": "behaviour",
+            "reversible": True, "must_ask": True, "themes": ["must-do"],
+            "outcome": next(o["consequence"] for o in opts if o["id"] == rec),
+            "expert_views": [{"expert": "The must-do rule", "favours": rec,
+                              "why": "A fix you asked for, a send-back point, or a serious finding at the review cap "
+                                     "does not ship open without your decision."
+                                     + (" A retry already ran." if retried else "")}]}
+
+
+def _human_words(a: Any) -> str:
+    """What the human said beyond picking the option: the reason, or text that is not just the option label."""
+    reason = str(a.reason or "").strip()
+    if reason:
+        return reason
+    text = str(a.text or "").strip()
+    labels = {"try again", "file a follow-up issue", "leave as-is (say why)", "take over by hand", "leave", "retry",
+              "hand", "file_it"}
+    return "" if text.lower() in labels else text
+
+
+def _gate(ctx: Ctx, p: Doc) -> Optional[StageResult]:
+    """The pre-ship gate: None when nothing on the must-do list is open, else the stage parks (or stops)."""
+    flow = ctx.flow
+    g = p.setdefault("gate", {"card": "", "asks": 0, "note": ""})
+    if g.get("card"):
+        if not questions.peek_answers(ctx, STAGE):
+            return StageResult("needs_human", {})
+        a = questions.take_answers(ctx, STAGE).get(g["card"])
+        ids = list(g.get("ids") or [])
+        g["card"] = ""
+        _save(ctx, p)
+        if a is not None:
+            done = _apply_gate(ctx, p, a, ids)
+            if done is not None:
+                return done
+    rows = mustdo.open_items(flow)
+    if not rows:
+        return None
+    g["asks"] = int(g.get("asks") or 0) + 1
+    card_id = "mustdo-%d-%d" % (p["stage_run"], g["asks"])
+    q = gate_question(card_id, rows, bool(p.get("retry")), str(g.get("note") or ""))
+    g.update({"card": card_id, "ids": [str(r["id"]) for r in rows], "note": ""})
+    _save(ctx, p)
+    auto, cards = questions.resolve(ctx, STAGE, [q])
+    record.journal(flow, "Must-do items still open before ship: %s. Asked you what to do."
+                   % ", ".join(g["ids"]))
+    if not cards:  # a must_ask card always reaches the human; this is only a guard
+        raise FlowStop("human", "the must-do gate could not ask: %s are still open" % ", ".join(g["ids"]))
+    return StageResult("needs_human", {})
+
+
+def _apply_gate(ctx: Ctx, p: Doc, a: Any, ids: List[str]) -> Optional[StageResult]:
+    """Act on the gate answer. Every option records a disposition, or (retry) a new fix round."""
+    flow = ctx.flow
+    words = _human_words(a)
+    g = p["gate"]
+    if a.option_id == common.LEAVE_OPTION:
+        if not words:
+            g["note"] = "You chose to leave these as-is without saying why. Leaving them needs a reason."
+            record.journal(flow, "Leave as-is was chosen without a reason; asking again.")
+            return None
+        mustdo.dispose(flow, ids, "left", words)
+        record.journal(flow, "Must-do items left as-is by you: %s. Reason: %s" % (", ".join(ids), words))
+    elif a.option_id == common.FILE_OPTION:
+        named = re.search(r"#(\d+)", words)
+        if named:
+            issue: Optional[int] = int(named.group(1))
+            why = "tracked in #%s, which you named" % issue
+        else:
+            rows = {str(r["id"]): r for r in mustdo.items(flow)}
+            body = "Left open when #%d shipped:\n\n%s" % (
+                ctx.issue, "\n".join("- %s" % mustdo.plain(rows[i]) for i in ids if i in rows))
+            filed = common.file_issue(ctx, "mustdo-%s" % "-".join(ids)[:60],
+                                      "Follow-up to #%d: items left open" % ctx.issue, body, "the open must-do items")
+            issue = filed.get("issue")
+            why = ("filed as #%s" % issue) if issue else "could not be filed (%s); the draft is at %s" % (
+                filed.get("error"), filed.get("draft"))
+        mustdo.dispose(flow, ids, "followup", (words + "; " if words and not named else "") + why, issue)
+    elif a.option_id == GATE_HAND:
+        mustdo.dispose(flow, ids, "hand", words or "you took these over by hand")
+        _save(ctx, p)
+        raise FlowStop("human", "you chose to finish the open must-do items by hand: %s. Finish them in %s, commit "
+                       "there, then resume this flow (`flow3 resume %d --commit`); it goes on without driving them."
+                       % (", ".join(ids), ctx.worktree, ctx.issue))
+    elif a.option_id == GATE_RETRY:
+        if words:
+            added = mustdo.record_sendback(flow, words)
+            record.journal(flow, "Your note at the must-do gate became send-back points: %s." % ", ".join(added))
+        record.journal(flow, "Trying the open must-do items once more, as you asked.")
+        fresh = _fresh(ctx, retry=True)
+        fresh["after_last"] = bool(p["after_last"])
+        for k in work.RELEASE_KEYS:
+            if k in p:
+                fresh[k] = p[k]
+        ctx.flow.set_data(PROGRESS, fresh)
+        if fresh.get("result"):
+            return publish(ctx, fresh)
+        return _Stage(ctx, fresh).run()
+    else:
+        g["note"] = "Your answer did not pick one of the options; pick one."
+    return None
+
+
+def _note_items(flow: Any) -> List[Doc]:
+    """The open send-back points as fix items: no file limit, the point's text is both the title and the fix."""
+    wanted = mustdo.ensure_sendback(flow)  # first: it may split a legacy send-back into items
+    rows = {str(r["id"]): r for r in mustdo.items(flow)}
+    return [{"id": i, "title": rows[i]["text"], "detail": "", "file": "", "line": None, "severity": "",
+             "fix": rows[i]["text"], "files": [], "release": [], "auto_release": [], "sendback": True}
+            for i in wanted if i in rows]
+
+
+def _fresh(ctx: Ctx, retry: bool = False) -> Doc:
+    """
+    The working state for a new run; it carries its own result when there is nothing to fix. `retry` (the
+    pre-ship gate's "try again") takes only the open must-do findings, from every review round.
+    """
     flow = ctx.flow
     fin = flow.data("finish")
-    finish = str(fin.get("model") or "") if fin and not fin.get("done") else ""
-    rnd, items, blocked = candidates(ctx, all_rounds=bool(finish))
-    sb = flow.data("sendback")
-    notes = str(sb.get("notes") or "").strip() if sb and not sb.get("handled") else ""
+    finish = str(fin.get("model") or "") if fin and not fin.get("done") and not retry else ""
+    mustdo.sync_answers(flow)
+    rnd, items, blocked = candidates(ctx, all_rounds=bool(finish) or retry)
+    if retry:
+        wanted = {str(r["id"]) for r in mustdo.open_items(flow)}
+        items = [i for i in items if i["id"] in wanted]
+        blocked = [b for b in blocked if b in wanted]
+    notes = _note_items(flow)
+    sendback = "\n".join("- %s: %s" % (n["id"], n["fix"]) for n in notes) if notes else ""
+    every = items + notes
     p: Doc = {"review_round": rnd, "stage_run": len(flow.data(STAGE).get("rounds") or []),
               "start_head": gitops.head_sha(ctx.worktree), "attempt": 1, "phase": "start",
-              "items": {i["id"]: i for i in items}, "todo": [i["id"] for i in items], "sendback": notes, "finish": finish,
+              "items": {i["id"]: i for i in every}, "todo": [i["id"] for i in every], "sendback": sendback,
+              "finish": finish, "retry": retry,
               "units": {}, "pending": {}, "verified": {}, "evidence": {}, "fixed": [], "blocked": blocked,
               "log": ["Left open, the finding is in a protected file a fixer may not edit: %s." % ", ".join(blocked)]
               if blocked else []}
-    if not items and not notes:
+    if not every:
         p["result"] = {"review_round": rnd, "fixed": [], "open": list(blocked), "head": p["start_head"]}
         if finish:
             p["result"]["finished_by"] = finish

@@ -21,7 +21,7 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple, TypedDict, cast
 
-from scripts.flow3 import (config, detach, finding_dedupe, gitops, heal, light_path, north_star, plan_interfaces,
+from scripts.flow3 import (config, detach, finding_dedupe, gitops, heal, light_path, mustdo, north_star, plan_interfaces,
                            principles, prompts, questions, record, schemas, tickets, voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3.state import FlowDir
@@ -1505,7 +1505,10 @@ def _finish(ctx: Ctx, cur: Doc, lens_count: int, last: bool) -> StageResult:
                              "; last round, so the fixes are not reviewed again" if last and doing else "")
                    + ((" You were asked %d cards for %d findings." % (rnd["cards_after_merge"], rnd["cards_before_merge"]))
                       if rnd["cards_before_merge"] > 0 else ""))
-    return StageResult("done", {"fix_needed": bool(doing or _unhandled_sendback(flow)), "last_round": last})
+    # At the last round, open must-do items (#1176) send the flow to the fix stage even with nothing new to fix,
+    # so its pre-ship gate asks about them before ship.
+    held = bool(last and mustdo.open_items(flow))
+    return StageResult("done", {"fix_needed": bool(doing or _unhandled_sendback(flow) or held), "last_round": last})
 
 
 def _empty_round(ctx: Ctx, cur: Doc) -> StageResult:

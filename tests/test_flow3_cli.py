@@ -190,7 +190,8 @@ fl = flow_of(REPO, 1)
 h.test_result("send-back saves the direction and the notes, then detaches a drive child",
               rc == 0 and launched and launched[-1][0][:4] == ["drive", REPO, "1", "merge_decision"]
               and "send_back" in launched[-1][0] and "tighten the docs" in launched[-1][0]
-              and fl.data("sendback") == {"notes": "tighten the docs", "handled": False}
+              and fl.data("sendback") == {"notes": "tighten the docs", "handled": False, "items": ["sb1-1"]}
+              and [(i["id"], i["source"], i["status"]) for i in fl.data("mustdo")["items"]] == [("sb1-1", "sendback", "open")]
               and any("tighten the docs" in str(d.get("text")) for d in fl.get("directions")),
               "%s %s" % (launched, out + err))
 rc, out, err = call(["merge", "1", "--repo", REPO, "--update"])
