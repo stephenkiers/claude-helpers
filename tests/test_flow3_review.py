@@ -694,9 +694,9 @@ box = deferral_round([{"finding_id": "r0-1", "reason": "REASON-WIDER", "kind": "
 res = review.run(box.ctx)
 card = ((questions.open_batch(box.flow) or {}).get("cards") or [{}])[0]
 blob = json.dumps(card)
-h.test_result("a deferred finding becomes a card the human answers: fix it here, file it, or leave it",
+h.test_result("a deferred finding becomes a card the human answers: fix it here, start a ticket, or file one",
               res.kind == "needs_human" and card.get("id") == "r0-1"
-              and [o["id"] for o in card.get("options", [])] == ["fix", "file_it", "leave"]
+              and [o["id"] for o in card.get("options", [])] == ["fix", "file_start", "file_it"]
               and card.get("recommended") == "file_it" and "REASON-WIDER" in blob and "COST-TWO-FILES" in blob
               and "RISK-STAYS-BROKEN" in blob and "WHY-FILE" in blob and "Triage Chief" in blob, blob[:600])
 filed_calls: List[Tuple[str, str]] = []
@@ -742,13 +742,20 @@ h.test_result("`fix` on a deferral card sends the finding to the fixers",
               res.info == {"fix_needed": True, "last_round": True} and [i["finding_id"] for i in t["doing_it"]] == ["r0-1"]
               and t["deferred"] == [], str(t))
 
-box = deferral_round([{"finding_id": "r0-1", "reason": "later", "kind": "beyond_ticket"}])
+box = deferral_round([{"finding_id": "r0-1", "reason": "later", "kind": "beyond_ticket", "issue_title": "START-TITLE"}])
+box.ctx.provider.create_issue = lambda title, body: 78  # type: ignore[method-assign]
+started: List[List[str]] = []
+real_launch = review.detach.launch_detached
+review.detach.launch_detached = lambda args, log: started.append(args) or 1  # type: ignore[assignment]
 review.run(box.ctx)
-questions.apply_reply(box.ctx, "r0-1: leave")
+questions.apply_reply(box.ctx, "r0-1: file_start")
 res = review.run(box.ctx)
 t = data(box)["rounds"][0]["triage"]
-h.test_result("`leave` keeps it deferred with the human's answer as the reason",
-              res.info == {"fix_needed": False, "last_round": True} and t["deferred"][0]["reason"].startswith("you answered"), str(t))
+review.detach.launch_detached = real_launch
+h.test_result("`file_start` files the issue, keeps the finding deferred and starts it",
+              res.info == {"fix_needed": False, "last_round": True} and "filed as #78" in t["deferred"][0]["reason"]
+              and "#78 is starting now" in t["deferred"][0]["reason"]
+              and [a[:2] for a in started] == [["run", "78"]], str(t))
 
 many = review.MAX_DEFER_CARDS + 2
 box = deferral_round([{"finding_id": "r0-%d" % (i + 1), "reason": "later", "kind": "not_worth_it"} for i in range(many)],

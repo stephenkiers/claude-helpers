@@ -22,6 +22,7 @@ FINAL_FAILURE_MARKERS = (API_ERROR_MARKER, OUT_OF_TURNS_MARKER)
 # beyond the ticket). One id per meaning, for every card builder.
 FIX_OPTION = "fix"
 FILE_OPTION = "file_it"
+FILE_START_OPTION = "file_start"
 LEAVE_OPTION = "leave"
 
 

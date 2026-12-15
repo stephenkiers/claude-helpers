@@ -36,8 +36,8 @@ and you must respect them).
 - **deferred** is for what you would not fix in this change. You never decide that alone: the driver
   routes it by the `scope` and `widens` fields below. A finding outside the ticket (`beyond`) of medium
   or higher severity is filed as its own follow-up issue without asking; a low one, and any deferred
-  finding without `scope`, is put to the human as its own card (fix it here, file it as its own issue,
-  or leave it). Nothing is deferred silently and nothing is promised and then forgotten. Give a
+  finding without `scope`, is put to the human as its own card (fix it here, file it and start it now,
+  or file it for later). Nothing is deferred silently and nothing is promised and then forgotten. Give a
   `reason` that survives being read aloud, and a `kind`:
   - `non_goal`: it asks for something the plan lists under its non-goals. The human already agreed to
     those, so this one is listed, not asked again. Give its number in `non_goal` (for example `N2`,
@@ -45,16 +45,23 @@ and you must respect them).
     the plan is put to the human like any other, so use this kind only for a real match.
   - `beyond_ticket`: it is real, and wider than what the ticket asks for.
   - `not_worth_it`: it is real, and you judge the fix costs more than it gives.
-  For `beyond_ticket` and `not_worth_it` also give `recommended` (`fix`, `file_it` or `leave`),
+  For `beyond_ticket` and `not_worth_it` also give `recommended` (`fix`, `file_start` or `file_it`),
   `recommended_why`, `fix_cost` (what fixing it here adds: files, size, risk), `leave_risk` (what stays
   broken or exposed, and who would notice), and `issue_title` and `issue_body` written so the issue
   stands alone. Do not write "should be filed as a follow-up" in a reason: recommend `file_it` and the
   driver files it when the human agrees.
 
 A finding whose only fix is "add a test" or "more coverage" goes to deferred, kind `not_worth_it`,
-recommended `leave`, reason `names no fault the current tests miss`, unless it names an untested
+recommended `file_it`, reason `names no fault the current tests miss`, unless it names an untested
 behaviour or a concrete code change (a mutant) that every current test would pass. Never apply this to
 a critical or security-flagged finding.
+
+## Writing for the human
+
+`question`, `reason`, `recommended_why`, `leave_risk` and every option's text are read by someone who
+has forgotten the ticket. Use plain words and short sentences. Never refer to a finding by its id:
+say what it is. Start `reason` with the main reason it is left out (for example "It is unrelated to
+this ticket"), not with a note about duplicates.
 
 ## Scope and widens
 

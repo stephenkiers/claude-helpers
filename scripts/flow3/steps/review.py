@@ -21,8 +21,8 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple, TypedDict, cast
 
-from scripts.flow3 import (config, finding_dedupe, gitops, heal, light_path, north_star, plan_interfaces,
-                           principles, prompts, questions, record, schemas, voice)
+from scripts.flow3 import (config, detach, finding_dedupe, gitops, heal, light_path, north_star, plan_interfaces,
+                           principles, prompts, questions, record, schemas, tickets, voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3.state import FlowDir
 from scripts.flow3.steps import common, review_merge, review_route
@@ -509,30 +509,43 @@ _named_files = review_route.named_files
 # -- deferrals -------------------------------------------------------------------------------
 
 def _deferral_question(item: Doc, f: Doc) -> Doc:
-    """The card for a finding the Triage Chief would defer: fix it here, file it, or leave it."""
+    """
+    The card for a finding the Triage Chief would defer: fix it here, file it and start it, or file it for later.
+    A finding about this change's own code can only start once this ticket merges, and the card says so.
+    """
     rec = item.get("recommended") if item.get("recommended") in schemas.DEFER_OPTIONS else common.FILE_OPTION
     reason = str(item.get("reason") or "").strip() or "no reason given"
     why = str(item.get("recommended_why") or "").strip() or reason
     where = "%s%s" % (f.get("file") or "(no file)", (":%s" % f["line"]) if f.get("line") else "")
     risk = str(item.get("leave_risk") or "").strip()
+    # "Not part of this ticket" and "part of it, but maybe not worth fixing" are different things to decide.
+    outside = review_route.outside_ticket(item)
+    start_label = "New ticket, start it now" if outside else "New ticket, start it when this merges"
+    start_how = ("files an issue and starts a flow on it right away" if outside
+                 else "files an issue and queues it in Tower as blocked by this one; it starts once this merges")
+    headline = ("We found a problem that is not part of this ticket: %s. Fix it here anyway?" if outside
+                else "We found a problem the review would not fix: %s. Fix it anyway?")
     return {
-        "question": "A reviewer found this and it would not be fixed in this change: %s. What should happen to it?"
-                    % str(f.get("title") or "").rstrip("."),
-        "context": ("%s reported it in %s (severity %s): %s The checker's ruling: %s. The Triage Chief would "
-                    "defer it because: %s" % (f.get("lens"), where, f.get("severity"), f.get("detail"),
-                                              f.get("evidence") or f.get("status") or "confirmed", reason)),
+        "question": headline % str(f.get("title") or "").rstrip("."),
+        # The reason comes first: a reader that shows one sentence must show why it would be left out.
+        "context": ("It would be left out because: %s. Found by %s in %s (severity %s): %s The checker's ruling: %s"
+                    % (reason.rstrip("."), f.get("lens"), where, f.get("severity"), f.get("detail"),
+                       f.get("evidence") or f.get("status") or "confirmed")),
+        **({"impact": "If it is not fixed: %s" % risk} if risk else {}),
         "options": [
-            {"id": common.FIX_OPTION, "label": "Fix it in this change",
+            {"id": common.FIX_OPTION, "label": "Fix it in this PR",
+             "impact": "You get it fixed in this ticket.",
              "consequence": "A fixer makes the change now: %s %s" % (
                  _fix_text(f), str(item.get("fix_cost") or "It adds to this pull request.").strip())},
-            {"id": common.FILE_OPTION, "label": "File it as its own issue",
-             "consequence": "The driver files an issue now, so it is tracked, and this change goes on without it."
+            {"id": common.FILE_START_OPTION, "label": start_label,
+             "impact": "This change goes on as it is; the fix gets its own ticket, started without waiting on you.",
+             "consequence": "The driver %s." % start_how,
+             **({"risk": "Until that ticket is done: %s" % risk} if risk else {})},
+            {"id": common.FILE_OPTION, "label": "New ticket, do it later",
+             "impact": "This change goes on as it is; the fix waits until you pick up the ticket.",
+             "consequence": "The driver files an issue now and does not start it; you pull it in when you want it."
                             + ("" if risk else " Until that issue is done: %s" % reason),
              **({"risk": "Until that issue is done: %s" % risk} if risk else {})},
-            {"id": common.LEAVE_OPTION, "label": "Leave it",
-             "consequence": "Nothing is fixed and nothing is filed. It is listed at the merge gate and in the pull "
-                            "request text.",
-             **({"risk": risk} if risk else {})},
         ],
         "recommended": rec, "kind": "behaviour", "reversible": True, "must_ask": True,
         "outcome": why,
@@ -598,13 +611,46 @@ def _file_deferral(ctx: Ctx, cur: Doc, item: Doc, f: Doc) -> str:
     return review_route.file_deferral(ctx, cur, item, f, lambda phase: _save(ctx.flow, cur, phase))
 
 
+def _file_and_start(ctx: Ctx, cur: Doc, item: Doc, f: Doc) -> str:
+    """
+    File the deferral's issue and get it going. A finding outside this ticket gets its own flow right away. One about
+    this change's own code is queued in Tower as requiring this ticket, so it starts after the merge. A ticket that
+    cannot be started is still filed, and the returned reason says why.
+    """
+    why = _file_deferral(ctx, cur, item, f)
+    got = (cur.get("filed") or {}).get(str(f["id"])) or {}
+    number = got.get("issue")
+    if not number:
+        return "%s; nothing was started, because no issue was filed" % why
+    line = _start_ticket(ctx, int(number), str(got.get("title") or ""),
+                         review_route.outside_ticket(item.get("deferral") or {}))
+    record.journal(ctx.flow, "Review finding %s: %s." % (f["id"], line))
+    return "%s; %s" % (why, line)
+
+
+def _start_ticket(ctx: Ctx, number: int, title: str, now: bool) -> str:
+    """Start a flow on the issue (`now`), or queue it behind this ticket. Returns what happened; never raises."""
+    try:
+        if not now:
+            tickets.add(ctx.repo, number, title, requires=[ctx.issue])
+            return "#%d is queued in Tower, blocked by this ticket" % number
+        if tickets.tracked(ctx.repo, number):
+            return "#%d was not started: it is already in Tower or has a flow" % number
+        log = ctx.flow.path / ("start-%d.log" % number)
+        detach.launch_detached(["run", str(number), "--repo", ctx.repo, "--repo-root", str(ctx.repo_root),
+                                "--title=%s" % title], log)
+        return "#%d is starting now (log: %s)" % (number, log)
+    except (ValueError, OSError, tickets.RegistryBusy) as exc:
+        return "#%d was not %s (%s)" % (number, "started" if now else "queued in Tower", exc)
+
+
 # -- needs_you -------------------------------------------------------------------------------
 
 def _build_question(item: Doc, f: Doc, views: Optional[Mapping[str, List[Doc]]] = None,
                     dropped: Optional[List[str]] = None,
                     rebutted: Optional[Mapping[str, List[Doc]]] = None) -> Doc:
     """
-    A complete QUESTION for a needs_you item; options always include `fix` and `leave`. `views` (given only when
+    A complete QUESTION for a needs_you item; options always include `fix`, and `leave` unless it is a deferral. `views` (given only when
     the stance pass ran) maps a finding id to its stance views; when the finding has at least one live view, they
     are the card's expert views in place of the model's views and the single-lens fallback, re-checked against the
     options of the question built here (questions.reattach_stance_views; what that drops is added to `dropped`).
@@ -629,7 +675,8 @@ def _build_question(item: Doc, f: Doc, views: Optional[Mapping[str, List[Doc]]] 
     if "fix" not in have:
         options.insert(0, {"id": "fix", "label": "Fix it",
                            "consequence": "The suggested fix is made: %s" % _fix_text(f)})
-    if "leave" not in have:
+    # A deferral card offers only its three ways to get the finding fixed.
+    if "leave" not in have and not item.get("deferral"):
         options.append({"id": "leave", "label": "Leave as-is",
                         "consequence": "Nothing changes; the finding is deferred and listed at the merge gate."})
     for o in options:
@@ -1286,8 +1333,8 @@ def _rebuttal(ctx: Ctx, cur: Doc, triage: Doc, by_id: Dict[str, Doc], views: Map
 def _apply_answers(ctx: Ctx, cur: Doc, triage: Doc, answers: Dict[str, Answer], by_id: Dict[str, Doc],
                    groups: Optional[Dict[str, List[str]]] = None) -> Tuple[Doc, List[str]]:
     """
-    Move each needs_you item by its answer: `fix` to doing_it, anything else to deferred. `file_it` on a
-    deferral card files the issue first, and the deferred reason carries its number. One answer covers
+    Move each needs_you item by its answer: `fix` to doing_it, anything else to deferred. `file_it` or `file_start`
+    on a deferral card files the issue first (`file_start` also starts it, or queues it behind this ticket), and the deferred reason carries its number. One answer covers
     every finding in its card's group (a card with no group covers itself). `split` decides nothing: the
     card's findings stay in needs_you. Only a card that covers more than one finding can be split. Each answer
     is stored before the item is moved, and deferred items are added before removing from needs_you, so a crash
@@ -1318,8 +1365,9 @@ def _apply_answers(ctx: Ctx, cur: Doc, triage: Doc, answers: Dict[str, Answer], 
                     note += " Human note: %s" % a.text.strip()
                 triage["doing_it"].append({"finding_id": fid, "fix": note,
                                            "files": _named_files(item, f) or [str(f.get("file") or "")]})
-            elif a.option_id == "file_it" and item.get("deferral"):
-                triage["deferred"].append({"finding_id": fid, "reason": _file_deferral(ctx, cur, item, f),
+            elif a.option_id in (common.FILE_OPTION, common.FILE_START_OPTION) and item.get("deferral"):
+                file = _file_and_start if a.option_id == common.FILE_START_OPTION else _file_deferral
+                triage["deferred"].append({"finding_id": fid, "reason": file(ctx, cur, item, f),
                                            "kind": (item["deferral"] or {}).get("kind") or "beyond_ticket"})
             else:
                 triage["deferred"].append({"finding_id": fid,
