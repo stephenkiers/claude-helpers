@@ -264,7 +264,7 @@ st = commands.status(repo, c1) or {}
 h.test_result("status of a queued command is pending with the API shape",
               st.get("status") == "pending" and st.get("kind") == "resume" and bool(st.get("submitted_at"))
               and st.get("finished_at") is None and st.get("receipt_id") is None and
-              set(st) == {"id", "kind", "status", "detail", "submitted_at", "finished_at", "receipt_id"}, repr(st))
+              set(st) == {"id", "kind", "status", "detail", "submitted_at", "finished_at", "receipt_id", "issue", "action"}, repr(st))
 row = commands.claim_one(repo) or {}
 h.test_result("claim_one takes the oldest command and marks it running",
               row.get("id") == c1 and row.get("status") == "running" and

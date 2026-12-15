@@ -235,6 +235,10 @@ export interface CommandRecord {
   submitted_at: string;
   finished_at: string | null;
   receipt_id: string | null;
+  /** The ticket the command is about; null or absent for repo-wide commands. */
+  issue?: number | null;
+  /** A merge command's decision. */
+  action?: string | null;
 }
 
 export interface OrchestratorState {

@@ -386,7 +386,10 @@ def recover_running(repo: str) -> list[str]:
 
 
 def record(row: dict[str, Any], where: str, now_ns: Optional[int] = None) -> dict[str, Any]:
-    """The API shape of one command: id, kind, status, detail, submitted_at, finished_at, receipt_id."""
+    """The API shape of one command: id, kind, status, detail, submitted_at, finished_at, receipt_id, issue, action.
+
+    ``issue`` and ``action`` (merge only) come from the payload, so the page can tell which ticket is in flight.
+    """
     now = time.time_ns() if now_ns is None else now_ns
     detail = row.get("detail")
     status = row.get("status")
@@ -403,7 +406,12 @@ def record(row: dict[str, Any], where: str, now_ns: Optional[int] = None) -> dic
         status = "ok" if res.get("ok") else "error"
         detail = None if res.get("ok") else res.get("error")
         receipt = res.get("receipt")
+    body = row.get("payload")
+    payload: dict[str, Any] = body if isinstance(body, dict) else {}
+    issue, action = payload.get("issue"), payload.get("action")
     return {
+        "issue": issue if _is_int(issue) else None,
+        "action": action if row.get("kind") == "merge" and action in MERGE_ACTIONS else None,
         "id": str(row.get("id") or ""),
         "kind": str(row.get("kind") or "unknown"),
         "status": status,

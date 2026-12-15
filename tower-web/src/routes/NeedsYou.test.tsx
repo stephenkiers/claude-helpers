@@ -207,7 +207,9 @@ test("sending a reply disables the box until the receipt arrives", async () => {
     payload: { issue: 12, text: "take option a" },
   });
   await waitFor(() => expect(box).toBeDisabled());
-  expect(ticket.getByRole("button", { name: "Send reply" })).toBeDisabled();
+  expect(
+    ticket.getByRole("button", { name: "Send reply", hidden: true }),
+  ).toBeDisabled();
 
   // Still waiting: receipt answers 404 for a while.
   await new Promise((r) => setTimeout(r, 1300));
@@ -258,7 +260,9 @@ test("a reply box belongs to one ticket: replying on one leaves the other enable
   await userEvent.type(one.getByRole("textbox", { name: /reply/i }), "hello");
   await userEvent.click(one.getByRole("button", { name: "Send reply" }));
   await waitFor(() =>
-    expect(one.getByRole("textbox", { name: /reply/i })).toBeDisabled(),
+    expect(
+      one.getByRole("textbox", { name: /reply/i, hidden: true }),
+    ).toBeDisabled(),
   );
   expect(two.getByRole("textbox", { name: /reply/i })).toBeEnabled();
   expect(commandsPosted()[0]?.payload).toEqual({ issue: 12, text: "hello" });
@@ -402,11 +406,11 @@ test("stop sends, then every decision button is disabled", async () => {
     action: "stop",
     flow: "12-ticket-aaaa",
   });
-  await waitFor(() =>
-    expect(t.getByRole("button", { name: "Stop" })).toBeDisabled(),
-  );
-  expect(t.getByRole("button", { name: "Merge" })).toBeDisabled();
-  expect(t.getByRole("status")).toHaveTextContent(
+  const button = (name: string) =>
+    t.getByRole("button", { name, hidden: true });
+  await waitFor(() => expect(button("Stop")).toBeDisabled());
+  expect(button("Merge")).toBeDisabled();
+  expect(t.getByRole("status", { hidden: true })).toHaveTextContent(
     /waiting for the orchestrator/,
   );
 });
@@ -523,12 +527,18 @@ test("cards the receipt reports as still open stay on screen", async () => {
   await userEvent.type(t.getByRole("textbox", { name: /reply/i }), "q1 a");
   await userEvent.click(t.getByRole("button", { name: "Send reply" }));
   await waitFor(() =>
-    expect(t.queryByRole("group", { name: /Alpha q1/ })).toBeNull(),
+    expect(
+      t.queryByRole("group", { name: /Alpha q1/, hidden: true }),
+    ).toBeNull(),
   );
   expect(
-    within(t.getByRole("group", { name: /Alpha q2/ })).getByRole("button", {
-      name: /^Select this option: /,
-    }),
+    within(t.getByRole("group", { name: /Alpha q2/, hidden: true })).getByRole(
+      "button",
+      {
+        name: /^Select this option: /,
+        hidden: true,
+      },
+    ),
   ).toBeEnabled();
 });
 
@@ -977,6 +987,8 @@ test("a ticket missing from a later snapshot stays visible read-only with No lon
     },
   } as Partial<Snapshot>);
   const { rerender } = render(ui(snap1));
+  // Opening a row marks it as in use, so it is kept when it leaves.
+  await userEvent.click(rowToggle(screen.getByTestId("ticket-alpha-2")));
   const snap2 = snap([entry({ issue: 1 })], {
     needs: {
       top: [entry({ issue: 1 })],
@@ -1013,6 +1025,8 @@ test("Re-sort button shows count of changed items including vanished rows", asyn
     } as Partial<Snapshot>,
   );
   const { rerender } = render(ui(snap1));
+  // Opening a row marks it as in use, so it is kept when it leaves.
+  await userEvent.click(rowToggle(screen.getByTestId("ticket-alpha-2")));
   // Issue 2 vanishes, 1 and 3 swap
   const snap2 = snap([entry({ issue: 3 }), entry({ issue: 1 })], {
     needs: {
@@ -1131,6 +1145,8 @@ test("a vanish-only change shows Re-sort (1 changed), and Re-sort removes the ro
       ]),
     ),
   );
+  // Opening a row marks it as in use, so it is kept when it leaves.
+  await userEvent.click(rowToggle(screen.getByTestId("ticket-alpha-2")));
   rerender(ui(snapEntries([entry({ issue: 1 }), entry({ issue: 3 })])));
   expect(rowOrder()).toEqual([
     "ticket-alpha-1",
@@ -1155,32 +1171,18 @@ test("a vanish-only change shows Re-sort (1 changed), and Re-sort removes the ro
   );
 });
 
-// R2: after Re-sort, a key that becomes the displayed top for the first time gets the expanded default once.
-test("when the top row vanishes, Re-sort expands the new top", async () => {
+// R2: a key that becomes the displayed top for the first time gets the expanded default once.
+test("an untouched row that vanishes is removed at once and the new top expands", () => {
   const { rerender } = render(
-    ui(
-      snapEntries([
-        entry({ issue: 1 }),
-        entry({ issue: 2 }),
-        entry({ issue: 3 }),
-      ]),
-    ),
+    ui(snapEntries([entry({ issue: 1 }), entry({ issue: 2 })])),
   );
-  rerender(ui(snapEntries([entry({ issue: 2 }), entry({ issue: 3 })])));
-  expect(rowToggle(screen.getByTestId("ticket-alpha-2"))).toHaveAttribute(
-    "aria-expanded",
-    "false",
-  );
-  await userEvent.click(screen.getByRole("button", { name: /Re-sort/ }));
-  expect(rowOrder()).toEqual(["ticket-alpha-2", "ticket-alpha-3"]);
+  rerender(ui(snapEntries([entry({ issue: 2 })])));
+  expect(rowOrder()).toEqual(["ticket-alpha-2"]);
   expect(rowToggle(screen.getByTestId("ticket-alpha-2"))).toHaveAttribute(
     "aria-expanded",
     "true",
   );
-  expect(rowToggle(screen.getByTestId("ticket-alpha-3"))).toHaveAttribute(
-    "aria-expanded",
-    "false",
-  );
+  expect(screen.queryByRole("button", { name: /Re-sort/ })).toBeNull();
 });
 
 // M1: hiding a repo while the tab is mounted hides its rows; it does not mark them "No longer waiting".
@@ -1551,4 +1553,71 @@ describe("send state of the reply box", () => {
       group: false,
     });
   });
+});
+
+function record(over: Record<string, unknown> = {}) {
+  return {
+    id: "c9",
+    kind: "reply",
+    status: "running",
+    detail: null,
+    submitted_at: new Date().toISOString(),
+    finished_at: null,
+    receipt_id: null,
+    issue: 12,
+    ...over,
+  };
+}
+
+const withCommand = (e: NeedsEntry, over: Record<string, unknown> = {}) =>
+  snap([e], { commands: { alpha: [record(over)] } } as Partial<Snapshot>);
+
+const row12 = () => screen.getByTestId("ticket-alpha-12");
+const inProgress = () => screen.queryByRole("region", { name: "In progress" });
+
+test("sending hides the row at once and lists it under In progress", async () => {
+  fetchMock.mockImplementation(async (url: unknown) => {
+    const u = String(url);
+    if (u.startsWith("/api/receipt")) return json({ error: "none yet" }, 404);
+    if (u.startsWith("/api/command?")) return json(record({ id: "cmd1" }));
+    return json({ id: "cmd1" });
+  });
+  render(ui(snap([entry()])));
+  const t = within(row12());
+  await userEvent.type(t.getByRole("textbox", { name: /reply/i }), "a");
+  await userEvent.click(t.getByRole("button", { name: "Send reply" }));
+  await waitFor(() => expect(row12()).not.toBeVisible());
+  expect(inProgress()).toHaveTextContent("alpha#12 · reply");
+});
+
+test("a refused send brings the row back with the typed text", async () => {
+  fetchMock.mockImplementation(async () => json({ error: "nope" }, 400));
+  render(ui(snap([entry()])));
+  const t = within(row12());
+  await userEvent.type(t.getByRole("textbox", { name: /reply/i }), "keep me");
+  await userEvent.click(t.getByRole("button", { name: "Send reply" }));
+  expect(await t.findByRole("alert")).toHaveTextContent("nope");
+  expect(row12()).toBeVisible();
+  expect(t.getByRole("textbox", { name: /reply/i })).toHaveValue("keep me");
+  expect(inProgress()).toBeNull();
+});
+
+test("a command record hides its row after a reload, until a new question arrives", () => {
+  const { rerender } = render(ui(withCommand(entry())));
+  expect(row12()).not.toBeVisible();
+  rerender(ui(withCommand(entry({ cards: [card("q2")] }))));
+  expect(row12()).toBeVisible();
+  expect(inProgress()).toBeNull();
+});
+
+test("an ok command whose ticket is still waiting hides it only briefly", () => {
+  const finished = (ago: number) => ({
+    status: "ok",
+    finished_at: new Date(Date.now() - ago).toISOString(),
+  });
+  const { unmount } = render(ui(withCommand(entry(), finished(1000))));
+  expect(row12()).not.toBeVisible();
+  unmount();
+  render(ui(withCommand(entry(), finished(60_000))));
+  expect(row12()).toBeVisible();
 });

@@ -67,6 +67,9 @@ export const PHASE_TEXT: Record<CommandPhase, string> = {
   failed: "",
 };
 
+/** Every send carries this mutation key, so a page can see what is on its way (see inflight.ts). */
+export const SEND_KEY = ["command-send"];
+
 /** Poll interval for a command's status, in ms. */
 export const COMMAND_POLL_MS = 1000;
 
@@ -92,6 +95,7 @@ export function useCommand(
   const onAccepted = useRef(opts.onAccepted);
   onAccepted.current = opts.onAccepted;
   const send = useMutation({
+    mutationKey: SEND_KEY,
     mutationFn: (v: { repo: string; c: CommandInput }) =>
       postCommand(v.repo, v.c.kind, v.c.payload as never),
     onSuccess: (r, v) => {
