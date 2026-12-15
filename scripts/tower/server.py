@@ -22,6 +22,7 @@ import logging
 import secrets
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -899,6 +900,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     server: "TowerServer"
     protocol_version = "HTTP/1.1"
+    # Idle keep-alive sockets (a closed tab, a recycled browser connection) must not pin a thread forever.
+    # The stdlib treats a timeout in handle_one_request as "close this connection".
+    timeout = 60
 
     def _dispatch(self) -> None:
         body = b""
@@ -941,10 +945,24 @@ class _Handler(BaseHTTPRequestHandler):
         return
 
 
+_CLIENT_GONE = (ConnectionResetError, BrokenPipeError, ConnectionAbortedError)
+
+
 class TowerServer(ThreadingHTTPServer):
     daemon_threads = True
     app: TowerApp
     _saved_home: Optional[Tuple[bool, Optional[str]]] = None
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        """A client that hangs up (reset, broken pipe) is not a server fault: say so in one line.
+        Every other exception keeps the stdlib's full traceback."""
+        exc = sys.exc_info()[1]
+        if isinstance(exc, _CLIENT_GONE):
+            host, port = client_address[0], client_address[1]
+            print("tower: client %s:%s disconnected (%s)" % (host, port, type(exc).__name__),
+                  file=sys.stderr, flush=True)
+            return
+        super().handle_error(request, client_address)
 
     def server_close(self) -> None:
         super().server_close()
