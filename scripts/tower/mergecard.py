@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
 
-from scripts.flow3 import finding_summary, gate_checks, mergegate, repoconfig
+from scripts.flow3 import finding_summary, gate_checks, mergegate, mustdo, repoconfig
 from scripts.flow3.state import FlowDir
 
 _GIT_TIMEOUT = 20
@@ -95,6 +95,7 @@ def _record_sections(flow: FlowDir, repo: str) -> Tuple[List[Dict[str, Any]], Li
     parts = (("What changed", lambda: mergegate._plan_units(ctx)),
              ("Check", check),
              ("Conflicts settled when the base branch was merged in", lambda: mergegate._base_conflicts(ctx)),
+             ("Must-do list", lambda: mustdo.lines(flow)),
              ("Fixed by the review", lambda: _fixed(flow)),
              ("Deferred, with reasons", lambda: mergegate._deferred(ctx)),
              ("Measurements not run", lambda: mergegate._measurements(ctx)),
@@ -156,6 +157,10 @@ def _verdict(facts: Dict[str, Any], base: str, issue: int, sections: List[Dict[s
     for section in sections:
         if section["title"] == "Check":
             warn += [ln for ln in section["lines"] if "FAILED" in ln]
+        if section["title"] == "Must-do list":
+            still = [ln for ln in section["lines"] if ln.startswith("- OPEN:")]
+            if still:
+                warn.append("%d must-do item%s still open." % (len(still), "" if len(still) == 1 else "s"))
     return ("danger" if danger else "warn" if warn else "ok"), danger + warn
 
 

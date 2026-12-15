@@ -513,6 +513,15 @@ merge <issue> --update            merge the base branch in, ask a card if the si
 merge <issue> --stop [NOTES]      stop the flow
 ```
 
+A send-back note is split into points (one per bullet or numbered line, else per line, else per sentence), and
+each point goes on the ticket's must-do list with the findings you answered `fix` on and any critical or high finding
+still open when the review rounds ran out. The fix verifier rules on each point. If any item is still open before
+ship, or after a round your send-back drove, you get one card listing them: try again (one more fix round; a note
+becomes new points), file a follow-up issue, leave as-is (say why; a choice with no reason is asked again), or take
+over by hand (the flow stops and prints the worktree and `resume <issue> --commit`). The screen's `Must-do list`
+section, and Tower's merge card, show one line per item: `OPEN`, `FIXED`, or what you decided with your reason. Tower
+warns while one is open.
+
 The screen's `Check` section lists, for the ticket's own spec tests, the fast check and the full check, the
 newest recorded result (`passed` or `FAILED`, marked when a recorded result was reused) and its tree. A result
 for an earlier tree than the one shown is marked as such. When the full check has no result for the shown tree,

@@ -192,6 +192,18 @@ try:
     h.test_result("screen renders with no ship record", "(none recorded)" in again)
 except Exception as exc:  # noqa: BLE001
     h.test_result("screen renders with no ship record", False, repr(exc))
+h.test_result("screen shows no must-do section when the list is empty", "Must-do list" not in bare)
+b.ctx.flow.set_data("mustdo", {"items": [
+    {"id": "sb1-1", "source": "sendback", "text": "Rename the helper", "severity": "", "status": "fixed", "reason": "",
+     "disposition": "", "issue": None},
+    {"id": "r0-2", "source": "answer", "text": "Close the file", "severity": "high", "status": "dispositioned",
+     "reason": "", "disposition": "followup", "issue": 41},
+    {"id": "r0-3", "source": "cap", "text": "Guard the input", "severity": "critical", "status": "open", "reason": "",
+     "disposition": "", "issue": None}]})
+md = mergegate.screen(b.ctx).split("Must-do list\n", 1)[-1].split("\n\n", 1)[0].splitlines()
+h.test_result("screen lists each must-do item on one line: open, then dispositioned, then fixed",
+              len(md) == 3 and md[0].startswith("  - OPEN: Guard the input") and "filed as a follow-up #41" in md[1]
+              and md[2].startswith("  - FIXED: Rename the helper"), str(md))
 
 # -- 2. the happy path
 b = Box("g2")

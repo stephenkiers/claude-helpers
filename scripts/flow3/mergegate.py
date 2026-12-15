@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from scripts.flow3 import (checks, config, finding_dedupe, finding_summary, gate_checks, gitops, heal, mainsweep,
-                           north_star, panel_decided, record, repoconfig, ticket_metrics)
+                           mustdo, north_star, panel_decided, record, repoconfig, ticket_metrics)
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import BaseMoved, ProviderError
 from scripts.flow3.types import FlowStop, StageResult
@@ -295,6 +295,8 @@ def screen(ctx: Ctx) -> str:
         out += _section("Conflicts settled when the base branch was merged in", conflicts)
     out += _section("Tests added (inform only)", _tests_added(ctx))
     out += _section("Findings", _findings(ctx))
+    if mustdo.items(ctx.flow):  # #1176: what this ticket must not ship without, one line per item
+        out += _section("Must-do list", mustdo.lines(ctx.flow))
     unread = _north_star_unread(ctx)
     if unread:
         out += _section("North Star lenses Nick could not read", unread)

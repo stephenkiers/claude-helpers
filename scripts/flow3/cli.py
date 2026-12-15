@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from scripts.flow3 import detach, driver as driver_mod, engine, epic, inbox, record, repoconfig, voice
-from scripts.flow3 import mainsweep, principles, questions, scratch, ticket_metrics, tickets, watch
+from scripts.flow3 import mainsweep, mustdo, principles, questions, scratch, ticket_metrics, tickets, watch
 from scripts.flow3 import profile as profile_mod
 from scripts.flow3 import stages as stages_mod
 from scripts.flow3.engine import FlowBusy
@@ -1219,7 +1219,7 @@ def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
         if not notes:
             raise CliError("--send-back needs notes saying what to change")
         voice.say(flow, notes, source="send_back")
-        flow.set_data("sendback", {"notes": notes, "handled": False})
+        mustdo.record_sendback(flow, notes)  # one must-do item per point of the note (#1176)
         event = Event("merge_decision", decision="send_back", notes=notes)
     elif args.finish == "sonnet":
         _refuse_if_busy(flow)

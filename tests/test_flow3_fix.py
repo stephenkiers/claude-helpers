@@ -235,24 +235,34 @@ h.test_result("its partial work is kept", (b.clone / "src" / "a.py").exists()
 
 # -- send-back notes --------------------------------------------------------------------------
 b = Box("sendback", [], notes="Please rename the helper in src/a.py to something clearer.")
-b.script([w("unit-sendback", "src/a.py")])
+b.script([w("unit-sendback", "src/a.py"), verdicts(("sb1-1", True))])
 res = fix.run(b.ctx)
-h.test_result("send-back notes become one unit, with no verify call (there is no finding to rule on)",
-              res.kind == "done" and b.labels() == ["unit-sendback"], str(b.labels()))
-h.test_result("the notes are marked handled once the unit is committed",
-              b.flow.data("sendback") == {"notes": "Please rename the helper in src/a.py to something clearer.",
-                                          "handled": True} and any("fix sendback" in s for s in b.subjects()))
+h.test_result("send-back notes become one unit, and the verifier rules on each point",
+              res.kind == "done" and b.labels() == ["unit-sendback", "fix-verify-1"], str(b.labels()))
+h.test_result("the notes are marked handled once the verifier rules every point fixed",
+              b.flow.data("sendback")["handled"] is True and b.flow.data("sendback")["items"] == ["sb1-1"]
+              and any("fix sendback" in s for s in b.subjects()), str(b.flow.data("sendback")))
 sp = b.launches()[0]["prompt"]
 h.test_result("the prompt shows the notes as data and allows any file but protected ones",
               "rename the helper" in sp and "Any file except the protected paths" in sp)
-h.test_result("the round entry is empty of finding ids", b.rounds()[0]["fixed"] == [] and b.rounds()[0]["open"] == [])
+h.test_result("the round entry is empty of finding ids", b.rounds()[0]["fixed"] == [] and b.rounds()[0]["open"] == []
+              and b.rounds()[0]["sendback_fixed"] == ["sb1-1"], str(b.rounds()))
 
 b = Box("sendback-mixed", [finding("r0-1", "src/a.py")], notes="Also tidy the README.")
-b.script([w("unit-a1-1", "src/a.py"), w("unit-sendback", "README.md"), verdicts(("r0-1", True))])
+b.script([w("unit-a1-1", "src/a.py"), w("unit-sendback", "README.md"), verdicts(("r0-1", True), ("sb1-1", True))])
 fix.run(b.ctx)
 h.test_result("notes and findings run together: finding units, then the notes unit, then one verify",
               b.labels() == ["unit-a1-1", "unit-sendback", "fix-verify-1"] and b.flow.data("sendback")["handled"] is True,
               str(b.labels()))
+
+b = Box("sendback-two", [], notes="- Rename the helper in src/a.py.\n- Add a docstring to src/b.py.")
+b.script([w("unit-sendback", "src/a.py"), verdicts(("sb1-1", True), ("sb1-2", False)),
+          w("unit-sendback-a2", "src/b.py"), verdicts(("sb1-2", False))])
+res = fix.run(b.ctx)
+h.test_result("a send-back point the verifier rules unfixed keeps the send-back unhandled and stops at the gate",
+              res.kind == "needs_human" and b.flow.data("sendback")["handled"] is False
+              and b.rounds()[0]["sendback_fixed"] == ["sb1-1"] and b.rounds()[0]["sendback_open"] == ["sb1-2"],
+              "%s %s %s" % (res, b.flow.data("sendback"), b.rounds()))
 
 # -- nothing to fix ---------------------------------------------------------------------------
 b = Box("nothing", [finding("r0-1", "src/c.py", "deferred")])
@@ -654,7 +664,7 @@ h.test_result("after_last_review is false for a review round with no last_round 
 
 b = Box("after-last-sendback", [], notes="Rename the helper in src/a.py.")
 _mark_last(b, True)
-b.script([w("unit-sendback", "src/a.py")])
+b.script([w("unit-sendback", "src/a.py"), verdicts(("sb1-1", True))])
 res = fix.run(b.ctx)
 h.test_result("after_last_review is false when a send-back drove the fix, even after a last round",
               res.kind == "done" and res.info == {"after_last_review": False}, str(res))
@@ -688,6 +698,100 @@ h.test_result("a finish with nothing open ships (after_last_review) and is marke
               and b.flow.data("finish") == {"model": "sonnet", "done": True}
               and b.flow.data("fix")["rounds"][-1].get("finished_by") == "sonnet",
               str(res) + str(b.flow.data("finish")))
+
+# -- the must-do list and its pre-ship gate (#1176) --------------------------------------------
+from scripts.flow3 import mustdo  # noqa: E402
+from scripts.flow3.types import Answer  # noqa: E402
+
+
+def gate_cards(box: Box) -> List[Dict[str, Any]]:
+    batch = questions.open_batch(box.flow) or {}
+    return [c for c in batch.get("cards", []) if c.get("status") == "open"]
+
+
+def parked(name: str) -> Box:
+    """A box whose last review round left r0-1 unfixed after both attempts: the gate is waiting on one card."""
+    bx = Box(name, [finding("r0-1", "src/a.py")])
+    _mark_last(bx, True)
+    bx.flow.set_data("mustdo", {"items": [{"id": "r0-1", "source": "answer", "text": "Title r0-1", "severity": "high",
+                                           "status": "open", "reason": "", "disposition": "", "issue": None}]})
+    bx.script([w("unit-a1-1", "src/a.py"), verdicts(("r0-1", False)), w("unit-a2-1", "src/a.py"),
+               verdicts(("r0-1", False))])
+    bx.parked = fix.run(bx.ctx)  # type: ignore[attr-defined]
+    return bx
+
+
+def status(box: Box) -> Dict[str, Any]:
+    return {str(i["id"]): i for i in mustdo.items(box.flow)}
+
+
+b = parked("gate-one-card")
+cards = gate_cards(b)
+h.test_result("an open must-do item blocks ship with one card that lists it",
+              b.parked.kind == "needs_human" and len(cards) == 1 and cards[0]["id"].startswith("mustdo-")  # type: ignore
+              and "r0-1" in json.dumps(cards[0]), "%s %s" % (b.parked, cards))  # type: ignore[attr-defined]
+h.test_result("the card offers try again, file a follow-up, leave as-is and take over by hand",
+              [o["id"] for o in cards[0]["options"]] == ["retry", "file_it", "leave", "hand"], str(cards[0]["options"]))
+
+b = parked("gate-file")
+questions.apply_reply(b.ctx, "%s: file_it" % gate_cards(b)[0]["id"])
+res = fix.run(b.ctx)
+row = status(b)["r0-1"]
+h.test_result("file a follow-up files an issue and records the followup disposition with its number",
+              res.kind == "done" and row["status"] == "dispositioned" and row["disposition"] == "followup"
+              and isinstance(row["issue"], int), "%s %s" % (res, row))
+
+b = parked("gate-leave-bare")
+questions.apply_reply(b.ctx, "%s: leave" % gate_cards(b)[0]["id"])
+res = fix.run(b.ctx)
+h.test_result("leave as-is without a reason is asked again and records nothing",
+              res.kind == "needs_human" and status(b)["r0-1"]["status"] == "open" and len(gate_cards(b)) == 1,
+              "%s %s" % (res, status(b)))
+
+b = parked("gate-leave")
+p = b.flow.data(fix.PROGRESS)
+fix._apply_gate(b.ctx, p, Answer("x", "leave", "Leave as-is (say why)", "human", reason="the old name is public API"),
+                ["r0-1"])
+row = status(b)["r0-1"]
+h.test_result("leave as-is with a reason records the left disposition and the reason",
+              row["disposition"] == "left" and row["reason"] == "the old name is public API", str(row))
+
+b = parked("gate-hand")
+questions.apply_reply(b.ctx, "%s: hand" % gate_cards(b)[0]["id"])
+try:
+    fix.run(b.ctx)
+    stop: Optional[FlowStop] = None
+except FlowStop as exc:
+    stop = exc
+h.test_result("take over by hand records the hand disposition and stops with the worktree and resume command",
+              stop is not None and status(b)["r0-1"]["disposition"] == "hand" and str(b.clone) in stop.reason
+              and "resume" in stop.reason, "%s %s" % (stop, status(b)))
+
+b = parked("gate-retry")
+b.script([w("unit-a1-1", "src/a.py", "y = 2\n"), verdicts(("r0-1", True))])
+questions.apply_reply(b.ctx, "%s: retry" % gate_cards(b)[0]["id"])
+res = fix.run(b.ctx)
+h.test_result("try again runs one more fix round on the open items, and ships once they are fixed",
+              res.kind == "done" and status(b)["r0-1"]["status"] == "fixed" and b.labels() == ["unit-a1-1", "fix-verify-1"]
+              and res.info == {"after_last_review": True}, "%s %s %s" % (res, b.labels(), status(b)))
+
+b = Box("cap-critical", [dict(finding("r0-1", "src/a.py"), severity="critical")])
+_mark_last(b, True)
+b.script([w("unit-a1-1", "src/a.py"), verdicts(("r0-1", False)), w("unit-a2-1", "src/a.py"), verdicts(("r0-1", False))])
+res = fix.run(b.ctx)
+h.test_result("a critical finding still open when the review rounds ran out becomes a cap item and stops",
+              res.kind == "needs_human" and status(b).get("r0-1", {}).get("source") == "cap"
+              and status(b)["r0-1"]["status"] == "open" and len(gate_cards(b)) == 1, "%s %s" % (res, status(b)))
+
+b = Box("clean-run", [finding("r0-1", "src/a.py")])
+_mark_last(b, True)
+b.flow.set_data("mustdo", {"items": [{"id": "r0-1", "source": "answer", "text": "Title r0-1", "severity": "high",
+                                      "status": "open", "reason": "", "disposition": "", "issue": None}]})
+b.script([w("unit-a1-1", "src/a.py"), verdicts(("r0-1", True))])
+res = fix.run(b.ctx)
+h.test_result("a clean run with every must-do item fixed ships with no stop",
+              res.kind == "done" and status(b)["r0-1"]["status"] == "fixed" and gate_cards(b) == [],
+              "%s %s" % (res, status(b)))
 
 if __name__ == "__main__":
     heal._sleep, runner._sleep = _REAL_SLEEPS

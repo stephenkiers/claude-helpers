@@ -18,7 +18,7 @@ const TONES: Record<MergeRecap["level"], { box: string; title: string }> = {
   },
 };
 
-const OPEN_BY_DEFAULT = ["What changed", "Check"];
+const OPEN_BY_DEFAULT = ["What changed", "Check", "Must-do list"];
 
 function when(iso: string | null): string {
   if (!iso) return "unknown";
