@@ -288,6 +288,24 @@ test("flows land in the column of their stage and stopped flows in the pinned Ne
   expect(cardsIn("done")).toEqual(["card-alpha-4"]);
 });
 
+test("a flow that was split into sub-tickets is no card: it is finished, not waiting on you", async () => {
+  await show(
+    snap({
+      alpha: [
+        flow({
+          issue: 5,
+          stage: "plan",
+          status: "stopped",
+          split_into: [6, 7],
+        }),
+        flow({ issue: 6, stage: "plan" }),
+      ],
+    }),
+  );
+  expect(cardsIn("needs_action")).toEqual([]);
+  expect(cardsIn("plan")).toEqual(["card-alpha-6"]);
+});
+
 test("queued tickets appear in the queued column unless they already have a flow", async () => {
   await show(
     snap(

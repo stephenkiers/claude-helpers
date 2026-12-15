@@ -115,6 +115,7 @@ STOP_BUCKET: Dict[str, str] = {
     'dependency': 'person',
     'config': 'person',
     'human': 'person',
+    'split': 'idle',  # the flow ended on purpose; nobody is waited on
 }
 MACHINE_STOP_CLASSES: Tuple[str, ...] = tuple(c for c, b in STOP_BUCKET.items() if b == 'idle')
 

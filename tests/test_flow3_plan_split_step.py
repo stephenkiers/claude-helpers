@@ -226,8 +226,8 @@ plan_split_step.take_answer(ctx, d, human("split"), saver(ctx))
 stop = stop_of(lambda: plan_split_step.check(ctx, d, Settle(), saver(ctx)))
 filed = d["split"].get("filed") or []
 nums = [r.get("number") for r in filed]
-h.test_result("split: three tickets filed in order and the flow stops as human, naming each",
-              stop is not None and stop.cls == "human" and len(nums) == 3 and all(nums)
+h.test_result("split: three tickets filed in order and the flow stops as split, naming each",
+              stop is not None and stop.cls == "split" and len(nums) == 3 and all(nums)
               and all("#%d" % n in stop.reason for n in nums) and "#%d" % ctx.issue in stop.reason
               and "Tower" in stop.reason, repr((stop, filed)))
 a, b, c = nums
@@ -244,7 +244,7 @@ before = sorted(p.name for p in (ctx.provider.data / "issues").glob("*.md"))
 stop2 = stop_of(lambda: plan_split_step.check(ctx, dict(ctx.flow.data("plan")), Settle(), saver(ctx)))
 after = sorted(p.name for p in (ctx.provider.data / "issues").glob("*.md"))
 h.test_result("re-entry raises the same stop and files nothing new",
-              stop2 is not None and stop2.cls == "human" and stop2.reason == stop.reason and before == after
+              stop2 is not None and stop2.cls == "split" and stop2.reason == stop.reason and before == after
               and invocations() == [], repr(stop2))
 
 # ---- the same path through plan.run: the split card comes before the confirm card ---------------------
@@ -272,8 +272,8 @@ plan.run(ctx)
 questions.apply_reply(ctx, "%s: split" % plan_split.SPLIT_ID)
 script([])
 stop = stop_of(lambda: plan.run(ctx))
-h.test_result("plan.run: split files the tickets and stops the flow as human",
-              stop is not None and stop.cls == "human" and len(ctx.provider.sub_issues(ctx.issue)) == 3
+h.test_result("plan.run: split files the tickets and stops the flow as split",
+              stop is not None and stop.cls == "split" and len(ctx.provider.sub_issues(ctx.issue)) == 3
               and invocations() == [], repr(stop))
 
 # ---- continue: None, never asked again -------------------------------------------------------------
@@ -363,7 +363,7 @@ stop = stop_of(lambda: plan_split_step.check(ctx, d2, Settle(), saver(ctx)))
 filed = d2["split"]["filed"]
 titles = [ctx.provider.get_issue(int(p.stem)).title for p in (ctx.provider.data / "issues").glob("*.md")]
 h.test_result("resume: ticket 1 is not filed again, tickets 2 and 3 are, and the flow stops as human",
-              stop is not None and stop.cls == "human" and filed[0]["number"] == first
+              stop is not None and stop.cls == "split" and filed[0]["number"] == first
               and sorted(titles).count("Split A") == 1 and titles.count("Split B") == 1 and titles.count("Split C") == 1,
               repr((stop, titles)))
 h.test_result("resume: ticket 2 depends on ticket 1", ctx.provider.get_issue(filed[1]["number"]).depends_on == (first,))
@@ -376,7 +376,7 @@ d["split"] = {"proposal": GOOD_SPLIT, "choice": "split", "filed": [{"intent": "f
 stop = stop_of(lambda: plan_split_step.check(ctx, d, Settle(), saver(ctx)))
 titles = [ctx.provider.get_issue(int(p.stem)).title for p in (ctx.provider.data / "issues").glob("*.md")]
 h.test_result("an interrupted filing is found by its exact title and reused, not filed twice",
-              stop is not None and stop.cls == "human" and d["split"]["filed"][0]["number"] == existing
+              stop is not None and stop.cls == "split" and d["split"]["filed"][0]["number"] == existing
               and titles.count("Split A") == 1 and ctx.provider.sub_issues(ctx.issue)[0] == existing, repr(titles))
 
 # ---- a link failure is recorded and named, not retried ---------------------------------------------------
@@ -394,7 +394,7 @@ def no_link(parent, child):
 ctx.provider.add_sub_issue = no_link  # type: ignore[method-assign]
 stop = stop_of(lambda: plan_split_step.check(ctx, d, Settle(), saver(ctx)))
 h.test_result("a link failure: still a human stop, naming the unlinked tickets",
-              stop is not None and stop.cls == "human" and "Not linked as sub-issues" in stop.reason
+              stop is not None and stop.cls == "split" and "Not linked as sub-issues" in stop.reason
               and "HTTP 403" in stop.reason and len(tries) == 3, repr(stop))
 stop_of(lambda: plan_split_step.check(ctx, d, Settle(), saver(ctx)))
 h.test_result("a link failure is not retried on re-entry", len(tries) == 3, repr(tries))

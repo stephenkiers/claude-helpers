@@ -64,7 +64,7 @@ def _make(stage: str) -> Callable[[Any], StageResult]:
             time.sleep(float(spec.get("secs") or 0))
             mode = str(spec.get("mode") or "done")
             if mode == "stop":
-                raise FlowStop("runner", "fake stop at %s for #%d" % (stage, issue))
+                raise FlowStop(str(spec.get("cls") or "runner"), "fake stop at %s for #%d" % (stage, issue))
             if mode == "needs_human":
                 batch = questions.open_batch(ctx.flow)
                 if batch is not None and batch.get("stage") == stage:

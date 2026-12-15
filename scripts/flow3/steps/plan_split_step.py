@@ -3,8 +3,8 @@ The plan stage's split offer (#944): when a valid plan has more units than `plan
 synthesis proposes a split into linked tickets and the human chooses split or continue.
 
 On split the tickets are filed in order (each with `Depends on:` lines for the tickets it follows), linked as
-sub-issues of the original, and the original flow stops with a human stop naming them; the human runs them from
-Tower. On continue the flow goes on as one ticket. A proposal that is still invalid after one repair call is
+sub-issues of the original, and the original flow stops with a `split` stop naming them (finished: Tower shows
+no card and no alert for it); the human runs the new tickets from Tower. On continue the flow goes on as one ticket. A proposal that is still invalid after one repair call is
 not shown: the flow goes on as one ticket and the journal says why.
 
 State lives in the plan data under `d["split"]` and is saved after every change, so every point is safe to
@@ -136,10 +136,10 @@ def take_answer(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer], save: S
 
 
 def _stop_reason(issue: int, filed: List[Dict[str, Any]]) -> str:
-    """The human stop's reason, naming every filed ticket and any that could not be linked."""
+    """The split stop's reason, naming every filed ticket and any that could not be linked."""
     nums = ", ".join("#%d" % int(r["number"]) for r in filed)
-    reason = ("the plan was split into %s (sub-issues of #%d); run them from Tower. This flow stays stopped."
-              % (nums, issue))
+    reason = ("the plan was split into %s (sub-issues of #%d); run them from Tower. "
+              "This flow is finished and needs nothing from you." % (nums, issue))
     unlinked = ["#%d (%s)" % (int(r["number"]), r["link_error"]) for r in filed if r.get("link_error")]
     if unlinked:
         reason += " Not linked as sub-issues: %s." % "; ".join(unlinked)
@@ -199,4 +199,4 @@ def file_and_stop(ctx: Ctx, d: Dict[str, Any], save: Save) -> NoReturn:
         record.journal(ctx.flow, "Plan: split into %s, filed as sub-issues of #%d:\n%s" % (
             ", ".join("#%d" % int(r["number"]) for r in filed), ctx.issue,
             "\n".join("- #%d %s" % (int(r["number"]), r["title"]) for r in filed)))
-    raise FlowStop("human", _stop_reason(ctx.issue, filed))
+    raise FlowStop("split", _stop_reason(ctx.issue, filed))

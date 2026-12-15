@@ -125,7 +125,7 @@ check("T5 machine stops are idle, check stops are person", times(events), (92, 2
 # T6
 check("T6 STOP_BUCKET covers every stop class", set(tm.STOP_BUCKET), set(STOP_CLASSES))
 check("T6 buckets are idle or person", set(tm.STOP_BUCKET.values()) - {"idle", "person"}, set())
-check("T6 machine classes", sorted(tm.MACHINE_STOP_CLASSES), ["limit", "merge-contended"])
+check("T6 machine classes", sorted(tm.MACHINE_STOP_CLASSES), ["limit", "merge-contended", "split"])
 
 # T7
 for label, last_kind, last_secs in (("driver_start", "driver_start", 1100), ("stage_start", "stage_start", 100)):

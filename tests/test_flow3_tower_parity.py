@@ -99,7 +99,7 @@ make_flow(REPO, "7-done", 7, "merge", "done", [])
 
 
 def row(name, issue, stage, status, cost, elapsed, last, alive=False, over=False, soft=None, rr=0, sb=0):
-    return {"name": name, "repo": REPO, "issue": issue, "title": "Ticket %d" % issue, "stage": stage,
+    return {"split_into": [], "name": name, "repo": REPO, "issue": issue, "title": "Ticket %d" % issue, "stage": stage,
             "status": status, "review_round": rr, "sendbacks": sb, "cost_usd": cost, "elapsed_secs": elapsed,
             "created": CREATED, "last_activity": last, "alive": alive, "over_soft_budget": over,
             "soft_usd": soft}
@@ -172,7 +172,7 @@ def same(label, got, want):
 
 same("T2 top-level keys", sorted(data),
      sorted(["generated", "repo", "flows", "questions", "merge_gates", "stops", "today",
-             "main_red"]))
+             "main_red", "alerts"]))
 same("T2 generated", data["generated"], NOW.isoformat())
 same("T2 repo", data["repo"], REPO)
 same("T2 flow rows", data["flows"], EXPECTED_FLOWS)
