@@ -195,6 +195,8 @@ export interface ReadableFlowRow {
   epic?: string | null;
   in_state_secs?: number;
   stale?: boolean;
+  /** Tickets this flow was split into; non-empty means the flow is finished, not waiting on anyone. */
+  split_into?: number[];
   worktree?: string | null;
   created?: string;
   last_activity?: string;

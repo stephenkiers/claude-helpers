@@ -102,6 +102,15 @@ def last_refusal(tried: Any) -> Optional[str]:
     return refusals[-1] if refusals else None
 
 
+def split_into(doc: Dict[str, Any], st: Any) -> List[int]:
+    """The tickets a flow was split into (its `split` stop), in filing order; [] for any other flow."""
+    if st.status != "stopped" or st.stop is None or st.stop.cls != "split":
+        return []
+    plan = (doc.get("data") or {}).get("plan")
+    filed = ((plan or {}).get("split") or {}).get("filed") if isinstance(plan, dict) else None
+    return [int(r["number"]) for r in filed or [] if isinstance(r, dict) and isinstance(r.get("number"), int)]
+
+
 def build_row(flow: FlowDir, events: List[Dict[str, Any]],
               alive: Callable[[FlowDir, str], bool]) -> Dict[str, Any]:
     """One flow's summary row, built from an events list already read by the caller.
@@ -119,6 +128,7 @@ def build_row(flow: FlowDir, events: List[Dict[str, Any]],
         if row.get("kind") == "budget_soft":
             soft = row
     return {
+        "split_into": split_into(doc, st),
         "name": flow.name, "repo": str(doc.get("repo") or ""), "issue": int(doc.get("issue") or 0),
         "title": str(doc.get("title") or ""), "stage": st.stage, "status": st.status,
         "review_round": st.review_round, "sendbacks": st.sendbacks,
@@ -170,6 +180,8 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
         return ("merge_gates", item)
     if row["status"] == "stopped":
         stop = record.read_stop(flow) or {}
+        if stop.get("cls") == "split":  # finished on purpose: its sub-tickets carry the work, nothing to show
+            return None
         item = dict(base)
         stopped_at = last_ts(events, "stop") or row["last_activity"]
         wt = stop.get("worktree")

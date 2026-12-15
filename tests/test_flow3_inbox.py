@@ -390,4 +390,18 @@ h.test_result("#1117: a followup_alert is collected and shown in an ALERTS block
 h.test_result("#1117: with no alerts, status starts with FLOWS",
               inbox.status_table(dict(alerted, alerts=[])).startswith("FLOWS"))
 
+# a flow stopped by a plan split is finished: no inbox item, no stop card, and its row names the tickets (#1174)
+plan({"8": {"plan": {"mode": "stop", "cls": "split"}}})
+call(["run", "8", "--repo-root", str(proj)])
+split_flow = flow_of(REPO, 8)
+split_flow.set_data("plan", {"split": {"filed": [{"number": 21}, {"number": 22}, {"intent": "file"}]}})
+split_data = inbox.collect(REPO)
+split_row = next(r for r in split_data["flows"] if r["issue"] == 8)
+h.test_result("a split stop is no needs-you item and its row lists the sub-tickets",
+              status_of(REPO, 8) == "stopped" and all(s["issue"] != 8 for s in split_data["stops"])
+              and split_row["split_into"] == [21, 22]
+              and all(r.get("split_into", []) == [] for r in split_data["flows"] if r["issue"] != 8),
+              json.dumps([split_row, [s["issue"] for s in split_data["stops"]]]))
+plan({})
+
 h.summarize_and_exit()

@@ -366,7 +366,7 @@ export function FlowDetail({
               lastRefusal={stop.last_refusal ?? null}
             />
           ) : null}
-          {stop ? (
+          {stop && stop.cls !== "split" ? (
             <StopActions
               repo={d.repo || repo}
               issue={d.issue}
@@ -379,7 +379,7 @@ export function FlowDetail({
               branch={d.branch}
             />
           ) : null}
-          {stop?.resume_command ? (
+          {stop?.resume_command && stop.cls !== "split" ? (
             <p className="flex items-center gap-2">
               <code data-testid="resume-command">{stop.resume_command}</code>
               <Copy text={stop.resume_command} label="resume command" />

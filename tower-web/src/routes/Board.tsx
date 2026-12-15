@@ -70,6 +70,8 @@ function buildItems(snap: Snapshot): BoardItem[] {
       if (!isReadable(r)) continue;
       const rrepo = r.repo || repo;
       running.add(`${rrepo}-${r.issue}`);
+      // A split flow is finished: its sub-tickets carry the work, so it is no card on the board.
+      if (r.split_into && r.split_into.length > 0) continue;
       items.push({
         // One issue can have several flow dirs (a redo, a relaunch): key on the flow name.
         key: `${rrepo}/${r.name}`,
