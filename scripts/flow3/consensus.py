@@ -110,7 +110,7 @@ def evaluate(stage: str, question: Mapping[str, Any], card: Mapping[str, Any],
 
     # Blocking check 5: beyond-ticket or file_it
     options = question.get("options") or []
-    if any(str(opt.get("id") or "") in ("file_it", "fix_here", "leave_it") for opt in options if isinstance(opt, dict)):
+    if any(str(opt.get("id") or "") in ("file_it", "file_start", "fix_here", "leave_it") for opt in options if isinstance(opt, dict)):
         return Evaluation(blocked="beyond_or_file_it")
     themes = question.get("themes") or card.get("themes") or []
     if "beyond-ticket" in themes:

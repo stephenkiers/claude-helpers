@@ -138,20 +138,23 @@ def merge_question(members: List[Item]) -> Doc:
         files.extend(x for x in named if x not in files)
     merged: Doc = dict(first)
     merged["id"] = first["id"]
-    merged["question"] = "%s (one answer for %d findings: %s)?" % (
-        str(first.get("question") or "").strip().rstrip("?"), count, "; ".join(titles))
-    merged["context"] = ("These %d findings from different reviewers raise the same decision. %s %s" % (
-        count, " ".join("%s (%s): %s." % (q["id"], f.get("lens"), f.get("title")) for q, f, _ in members),
-        str(first.get("context") or ""))).strip()
+    merged["question"] = "%s? One answer covers %d findings." % (
+        str(first.get("question") or "").strip().rstrip("?"), count)
+    # The first finding is already in the question and context; name only the others, and never by id.
+    others = "; ".join("%s (%s)" % (str(f.get("title") or "").rstrip("."), f.get("lens")) for f in findings[1:])
+    lead = str(first.get("context") or "").strip()
+    if lead and lead[-1] not in ".!?":
+        lead += "."
+    merged["context"] = ("%s This answer also covers: %s." % (lead, others)).strip()
     kind = str(first.get("kind") or "")
     options: List[Doc] = []
     for o in first.get("options") or []:
         o = dict(o)
         if o.get("id") == "fix":
-            fixes = "; ".join("%s: %s" % (q["id"], _fix_text(f)) for q, f, _ in members)
+            fixes = " ".join("(%d) %s." % (n, _fix_text(f).rstrip(".;")) for n, f in enumerate(findings, 1))
             tail = ("A checker then reads the change. It can be undone by reverting the commit."
                     if kind == "risk" else "")
-            o["consequence"] = ("%s may be changed to fix these %d findings: %s. %s"
+            o["consequence"] = ("%s may be changed to fix these %d findings: %s %s"
                                 % (", ".join(files), count, fixes, tail)).strip()
             o["impact"] = "You get all %d fixed in this ticket: %s." % (count, "; ".join(titles))
         else:

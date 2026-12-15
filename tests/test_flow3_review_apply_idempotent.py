@@ -48,4 +48,38 @@ h.test_result("a resumed item is not added to deferred twice, and its issue is n
               [x["finding_id"] for x in triage["deferred"]] == ["f2"] and filed == [], repr((triage["deferred"], filed)))
 h.test_result("the move is finished: needs_you is empty", triage["needs_you"] == [], repr(triage["needs_you"]))
 
+# file_start files the issue and queues it; only a finding about this ticket's own code waits for this ticket.
+review.record.journal = lambda flow, line: None  # type: ignore[assignment]
+
+
+launched: list = []
+review.detach.launch_detached = lambda args, log: launched.append(args) or 1  # type: ignore[assignment]
+
+
+class _StartCtx(_Ctx):
+    repo, issue = "demo", 7
+    repo_root = TMP
+    flow = type("F", (), {"path": TMP})()
+
+
+def start(fid, number, scope):
+    cur = {"filed": {fid: {"issue": number, "title": "Follow up " + fid}}}
+    triage = {"needs_you": [{"finding_id": fid, "deferral": {"scope": scope}}], "doing_it": [], "deferred": []}
+    review._apply_answers(_StartCtx(), cur, triage, {fid: Answer(fid, "file_start", "Start it", "human")},
+                          {fid: finding(fid)})
+    return triage["deferred"][0]["reason"]
+
+
+outside, own = start("f3", 11, "beyond"), start("f4", 12, "own_change")
+rows = {r["issue"]: r for r in review.tickets.load("demo")}
+h.test_result("a finding outside the ticket starts a flow right away, and is not queued",
+              [a[:2] for a in launched] == [["run", "11"]] and 11 not in rows, repr((launched, rows)))
+h.test_result("a finding about this ticket's own code is queued, blocked by this ticket",
+              rows.get(12, {}).get("state") == "queued" and rows[12].get("requires") == [7], repr(rows))
+h.test_result("the reason says what happened", "#11 is starting now" in outside and "blocked by this ticket" in own,
+              repr((outside, own)))
+h.test_result("an issue Tower already has is not started again",
+              "was not started" in start("f5", 12, "beyond") and len(launched) == 1)
+h.test_result("nothing is started when no issue was filed", "nothing was started" in start("f6", None, "beyond"))
+
 h.summarize_and_exit()

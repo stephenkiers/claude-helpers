@@ -215,6 +215,12 @@ def dup_match(fid: str, refs: Iterable[str], rounds: Iterable[Doc], cur: Doc) ->
     return None
 
 
+def outside_ticket(item: Doc) -> bool:
+    """Whether a deferred item is about something this ticket did not set out to change."""
+    scope = item.get("scope")
+    return scope == "beyond" or (not scope and item.get("kind") == "beyond_ticket")
+
+
 def _issue_body(ctx: Ctx, item: Doc, f: Doc, key: str, why: str, numbers: Optional[Dict[str, int]] = None) -> str:
     raw = str(item.get("issue_body") or "").strip() or "%s\n\n%s" % (f.get("detail"), fix_text(f))
     if numbers is not None:
@@ -292,6 +298,8 @@ def file_deferral(ctx: Ctx, cur: Doc, item: Doc, f: Doc, save: Save) -> str:
             save("filing")
             body = _issue_body(ctx, d, f, key, "Filed because the human chose to track it separately.",
                                filed_numbers(rounds, cur))
+            if not outside_ticket(d):
+                body += "\n\nBlocked by #%s" % ctx.issue
             result = dict(common.file_issue(ctx, fid, title, body, "review finding %s" % fid))
             result.update(key=key, dup_of=refs)
             filed[fid] = result

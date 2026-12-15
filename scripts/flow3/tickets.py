@@ -667,6 +667,12 @@ def _flow_status(repo: str, issue: int) -> Optional[tuple[str, str]]:
     return None
 
 
+def tracked(repo: str, issue: int) -> bool:
+    """Whether the issue already has a live registry row or a flow dir. Read-only."""
+    row = next((r for r in load(repo) if r.get("issue") == issue), None)
+    return (row is not None and row.get("state") != "removed") or _flow_status(repo, issue) is not None
+
+
 def set_state(repo: str, issue: int, state: str, **extra: Any) -> Ticket:
     """Set a ticket's state (see STATES), for the orchestrator.
 
