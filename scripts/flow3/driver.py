@@ -72,9 +72,9 @@ def step(state: FlowState, event: Event, resume_command: str) -> Tuple[FlowState
             # is not reviewed again. A send-back's own fix is reviewed (the fix step reports after_last_review
             # false for it), and the review after it is capped like any other (#1176).
             return _run(state, "ship")
-        if stage == "fix" and state.review_round >= MAX_REVIEW_ROUNDS + LOOP_EXTRA_ROUNDS:
+        if stage == "fix" and state.review_round >= MAX_REVIEW_ROUNDS + LOOP_EXTRA_ROUNDS + state.sendbacks:
             # A fix stage that never reports after_last_review would loop review and fix forever (#1187). Past the
-            # cap plus a fixed margin, stop and hand it to the human; taking over is the escape hatch.
+            # cap plus a fixed margin (each send-back legitimately adds one review round), stop and hand it to the human; taking over is the escape hatch.
             stop = make_stop("human", f"review and fix are still looping after {state.review_round} review rounds; "
                              "take over by hand", state.stage, resume_command)
             return dataclasses.replace(state, status="stopped", stop=stop), Action("stop", stop=stop)
