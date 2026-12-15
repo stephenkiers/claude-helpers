@@ -159,4 +159,10 @@ for _ in range(6):
         break
 h.test_result("review/fix order with cap", seq == ["fix", "review", "fix", "ship"], str(seq))
 
+# A fix stage that never reports after_last_review is stopped for the human, not looped (#1187).
+_looping = S("fix", review_round=MAX_REVIEW_ROUNDS + driver.LOOP_EXTRA_ROUNDS, sendbacks=1)
+check("fix that never finishes stops past the extra rounds", _looping, done("fix"), "fix", "stopped", "stop")
+check("fix just under the extra rounds still reviews again",
+      S("fix", review_round=MAX_REVIEW_ROUNDS + driver.LOOP_EXTRA_ROUNDS - 1, sendbacks=1), done("fix"), "review", "running", "run_stage")
+
 h.summarize_and_exit()
