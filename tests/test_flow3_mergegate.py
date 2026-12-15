@@ -25,6 +25,7 @@ from _test_harness import Harness  # noqa: E402
 from _template_repo import fresh_repo  # noqa: E402
 
 from scripts.flow3 import config, context, gitops, heal, mergegate, runner  # noqa: E402
+from scripts.flow3 import finding_summary  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import FlowStop  # noqa: E402
 from scripts.workflow.fsutil import nonblocking_flock  # noqa: E402
@@ -177,11 +178,11 @@ h.test_result("gate: open count is distinct items and a keeper shows its merged 
               and "Fixed: r0-4 (Bad name) (also r0-6)" in dd
               and "- r0-3" not in dd and "- r0-5" not in dd and "- r0-6" not in dd, dd)
 h.test_result("gate: an open finding the last fix round recorded says why",
-              "L1 (Late one): " + mergegate.open_reason("L1", {"open": ["L1"]}) in late, late)
+              "L1 (Late one): " + finding_summary.open_reason("L1", {"open": ["L1"]}) in late, late)
 for fid, rnd, want in [("L1", {"open": ["L1"]}, True), ("L1", {"open": ["L2"]}, False), ("L1", {}, False),
                        ("L1", {"open": None}, False), ("7", {"open": [7]}, True)]:
     h.test_result("open_reason(%r, %r) %s" % (fid, rnd, "gives a reason" if want else "is empty"),
-                  bool(mergegate.open_reason(fid, rnd)) == want, mergegate.open_reason(fid, rnd))
+                  bool(finding_summary.open_reason(fid, rnd)) == want, finding_summary.open_reason(fid, rnd))
 
 bare = mergegate.screen(b.ctx)
 h.test_result("screen renders with no records", "MERGE GATE" in bare and "(nothing recorded)" in bare)

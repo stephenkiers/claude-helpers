@@ -26,7 +26,8 @@ os.environ.pop("FLOW3_LIMIT_CEILING_SECS", None)
 from _test_harness import Harness  # noqa: E402
 from _template_repo import fresh_repo  # noqa: E402
 
-from scripts.flow3 import context, gitops, heal, mergegate, runner  # noqa: E402
+from scripts.flow3 import context, gitops, heal, runner  # noqa: E402
+from scripts.flow3 import finding_summary  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.steps import fix, review, work  # noqa: E402
 from scripts.flow3.types import FlowStop  # noqa: E402
@@ -352,7 +353,7 @@ h.test_result("an automatic release: an edit deleting an assertion is put back a
               and "r0-1" not in [x for x in b.launches() if x["label"] == "fix-verify-1"][0]["prompt"], str(rnd0))
 h.test_result("the merge gate lists it open with the reverted reason",
               [f["id"] for f in review.open_findings(b.flow)] == ["r0-1"]
-              and "spec test edit reverted" in mergegate.open_reason("r0-1", rnd0), str(rnd0))
+              and "spec test edit reverted" in finding_summary.open_reason("r0-1", rnd0), str(rnd0))
 
 b = Box("prot-config", [finding("r0-1", "docs/spec.md")])
 b.script([])

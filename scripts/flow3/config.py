@@ -45,6 +45,7 @@ MODELS: Dict[str, str] = {
     "proposer": "sonnet",
     "voice": "sonnet",
     "pr_text": "haiku",
+    "finding_summary": "sonnet",
 }
 
 # The model a role escalates to when the cheap one falls short (PLAN.md section 5).
@@ -86,6 +87,7 @@ LIMITS: Dict[str, Tuple[int, int]] = {
     "proposer": (15, 300),
     "voice": (6, 300),
     "pr_text": (6, 180),
+    "finding_summary": (6, 180),
 }
 DEFAULT_LIMITS: Tuple[int, int] = (20, 600)
 # Same-model retries after a turn-cap stop that committed new in-bounds work; together with hard_usd it

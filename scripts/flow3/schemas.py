@@ -570,6 +570,9 @@ VOICE: Schema = _obj(
     required=["answers", "directions"],
 )
 
+FINDING_SUMMARY = _obj({"problems": _arr(_obj({"headline": _TEXT, "points": _arr(_TEXT, 1),
+                                               "finding_ids": _arr(_TEXT, 1)}), 1)})
+
 PR_TEXT: Schema = _obj({"title": _TEXT, "body": _TEXT})
 
 # Proposed principles from the decision log.
@@ -616,6 +619,7 @@ BY_ROLE: Dict[str, Schema] = {
     "card_matcher": CARD_MATCHER,
     "voice": VOICE,
     "pr_text": PR_TEXT,
+    "finding_summary": FINDING_SUMMARY,
 }
 
 
