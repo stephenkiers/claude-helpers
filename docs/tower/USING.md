@@ -363,7 +363,11 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   type on a card count as that card's answer as you type; the card folds only when you press "Use ...", and a
   folded card shows the question, your pick and "Hard to undo" where it applies. It opens again to change it. The last box on every
   card is **Write my own answer**. **Reject** hides an option from the card; it is listed at the end with
-  **Restore**. Rejecting is only a view filter in this browser and is never sent. A Re-sort button appears when the order changes. Re-sort orders by priority, then
+  **Restore**. Rejecting is only a view filter in this browser and is never sent. A row you send something from (reply, merge decision or resume) moves at once to an **In progress**
+  list at the bottom. It comes back where it was if the command fails, or if the ticket is still waiting 30
+  seconds after the command finished; a new question or gate brings it back at its ranked place. A row that
+  leaves for another reason is removed, unless you opened it, typed in it or picked an answer: then it stays,
+  greyed, until Re-sort. A Re-sort button appears when the order changes. Re-sort orders by priority, then
   merge gates first, then fewest open cards, then longest waiting. Nothing is sent until **Send reply**, which
   sends every pick and anything you typed or dictated as one reply. A card your words contradict stays open, and
   you can send with some cards unanswered. A reply shows its receipt (each card's state before and after, and the

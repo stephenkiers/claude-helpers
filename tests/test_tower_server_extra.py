@@ -265,7 +265,7 @@ s, _, d = call("GET", "/api/command?repo=alpha&id=%s" % cid)
 rec = js(d) or {}
 h.test_result("GET /api/command returns the pending record in the contract shape",
               s == 200 and rec.get("id") == cid and rec.get("kind") == "set_priority" and rec.get("status") == "pending"
-              and set(rec) == {"id", "kind", "status", "detail", "submitted_at", "finished_at", "receipt_id"},
+              and set(rec) == {"id", "kind", "status", "detail", "submitted_at", "finished_at", "receipt_id", "issue", "action"},
               "%s %r" % (s, d))
 s, hd, d = call("GET", "/api/command?repo=alpha&id=deadbeef")
 h.test_result("GET /api/command for an unknown id -> 404", s == 404 and is_err(hd, d), str(s))
