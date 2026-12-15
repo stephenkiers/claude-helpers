@@ -143,6 +143,7 @@ function commandsPosted(): {
 }
 
 beforeEach(() => {
+  sessionStorage.clear();
   receiptReady = false;
   fetchMock.mockReset();
   fetchMock.mockImplementation(async (url: unknown) => {
@@ -1620,4 +1621,61 @@ test("an ok command whose ticket is still waiting hides it only briefly", () => 
   unmount();
   render(ui(withCommand(entry(), finished(60_000))));
   expect(row12()).toBeVisible();
+});
+
+function manyEntries(...issues: number[]): Snapshot {
+  const list = issues.map((issue) => entry({ issue }));
+  return snap(list, {
+    needs: { top: list, rest: {}, entries: list },
+  } as Partial<Snapshot>);
+}
+
+const expandedOf = (issue: number) =>
+  rowToggle(screen.getByTestId(`ticket-alpha-${issue}`)).getAttribute(
+    "aria-expanded",
+  );
+
+test("collapsing the active ticket expands the next one and scrolls it to the top", async () => {
+  const scroll = vi.fn();
+  Element.prototype.scrollIntoView = scroll;
+  render(ui(manyEntries(1, 2, 3)));
+  expect(expandedOf(1)).toBe("true");
+  expect(expandedOf(2)).toBe("false");
+  await userEvent.click(rowToggle(screen.getByTestId("ticket-alpha-1")));
+  expect(expandedOf(1)).toBe("false");
+  expect(expandedOf(2)).toBe("true");
+  expect(
+    within(screen.getByTestId("ticket-alpha-1")).getByText(/set aside/),
+  ).toBeInTheDocument();
+  await waitFor(() =>
+    expect(scroll.mock.contexts.at(-1)).toBe(
+      screen.getByTestId("ticket-alpha-2"),
+    ),
+  );
+});
+
+test("a set-aside ticket can be opened again and then loses its tag", async () => {
+  render(ui(manyEntries(1, 2)));
+  await userEvent.click(rowToggle(screen.getByTestId("ticket-alpha-1")));
+  await userEvent.click(rowToggle(screen.getByTestId("ticket-alpha-1")));
+  expect(expandedOf(1)).toBe("true");
+  expect(screen.queryByText(/set aside/)).toBeNull();
+});
+
+test("a ticket with new work after being set aside is active again", async () => {
+  const { rerender } = render(ui(manyEntries(1, 2)));
+  await userEvent.click(rowToggle(screen.getByTestId("ticket-alpha-1")));
+  expect(expandedOf(2)).toBe("true");
+  const fresh = [
+    entry({ issue: 1, kind: "stop", reason: "broke", cards: [] }),
+    entry({ issue: 2 }),
+  ];
+  rerender(
+    ui(
+      snap(fresh, {
+        needs: { top: fresh, rest: {}, entries: fresh },
+      } as Partial<Snapshot>),
+    ),
+  );
+  expect(expandedOf(1)).toBe("true");
 });

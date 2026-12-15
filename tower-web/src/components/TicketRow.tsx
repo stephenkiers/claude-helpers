@@ -10,6 +10,7 @@ import {
   useDrafts,
   useRejected,
 } from "../drafts";
+import { sanitizeId, ticketDomId, useJump } from "../focus";
 import type {
   MergeAction,
   NeedsEntry,
@@ -377,10 +378,6 @@ function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
   );
 }
 
-function sanitizeId(text: string): string {
-  return text.replace(/[^A-Za-z0-9_-]/g, "_");
-}
-
 export function TicketRow(props: {
   entry: NeedsEntry;
   worktree: string | null;
@@ -389,9 +386,19 @@ export function TicketRow(props: {
   color?: string | null;
   issueUrlBase?: string | null;
   readOnly?: boolean;
+  /** Collapsed by hand: tag the row "set aside". */
+  setAside?: boolean;
 }) {
-  const { entry, worktree, expanded, onToggle, color, issueUrlBase, readOnly } =
-    props;
+  const {
+    entry,
+    worktree,
+    expanded,
+    onToggle,
+    color,
+    issueUrlBase,
+    readOnly,
+    setAside,
+  } = props;
   const reply = useReplyFlow(entry);
   const { drafts, setDraft, discardFor, markSent, keepOnly } = useDrafts(
     entry.repo,
@@ -436,15 +443,8 @@ export function TicketRow(props: {
   const replyDomId = `replybox-${rowId}`;
 
   // An explicit commit moves the page under the reader, so bring the next open question to the top
-  // (the reply box once none is left). It runs after the fold has rendered.
-  const [jumpTo, setJumpTo] = useState<string | null>(null);
-  useEffect(() => {
-    if (jumpTo === null) return;
-    const target = document.getElementById(jumpTo);
-    target?.scrollIntoView?.({ block: "start" });
-    target?.focus?.({ preventScroll: true });
-    setJumpTo(null);
-  }, [jumpTo]);
+  // (the reply box once none is left). The shared jump runs after the fold has rendered.
+  const jump = useJump();
 
   // The next card after `id` with no pick; if none follows, the first such card; then the reply box.
   function nextAfter(id: string): string {
@@ -498,8 +498,10 @@ export function TicketRow(props: {
 
   return (
     <article
+      id={ticketDomId(entry.repo, entry.issue)}
+      tabIndex={-1}
       data-testid={`ticket-${entry.repo}-${entry.issue}`}
-      className={`space-y-3 rounded-lg border border-slate-300 p-4 ${readOnly ? "opacity-60" : ""}`}
+      className={`scroll-mt-4 space-y-3 rounded-lg border border-slate-300 p-4 ${readOnly ? "opacity-60" : ""}`}
     >
       <TicketHeader
         entry={entry}
@@ -512,6 +514,7 @@ export function TicketRow(props: {
         onToggle={onToggle}
         readOnly={readOnly}
         unsent={inFlight ? 0 : picked}
+        setAside={setAside}
       />
       <section
         id={bodyId}
@@ -551,7 +554,7 @@ export function TicketRow(props: {
                     draft={sentWords ? undefined : stored}
                     sentOpen={sentWords ? { text: sentWords.text } : undefined}
                     onDraft={(draft) => setDraft(c, draft)}
-                    onDone={() => setJumpTo(nextAfter(c.id))}
+                    onDone={() => jump(nextAfter(c.id))}
                     rejected={rejected[draftKey(c)]}
                     onRejected={(ids) => setRejected(c, ids)}
                     enriched={entry.enriched}
