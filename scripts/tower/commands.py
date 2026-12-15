@@ -42,7 +42,7 @@ from .store import atomic_write_json, read_json
 from .util import iso_from_ns, one_line
 
 PRIORITIES = ("urgent", "high", "normal", "low")
-MERGE_ACTIONS = ("merge", "send_back", "update", "stop")
+MERGE_ACTIONS = ("merge", "send_back", "finish_sonnet", "finish_hand", "update", "stop")
 STATUSES = ("pending", "running", "ok", "error", "dry_run", "expired", "rejected")
 DEFAULT_TTL_SECS = 600
 

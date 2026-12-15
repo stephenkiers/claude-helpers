@@ -31,6 +31,7 @@ working state lives in data.fix_progress, which is empty between runs, so a resu
 finished unit or a finished verify.
 """
 
+import dataclasses
 import json
 import posixpath
 import re
@@ -92,52 +93,56 @@ def _text_files(ctx: Ctx, text: str) -> List[str]:
     return out
 
 
-def candidates(ctx: Ctx) -> Tuple[int, List[Doc], List[str]]:
+def candidates(ctx: Ctx, all_rounds: bool = False) -> Tuple[int, List[Doc], List[str]]:
     """
     The latest review round's number and its doing_it findings not yet fixed, as items:
     {id, title, detail, file, line, severity, fix, files}. `fix` and `files` come from the triage item
     (what review stored), falling back to the finding's own suggestion and file.
+    `all_rounds` (the merge gate's "finish": #1176) takes every review round's open doing-it findings, not
+    only the latest round's.
     """
     rounds = ctx.flow.data("review").get("rounds") or []
     if not rounds:
         return 0, [], []
-    rnd = rounds[-1]
     done = set(fixed_ids(ctx))
-    triage_items = {str(i.get("finding_id")): i for i in (rnd.get("triage") or {}).get("doing_it") or []
-                    if isinstance(i, dict)}
     items: List[Doc] = []
     blocked: List[str] = []
-    # Every round, the last review round included, takes all its doing-it findings.
-    human_fix = set(review_stage.human_fix_ids(rnd))
-    for f in rnd.get("findings") or []:
-        fid = str(f.get("id"))
-        if f.get("bucket") != "doing_it" or fid in done:
-            continue
-        t = triage_items.get(fid, {})
-        named = _clean_files(t.get("files")) or _clean_files([f.get("file")])
-        # A protected path is never a fixer's to change, except this flow's own spec tests the finding names
-        # (spec_weaken.release_for): released for its unit only, automatically unless the human answered `fix`,
-        # and never a path the repo's flow.yaml protects. A finding left with no file to edit stays open.
-        guarded = work.protected_paths(ctx)
-        spec = {_norm_path(x) for x in ctx.flow.get("protected") or [] if str(x).strip()}
-        release, auto = spec_weaken.release_for(
-            named, spec, lambda x: gitops.match_protected(x, list(ctx.cfg.protected_paths)), fid in human_fix)
-        files = [x for x in named if x in release or not gitops.match_protected(x, guarded)]
-        if named and not files:
-            blocked.append(fid)
-            continue
-        # A file the finding's own text names as part of the fix may be edited too (#767): a finding filed
-        # against one file whose fix lies in another was otherwise blocked by the fixer's file list.
-        fix_text = str(t.get("fix") or f.get("suggestion") or "")
-        for extra in _text_files(ctx, " ".join([str(f.get("title") or ""), str(f.get("detail") or ""), fix_text])):
-            if files and extra not in files and not gitops.match_protected(extra, guarded):
-                files.append(extra)
-        items.append({"id": fid, "title": str(f.get("title") or ""), "detail": str(f.get("detail") or ""),
-                      "file": str(f.get("file") or ""), "line": f.get("line"),
-                      "severity": str(f.get("severity") or ""),
-                      "fix": str(t.get("fix") or f.get("suggestion") or ""), "files": files, "release": release,
-                      "auto_release": auto})
-    return int(rnd.get("round", len(rounds) - 1)), items, blocked
+    seen: set = set()
+    for rnd in (reversed(rounds) if all_rounds else [rounds[-1]]):
+        triage_items = {str(i.get("finding_id")): i for i in (rnd.get("triage") or {}).get("doing_it") or []
+                        if isinstance(i, dict)}
+        # Every round, the last review round included, takes all its doing-it findings.
+        human_fix = set(review_stage.human_fix_ids(rnd))
+        for f in rnd.get("findings") or []:
+            fid = str(f.get("id"))
+            if f.get("bucket") != "doing_it" or fid in done or fid in seen:
+                continue
+            seen.add(fid)
+            t = triage_items.get(fid, {})
+            named = _clean_files(t.get("files")) or _clean_files([f.get("file")])
+            # A protected path is never a fixer's to change, except this flow's own spec tests the finding names
+            # (spec_weaken.release_for): released for its unit only, automatically unless the human answered `fix`,
+            # and never a path the repo's flow.yaml protects. A finding left with no file to edit stays open.
+            guarded = work.protected_paths(ctx)
+            spec = {_norm_path(x) for x in ctx.flow.get("protected") or [] if str(x).strip()}
+            release, auto = spec_weaken.release_for(
+                named, spec, lambda x: gitops.match_protected(x, list(ctx.cfg.protected_paths)), fid in human_fix)
+            files = [x for x in named if x in release or not gitops.match_protected(x, guarded)]
+            if named and not files:
+                blocked.append(fid)
+                continue
+            # A file the finding's own text names as part of the fix may be edited too (#767): a finding filed
+            # against one file whose fix lies in another was otherwise blocked by the fixer's file list.
+            fix_text = str(t.get("fix") or f.get("suggestion") or "")
+            for extra in _text_files(ctx, " ".join([str(f.get("title") or ""), str(f.get("detail") or ""), fix_text])):
+                if files and extra not in files and not gitops.match_protected(extra, guarded):
+                    files.append(extra)
+            items.append({"id": fid, "title": str(f.get("title") or ""), "detail": str(f.get("detail") or ""),
+                          "file": str(f.get("file") or ""), "line": f.get("line"),
+                          "severity": str(f.get("severity") or ""),
+                          "fix": str(t.get("fix") or f.get("suggestion") or ""), "files": files, "release": release,
+                          "auto_release": auto})
+    return int(rounds[-1].get("round", len(rounds) - 1)), items, blocked
 
 
 def group_units(items: List[Doc], prefix: str) -> List[Doc]:
@@ -447,6 +452,8 @@ class _Stage:
         entry = {"review_round": p["review_round"], "fixed": list(p["fixed"]),
                  "open": list(p["todo"]) + list(p.get("blocked") or []) + list(reverted),
                  "head": gitops.head_sha(self.wt), "reasons": reverted, "spec_auto_edited": sorted(set(p.get("auto_edited") or []))}
+        if p.get("finish"):
+            entry["finished_by"] = p["finish"]
         p["result"] = entry
         self.save()
         return publish(ctx, p)
@@ -478,23 +485,31 @@ def publish(ctx: Ctx, p: Doc) -> StageResult:
     # The review round this fixed was the last one (light path or round cap) and no send-back drove it.
     reviews = flow.data("review").get("rounds") or []
     after_last = bool(reviews and reviews[-1].get("last_round")) and not p.get("sendback")
+    if p.get("finish"):  # a finish round is the last: it ships without a review (#1176)
+        after_last = True
+        flow.set_data("finish", {"model": p["finish"], "done": True})
+        record.journal(flow, "Finished by %s, not reviewed." % p["finish"])
     return StageResult("done", {"after_last_review": after_last})
 
 
 def _fresh(ctx: Ctx) -> Doc:
     """The working state for a new run; it carries its own result when there is nothing to fix."""
     flow = ctx.flow
-    rnd, items, blocked = candidates(ctx)
+    fin = flow.data("finish")
+    finish = str(fin.get("model") or "") if fin and not fin.get("done") else ""
+    rnd, items, blocked = candidates(ctx, all_rounds=bool(finish))
     sb = flow.data("sendback")
     notes = str(sb.get("notes") or "").strip() if sb and not sb.get("handled") else ""
     p: Doc = {"review_round": rnd, "stage_run": len(flow.data(STAGE).get("rounds") or []),
               "start_head": gitops.head_sha(ctx.worktree), "attempt": 1, "phase": "start",
-              "items": {i["id"]: i for i in items}, "todo": [i["id"] for i in items], "sendback": notes,
+              "items": {i["id"]: i for i in items}, "todo": [i["id"] for i in items], "sendback": notes, "finish": finish,
               "units": {}, "pending": {}, "verified": {}, "evidence": {}, "fixed": [], "blocked": blocked,
               "log": ["Left open, the finding is in a protected file a fixer may not edit: %s." % ", ".join(blocked)]
               if blocked else []}
     if not items and not notes:
         p["result"] = {"review_round": rnd, "fixed": [], "open": list(blocked), "head": p["start_head"]}
+        if finish:
+            p["result"]["finished_by"] = finish
         return p
     return p
 
@@ -513,4 +528,8 @@ def run(ctx: Ctx) -> StageResult:
         p = fresh
     if p.get("result"):
         return publish(ctx, p)
+    if p.get("finish"):
+        # "Finish with <model>" (#1176): this round's fixers run on the model the human chose at the merge gate.
+        models = {**ctx.cfg.models, "fixer": str(p["finish"])}
+        ctx = dataclasses.replace(ctx, cfg=dataclasses.replace(ctx.cfg, models=models))
     return _Stage(ctx, p).run()

@@ -64,17 +64,18 @@ def step(state: FlowState, event: Event, resume_command: str) -> Tuple[FlowState
         if state.status != "running":
             raise _bad(state, event)
         stage = state.stage
-        if stage == "fix" and state.sendbacks == 0 and (
-                state.review_round >= MAX_REVIEW_ROUNDS or bool(event.info.get("after_last_review"))):
+        if stage == "fix" and (bool(event.info.get("after_last_review")) or (
+                state.sendbacks == 0 and state.review_round >= MAX_REVIEW_ROUNDS)):
             # The fix round after the last review round (the round cap, or the light path's one round, #945)
-            # is not reviewed again.
+            # is not reviewed again. A send-back's own fix is reviewed (the fix step reports after_last_review
+            # false for it), and the review after it is capped like any other (#1176).
             return _run(state, "ship")
         if stage in _NEXT:
             return _run(state, _NEXT[stage])
         if stage == "review":
             rounds = state.review_round + 1
             fix_needed = bool(event.info.get("fix_needed"))
-            if fix_needed and state.sendbacks == 0:
+            if fix_needed:  # reviews are capped, fixing never is (#1176)
                 return _run(state, "fix", review_round=rounds)
             return _run(state, "ship", review_round=rounds)
         if stage == "ship":
@@ -115,6 +116,9 @@ def step(state: FlowState, event: Event, resume_command: str) -> Tuple[FlowState
             return _run(state, "merge")
         if event.decision == "send_back":
             return _run(state, "fix", sendbacks=state.sendbacks + 1)
+        if event.decision == "finish":
+            # "Finish with Sonnet": one fix round over everything still open, then ship, not reviewed (#1176).
+            return _run(state, "fix")
         if event.decision == "update":
             return _run(state, "ship")  # ship merges the base in, then the gate asks again
         if event.decision == "stop":

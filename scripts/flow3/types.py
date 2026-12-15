@@ -317,7 +317,7 @@ class Event:
       "stage_needs_human" stage                 a stage wrote a question batch
       "stage_failed"   stage, stop_cls, reason, evidence, tried
       "answered"                                the open batch has been answered
-      "merge_decision" decision ("merge" | "send_back" | "update" | "stop"), notes, expect_head
+      "merge_decision" decision ("merge" | "send_back" | "finish" | "update" | "stop"), notes, expect_head
       "resume"                                  the human (or Tower) re-entered the flow; release and
                                                 release_paths ask for the one-attempt spec-file release
       "merged_elsewhere"                        the flow's PR was merged outside flow3, and the caller has

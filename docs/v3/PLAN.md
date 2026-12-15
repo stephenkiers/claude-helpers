@@ -627,7 +627,7 @@ re-run first.
 
 The merge gate is one screen for the human: what changed, check result, findings fixed and open,
 what was deferred and why, every decision that was `assumed` or answered by a principle (overrule
-any of them here), cost and time. Options: merge, send back with notes (returns to fix), stop.
+any of them here), cost and time. Options: merge, send back with notes (returns to fix), finish (one more fix round on Sonnet over every open fix item, not reviewed, or finish by hand), stop. Reviews are capped but fixing never is: a review after a send-back that finds things to fix still gets its fix round (#1176).
 
 After approval, `mergegate.py`:
 

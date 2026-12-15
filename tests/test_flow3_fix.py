@@ -659,6 +659,36 @@ res = fix.run(b.ctx)
 h.test_result("after_last_review is false when a send-back drove the fix, even after a last round",
               res.kind == "done" and res.info == {"after_last_review": False}, str(res))
 
+# -- "finish" from the merge gate (#1176): every open fix item, all rounds, on the chosen model, not reviewed ----
+
+b = Box("finish", [finding("r0-1", "src/a.py")])
+d = b.flow.data("review")
+d["rounds"].append({"round": 1, "from": "x", "to": "x", "findings": [finding("r1-1", "README.md", rnd=1)],
+                    "triage": {"doing_it": [{"finding_id": "r1-1", "fix": "Do r1-1", "files": ["README.md"]}],
+                               "needs_you": [], "needs_measurement": [], "deferred": [], "gut_check": ""},
+                    "measurements": [], "last_round": True})
+b.flow.set_data("review", d)
+_, items, _ = fix.candidates(b.ctx)
+_, items_all, _ = fix.candidates(b.ctx, all_rounds=True)
+h.test_result("candidates takes the latest round only, or every round for a finish",
+              [i["id"] for i in items] == ["r1-1"] and sorted(i["id"] for i in items_all) == ["r0-1", "r1-1"],
+              str([i["id"] for i in items_all]))
+b.flow.set_data("finish", {"model": "sonnet", "done": False})
+fresh = fix._fresh(b.ctx)
+h.test_result("a pending finish makes the round a finish round on the chosen model",
+              fresh["finish"] == "sonnet" and sorted(fresh["items"]) == ["r0-1", "r1-1"], str(fresh["finish"]))
+b.flow.set_data("finish", {"model": "sonnet", "done": True})
+h.test_result("a finished finish no longer widens the round", fix._fresh(b.ctx)["finish"] == "",
+              str(b.flow.data("finish")))
+b = Box("finish-empty", [finding("r0-1", "src/a.py", "deferred")])
+b.flow.set_data("finish", {"model": "sonnet", "done": False})
+res = fix.run(b.ctx)
+h.test_result("a finish with nothing open ships (after_last_review) and is marked done",
+              res.kind == "done" and res.info == {"after_last_review": True}
+              and b.flow.data("finish") == {"model": "sonnet", "done": True}
+              and b.flow.data("fix")["rounds"][-1].get("finished_by") == "sonnet",
+              str(res) + str(b.flow.data("finish")))
+
 if __name__ == "__main__":
     heal._sleep, runner._sleep = _REAL_SLEEPS
     h.summarize_and_exit()
