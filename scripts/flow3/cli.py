@@ -239,6 +239,9 @@ def _parser() -> argparse.ArgumentParser:
     group = p.add_mutually_exclusive_group(required=True)
     group.add_argument("--merge", dest="do_merge", action="store_true")
     group.add_argument("--send-back", dest="send_back", metavar="NOTES", default=None)
+    group.add_argument("--finish", dest="finish", choices=("sonnet", "hand"), default=None,
+                       help="finish every open fix item before merging: `sonnet` runs one more fix round on "
+                            "Sonnet (not reviewed); `hand` prints where to finish it yourself")
     group.add_argument("--update", action="store_true",
                        help="merge the base branch into this one, settle conflicts, and come back to the gate")
     group.add_argument("--stop", dest="stop", nargs="?", const="", default=None, metavar="NOTES")
@@ -350,7 +353,7 @@ def _run(flow: FlowDir, event: Event, stages: Mapping[str, engine.StageFn], buil
     if action.kind == "park":
         print("%s: waiting for you. Run `%s inbox` to see the questions." % (flow.name, DRIVER))
     elif action.kind == "merge_gate":
-        print("%s: ready to merge. Run `%s gate %s`, then `%s merge %s --merge|--send-back NOTES|--update|--stop`."
+        print("%s: ready to merge. Run `%s gate %s`, then `%s merge %s --merge|--send-back NOTES|--finish sonnet|hand|--update|--stop`."
               % (flow.name, DRIVER, flow.get("issue"), DRIVER, flow.get("issue")))
     elif action.kind == "finish":
         print("%s: merged and done." % flow.name)
@@ -1218,6 +1221,18 @@ def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
         voice.say(flow, notes, source="send_back")
         flow.set_data("sendback", {"notes": notes, "handled": False})
         event = Event("merge_decision", decision="send_back", notes=notes)
+    elif args.finish == "sonnet":
+        _refuse_if_busy(flow)
+        flow.set_data("finish", {"model": "sonnet", "done": False})
+        record.journal(flow, "The human asked at the merge gate to finish the open fix items with Sonnet.")
+        event = Event("merge_decision", decision="finish")
+    elif args.finish == "hand":
+        _refuse_if_busy(flow)
+        wt = str(flow.get("worktree") or "")
+        record.journal(flow, "The human chose at the merge gate to finish the open fix items by hand.")
+        print("%s: finish it by hand in %s, commit there, then run `%s resume %d --commit` to ship it and "
+              "come back to the gate." % (flow.name, wt or "(the ticket's worktree)", DRIVER, args.issue))
+        return 0
     elif args.update:
         _refuse_if_busy(flow)
         record.journal(flow, "The human asked at the merge gate to update the branch from the base.")

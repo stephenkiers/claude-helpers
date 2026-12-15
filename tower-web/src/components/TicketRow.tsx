@@ -300,6 +300,24 @@ function MergeGate(props: {
         </button>
         <button
           type="button"
+          className="rounded border border-slate-400 px-3 py-1 disabled:opacity-50"
+          disabled={locked}
+          title="One more fix round on Sonnet over every open fix item, then ship. Not reviewed again."
+          onClick={() => act("finish_sonnet")}
+        >
+          Finish with Sonnet
+        </button>
+        <button
+          type="button"
+          className="rounded border border-slate-400 px-3 py-1 disabled:opacity-50"
+          disabled={locked}
+          title="Finish the open fix items yourself in the ticket's worktree."
+          onClick={() => act("finish_hand")}
+        >
+          Finish by hand
+        </button>
+        <button
+          type="button"
           className="rounded border border-red-500 px-3 py-1 text-red-700 disabled:opacity-50"
           disabled={locked}
           onClick={() => act("stop")}

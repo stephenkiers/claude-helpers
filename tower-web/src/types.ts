@@ -292,7 +292,13 @@ export interface CommandPayloads {
   make_rule: { issue: number; epic: number; text: string };
 }
 
-export type MergeAction = "merge" | "send_back" | "update" | "stop";
+export type MergeAction =
+  | "merge"
+  | "send_back"
+  | "finish_sonnet"
+  | "finish_hand"
+  | "update"
+  | "stop";
 
 /** One command as a discriminated union on `kind`. */
 export type CommandInput = {

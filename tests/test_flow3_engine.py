@@ -20,6 +20,7 @@ from _test_harness import Harness  # noqa: E402
 from typing import Any, Dict, List, Tuple  # noqa: E402
 
 from scripts.flow3 import cli, codepin, engine, record, repoconfig  # noqa: E402
+from scripts.flow3.config import MAX_REVIEW_ROUNDS  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import Event, FlowState, FlowStop, StageResult  # noqa: E402
 
@@ -73,14 +74,18 @@ h.test_result("journal entries", "Parked" in j and "merge gate" in j and "finish
 # 2. Review/fix loop order, cap of three reviews
 calls.clear()
 flow = FlowDir.create("proj", 2, "Loop", ROOT)
-stages = make_stages({"review": lambda c: StageResult("done", {"fix_needed": True})})
+# Like the real fix step, the fake reports after_last_review once it fixed a review past the cap; a send-back's
+# own fix (still at the cap) is reviewed again (#1176). Without it a send-back would loop review and fix forever.
+stages = make_stages({"review": lambda c: StageResult("done", {"fix_needed": True}),
+                      "fix": lambda c: StageResult("done", {
+                          "after_last_review": c.flow_state().review_round > MAX_REVIEW_ROUNDS})})
 act = engine.run_flow(flow, Event("start"), stages, ctx)
 h.test_result("three reviews, a last fix, then ship", calls == ["worktree", "plan", "spec_tests", "implement", "review", "fix", "review", "fix", "review", "fix", "ship"]
               and act.kind == "merge_gate", str(calls))
-# send back: fix, one more review, ship
+# send back: fix, one more review, the fix it asks for (fixing is never capped, #1176), ship
 calls.clear()
 act = engine.run_flow(flow, Event("merge_decision", decision="send_back"), stages, ctx)
-h.test_result("send_back: fix, review, ship", calls == ["fix", "review", "ship"] and act.kind == "merge_gate" and flow.flow_state().sendbacks == 1, str(calls))
+h.test_result("send_back: fix, review, fix, ship", calls == ["fix", "review", "fix", "ship"] and act.kind == "merge_gate" and flow.flow_state().sendbacks == 1, str(calls))
 act = engine.run_flow(flow, Event("merge_decision", decision="stop", notes="hold"), stages, ctx)
 stop = record.read_stop(flow)
 h.test_result("gate stop writes stop.json", act.kind == "stop" and stop is not None and stop["cls"] == "human" and stop["reason"] == "hold")

@@ -197,6 +197,15 @@ rc, out, err = call(["merge", "1", "--repo", REPO, "--update"])
 h.test_result("--update detaches a drive child with the update decision",
               rc == 0 and launched[-1][0][:4] == ["drive", REPO, "1", "merge_decision"]
               and "update" in launched[-1][0], "%s %s" % (launched, out + err))
+rc, out, err = call(["merge", "1", "--repo", REPO, "--finish", "sonnet"])
+fl = flow_of(REPO, 1)
+h.test_result("--finish sonnet records the model and drives a finish decision",
+              rc == 0 and launched[-1][0][:4] == ["drive", REPO, "1", "merge_decision"] and "finish" in launched[-1][0]
+              and fl.data("finish") == {"model": "sonnet", "done": False}, "%s %s" % (launched[-1], out + err))
+n = len(launched)
+rc, out, err = call(["merge", "1", "--repo", REPO, "--finish", "hand"])
+h.test_result("--finish hand drives nothing and says how to resume", rc == 0 and len(launched) == n
+              and "resume 1 --commit" in out, out + err)
 detach.launch_detached = real_launch
 rc, out, err = call(["merge", "1", "--repo", REPO, "--send-back", "tighten the docs", "--wait"])
 fl = flow_of(REPO, 1)

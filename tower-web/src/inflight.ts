@@ -29,6 +29,8 @@ const MOVING: ReadonlySet<string> = new Set([
 const MERGE_WHAT: Record<string, string> = {
   merge: "merge",
   send_back: "sent back",
+  finish_sonnet: "finish with Sonnet",
+  finish_hand: "finish by hand",
   update: "update from main",
   stop: "stop",
 };
