@@ -545,6 +545,8 @@ for inside, verb in ((True, "new-window"), (False, "new-session")):
             expect(out_json["launched"] is True, str(out_json))
             expect(any(line.startswith(verb) for line in fx.tmux_log.read_text().splitlines()),
                    f"no {verb} call")
+            expect("set-option -w -t %7 monitor-bell off" in fx.tmux_log.read_text(),
+                   "cowboy window left with monitor-bell on")
             record = json.loads((run_dir / "launch.json").read_text())
             for key in ("worktree", "branch", "issue", "plan", "plan_sha256", "model",
                         "permission_flag", "settings", "prompt_sha256", "pane_id", "tmux_target",
