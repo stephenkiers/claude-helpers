@@ -116,7 +116,22 @@ def _leader_gone(pid: int) -> bool:
     return False
 
 
+_BOOT_CACHE: Optional[Tuple[str, str]] = None
+
+
 def _boot() -> Tuple[str, str]:
+    """The running boot's id, read once per process (a boot id cannot change while the process lives); only a
+    known id is kept, so an unknown result is looked up again next time."""
+    global _BOOT_CACHE
+    if _BOOT_CACHE is None:
+        found = _read_boot()
+        if not found[0]:
+            return found
+        _BOOT_CACHE = found
+    return _BOOT_CACHE
+
+
+def _read_boot() -> Tuple[str, str]:
     """(boot id, format name) of the running boot, or ('', '') when unknown. A group cannot survive a reboot, so a
     record from another boot is stale.
 

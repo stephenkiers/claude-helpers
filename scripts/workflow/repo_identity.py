@@ -61,7 +61,11 @@ def repo_name(repo_root: Path, strict: bool = False) -> Optional[str]:
     else the directory name. Always a safe single path component. With strict, None when the origin URL
     is missing or yields no safe name (no directory-name fallback).
     """
-    url = _origin_url(repo_root)
+    return _name_from_url(repo_root, _origin_url(repo_root), strict)
+
+
+def _name_from_url(repo_root: Path, url: str, strict: bool) -> Optional[str]:
+    """repo_name for an origin URL already read (one `git remote get-url` per caller, not two)."""
     if url:
         last = re.split(r"[/:\\]", url)[-1]
         if last.endswith(".git"):
@@ -81,10 +85,10 @@ def repo_key(repo_root: Path, strict: bool = False) -> Optional[str]:
     repos with the same name under different owners do not share a file. Falls back to repo_name.
     With strict, None when there is no origin URL or no safe name.
     """
-    name = repo_name(repo_root, strict=strict)
+    url = _origin_url(repo_root)
+    name = _name_from_url(repo_root, url, strict)
     if name is None:
         return None
-    url = _origin_url(repo_root)
     parts = [p for p in re.split(r"[/:\\]", url) if p]
     owner = _safe_component(parts[-2]) if len(parts) >= 2 else ""
     return "%s.%s" % (owner, name) if owner else name
