@@ -68,6 +68,22 @@ function post<T>(url: string, body: unknown): Promise<T> {
   return request<T>(url, { method: "POST", body: JSON.stringify(body) });
 }
 
+export interface GitRef {
+  url: string;
+  open: boolean;
+  title: string;
+}
+
+/** Whether `<target>#<number>` on a card of `repo` is a real issue or PR. */
+export function getRef(
+  repo: string,
+  target: string,
+  number: number,
+): Promise<{ ref: GitRef | null }> {
+  const q = new URLSearchParams({ repo, target, number: String(number) });
+  return request<{ ref: GitRef | null }>(`/api/ref?${q}`);
+}
+
 export function getSnapshot(): Promise<Snapshot> {
   return request<Snapshot>("/api/snapshot");
 }
