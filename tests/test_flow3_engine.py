@@ -33,10 +33,16 @@ def ctx(flow: FlowDir) -> Any:
     return flow
 
 
+MAX_FAKE_CALLS = 40
+
+
 def make_stages(behaviour: Dict[str, Any]) -> Dict[str, Any]:
     def mk(name: str) -> Any:
         def fn(c: Any) -> StageResult:
             calls.append(name)
+            # A fake that breaks a step's contract can make the driver loop forever; fail fast instead of hanging.
+            if len(calls) >= MAX_FAKE_CALLS and set(calls[-MAX_FAKE_CALLS:]) <= {"review", "fix"}:
+                raise AssertionError(f"driver loop: {MAX_FAKE_CALLS} review/fix calls in a row, last {calls[-6:]}")
             b = behaviour.get(name)
             if callable(b):
                 return b(c)  # type: ignore[no-any-return]
