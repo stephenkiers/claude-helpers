@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from typing import IO, Any, Dict, List, Mapping, Optional, Protocol, Tuple
 
-from scripts.flow3 import agents, config, schemas
+from scripts.flow3 import agents, config, schemas, tickets
 from scripts.flow3.paths import flow_home
 from scripts.flow3.types import CallResult, CallSpec, epoch_or_none
 
@@ -144,7 +144,9 @@ def _slot_count() -> int:
     return n if n > 0 else config.DEFAULT_SLOTS
 
 
-# Most to least urgent. FLOW3_PRIORITY picks one; unset, empty or unknown means "normal".
+# The slot bands, most to least urgent. FLOW3_PRIORITY holds a number 0-100 (or a pre-#1129 word) and is
+# banded where it is read (#1129 D2: 100 urgent, 65-99 high, 30-64 normal, 0-29 low); unset, empty or
+# unknown means 30, so "normal". Waiter files keep holding a band name.
 _PRIORITIES = ("urgent", "high", "normal", "low")
 _DEFAULT_PRIORITY = "normal"
 
@@ -165,9 +167,9 @@ _next_token = [0]
 
 
 def current_priority() -> str:
-    """FLOW3_PRIORITY read now: one of urgent, high, normal, low. Anything else means normal."""
-    value = os.environ.get("FLOW3_PRIORITY", "").strip().lower()
-    return value if value in _PRIORITIES else _DEFAULT_PRIORITY
+    """FLOW3_PRIORITY read now, as its band: one of urgent, high, normal, low. The value is a number
+    0-100 or an old word (``tickets.read_priority``); anything unreadable means 30, so normal."""
+    return tickets.band(tickets.read_priority(os.environ.get("FLOW3_PRIORITY")))
 
 
 def _rank(priority: Any) -> int:

@@ -1,6 +1,6 @@
 """Tower needs-you ordering: one entry per ticket that is waiting on the human, sorted.
 
-Order: priority (urgent, high, normal, low), then merge gates before other kinds, then questions
+Order: priority (a number 0-100, higher first), then merge gates before other kinds, then questions
 before stops (a stop is only a "look at this" and sorts after a question at the same priority),
 then fewer open cards first, then longer waiting first. Each entry's ``epic`` names the epic tickets requiring it.
 With ``with_entries=True`` the result also has ``entries``: every waiting ticket, sorted, sharing the
@@ -12,10 +12,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from .tickets import epic_labels
+from .tickets import PRIORITY_DEFAULT, PRIORITY_URGENT, epic_labels, read_priority
 from .util import parse_iso
 
-PRIORITY_RANK = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
 # Within one ticket the most actionable item wins.
 _KIND_SOURCE = (("merge_gates", "merge_gate"), ("questions", "question"), ("stops", "stop"))
 
@@ -30,7 +29,7 @@ def _waiting(since: Any, now: datetime) -> float:
 
 def _sort_key(e: dict[str, Any]) -> tuple[int, int, int, int, float]:
     kind = e["kind"]
-    return (PRIORITY_RANK.get(e["priority"], 2), 0 if kind == "merge_gate" else 1,
+    return (-e["priority"], 0 if kind == "merge_gate" else 1,
             1 if kind == "stop" else 0, len(e["cards"]), -e["waiting_secs"])
 
 
@@ -40,7 +39,7 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
     repos_view = (view or {}).get("repos") or {}
     entries: list[dict[str, Any]] = []
     for repo, snap in snapshots.items():
-        prio_by_issue = {t.get("issue"): t.get("priority", "normal") for t in tickets.get(repo, [])}
+        prio_by_issue = {t.get("issue"): read_priority(t.get("priority")) for t in tickets.get(repo, [])}
         epic_by_issue = epic_labels(tickets.get(repo, []))
         hidden = (repos_view.get(repo) or {}).get("shown") is False
         best: dict[Any, dict[str, Any]] = {}
@@ -53,9 +52,9 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
                 issue = item.get("issue")
                 if issue in best:
                     continue
-                priority = prio_by_issue.get(issue, "normal")
+                priority = prio_by_issue.get(issue, PRIORITY_DEFAULT)
                 # A stop is never hidden: a quietly failed ticket must always reach the human.
-                if hidden and priority != "urgent" and kind != "stop":
+                if hidden and priority < PRIORITY_URGENT and kind != "stop":
                     continue
                 cards = [c for c in item.get("cards") or [] if c.get("status", "open") == "open"] \
                     if kind == "question" else []

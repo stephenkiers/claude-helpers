@@ -57,7 +57,13 @@ as a dict or null), `data` (stage name to dict), `directions` (list of `{text, s
 ## tickets.py
 
 ```python
-Priority = Literal["urgent", "high", "normal", "low"]
+Priority = NewType("Priority", int)           # 0-100, higher first
+Band = Literal["urgent", "high", "normal", "low"]
+PRIORITY_MIN, PRIORITY_MAX = 0, 100; PRIORITY_DEFAULT = 30; PRIORITY_URGENT = 100
+PRIORITY_WORDS = {"urgent": 100, "high": 65, "normal": 30, "low": 10}   # input aliases, any case
+def parse_priority(value: object) -> Priority   # strict: int 0-100 (not bool), digit string, or a word; else ValueError
+def read_priority(value: object) -> Priority    # total: parse_priority, else 30 (stored rows, env)
+def band(p: int) -> Band                         # 100 urgent, 65-99 high, 30-64 normal, 0-29 low
 State = Literal["queued", "launched", "launch_failed", "done", "removed"]
 Source = Literal["tower", "flow3", "backfill"]
 SOURCE_STATES: dict[str, tuple[str, ...]]   # states each source may write; ensure rejects other pairs
@@ -66,16 +72,19 @@ class FlowInfo: issue: int; status: str; title: str; created: Optional[str]
 def home_dir() -> Path
 def registry_path(repo: str) -> Path
 def load(repo: str) -> List[Ticket]
-def ensure(repo: str, issue: int, title: str, *, state: str, source: str, priority: Optional[str] = None, requires: Optional[Iterable[int]] = None, now: Optional[str] = None, lock_retries: Optional[int] = None) -> Ticket
-def add(repo: str, issue: int, title: str = "", priority: str = "normal", requires: Iterable[int] = (), now: Optional[str] = None) -> Ticket
-def set_priority(repo: str, issue: int, priority: str) -> Ticket
+def ensure(repo: str, issue: int, title: str, *, state: str, source: str, priority: Optional[int | str] = None, requires: Optional[Iterable[int]] = None, now: Optional[str] = None, lock_retries: Optional[int] = None) -> Ticket
+def add(repo: str, issue: int, title: str = "", priority: Optional[int | str] = None, requires: Iterable[int] = (), now: Optional[str] = None) -> Ticket
+def set_priority(repo: str, issue: int, priority: int | str) -> Ticket   # parse_priority; ValueError on bad input
 def set_requires(repo: str, issue: int, requires: Optional[Iterable[int]]) -> Ticket
 def set_state(repo: str, issue: int, state: str, **extra) -> Ticket
 def mark_launched(repo: str, issue: int, now: datetime) -> Ticket
 def launch_failed(repo: str, issue: int, error: str, now: datetime) -> Ticket
 def requeue(repo: str, issue: int) -> Ticket
 def remove(repo: str, issue: int) -> Ticket
-def priority_of(repo: str, issue: int) -> str
+def priority_of(repo: str, issue: int) -> Priority   # 30 when no row
+# ensure/add: priority None means not given: a new row gets 30, an existing row keeps its number (0 is kept).
+# Rows store ints only; old word rows are read through read_priority.
+def effective_priorities(rows: Iterable[Ticket]) -> dict[int, Priority]   # max over live requiring tickets
 def next_to_launch(tickets: List[Ticket], flows: List[dict], max_running: int, now: Optional[datetime] = None) -> dict
 def backfill(repo: str, legacy_rows: Iterable[Any] = (), flows: Optional[Iterable[FlowInfo]] = None) -> dict[str, List[Any]]  # keys: imported, skipped, merged, invalid, backfilled, failed
 def source_of(row: Ticket) -> Source
@@ -208,11 +217,12 @@ with `schemas.validate`, writes `calls/<nnn>-<role>/` (`prompt.md`, `argv.json`,
 **Slot order (every model call, every flow3 process on the machine).** Who tries a free slot next is
 ordered across processes:
 
-- `$FLOW3_PRIORITY` is read at call time: `urgent`, `high`, `normal` or `low`. Unset, empty or unknown
-  means `normal`, so with nobody setting it the order is arrival order. Tower sets it from a ticket's
+- `$FLOW3_PRIORITY` is read at call time as a priority number (`tickets.read_priority`, so the old words
+  still work) and turned into a band (`tickets.band`): 100 urgent, 65-99 high, 30-64 normal, 0-29 low.
+  Unset, empty or unknown means 30 (`normal`), so with nobody setting it the order is arrival order. Tower sets it from a ticket's
   priority; a terminal-launched run can set it too.
 - While a call waits for a slot, its process is listed in `flow_home()/slots/waiters/<pid>.json`
-  (`{"priority", "arrival", "slots"}`; `slots` is that process's `$FLOW3_SLOTS`). Threads of one process
+  (`{"priority", "arrival", "slots"}`; `priority` is the band name, so the file format is unchanged by #1129; `slots` is that process's `$FLOW3_SLOTS`). Threads of one process
   share one record and are not ordered among themselves; they still respect the slot cap.
 - A waiter tries only the slots that no live waiter outranking it could use: it is outranked by a more
   urgent waiter, or an equally urgent one that arrived earlier. An outranking waiter reserves slots

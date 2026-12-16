@@ -39,12 +39,12 @@
 //   Clicking a card opens data-testid="ticket-detail" (one at a time) with:
 //     - the timeline: GET /api/timeline?repo=<repo>&flow=<flow name>, rows {ts, flow, issue, from, to};
 //       each row's `to` is shown as text.
-//     - a <select> labelled "Priority" (options urgent, high, normal, low). Choosing a value POSTs
+//     - a <select> labelled "Priority" (presets urgent (100), high (65), normal (30), low (10)). Choosing a value POSTs
 //       /api/command {repo, kind: "set_priority", payload: {issue, priority}} via api.postCommand.
 //
-//   Filters live in data-testid="filters": "Epic" (value "" = all, else the epic), "Priority" (value "" = all, else a priority), a checkbox labelled
+//   Filters live in data-testid="filters": "Epic" (value "" = all, else the epic), "Priority" (value "" = all, else a band: urgent 100, high 65-99, normal 30-64, low 0-29), a checkbox labelled
 //     "Needs me only" (keeps status "waiting_human", "merge_gate" or "stopped"), and a <select> labelled "Order" with values
-//     "priority" (default: urgent, high, normal, low, ties by arrival) and "arrival" (oldest first by the
+//     "priority" (default: higher number first, ties by arrival) and "arrival" (oldest first by the
 //     flow's `created`, a ticket's `added`).
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
@@ -62,7 +62,7 @@ function flow(over: Partial<ReadableFlowRow> = {}): ReadableFlowRow {
     title: `Ticket ${issue}`,
     stage: "implement",
     status: "running",
-    priority: "normal",
+    priority: 30,
     epic: null,
     in_state_secs: 100,
     stale: false,
@@ -192,14 +192,14 @@ test("the snapshot is polled every five seconds", async () => {
 
 // Acceptance: Setting priority sends a set_priority command and the card shows pending until the snapshot agrees
 test("setting priority sends set_priority and shows pending until the snapshot agrees", async () => {
-  await show(snap({ alpha: [flow({ issue: 12, priority: "normal" })] }));
+  await show(snap({ alpha: [flow({ issue: 12, priority: 30 })] }));
   expect(screen.queryByTestId("priority-pending-alpha-12")).toBeNull();
-  expect(screen.getByTestId("priority-alpha-12")).toHaveTextContent("normal");
+  expect(screen.getByTestId("priority-alpha-12")).toHaveTextContent("30");
 
   fireEvent.click(screen.getByTestId("card-alpha-12"));
   const detail = within(screen.getByTestId("ticket-detail"));
   fireEvent.change(detail.getByLabelText("Priority"), {
-    target: { value: "urgent" },
+    target: { value: "100" },
   });
   await flush(10);
 
@@ -207,7 +207,7 @@ test("setting priority sends set_priority and shows pending until the snapshot a
     {
       repo: "alpha",
       kind: "set_priority",
-      payload: { issue: 12, priority: "urgent" },
+      payload: { issue: 12, priority: 100 },
     },
   ]);
   expect(screen.getByTestId("priority-pending-alpha-12")).toBeInTheDocument();
@@ -218,10 +218,10 @@ test("setting priority sends set_priority and shows pending until the snapshot a
   expect(screen.getByTestId("priority-pending-alpha-12")).toBeInTheDocument();
 
   // The snapshot now agrees.
-  current = snap({ alpha: [flow({ issue: 12, priority: "urgent" })] });
+  current = snap({ alpha: [flow({ issue: 12, priority: 100 })] });
   await flush(5001);
   expect(screen.queryByTestId("priority-pending-alpha-12")).toBeNull();
-  expect(screen.getByTestId("priority-alpha-12")).toHaveTextContent("urgent");
+  expect(screen.getByTestId("priority-alpha-12")).toHaveTextContent("100");
 });
 
 test("a card shows repo, issue, title, epic, priority and a stale mark", async () => {
@@ -232,7 +232,7 @@ test("a card shows repo, issue, title, epic, priority and a stale mark", async (
           issue: 12,
           title: "Fix the thing",
           epic: "launch",
-          priority: "high",
+          priority: 65,
           stale: true,
         }),
         flow({ issue: 13, title: "Calm one" }),
@@ -244,7 +244,7 @@ test("a card shows repo, issue, title, epic, priority and a stale mark", async (
   expect(c.getByText(/#12/)).toBeInTheDocument();
   expect(c.getByText(/Fix the thing/)).toBeInTheDocument();
   expect(c.getByText(/launch/)).toBeInTheDocument();
-  expect(c.getByTestId("priority-alpha-12")).toHaveTextContent("high");
+  expect(c.getByTestId("priority-alpha-12")).toHaveTextContent("65");
   expect(c.getByTestId("stale-alpha-12")).toBeInTheDocument();
   expect(screen.queryByTestId("stale-alpha-13")).toBeNull();
 });
@@ -315,7 +315,7 @@ test("queued tickets appear in the queued column unless they already have a flow
           {
             issue: 7,
             title: "Waiting ticket",
-            priority: "low",
+            priority: 10,
             requires: [],
             required_by: [],
             related: [],
@@ -326,7 +326,7 @@ test("queued tickets appear in the queued column unless they already have a flow
           {
             issue: 5,
             title: "Already running",
-            priority: "normal",
+            priority: 30,
             requires: [],
             required_by: [],
             related: [],
@@ -337,7 +337,7 @@ test("queued tickets appear in the queued column unless they already have a flow
           {
             issue: 8,
             title: "Gone",
-            priority: "normal",
+            priority: 30,
             requires: [],
             required_by: [],
             related: [],
@@ -365,7 +365,7 @@ test("a queued card lists its requirements and strikes through the met ones", as
           {
             issue: 9,
             title: "Needs two",
-            priority: "normal",
+            priority: 30,
             requires: [
               { issue: 40, met: true, why: "closed" },
               { issue: 41, met: false, why: "open" },
@@ -433,11 +433,11 @@ test("filters narrow the board by epic, priority and needs-me", async () => {
   await show(
     snap({
       alpha: [
-        flow({ issue: 1, epic: "e1", priority: "urgent" }),
+        flow({ issue: 1, epic: "e1", priority: 100 }),
         flow({
           issue: 2,
           epic: "e2",
-          priority: "low",
+          priority: 10,
           status: "waiting_human",
         }),
       ],
@@ -446,14 +446,14 @@ test("filters narrow the board by epic, priority and needs-me", async () => {
           repo: "beta",
           issue: 3,
           epic: "e1",
-          priority: "low",
+          priority: 10,
           status: "stopped",
         }),
         flow({
           repo: "beta",
           issue: 4,
           epic: "e2",
-          priority: "low",
+          priority: 10,
           stage: "merge_gate",
           status: "merge_gate",
         }),
@@ -498,22 +498,22 @@ test("cards order by priority by default and by arrival on request", async () =>
       alpha: [
         flow({
           issue: 1,
-          priority: "low",
+          priority: 10,
           created: "2026-12-01T01:00:00+00:00",
         }),
         flow({
           issue: 2,
-          priority: "urgent",
+          priority: 100,
           created: "2026-12-01T03:00:00+00:00",
         }),
         flow({
           issue: 3,
-          priority: "normal",
+          priority: 30,
           created: "2026-12-01T02:00:00+00:00",
         }),
         flow({
           issue: 4,
-          priority: "high",
+          priority: 65,
           created: "2026-12-01T04:00:00+00:00",
         }),
       ],
@@ -643,16 +643,16 @@ test("a failed priority command clears pending and shows the error", async () =>
     }
     return reply({});
   });
-  await show(snap({ alpha: [flow({ issue: 12, priority: "normal" })] }));
+  await show(snap({ alpha: [flow({ issue: 12, priority: 30 })] }));
   fireEvent.click(screen.getByTestId("card-alpha-12"));
   const detail = within(screen.getByTestId("ticket-detail"));
   fireEvent.change(detail.getByLabelText("Priority"), {
-    target: { value: "urgent" },
+    target: { value: "100" },
   });
   await flush(1500);
   expect(screen.queryByTestId("priority-pending-alpha-12")).toBeNull();
   expect(detail.getByRole("alert")).toHaveTextContent("ticket not found");
-  expect(detail.getByLabelText("Priority")).toHaveValue("normal");
+  expect(detail.getByLabelText("Priority")).toHaveValue("30");
 });
 
 test("opening a card moves focus to its detail", async () => {
@@ -791,19 +791,19 @@ test("search ANDs with the existing epic and priority selects", async () => {
         flow({
           issue: 1,
           epic: "e1",
-          priority: "urgent",
+          priority: 100,
           title: "Title one",
         }),
         flow({
           issue: 2,
           epic: "e1",
-          priority: "high",
+          priority: 65,
           title: "Title one",
         }),
         flow({
           issue: 3,
           epic: "e2",
-          priority: "urgent",
+          priority: 100,
           title: "Title one",
         }),
       ],
@@ -846,7 +846,7 @@ function epicRow(issue: number, state: string) {
   return {
     issue,
     title: `Epic ${issue}`,
-    priority: "normal",
+    priority: 30,
     requires: [],
     required_by: [],
     related: [],
@@ -874,4 +874,38 @@ test("a queued epic has no Close button", async () => {
   expect(cardsIn("queued")).toEqual(["card-alpha-31"]);
   expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
   expect(screen.queryByText("ready to close")).toBeNull();
+});
+
+// Spec 18 (#1129): priority is not searched; the Priority filter works by band.
+test("searching urgent or priority:urgent does not match a ticket by its priority alone", async () => {
+  await show(
+    snap({ alpha: [flow({ issue: 1, priority: 100, title: "Fix parser" })] }),
+  );
+  const searchbox = within(screen.getByTestId("filters")).getByRole(
+    "searchbox",
+    { name: /search/i },
+  );
+  fireEvent.change(searchbox, { target: { value: "urgent" } });
+  expect(screen.queryAllByTestId(/^card-/)).toHaveLength(0);
+  fireEvent.change(searchbox, { target: { value: "priority:urgent" } });
+  expect(screen.queryAllByTestId(/^card-/)).toHaveLength(0);
+  fireEvent.change(searchbox, { target: { value: "parser" } });
+  expect(screen.queryAllByTestId(/^card-/)).toHaveLength(1);
+});
+
+test("the high band filter shows tickets at 65 and 80 and hides one at 30", async () => {
+  await show(
+    snap({
+      alpha: [
+        flow({ issue: 1, priority: 65 }),
+        flow({ issue: 2, priority: 80 }),
+        flow({ issue: 3, priority: 30 }),
+      ],
+    }),
+  );
+  fireEvent.change(
+    within(screen.getByTestId("filters")).getByLabelText("Priority"),
+    { target: { value: "high" } },
+  );
+  expect(cardsIn("implement").sort()).toEqual(["card-alpha-1", "card-alpha-2"]);
 });

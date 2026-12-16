@@ -1,5 +1,5 @@
 // Tests for the search module: pure matchesQuery function.
-// Base fields: { issue: 12, title: "Fix the v99 parser", stage: "merge_gate", priority: "high",
+// Base fields: { issue: 12, title: "Fix the v99 parser", stage: "merge_gate",
 //               repo: "acme", status: "merge_gate", epic: "Tower Search", kind: null, reason: null }
 
 import { expect, test } from "vitest";
@@ -11,7 +11,6 @@ function baseFields(): SearchFields {
     issue: 12,
     title: "Fix the v99 parser",
     stage: "merge_gate",
-    priority: "high",
     repo: "acme",
     status: "merge_gate",
     epic: "Tower Search",
@@ -76,9 +75,8 @@ test("status:stopped does not match status merge_gate, but stage:merge_gate does
   expect(matchesQuery(fields, "stage:merge_gate")).toBe(true);
 });
 
-test("priority:high, repo:acme, and epic:tower each match", () => {
+test("repo:acme and epic:tower each match", () => {
   const fields = baseFields();
-  expect(matchesQuery(fields, "priority:high")).toBe(true);
   expect(matchesQuery(fields, "repo:acme")).toBe(true);
   expect(matchesQuery(fields, "epic:tower")).toBe(true);
 });

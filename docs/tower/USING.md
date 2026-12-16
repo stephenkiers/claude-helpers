@@ -68,10 +68,17 @@ as slots free up.
 ## Add a ticket
 
 ```sh
-python3 -m scripts.tower add 42 --repo alpha --title "Fix the parser" --priority high --requires 40,41 --related 50
+python3 -m scripts.tower add 42 --repo alpha --title "Fix the parser" --priority 70 --requires 40,41 --related 50
 ```
 
-`--priority` is `urgent`, `high`, `normal` (default) or `low`. The command is queued in
+`--priority` is a whole number 0-100 (default 30); higher runs first. `urgent`, `high`, `normal` and `low`
+are accepted in any case as 100, 65, 30 and 10; only numbers are stored, and rows or queued commands
+written with the old words are still read. Re-adding a ticket without a priority keeps its stored number
+(an adopted `/flow3 run` row, a ticket pulled in by a plan). The web **Add ticket** form sends no priority
+until you pick one, so the same rule applies there. A change of priority takes effect at the next step
+Tower starts for the ticket; a flow3 driver already running keeps the value it was launched with. From a
+terminal, `python3 -m scripts.flow3 priority <issue> <n>` sets the number without starting anything.
+The command is queued in
 `$TOWER_HOME/alpha/commands/`; the running orchestrator picks it up on its next tick.
 `python3 -m scripts.tower status` lists each repo's tickets (from `$FLOW3_HOME/<repo>/tickets.json`) and pending commands.
 `python3 -m scripts.tower --help` (or `<subcommand> --help`) prints the options.
@@ -90,7 +97,7 @@ all the way down. `tower add` asks once for the whole list; `y` or `yes` accepts
 input) declines, and `--yes` accepts without asking. The Board's **Add ticket** form shows the same list
 with **Confirm** and **Add without them**. Nothing is imported without one of these.
 
-- **Accept:** the listed tickets are queued (at `normal` priority, requirements first) and the imported
+- **Accept:** the listed tickets are queued (at priority 30, requirements first; one already stored keeps its number) and the imported
   links are recorded in `requires`, with `requires_source` (`github-link` or `body`).
 - **Decline:** only the ticket you asked for is queued. Requirements you typed with `--requires` stay,
   so it waits for them and shows `requires #N, not queued`; imported links are not applied.
@@ -171,7 +178,7 @@ Adding an issue Tower already recorded is refused.
 
 If a flow could not be recorded in the registry when it was created, it is missing from the registry
 until the running orchestrator's periodic backfill records it, within about one minute (live mode only).
-Until then it gets normal priority and does not appear in registry-based views.
+Until then it gets priority 30 and does not appear in registry-based views.
 
 A ticket whose launch fails, or that shows no flow within five minutes of launching, goes to
 `launch_failed` and is retried with a growing delay (30 s, then doubling, capped at ten minutes). After
@@ -367,7 +374,7 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   list at the bottom. It comes back where it was if the command fails, or if the ticket is still waiting 30
   seconds after the command finished; a new question or gate brings it back at its ranked place. A row that
   leaves for another reason is removed, unless you opened it, typed in it or picked an answer: then it stays,
-  greyed, until Re-sort. A Re-sort button appears when the order changes. Re-sort orders by priority, then
+  greyed, until Re-sort. A Re-sort button appears when the order changes. Re-sort orders by priority (higher number first), then
   merge gates first, then fewest open cards, then longest waiting. Nothing is sent until **Send reply**, which
   sends every pick and anything you typed or dictated as one reply. A card your words contradict stays open, and
   you can send with some cards unanswered. A reply shows its receipt (each card's state before and after, and the
@@ -375,11 +382,11 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   when the orchestrator has run it. After sending, picks are cleared only for cards the receipt says were
   answered; words on cards still open are kept, and the card says it was sent but left open. Merge gates offer
   merge, send back and stop; a conflicting one offers update from main instead of merge. The repo chips at
-  the top hide a repo's items, except urgent ones and stops; stops from hidden repos show and count in
+  the top hide a repo's items, except ones at priority 100 and stops; stops from hidden repos show and count in
   the browser tab-title count, and a hidden repo with a stop still shows its orchestrator banner. Each tab has a search box to find a ticket by number, text or state.
 - **Board.** One column per stage (queued, worktree, plan, spec tests, implement, review, fix, ship,
   merge gate, done, stopped), one card per ticket, with the time in its current state counting
-  live. Change a ticket's priority from its card; open a card to see its timeline of state changes.
+  live. Change a ticket's priority from its card (presets urgent 100, high 65, normal 30, low 10; any other number shows as is); the priority filter picks a band (100 urgent, 65-99 high, 30-64 normal, 0-29 low); open a card to see its timeline of state changes.
   Pause a repo from its chip: that stops new launches but leaves running flows alone. Search a ticket by number or text; old done tickets appear while searching.
   A card with an unmet requirement has a red **B** in its corner; hover or focus it to list every
   requirement with number, title and stage. Met ones are struck through, and an unmet one Tower does not
@@ -387,14 +394,15 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
 
 **Search syntax (Needs you and Board):**
 - `#12` or `12` matches issue numbers by prefix (`#123` matches, `#112` does not); digits never match titles.
-- `status:`, `stage:`, `priority:`, `repo:`, `epic:` and `kind:` match inside that one field (substring, case-insensitive). The Board's "Needs action" column is found with `status:`, not by its label.
+- `status:`, `stage:`, `repo:`, `epic:` and `kind:` match inside that one field (substring, case-insensitive). The Board's "Needs action" column is found with `status:`, not by its label.
   Needs you `status:` values are `waiting_human` (questions), `merge_gate`, and `stopped` (stops). Board has no `kind` field.
 - `requires:N` finds tickets that require #N; `required-by:N` finds tickets that #N requires. The number
   is exact (`#N` also works). Board only.
-- Other words match title, stage, priority, repo and epic; Needs you also searches kind, status, and reason.
+- Priority is not searched (`priority:` has no field); filter the Board by band instead.
+- Other words match title, stage, repo and epic; Needs you also searches kind, status, and reason.
   Matching is case-insensitive and treats `_` as a space (`merge gate` matches `merge_gate`).
 - Every word must match (AND). A space works for `_`.
-- Search never shows a hidden repo, except that on Needs you urgent entries and stops from a hidden repo stay listed (as they do without a search) unless a word filters them out. The status line shows how many items match and how many urgent items are hidden.
+- Search never shows a hidden repo, except that on Needs you entries at priority 100 and stops from a hidden repo stay listed (as they do without a search) unless a word filters them out. The status line shows how many items match and how many urgent items are hidden.
 - Search does not persist.
 - **Flow detail.** Opening a Board card shows a side drawer (also a page at
   `/flow/<repo>/<flow>`, which survives a reload): header (priority, stage and status, time in
@@ -561,3 +569,11 @@ recorded yet` instead of rows.
 | `$TOWER_HOME/<repo>/orchestrator.lock` | held while an orchestrator runs |
 | `$TOWER_HOME/<repo>/orchestrator.json` | the orchestrator's pid, running flag, last tick and last error, plus `last_tick_ms`, `last_read_ms` and `poll_secs` |
 | `$TOWER_HOME/<repo>/timings.jsonl` | tick and snapshot durations (bounded: trimmed to the newest 2000 records once it passes 2500) |
+
+## Rollout: priority numbers (#1129)
+
+Ticket priority became a number 0-100. After this change merges, restart Tower at once with `just tower`,
+which rebuilds the web app when its sources changed. If you start it with `tower up` directly, run
+`npm run build` in `tower-web/` first. An old Tower or flow3 driver silently reads a number as `normal`
+(so a priority-100 card in a hidden repo stops showing), and the same happens after a rollback. Let
+running flows finish, or resume them, so their drivers pick up the new reading.

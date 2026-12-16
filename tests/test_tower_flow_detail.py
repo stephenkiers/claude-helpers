@@ -111,7 +111,7 @@ def url(endpoint: str, **q: str) -> str:
 
 s, d = get(url("flow", repo="alpha", flow=flow.name))
 h.test_result("detail 200", s == 200 and d["issue"] == 7, "%s %s" % (s, str(d)[:200]))
-h.test_result("header fields", d["priority"] == "high" and d["epic"] == "#900 E1" and d["status"] == "stopped"
+h.test_result("header fields", d["priority"] == 65 and d["epic"] == "#900 E1" and d["status"] == "stopped"
               and d["branch"] == "flow3/7-alpha-seven" and d["pr"].endswith("/pull/3"), str(d)[:300])
 h.test_result("cost totals the calls", abs(d["cost_usd"] - 0.75) < 1e-9, str(d["cost_usd"]))
 h.test_result("total_secs from created to last event", d["total_secs"] != 0 or d["created"] == "", str(d["total_secs"]))

@@ -119,8 +119,8 @@ def test_build_is_recursive_ordered_and_writes_nothing():
     eq([o["issue"] for o in plan["offers"]], [3, 2], "offers")
     eq([a["issue"] for a in plan["accept"]], [3, 2, 1], "requirements first")
     eq(plan["accept"][-1]["requires_source"], {"3": "github-link", "2": "body"})
-    eq([a["priority"] for a in plan["accept"]], ["normal", "normal", "high"])
-    eq(plan["decline"], [{"issue": 1, "title": "Title 1", "priority": "high", "requires": [], "related": []}])
+    eq([a.get("priority") for a in plan["accept"]], [None, None, 65])
+    eq(plan["decline"], [{"issue": 1, "title": "Title 1", "priority": 65, "requires": [], "related": []}])
     eq(next(x["state"] for x in plan["links"] if x["issue"] == 4), "closed")
     eq((commands.pending("r1.repo"), tickets.load("r1.repo")), ([], []))
 
@@ -193,13 +193,13 @@ def test_effective_priority_orders_and_is_passed_to_the_launch():
     tickets.add(repo, 2, "low base", "low")
     tickets.add(repo, 3, "middle", "low", [2])
     tickets.add(repo, 4, "high", "high", [3])
-    eq(tickets.effective_priorities(tickets.load(repo)), {1: "normal", 2: "high", 3: "high", 4: "high"})
+    eq(tickets.effective_priorities(tickets.load(repo)), {1: 30, 2: 65, 3: 65, 4: 65})
     gateway = Gateway()
     orch(repo, gateway, max_running=1).tick(NOW)
-    eq(gateway.launched, [(2, "high")])
-    eq(next(t["priority"] for t in tickets.load(repo) if t["issue"] == 2), "low", "never stored")
+    eq(gateway.launched, [(2, 65)])
+    eq(next(t["priority"] for t in tickets.load(repo) if t["issue"] == 2), 10, "never stored")
     rows = [dict(t, state="removed") if t["issue"] == 4 else t for t in tickets.load(repo)]
-    eq(tickets.effective_priorities(rows)[2], "low", "a removed dependant no longer counts")
+    eq(tickets.effective_priorities(rows)[2], 10, "a removed dependant no longer counts")
 
 
 @scenario

@@ -117,7 +117,7 @@ def _check_cycle(graph: dict[int, list[int]], root: int) -> None:
             stack.append(iter(graph.get(node, [])))
 
 
-def build(repo: str, issue: int, provider: Any, *, title: Optional[str] = None, priority: str = "normal",
+def build(repo: str, issue: int, provider: Any, *, title: Optional[str] = None, priority: Optional[Any] = None,
           requires: Iterable[int] = (), related: Iterable[int] = (), epic: bool = False) -> dict[str, Any]:
     """The add plan for ``issue``. See the module docstring.
 
@@ -125,15 +125,16 @@ def build(repo: str, issue: int, provider: Any, *, title: Optional[str] = None, 
     ``offers`` (open and not recorded, found recursively), ``accept`` (add payloads, requirements first),
     ``decline`` (the ticket alone, with only the given requirements) and ``warnings`` (failed lookups).
     A ticket Tower already holds gets no offers or imports. An offer or link whose ticket has a flow that is
-    not done carries ``flow`` (its stage). ValueError for a cycle or a bad priority.
+    not done carries ``flow`` (its stage). ValueError for a cycle or a bad priority. ``priority`` is a number
+    0-100 or an old word (``tickets.parse_priority``); None means not given, and only the ticket's own payload
+    carries one when given.
 
     With ``epic``, the ticket also requires its sub-issues and task-list references (closed ones included,
     never offered), a held ticket is searched again, a running flow flow3 started is offered so that
     accepting adopts it, each link carries ``title``, the ticket's payload carries ``kind: "epic"`` and
     ``decline`` is empty. ValueError when the epic itself has a running flow.
     """
-    if priority not in tickets.PRIORITIES:
-        raise ValueError("invalid priority %r" % priority)
+    prio = None if priority is None else tickets.parse_priority(priority)
     given = list(dict.fromkeys(int(n) for n in requires))
     related = list(dict.fromkeys(int(n) for n in related))
     known = _known(repo)
@@ -217,11 +218,13 @@ def build(repo: str, issue: int, provider: Any, *, title: Optional[str] = None, 
         out: dict[str, Any] = {
             "issue": number,
             "title": root_title if number == issue else titles[number],
-            # A pulled-in ticket stays normal: effective_priorities raises it while it is needed.
-            "priority": priority if number == issue else "normal",
             "requires": list(found),
             "related": related if number == issue else [],
         }
+        # A pulled-in ticket carries no priority: a new row gets the default, an adopted row keeps its own,
+        # and effective_priorities raises it while it is needed. The root carries one only when given.
+        if number == issue and prio is not None:
+            out["priority"] = prio
         marked = {str(n): s for n, s in found.items() if s != "given"}
         if marked:
             out["requires_source"] = marked

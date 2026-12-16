@@ -281,10 +281,10 @@ h.test_result("snapshot 200 JSON with all keys", s == 200 and all(k in snap for 
 h.test_result("snapshot repos are alpha, beta, gamma", snap.get("repos") == ["alpha", "beta", "gamma"], repr(snap.get("repos")))
 h.test_result("snapshot view defaults to {'repos': {}}", snap.get("view") == {"repos": {}})
 af = {r["issue"]: r for r in snap.get("flows", {}).get("alpha", [])}
-h.test_result("alpha row 1 has priority high and epic #900 E1", af.get(1, {}).get("priority") == "high"
+h.test_result("alpha row 1 has priority high and epic #900 E1", af.get(1, {}).get("priority") == 65
               and af.get(1, {}).get("epic") == "#900 E1")
 h.test_result("alpha row 2 defaults priority normal, epic None",
-              af.get(2, {}).get("priority") == "normal" and "epic" in af.get(2, {}) and af[2]["epic"] is None)
+              af.get(2, {}).get("priority") == 30 and "epic" in af.get(2, {}) and af[2]["epic"] is None)
 ins = af.get(1, {}).get("in_state_secs")
 h.test_result("in_state_secs about 5 minutes", isinstance(ins, (int, float)) and 240 <= ins <= 3600, repr(ins))
 h.test_result("stale is a bool on every row", all(isinstance(r.get("stale"), bool)

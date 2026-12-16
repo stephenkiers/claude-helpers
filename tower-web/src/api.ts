@@ -88,13 +88,20 @@ export function getSnapshot(): Promise<Snapshot> {
   return request<Snapshot>("/api/snapshot");
 }
 
-/** POST /api/add-plan. Writes nothing; the caller then sends `accept` or `decline`. */
+/**
+ * POST /api/add-plan. Writes nothing; the caller then sends `accept` or `decline`.
+ * A null or missing priority leaves the `priority` key out, so the server keeps a stored one.
+ */
 export function postAddPlan(
   repo: string,
   issue: number,
-  priority: Priority,
+  priority?: Priority | null,
 ): Promise<AddPlan> {
-  return post<AddPlan>("/api/add-plan", { repo, issue, priority });
+  const body =
+    priority === null || priority === undefined
+      ? { repo, issue }
+      : { repo, issue, priority };
+  return post<AddPlan>("/api/add-plan", body);
 }
 
 /** POST /api/command. The payload type follows the kind (CommandPayloads). */

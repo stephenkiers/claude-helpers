@@ -15,7 +15,8 @@ export type CommandKind =
   | "retire_precedent"
   | "make_rule";
 
-export type Priority = "urgent" | "high" | "normal" | "low";
+/** A whole number 0-100 (scripts/flow3/tickets.py); higher runs first. */
+export type Priority = number;
 export type NeedsKind = "question" | "merge_gate" | "stop";
 
 export interface CardOption {

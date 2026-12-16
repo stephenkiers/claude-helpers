@@ -316,7 +316,7 @@ def add_cmd() -> None:
     p = pend[0] if pend else {"kind": None, "payload": {}}
     h.test_result("add writes an 'add' command with the issue, title, priority and deps",
                   p["kind"] == "add" and p["payload"].get("issue") == 42
-                  and p["payload"].get("title") == "Do the thing" and p["payload"].get("priority") == "high"
+                  and p["payload"].get("title") == "Do the thing" and p["payload"].get("priority") == 65
                   and p["payload"].get("requires") == [3, 4] and p["payload"].get("related") == [5] and "epic" not in p["payload"], repr(p))
     h.test_result("add does not write tickets.json", not (tower_home() / "eps" / "tickets.json").exists())
     h.test_result("add prints the command id", bool(pend) and pend[0]["id"] in out and out.count("\n") == 1, out)
