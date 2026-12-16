@@ -8,8 +8,9 @@ card carried (`score.carried_parts`), frozen at the answer. The picker adds only
 Fairness is per process, which is per ticket: every queued check or model call of one ticket carries the
 ticket's score, and a ticket's parallel calls are not capped against each other here.
 
-A carried quick_return means the human answered the ticket's last card within a minute of it arriving
-(scaled down to 0 at 10 minutes): the ticket keeps that +30 while it runs, until its next card arrives.
+A carried quick_return means the ticket's last answered card arrived within a minute of the human's
+previous answer (scaled down to 0 at 10 minutes): the ticket keeps that +30 while it runs, until its next
+card arrives.
 
 Never raises: a torn events log, a missing questions.json or a corrupt registry fall back to carried zeros
 and the FLOW3_PRIORITY environment value (30 when unset or unreadable).
