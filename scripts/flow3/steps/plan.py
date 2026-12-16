@@ -466,6 +466,9 @@ def _resume(ctx: Ctx, d: Dict[str, Any], template: str, **values: str) -> None:
     result = _call(ctx, _spec(ctx, "plan_synthesis", prompt, "synthesis", resume=d.get("session")))
     if unsent and "answers" in values:
         d.pop("unsent_answers", None)
+        # Repeats whose earlier answers rode in this prompt count as re-sent only now the call has returned;
+        # _take saves it. A call that failed leaves them unsent, so a restart sends them again (#1217).
+        d["reused_sent"] = list(d.get("reused_sent") or []) + list(d.pop("reused_pending", None) or [])
     _take(ctx, d, result, "plan synthesis")
 
 
@@ -539,6 +542,32 @@ def _qa_text(d: Dict[str, Any]) -> str:
 def _answered(d: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     """The recorded answer for each question id, the latest one when an id was answered twice."""
     return {str(q.get("id")): q for q in d.get("qa") or [] if isinstance(q, dict) and str(q.get("id") or "")}
+
+
+def _norm_text(text: Any) -> str:
+    return " ".join(str(text or "").split())
+
+
+def _repeat_key(q: Dict[str, Any]) -> str:
+    """A repeated question's identity: its id and its text (normalised for whitespace)."""
+    return "%s\n%s" % (q.get("id"), _norm_text(q.get("question")))
+
+
+def _is_repeat(d: Dict[str, Any], q: Dict[str, Any], answered: Dict[str, Dict[str, Any]]) -> bool:
+    """
+    True when q is a question already answered: the same id and the same question text, or the same content
+    (_fingerprint) as a question whose rebuttal round rewrote it into the card that was answered. Ids are
+    free-form model output (a generic "q1", or an id reused after a confirm revision), so an answered id asking
+    something else is a new question and is asked as one (#1217).
+    """
+    a = answered.get(str(q.get("id")))
+    if a is None or not _norm_text(a.get("question")):
+        return False
+    asked = _norm_text(a.get("question"))
+    if asked == _norm_text(q.get("question")):
+        return True
+    saved = _saved_for(d.get("rebuttal") or {}, q)
+    return saved is not None and _norm_text(saved.get("question")) == asked
 
 
 def _reused_text(ids: List[str], answered: Dict[str, Dict[str, Any]]) -> str:
@@ -1673,8 +1702,9 @@ def _finish(ctx: Ctx, d: Dict[str, Any]) -> StageResult:
 def _drop_answered(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]],
                    extra: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], str]:
     """
-    Take out of the synthesis's questions every one whose id already has a recorded answer: it is never asked
-    again and never counts as a question round. Returns (the questions still to ask, what happened):
+    Take out of the synthesis's questions every one already answered (the same id and the same question text,
+    see _is_repeat): it is never asked again and never counts as a question round. An answered id asking
+    something else stays in, and is asked as a new question. Returns (the questions still to ask, what happened):
 
     - "" when nothing was repeated, or the repeats were set aside beside new questions (their answers then go
       with the next resume of the synthesis);
@@ -1686,26 +1716,30 @@ def _drop_answered(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]],
     answers once more (_clear_stop).
     """
     answered = _answered(d)
-    repeats = [str(q.get("id")) for q in qs if str(q.get("id")) in answered]
-    if not repeats:
+    repeat_qs = [q for q in qs if _is_repeat(d, q, answered)]
+    if not repeat_qs:
         return qs, ""
-    rest = [q for q in qs if str(q.get("id")) not in answered]
-    sent: List[str] = list(d.get("reused_sent") or [])
-    fresh = [i for i in repeats if i not in sent]
+    repeats = [str(q.get("id")) for q in repeat_qs]
+    rest = [q for q in qs if not _is_repeat(d, q, answered)]
+    # Keys re-sent by a call that returned, and keys queued with answers no call has carried yet.
+    sent: List[str] = list(d.get("reused_sent") or []) + list(d.get("reused_pending") or [])
+    fresh = [k for k in (_repeat_key(q) for q in repeat_qs) if k not in sent]
     record.journal(ctx.flow, "Plan: the synthesis asked again what was already answered (%s); the earlier answer "
                              "is used and the question is not asked again." % ", ".join(repeats))
     if rest or extra:
         # New questions are asked as usual; the earlier answers go with the resume that follows them.
+        # They count as re-sent only once the resume carrying them returns (see _resume).
         _queue_unsent(d, _reused_text(repeats, answered))
-        d["reused_sent"] = sent + fresh
+        d["reused_pending"] = list(d.get("reused_pending") or []) + fresh
         d["syn"] = dict(d["syn"], questions=rest)
         _save(ctx, d)
         return rest, ""
     syn = d["syn"]
     if fresh:
-        d["reused_sent"] = sent + fresh
-        _save(ctx, d)
-        _resume(ctx, d, "plan_synthesis_answers", answers=_reused_text(repeats, answered))
+        # Queued in memory only, not saved: if the call fails, a restart reads the same repeats and sends them again.
+        _queue_unsent(d, _reused_text(repeats, answered))
+        d["reused_pending"] = list(d.get("reused_pending") or []) + fresh
+        _resume(ctx, d, "plan_synthesis_answers", answers=NO_ANSWERS)
         return [], "resumed"
     if isinstance(syn.get("plan"), dict):
         d["syn"] = {"status": "done", "plan": syn["plan"], "questions": []}
@@ -1736,6 +1770,7 @@ def _clear_stop(ctx: Ctx, d: Dict[str, Any]) -> None:
                                  "as one more round.")
     elif kind == STOP_REPEAT:
         d["reused_sent"] = []
+        d.pop("reused_pending", None)
         record.journal(ctx.flow, "Plan: resumed after the synthesis kept asking answered questions; their answers "
                                  "are sent to it once more.")
     _save(ctx, d)
@@ -1794,6 +1829,7 @@ def run(ctx: Ctx) -> StageResult:
                 elif words or spoke:
                     d["confirm_revisions"] = int(d.get("confirm_revisions") or 0) + 1
                     d["q_rounds"] = 0  # Reset question rounds on revisions, so stale verdicts don't carry over.
+                    d["extra_rounds"] = 0  # A round granted past the cap belonged to the plan before this revision.
                     d["validation_sent"] = False
                     record.journal(ctx.flow, "Plan: you asked for a change before the work starts; the plan is revised "
                                              "with your words and shown to you again.")
@@ -1802,6 +1838,7 @@ def run(ctx: Ctx) -> StageResult:
                     # "Change something first" with no words: there is nothing to revise with, so the card is shown again.
                     d["confirm_revisions"] = int(d.get("confirm_revisions") or 0) + 1
                     d["q_rounds"] = 0  # Reset question rounds on revisions.
+                    d["extra_rounds"] = 0
                     hint = "Tell us what should change, or choose \"Continue\" to proceed."
                     record.journal(ctx.flow, "Plan: you chose to change something but said nothing to change. %s The "
                                              "confirm question is asked again: %s" % (hint, hint))

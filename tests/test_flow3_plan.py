@@ -955,6 +955,78 @@ try:
 finally:
     plan.MAX_QUESTION_ROUNDS = _rounds
 
+# The queued answer survives a restart: the validation revise after a kept draft fails, a fresh run resumes.
+ctx = make_ctx()
+script([router()] + experts() + [
+    {"role": "plan_synthesis", "output": {"status": "needs_answers", "questions": [q("h1", "architecture")],
+                                          "plan": bad_plan()}}, verdict("h1")])
+plan.run(ctx)
+questions.apply_reply(ctx, "h1: a")
+script([AUDIT_PASS, {"role": "plan_synthesis", "mode": "api_error", "status": 404}])
+exc = stop_of(ctx)
+h.test_result("#1217: a failed validation revise stops and keeps the queued answer",
+              exc is not None and ctx.flow.data("plan").get("unsent_answers"), repr(exc))
+bad_home = good_plan()
+bad_home["test_spec"][0]["home"] = "elsewhere/test_mod.py"
+script([synth_done(bad_home), synth_done()])
+res = plan.run(ctx)
+syn = invocations("plan_synthesis")
+h.test_result("#1217: after a restart the queued answer reaches the next revise, and only that one",
+              res.kind == "done" and len(syn) == 2 and "mechanical validation" in syn[0]["prompt"]
+              and "Question h1" in syn[0]["prompt"] and "Question h1" not in syn[1]["prompt"]
+              and not ctx.flow.data("plan").get("unsent_answers"),
+              repr((res, [c["prompt"][-500:] for c in syn])))
+
+# A resume carrying a repeat's earlier answer that fails leaves it unsent: a restart sends it again.
+ctx = make_ctx()
+script([router()] + experts() + [synth_asks(q("h1", "architecture")), verdict("h1")])
+plan.run(ctx)
+questions.apply_reply(ctx, "h1: b")
+script([synth_asks(q("h1", "architecture")), {"role": "plan_synthesis", "mode": "api_error", "status": 404}])
+exc = stop_of(ctx)
+d = ctx.flow.data("plan")
+h.test_result("#1217: a failed resume of a repeat stops without marking the answer as re-sent",
+              exc is not None and not d.get("reused_sent") and not d.get("reused_pending"), repr((exc, d.get("reused_sent"))))
+script([synth_done(), AUDIT_PASS])
+exc = stop_of(ctx)
+syn = invocations("plan_synthesis")
+h.test_result("#1217: after that restart the earlier answer is sent again and the plan goes on",
+              exc is None and ctx.flow.data("plan").get("phase") == "done" and len(syn) == 1
+              and "Question h1 (already answered earlier" in syn[0]["prompt"] and "Chosen option: b" in syn[0]["prompt"],
+              repr((exc, len(syn))))
+
+# An answered id asking something else is a new question: it is carded and counts as a round.
+ctx = make_ctx()
+script([router()] + experts() + [synth_asks(q("h1", "architecture")), verdict("h1")])
+plan.run(ctx)
+questions.apply_reply(ctx, "h1: b")
+script([synth_asks(q("h1", "architecture", question="A DIFFERENT question under the same id?")), verdict("h1")])
+exc = stop_of(ctx)
+cards = (questions.open_batch(ctx.flow) or {}).get("cards") or []
+h.test_result("#1217: a question reusing an answered id with different text is asked as a new card",
+              exc is None and [c["id"] for c in cards] == ["h1"]
+              and "A DIFFERENT question" in json.dumps(cards) and ctx.flow.data("plan")["q_rounds"] == 2,
+              repr((exc, [c.get("id") for c in cards])))
+
+# A confirm revision resets the extra round granted past the cap, with q_rounds.
+ctx = make_ctx(confirm=True)
+script([router()] + experts() + [synth_done(), AUDIT_PASS])
+plan.run(ctx)
+d = ctx.flow.data("plan")
+d["extra_rounds"] = 1
+ctx.flow.set_data("plan", d)
+script([{"role": "voice", "output": {"answers": [{"question_id": "plan-confirm", "option_id": "revise",
+                                                  "answer": "Change something first", "confidence": "high",
+                                                  "reason_quote": "REVISE-WORDS rename the unit"}],
+                                    "directions": [], "unplaced": []}}])
+questions.apply_reply(ctx, "Change it: REVISE-WORDS rename the unit")
+script([synth_done(), AUDIT_PASS])
+res = plan.run(ctx)
+d = ctx.flow.data("plan")
+h.test_result("#1217: a confirm revision resets extra_rounds with q_rounds",
+              res.kind == "needs_human" and d.get("extra_rounds") == 0 and d.get("q_rounds") == 0,
+              repr((res, d.get("extra_rounds"))))
+
 ctx = make_ctx()
 script([router()] + experts() + [synth_beyond()])
 plan.run(ctx)
