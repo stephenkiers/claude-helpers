@@ -356,6 +356,9 @@ EDIT_JUDGE: Schema = _obj(
                     "verdict": {"type": "string", "enum": ["keeps_or_tightens", "weakens"]},
                     "reason": _TEXT,
                     "no_longer_proven": _STR,
+                    "what_changed": _STR,
+                    "ticket_view": _STR,
+                    "recommend": {"type": "string", "enum": ["apply", "keep"]},
                 },
                 required=["file", "verdict", "reason"],
             )
