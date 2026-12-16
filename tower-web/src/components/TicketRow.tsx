@@ -12,6 +12,7 @@ import {
 } from "../drafts";
 import { sanitizeId, ticketDomId, useJump } from "../focus";
 import type {
+  Hold,
   MergeAction,
   NeedsEntry,
   Receipt as ReceiptData,
@@ -20,6 +21,7 @@ import type {
 import { COMMAND_POLL_MS, isTerminal, useCommand } from "../useCommand";
 import { Card } from "./Card";
 import { CommandState } from "./CommandState";
+import { HoldControl } from "./HoldControl";
 import { MergeRecapPanel, useMergeRecap } from "./MergeRecapPanel";
 import { Receipt } from "./Receipt";
 import { RefRepo } from "./RefLink";
@@ -388,6 +390,8 @@ export function TicketRow(props: {
   readOnly?: boolean;
   /** Collapsed by hand: tag the row "set aside". */
   setAside?: boolean;
+  /** Holds covering this row's ticket (any scope); empty or absent when none. */
+  held?: Hold[];
 }) {
   const {
     entry,
@@ -398,6 +402,7 @@ export function TicketRow(props: {
     issueUrlBase,
     readOnly,
     setAside,
+    held,
   } = props;
   const reply = useReplyFlow(entry);
   const { drafts, setDraft, discardFor, markSent, keepOnly } = useDrafts(
@@ -515,6 +520,12 @@ export function TicketRow(props: {
         readOnly={readOnly}
         unsent={inFlight ? 0 : picked}
         setAside={setAside}
+      />
+      <HoldControl
+        repo={entry.repo}
+        scope="ticket"
+        target={entry.issue}
+        held={held?.find((h) => h.scope === "ticket")}
       />
       <section
         id={bodyId}

@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
-import type { OrchestratorState } from "../types";
+import type { Hold, OrchestratorState } from "../types";
+import { HoldControl } from "./HoldControl";
 
 /** Orchestrator health for one repo as a short phrase, or null when it is healthy or unknown. */
 function orchestratorNote(state: OrchestratorState | undefined): string | null {
@@ -47,6 +48,8 @@ export function RepoChips(props: {
   onTogglePause: (repo: string, paused: boolean) => void;
   /** Start or stop a repo's orchestrator; omitted when the page cannot. */
   onControl?: (repo: string, action: "start" | "stop") => void;
+  /** Every hold in place; the chip reads the whole-repo hold from it. Omitted reads as none. */
+  holds?: Hold[];
 }) {
   const {
     repos,
@@ -56,6 +59,7 @@ export function RepoChips(props: {
     onToggleShown,
     onTogglePause,
     onControl,
+    holds,
   } = props;
   const root = useRef<HTMLDivElement>(null);
 
@@ -146,6 +150,17 @@ export function RepoChips(props: {
                     ? `Resume launches for ${repo}`
                     : `Pause new launches for ${repo}`}
                 </button>
+                <div className="flex flex-wrap items-center gap-2 px-2 py-1">
+                  <span className="font-medium">Hold all flows</span>
+                  <HoldControl
+                    repo={repo}
+                    scope="repo"
+                    target={null}
+                    held={holds?.find(
+                      (h) => h.scope === "repo" && h.repo === repo,
+                    )}
+                  />
+                </div>
                 {onControl && orch?.repo_root && orch.controllable === true && (
                   <button
                     type="button"

@@ -4,6 +4,7 @@ import { getSnapshot } from "../api";
 import { AddTicket } from "../components/AddTicket";
 import { CheckLineup } from "../components/CheckLineup";
 import { FlowDetail } from "../components/FlowDetail";
+import { HoldControl } from "../components/HoldControl";
 import { PrioritySelect } from "../components/PrioritySelect";
 import { SearchBox } from "../components/SearchBox";
 import { type BoardItem, TicketCard } from "../components/TicketCard";
@@ -41,13 +42,24 @@ const NEEDS_ME = new Set([
   "ready_to_close",
 ]);
 
+/** A held ticket is not waiting on the human: it waits on the hold, so it is not pinned or counted. */
+const isHeld = (i: BoardItem) => (i.held?.length ?? 0) > 0;
+const waitsOnHuman = (i: BoardItem) =>
+  i.status !== null && NEEDS_ME.has(i.status) && !isHeld(i);
+
 /** The pinned column: every ticket waiting on the human (question, merge gate or stop). */
-const columnOf = (i: BoardItem) =>
-  i.status !== null && NEEDS_ME.has(i.status) ? "needs_action" : i.stage;
+const columnOf = (i: BoardItem) => (waitsOnHuman(i) ? "needs_action" : i.stage);
+
+/** The epic issue an epic label names ("#100 Walls"), or null when it names none. */
+function epicNumber(label: string): number | null {
+  const m = /^#(\d+)\b/.exec(label);
+  return m ? Number(m[1]) : null;
+}
 
 function buildItems(snap: Snapshot): BoardItem[] {
   const items: BoardItem[] = [];
   const running = new Set<string>();
+  const snapHolds = snap.holds ?? [];
   // Links come from the ticket rows; a flow card borrows its ticket's.
   const links = (repo: string, issue: number) => {
     const rows = snap.tickets?.[repo] ?? [];
@@ -86,6 +98,7 @@ function buildItems(snap: Snapshot): BoardItem[] {
         flow: r.name,
         stale: r.stale === true,
         baseSecs: r.in_state_secs ?? 0,
+        held: r.held_by ?? [],
         ...links(rrepo, r.issue),
       });
     }
@@ -111,6 +124,9 @@ function buildItems(snap: Snapshot): BoardItem[] {
         baseSecs: null,
         requires: t.requires ?? [],
         requiredBy: t.required_by ?? [],
+        held: snapHolds.filter(
+          (h) => h.scope === "ticket" && h.repo === repo && h.target === t.issue,
+        ),
       });
     }
   }
@@ -241,8 +257,24 @@ export function Board() {
       !hiddenRepo(i.repo) &&
       (epic === "" || i.epic === epic) &&
       (priority === "" || i.priority === priority) &&
-      (!needsMe || (i.status !== null && NEEDS_ME.has(i.status))),
+      (!needsMe || waitsOnHuman(i)),
   );
+
+  // One group per epic named on the board: its label and the epic's own issue number.
+  const epicGroups = (() => {
+    const found = new Map<
+      string,
+      { repo: string; epic: number; label: string }
+    >();
+    for (const i of preSearchVisible) {
+      if (i.epic === null) continue;
+      const n = epicNumber(i.epic);
+      if (n === null) continue;
+      const key = `${i.repo}#${n}`;
+      if (!found.has(key)) found.set(key, { repo: i.repo, epic: n, label: i.epic });
+    }
+    return [...found.values()];
+  })();
 
   // Apply search to the pre-search visible list
   const visible = preSearchVisible.filter((i) =>
@@ -307,6 +339,31 @@ export function Board() {
       </div>
       <AddTicket repos={snap.repos} />
       <CheckLineup hidden={hiddenRepo} repos={snap.repos} />
+      {epicGroups.length > 0 ? (
+        <section
+          data-testid="epic-groups"
+          className="flex flex-wrap gap-3 text-sm"
+        >
+          {epicGroups.map((g) => (
+            <div
+              key={`${g.repo}#${g.epic}`}
+              data-testid={`epic-group-${g.repo}-${g.epic}`}
+              className="flex flex-wrap items-center gap-2 rounded border border-slate-300 px-2 py-1"
+            >
+              <span className="font-medium">{g.label}</span>
+              <HoldControl
+                repo={g.repo}
+                scope="epic"
+                target={g.epic}
+                held={snap.holds?.find(
+                  (h) =>
+                    h.scope === "epic" && h.repo === g.repo && h.target === g.epic,
+                )}
+              />
+            </div>
+          ))}
+        </section>
+      ) : null}
       <div className="flex gap-3 overflow-x-auto">
         {COLUMNS.map((col) => (
           <section
