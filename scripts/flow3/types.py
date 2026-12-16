@@ -24,7 +24,7 @@ FAILURE_CLASSES: Tuple[str, ...] = (
 # Stop classes: what stop.json may carry. A failure class maps to the stop class in STOP_FOR.
 STOP_CLASSES: Tuple[str, ...] = (
     "limit", "runner", "environment", "conflict", "check", "implement", "permission", "protected",
-    "base-red", "budget", "merge-contended", "merge", "dependency", "config", "human", "split",
+    "base-red", "budget", "merge-contended", "merge", "dependency", "config", "human", "held", "split",
 )
 
 # What a failure class becomes once its heal budget is spent. "check-flaky" and "cleanup" never stop.
