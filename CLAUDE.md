@@ -93,7 +93,7 @@ in the background, from the worktree, with the timeout `resolve-check` reports, 
 
 Both check runners (`scripts/workflow/checks.py` `execute_check` and flow3's `scripts/flow3/checks.py` `run`), and the
 merge queue's gate (`gate_slot`: one turn covers `gate_setup` and every gate step, in Phase 7 and in scratch base verification), wait
-in a per-repo first-in-first-out queue (`scripts/workflow/check_queue.py`) before running a check; the wait does not
+in a per-repo queue (`scripts/workflow/check_queue.py`), ordered by class (merge gate, normal, low) and then by score (ADR-0021 #1131 amendment), before running a check; the wait does not
 count against the check timeout. The limit comes from, in order, `CLAUDE_CHECK_MAX_CONCURRENT`, then `check.max_concurrent`
 in the repo's `flow.yaml`, then the per-repo file `<config home>/<owner>.<name>.repo.json` (the config home is `$FLOW3_CONFIG_HOME`, else `claude-helpers` beside `$FLOW3_HOME` when that is set, else `~/.claude/claude-helpers`; the queue state directory follows it) (`{"check": {"max_concurrent": 2}}`,
 written by `python3 scripts/check-queue.py limit N`), then 1 by default. `flow.yaml` wins over the file, and `doctor` notes a
