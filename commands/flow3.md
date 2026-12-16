@@ -46,7 +46,14 @@ Pass the human's arguments through to the driver as they typed them. The surface
 - `principles init`, `principles suggest`
 - `run <issue> [--detach]`, `resume <issue> [--detach]`
 - `status`, `inbox`: add `--json` for machine output
-- `reply`, `answer <issue>`, `say <issue> <text>`
+- `reply`, `answer <issue>`, `say <issue> <text>`, `say --epic N <text>`
+- `hold [ISSUE | --epic N | --whole-repo] [--repo NAME] [--reason TEXT] [--by NAME] [--say TEXT] [--dry-run]`,
+  `release [ISSUE | --epic N | --whole-repo] [--repo NAME] [--dry-run]`: a human hold parks covered flows at
+  their next stage boundary (stop class `held`). Nothing resumes them on its own; `release` lifts the hold and
+  then `resume` continues. A running flow finishes its current step first. Answers given while held are kept.
+  Examples: `hold 629 --reason "waiting on API review"`, `hold --epic 600 --say "use the v2 schema"`,
+  `release --epic 600`, `say --epic 600 use the v2 schema`. Only the human places or lifts a hold; never run
+  `hold` or `release` on the human's behalf unless they ask for it.
 - `gate <issue>`, `merge <issue> --merge | --send-back NOTES | --stop [NOTES]`
 - `overrule <issue> <question> <option> --reason TEXT`
 - `stop-screen <issue>`, `why <issue> <query>`
