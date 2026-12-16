@@ -544,6 +544,20 @@ class Orchestrator:
         self._receipt(cid, "make_rule", issue, out)
         return out
 
+    def _hold_command(self, cid: str, kind: str, p: dict[str, Any]) -> dict[str, Any]:
+        """Place or lift a hold through the gateway, with a receipt. A failure is recorded, never raised."""
+        scope, target = p["scope"], p.get("target")
+        try:
+            if kind == "hold":
+                out = self._gw(self.gateway.hold, self.repo, scope, target, p.get("reason") or "",
+                               say=p.get("say"))
+            else:
+                out = self._gw(self.gateway.release, self.repo, scope, target)
+        except Exception as exc:  # the receipt is still written, so the human sees what happened
+            out = {"ok": False, "error": _one_line(exc)}
+        self._receipt(cid, kind, target or 0, out)
+        return out
+
     def _handle(self, cmd: dict[str, Any]) -> dict[str, Any]:
         kind, p, cid = cmd.get("kind"), cmd.get("payload") or {}, str(cmd.get("id"))
         commands.validate(kind, p)
@@ -569,6 +583,8 @@ class Orchestrator:
             return self._check_limit(p)
         elif kind == "make_rule":
             return self._make_rule(cid, p)
+        elif kind in ("hold", "release"):
+            return self._hold_command(cid, kind, p)
         elif kind in GATEWAY_KINDS:
             issue = p["issue"]
             prio = tickets.priority_of(repo, issue)

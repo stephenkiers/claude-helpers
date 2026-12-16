@@ -68,6 +68,8 @@ KINDS: dict[str, tuple[str, ...]] = {
     "check_move": ("key", "ticket", "enqueued", "to"),
     "check_limit": ("value",),
     "make_rule": ("issue", "epic", "text"),
+    "hold": ("scope",),
+    "release": ("scope",),
 }
 
 REQUIRE_SOURCES = ("github-link", "body", "sub-issue", "task-list")
@@ -84,6 +86,9 @@ _NAME_RE = re.compile(r"^(\d{1,20})-([0-9a-f]{1,32})\.json$")
 _FRAME_RE = re.compile(r"^#\d+:")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _RULE_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")  # a rule may span lines
+_HOLD_SCOPES = ("ticket", "epic", "repo")
+_HOLD_CONTROL_RE = re.compile(r"[\x00-\x09\x0b-\x1f\x7f]")  # a hold reason or say line may span lines
+HOLD_TEXT_MAX = 2000
 _HEAD_RE = re.compile(r"^[0-9a-f]{7,64}$")
 _last_ts = [0]
 _ts_lock = threading.Lock()
@@ -184,6 +189,16 @@ def validate(kind: Any, payload: Any) -> None:
         if len(text) > RULE_TEXT_MAX or _RULE_CONTROL_RE.search(text):
             raise ValueError("make_rule: text must be at most %d characters with no control characters"
                              % RULE_TEXT_MAX)
+    if kind in ("hold", "release"):
+        _validate_scope(kind, payload)
+    if kind == "hold":
+        for key in ("reason", "say"):
+            text = payload.get(key)
+            if text is None:
+                continue
+            if not isinstance(text, str) or len(text) > HOLD_TEXT_MAX or _HOLD_CONTROL_RE.search(text):
+                raise ValueError("hold: %s must be at most %d characters with no control characters other "
+                                 "than newline" % (key, HOLD_TEXT_MAX))
     if kind == "pause" and not isinstance(payload["paused"], bool):
         raise ValueError("pause: paused must be a boolean")
     if kind == "retire_precedent":
@@ -191,6 +206,21 @@ def validate(kind: Any, payload: Any) -> None:
             raise ValueError("retire_precedent: decision_key must be a non-empty string")
         if not isinstance(payload["retired"], bool):
             raise ValueError("retire_precedent: retired must be a boolean")
+
+
+def _validate_scope(kind: str, payload: dict[str, Any]) -> None:
+    """hold/release: scope is ticket, epic or repo; target is an issue for ticket and epic, absent for repo."""
+    scope = payload["scope"]
+    if scope not in _HOLD_SCOPES:
+        raise ValueError("%s: scope must be one of %s" % (kind, ", ".join(_HOLD_SCOPES)))
+    target = payload.get("target")
+    if scope == "repo":
+        if target is not None:
+            raise ValueError("%s: a repo scope takes no target" % kind)
+        return
+    if not _is_int(target) or not MIN_ISSUE <= target <= MAX_ISSUE:
+        raise ValueError("%s: target must be an issue number from %d to %d for scope %s"
+                         % (kind, MIN_ISSUE, MAX_ISSUE, scope))
 
 
 def _next_ts() -> int:
