@@ -622,6 +622,9 @@ bullets of the #605 amendment. The classes, stored grants, legacy tickets, lock 
 - **Moves keep their place.** Moved checks, and the checks a move pinned, stay first within their band, in
   `order`. A move pins the tickets of its band ahead of it (they get `band` and `order` too), so only the moved
   check changes place, as before. The `moved` event lists them as `pinned`.
+  A move or pin cannot be cleared: nothing removes `band` or `order`, and moving again only reorders (and can pin
+  more). It lasts until the ticket leaves the queue (its check finishes, or its waiter gives up or dies). A later
+  run of the check takes a new, unpinned ticket. Accepted (#1131): document this, keep `moved`.
 - **Ticketless checks.** A check with no ticket (the merge queue's gate steps, `checks validate`, `/shipit`) counts
   as priority 30 plus its wait. If the score module cannot be imported, every unmoved check counts as 30, which is
   first in, first out.
@@ -648,6 +651,16 @@ Carried age is not capped: the user accepted the #1130 age curve, and a carried 
 - **Model slots.** There is no ceiling, and the bound is D × 120/35 s.
 
 The `granted` logs (`waited_secs`, `runner_up`) measure how often either case happens.
+
+**Accepted (#1131).** The starvation bound being conditional, as above, and the 5 s priority refresh are accepted.
+
+**How far a score reaches (#1131).**
+
+- **Fan-out.** A ticket's parallel calls each carry the ticket's score and are not capped against each other, so one
+  ticket that fans out can hold many slots. This is accepted; only the wait bonus lets lower tickets in.
+- **Carried boost lifetime.** The boosts of the last answered card apply to every later check and model call of the
+  ticket until its next arrival (park, merge gate or stop) is logged. So a broken-merge or merge-gate boost stays on
+  through the work that follows the answer.
 
 **Worked example.**
 

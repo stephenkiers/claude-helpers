@@ -385,7 +385,7 @@ Check-queue events in `<queue dir>/<key>/events.jsonl`, each with `lane` added:
   `granted_by` is `self` when the granter owns the ticket, else `head`.
 - `moved`: `{"event": "moved", "ticket", "label", "to", "from_position", "position", "crossed_band", "pinned",
   "at"}`. `pinned` lists the ticket files newly given `band` and `order` by this move, not the target; empty when
-  none.
+  none. A move whose swap-in failed part way adds `"partial": true` (`move` then returns reason `error`).
 - `done`: `{"event": "done", "ticket", "ran_secs", "at"}`.
 
 ## gitops.py
