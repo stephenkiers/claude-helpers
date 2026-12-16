@@ -40,6 +40,7 @@ MODELS: Dict[str, str] = {
     "resolver": "sonnet",
     "epic_matcher": "sonnet",
     "card_matcher": "sonnet",
+    "dup_judge": "haiku",
     "fact_scout": "haiku",
     # North Star Nick's three lens scouts (adrs, docs, in-flight): they sweep sources and quote, no judgement.
     "north_star_scout": "haiku",
@@ -83,6 +84,7 @@ LIMITS: Dict[str, Tuple[int, int]] = {
     "resolver": (10, 300),
     "epic_matcher": (10, 300),
     "card_matcher": (10, 300),
+    "dup_judge": (6, 120),
     "fact_scout": (15, 300),
     # The adrs lens sweeps about 28 records, so it needs more turns than fact_scout's (15, 300).
     "north_star_scout": (30, 600),

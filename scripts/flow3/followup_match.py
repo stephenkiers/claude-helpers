@@ -27,10 +27,13 @@ from typing import Any, FrozenSet, Iterable, List, Optional, Protocol, Tuple
 
 __all__ = [
     "BASENAME_BONUS",
+    "BORDERLINE_FLOOR",
+    "BORDERLINE_LIMIT",
     "Candidate",
     "LIKELY_THRESHOLD",
     "Marker",
     "exact_match",
+    "borderline",
     "likely_match",
     "likely_score",
     "finding_key",
@@ -175,6 +178,10 @@ def same_file_candidates(files: Iterable[str], candidates: Iterable[Candidate]) 
 LIKELY_THRESHOLD = 0.6
 # Added when the finding file's basename (without extension, 3+ characters) is a word of the issue title.
 BASENAME_BONUS = 0.15
+# A title scoring from this up to LIKELY_THRESHOLD is borderline: too thin to call a match, close enough to ask a
+# model (#1210). At most BORDERLINE_LIMIT of them, best first, are shown to it.
+BORDERLINE_FLOOR = 0.3
+BORDERLINE_LIMIT = 5
 _STOP_WORDS: FrozenSet[str] = frozenset(
     "a an the of in on to for is are be it this that and or not with by from at as".split())
 
@@ -228,3 +235,17 @@ def likely_match(file: str, title: str, items: Iterable[Titled]) -> Optional[int
 def likely_score(file: str, title: str, item: Titled) -> float:
     """The score likely_match gives `item` (for the record), rounded to 2 places."""
     return round(_score(file, _words(title), item.title), 2)
+
+
+def borderline(file: str, title: str, items: Iterable[Titled]) -> List[Tuple[int, float]]:
+    """
+    (number, score) of the issues whose title scores from BORDERLINE_FLOOR up to, not including, LIKELY_THRESHOLD,
+    best first (lowest number on a tie), at most BORDERLINE_LIMIT. Empty when the finding's title has no words left.
+    """
+    want = _words(title)
+    if not want:
+        return []
+    scored = [(int(it.number), round(_score(file, want, it.title), 2)) for it in items]
+    rows = [(n, sc) for n, sc in scored if BORDERLINE_FLOOR <= sc + 1e-9 and sc + 1e-9 < LIKELY_THRESHOLD]
+    rows.sort(key=lambda r: (-r[1], r[0]))
+    return rows[:BORDERLINE_LIMIT]

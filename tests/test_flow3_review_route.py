@@ -268,4 +268,53 @@ for name, fid, refs, want in (("a ref to an earlier round's filing", "r1-2", ["r
     got = rr.dup_match(fid, refs, rounds, cur)
     h.test_result("dup_match: %s" % name, got == want, str(got))
 
+# ---- #1210: the haiku check on a borderline title --------------------------------------------------
+from types import SimpleNamespace  # noqa: E402
+from scripts.flow3.followup_match import borderline  # noqa: E402
+
+_bf = {"id": "r0-1", "file": "src/cache.py", "title": "Cache key ignores locale setting", "detail": "d"}
+_near = [OpenItem(20, "Cache key drops the user setting", "issue"), OpenItem(21, "Unrelated billing page", "issue"),
+         OpenItem(22, "Cache key ignores locale setting", "issue")]
+h.test_result("#1210: borderline lists only titles between the floor and the threshold, best first",
+              [n for n, _ in borderline("src/cache.py", _bf["title"], _near)] == [20], str(borderline("src/cache.py", _bf["title"], _near)))
+
+_calls: List[Any] = []
+_answer: Dict[str, Any] = {"issue": 20}
+
+
+class _Out:
+    def __init__(self, output: Any) -> None:
+        self.output = output
+
+
+def _fake_call(ctx: Any, spec: Any) -> Any:
+    _calls.append(spec.role)
+    if _answer.get("boom"):
+        raise OSError("down")
+    return _Out(_answer)
+
+
+_ctx = SimpleNamespace(worktree=Path("."), flow=SimpleNamespace(path=Path("x")))
+_orig_call, _orig_journal = rr.questions.model_call, rr.record.journal
+rr.questions.model_call, rr.record.journal = _fake_call, lambda *a, **k: None
+try:
+    got = rr.judge_borderline(_ctx, _bf, _near, set())
+    h.test_result("#1210: judge_borderline returns the offered issue the model picks, with its score",
+                  got is not None and got[0] == 20 and _calls == ["dup_judge"], str(got))
+    _answer.update(issue=99)
+    h.test_result("#1210: a number that was not offered is no match", rr.judge_borderline(_ctx, _bf, _near, set()) is None)
+    _answer.update(issue=0)
+    h.test_result("#1210: the model saying 0 is no match", rr.judge_borderline(_ctx, _bf, _near, set()) is None)
+    _answer.update(issue=20, boom=True)
+    h.test_result("#1210: a failed call is no match, not a stop", rr.judge_borderline(_ctx, _bf, _near, set()) is None)
+    _answer.pop("boom")
+    n = len(_calls)
+    h.test_result("#1210: no borderline title means no call; this flow's own filing is skipped",
+                  rr.judge_borderline(_ctx, _bf, [_near[1]], set()) is None
+                  and rr.judge_borderline(_ctx, _bf, _near, {20}) is None and len(_calls) == n)
+    h.test_result("#1210: a high-scoring title needs no call", rr.likely_or_judged(_ctx, _bf, _near, set())[0] == 22
+                  and len(_calls) == n)
+finally:
+    rr.questions.model_call, rr.record.journal = _orig_call, _orig_journal
+
 h.summarize_and_exit()
