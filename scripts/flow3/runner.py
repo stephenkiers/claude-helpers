@@ -393,19 +393,22 @@ def _unregister_waiter(token: int) -> None:
 
 
 def _log_slot_event(event: Dict[str, Any]) -> None:
-    """Append one JSON line to <flow home>/slots/events.jsonl, rotating it to events.jsonl.1 above 256 KB
-    (the check queue's rule). Never raises."""
+    """Append one JSON line to <flow home>/slots/events.jsonl, rotating it to events.jsonl.1 above 256 KB.
+    The size check, the rotation and the append run under slots/events.lock, so two processes cannot both
+    rotate and overwrite events.jsonl.1. Never raises."""
     try:
         directory = flow_home() / "slots"
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / "events.jsonl"
-        try:
-            if path.stat().st_size > 256 * 1024:
-                os.replace(str(path), str(directory / "events.jsonl.1"))
-        except OSError:
-            pass
-        with open(str(path), "a") as fh:
-            fh.write(json.dumps(event) + "\n")
+        with open(str(directory / "events.lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)  # released when the file closes
+            try:
+                if path.stat().st_size > 256 * 1024:
+                    os.replace(str(path), str(directory / "events.jsonl.1"))
+            except OSError:
+                pass
+            with open(str(path), "a") as fh:
+                fh.write(json.dumps(event) + "\n")
     except Exception:
         pass
 
@@ -442,7 +445,9 @@ def _take_slot(flow: Optional[object] = None) -> IO[str]:
     its band word: urgent 100, high 65, normal 30, low 10. The priority is re-read every
     `_SCORE_REFRESH_SECS`. A reserved slot seen free on every poll for `_FREE_SLOT_GRACE_SECS` is taken
     anyway (forced), so old and new waiters that disagree on the order cannot stall. A held slot is never
-    touched; the slot cap is enforced by the locks alone.
+    touched; the slot cap is enforced by the locks alone. Watching a reserved slot means taking its lock and
+    releasing it at once, so the waiter it is reserved for can find it locked for that instant and try again
+    on its next poll.
 
     Ordering is between processes, which is per ticket: a ticket's parallel calls share its score. Threads
     of one process share one waiter record (and skip their own pid), so they are not ordered among
@@ -484,6 +489,9 @@ def _take_slot(flow: Optional[object] = None) -> IO[str]:
                 mine = {"priority": tickets.band(record.priority), "arrival": arrival,
                         "score": record.as_record()}
                 first = min(count, _outranking_reach(mine, pid, time.time(), seen))
+            # A slot that is no longer reserved drops its grace window: reserved again, it starts over.
+            for i in [k for k in free_since if k >= first]:
+                del free_since[i]
             for i in range(first, count):
                 fh = open(slots / ("slot-%d.lock" % i), "a+")
                 try:
@@ -493,7 +501,7 @@ def _take_slot(flow: Optional[object] = None) -> IO[str]:
                     continue
                 _log_slot_event(_granted_event(record, arrival, i, seen, False))
                 return fh
-            now = time.time()
+            now = time.monotonic()  # a wall-clock step or a suspend must not skip the grace
             for i in range(first):
                 fh = open(slots / ("slot-%d.lock" % i), "a+")
                 try:

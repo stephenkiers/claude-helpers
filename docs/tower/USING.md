@@ -448,7 +448,9 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   when the check has waited, or its typical run time is long enough, that moving it behind others could
   run into the wait ceiling. A moved check shows a `moved` badge. Only the moved check changes place: because
   unmoved checks reorder by score as they wait, the move also pins the checks of its band ahead of it (they get
-  `band` and `order` and show the `moved` badge too), and later checks sort by score behind them. The same edit is available from the
+  `band` and `order` and show the `moved` badge too), and later checks sort by score behind them. A move or pin
+  cannot be cleared: moving again only reorders (and can pin more). It ends when the ticket leaves the queue (its
+  check finishes, or its waiter gives up or dies), and a later run of the check is unpinned. The same edit is available from the
   terminal: `check-queue.py move <ticket-file> --to front|up|down` (`status` prints each ticket's file name).
   A dry-run Tower records the command and moves nothing. A waiter that vanished or started in the meantime
   is refused with a plain reason; nothing is ever removed.

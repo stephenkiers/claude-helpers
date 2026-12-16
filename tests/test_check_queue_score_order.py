@@ -5,6 +5,7 @@ Within a band, moved and pinned tickets come first by `order`, then the rest by 
 queue_wait_bonus), earlier `enqueued`, then file name. A move pins the tickets ahead of it in its band
 and writes only `band` and `order`.
 """
+import builtins
 import json
 import os
 import subprocess
@@ -237,5 +238,31 @@ h.test_result("18c a granted ticket is refused as running", not r_running.ok and
 h.test_result("18d a ticket with no priority is refused as legacy", not r_legacy.ok and r_legacy.reason == "legacy",
               repr(r_legacy))
 h.test_result("18e refusals write nothing", snapshot() == before, "")
+
+# -- score import failure ----------------------------------------------------------------------
+real_load, real_warn = cq._load_score, cq._warn
+loads, warnings = [], []
+
+
+def failing_import(name, *args, **kwargs):
+    if name.startswith("scripts"):
+        loads.append(name)
+        raise ImportError("boom")
+    return real_import(name, *args, **kwargs)
+
+
+real_import = builtins.__import__
+cq._score_modules.clear()
+cq._warn = warnings.append
+builtins.__import__ = failing_import
+try:
+    got = (cq._import_score(), cq._import_score(), cq.score_available())
+finally:
+    builtins.__import__ = real_import
+    cq._warn = real_warn
+    cq._score_modules.clear()
+h.test_result("a failed score import is cached, warned about once and reported as unavailable",
+              got == (None, None, False) and len(warnings) == 1, f"{got} {loads} {warnings}")
+h.test_result("the score module loads again once the cache is cleared", cq.score_available() is True)
 
 h.summarize_and_exit()

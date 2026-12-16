@@ -12,15 +12,17 @@ A carried quick_return means the ticket's last answered card arrived within a mi
 previous answer (scaled down to 0 at 10 minutes): the ticket keeps that +30 while it runs, until its next
 card arrives.
 
-Never raises: a torn events log, a missing questions.json or a corrupt registry fall back to carried zeros
+A torn last line in the events log is skipped. Never raises: any other unreadable events log, a missing
+questions.json or a corrupt registry fall back to carried zeros
 and the FLOW3_PRIORITY environment value (30 when unset or unreadable).
 
 Must not import scripts.flow3.questions, runner or scripts.workflow.check_queue: questions imports runner,
 and runner imports this module.
 """
+import json
 import os
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, List, Optional
 
 from scripts.flow3 import score, tickets
 from scripts.workflow.fsutil import read_json_object
@@ -50,6 +52,14 @@ def _unscored() -> score.QueueScore:
     return score.QueueScore(None, None, fresh_priority(None, None), 0, 0, 0, 0)
 
 
+def _without_torn_last_line(flow: object) -> List[Any]:
+    """The rows of the flow's events.jsonl without its last line, for a log whose only bad line is that one
+    (a write in progress or a killed driver). Raises OSError or ValueError otherwise."""
+    text = (Path(getattr(flow, "path")) / "events.jsonl").read_text(errors="replace")
+    lines = [line for line in text.splitlines() if line.strip()]
+    return [json.loads(line) for line in lines[:-1]]
+
+
 def inputs_for(flow: object) -> score.QueueScore:
     """The flow's QueueScore snapshot; an unscored record (no repo, no issue, env priority) when the flow is
     None or has no repo or issue. Never raises."""
@@ -69,7 +79,10 @@ def inputs_for(flow: object) -> score.QueueScore:
     parts = score.ScoreParts(0, 0, 0, 0, 0)
     try:
         events_of = getattr(flow, "events", None)
-        events = events_of() if callable(events_of) else []
+        try:
+            events = events_of() if callable(events_of) else []
+        except ValueError:
+            events = _without_torn_last_line(flow)
         question_created: Optional[str] = None
         try:
             batch = read_json_object(Path(getattr(flow, "path")) / "questions.json")
