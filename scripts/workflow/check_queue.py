@@ -1,4 +1,4 @@
-"""A per-repo first-in-first-out queue for check runs on one machine.
+"""A per-repo queue for check runs on one machine, ordered by class and then by score (#1131).
 
 Many agent sessions run a repo's check command in different worktrees of the same repo at once.
 Each check is itself parallel, so several together thrash the machine and cause timing-test
@@ -15,6 +15,16 @@ queue.
 The queue supports a maximum wait ceiling: set CLAUDE_CHECK_QUEUE_MAX_WAIT to limit how long a
 ticket waits before running unqueued. Unset or invalid values default to 3600 seconds; 0 or
 negative values disable the ceiling.
+
+Grant order (#1131): the class comes first (merge-gate checks, then normal checks, then low background
+checks). Within a class, checks a manual `move` placed, and the checks that move pinned ahead of them, keep
+their `order`; every other check sorts by score, highest first: its ticket's priority plus the boosts its
+last answered card carried (the `score` record the waiter wrote, see scripts/flow3/score.py) plus
+`queue_wait_bonus` for the time it has waited (35 points per 120 s), computed at the pick. A check with no
+ticket counts as priority 30 plus its wait. Ties go to the earlier arrival, then the file name. Any
+up-to-date poller grants head tickets until none is left or the limit is reached (`_grant_turn`), so
+waiters of older code, which only grant themselves, still make progress; every grant logs a `granted`
+event with its score parts.
 
 The queue fails open. Any fault in its own bookkeeping means the check runs without queueing.
 Implements the per-repo part of #448 (machine-wide limits and watchdog are left to #448).
@@ -43,6 +53,11 @@ ROOT_ENV = "CLAUDE_CHECK_QUEUE_DIR"
 MAX_WAIT_ENV = "CLAUDE_CHECK_QUEUE_MAX_WAIT"
 
 POLL_SECONDS = 1.0
+# How often a waiter re-reads its ticket's priority (refresh_priority) while it waits (#1131).
+SCORE_REFRESH_SECS = 5.0
+# The score of a check with no ticket, and of every check when the score module cannot be imported:
+# equal to tickets.PRIORITY_DEFAULT (score.UNSCORED_PRIORITY).
+_UNSCORED_TOTAL = 30
 DEFAULT_LIMIT = 1
 DEFAULT_SHORT_LIMIT = 2
 
@@ -132,6 +147,23 @@ def _import_repoconfig() -> Any:
             sys.path.insert(0, repo_root)
         from scripts.flow3 import repoconfig
         return repoconfig
+
+
+def _import_score() -> Any:
+    """The scripts.flow3.score module, or None on any import failure (then every unmoved ticket totals 30
+    with no wait bonus, which is plain arrival order)."""
+    try:
+        try:
+            from scripts.flow3 import score
+            return score
+        except (ImportError, ModuleNotFoundError):
+            repo_root = str(Path(__file__).resolve().parents[2])
+            if repo_root not in sys.path:
+                sys.path.insert(0, repo_root)
+            from scripts.flow3 import score
+            return score
+    except Exception:
+        return None
 
 
 def _held_keys(env: Mapping[str, str]) -> List[str]:
@@ -601,9 +633,58 @@ def _ticket_order(t: Dict[str, object]) -> float:
         return 0.0
 
 
-def _order_key(t: Dict[str, object]) -> Tuple[int, float, str]:
-    """The grant-order sort key: band (high first), order, then file name to break a tie."""
-    return (-_ticket_band(t), _ticket_order(t), str(t.get("_file", "")))
+def is_moved(t: Dict[str, object]) -> bool:
+    """Whether a manual `move` placed this ticket (or pinned it ahead of a moved one): it has an int `band`.
+    An `order` written at enqueue alone is not a move."""
+    value = t.get("band")
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _class_name(t: Dict[str, object]) -> str:
+    return {PRIORITY_GATE: "gate", PRIORITY_LOW: "low"}.get(_ticket_priority(t), "normal")
+
+
+def _score_parts(t: Dict[str, object], now: float) -> Dict[str, Any]:
+    """The ticket's score parts at `now`: its parsed `score` record (or None), the wait, the wait bonus and
+    the total. Never raises."""
+    enqueued = _num_field(t, "enqueued")
+    waited = max(0.0, now - enqueued) if enqueued is not None else 0.0
+    mod = _import_score()
+    if mod is None:
+        return {"record": None, "waited": waited, "queue_wait": 0, "total": _UNSCORED_TOTAL}
+    try:
+        record = mod.parse_queue_score(t.get("score"))
+        bonus = int(mod.queue_wait_bonus(waited))
+        total = int(mod.queue_total(record, waited))
+        return {"record": record, "waited": waited, "queue_wait": bonus, "total": total}
+    except Exception:
+        return {"record": None, "waited": waited, "queue_wait": 0, "total": _UNSCORED_TOTAL}
+
+
+def ticket_total(t: Dict[str, object], now: float) -> int:
+    """The ticket's score at `now`: its record's base (priority plus carried boosts) plus the wait bonus, or
+    30 plus the wait bonus with no valid record. 30 when the score module cannot be imported. Never raises."""
+    return int(_score_parts(t, now)["total"])
+
+
+def ticket_scored(t: Dict[str, object]) -> bool:
+    """Whether the ticket carries a valid score record with an issue. Never raises."""
+    record = _score_parts(t, 0.0)["record"]
+    return bool(record is not None and record.scored)
+
+
+OrderKey = Tuple[int, int, float, int, float, str]
+
+
+def _order_key(t: Dict[str, object], now: float) -> OrderKey:
+    """The grant-order sort key: band (high first); within a band, moved and pinned tickets first by their
+    `order`, then the rest by score (highest first), earlier arrival, then file name."""
+    band = _ticket_band(t)
+    name = str(t.get("_file", ""))
+    if is_moved(t):
+        return (-band, 0, _ticket_order(t), 0, 0.0, name)
+    enqueued = _num_field(t, "enqueued")
+    return (-band, 1, 0.0, -ticket_total(t, now), enqueued if enqueued is not None else float("inf"), name)
 
 
 def is_running(tickets: List[Dict[str, object]], index: int, fallback_limit: int = DEFAULT_LIMIT) -> bool:
@@ -631,26 +712,30 @@ def is_running(tickets: List[Dict[str, object]], index: int, fallback_limit: int
     return limit <= 0 or index < limit
 
 
-def grant_order(tickets: List[Dict[str, object]], fallback_limit: int = DEFAULT_LIMIT) -> List[Dict[str, object]]:
-    """The ungranted, non-running tickets, in the order they will be granted: by band (high first), then order.
+def grant_order(tickets: List[Dict[str, object]], fallback_limit: int = DEFAULT_LIMIT,
+                now: Optional[float] = None) -> List[Dict[str, object]]:
+    """The ungranted, non-running tickets, in the order they will be granted (#1131).
 
-    A ticket's band is its `band` field when it has one, else its priority; its order is its `order` field
-    when it has one, else its file's sequence number. A ticket with neither field sorts by priority, then
-    file name, exactly as before `move` existed.
+    By band, high first: a ticket's band is its `band` field when a move wrote one, else its class
+    (priority: gate, normal, low). Within a band, moved and pinned tickets come first, by their `order`; the
+    rest sort by score at `now` (ticket_total, highest first), then earlier `enqueued`, then file name.
+    `now` is read once when None, so one pass uses one time.
 
     `fallback_limit` is passed to is_running for legacy tickets with no recorded limit."""
+    when = time.time() if now is None else now
     waiting = [t for i, t in enumerate(tickets)
                if "granted" not in t and not is_running(tickets, i, fallback_limit)]
-    return sorted(waiting, key=_order_key)
+    return sorted(waiting, key=lambda t: _order_key(t, when))
 
 
 def next_to_grant(tickets: List[Dict[str, object]], limit: int,
-                  fallback_limit: int = DEFAULT_LIMIT) -> Optional[str]:
+                  fallback_limit: int = DEFAULT_LIMIT, now: Optional[float] = None) -> Optional[str]:
     """The file name of the ticket to grant next, or None when the running count has reached `limit` or nobody waits.
 
-    `fallback_limit` sizes legacy tickets with no recorded limit, as in is_running and grant_order."""
+    `fallback_limit` sizes legacy tickets with no recorded limit, as in is_running and grant_order; `now` is
+    passed to grant_order."""
     running = sum(1 for i in range(len(tickets)) if is_running(tickets, i, fallback_limit))
-    order = grant_order(tickets, fallback_limit)
+    order = grant_order(tickets, fallback_limit, now)
     if not order:
         return None
     head = order[0]
@@ -682,13 +767,21 @@ def move(key: str, ticket: str, enqueued: object, to: str,
     """
     Move the waiting ticket file `ticket` of queue `key` to the front, or one place up or down the grant order.
 
-    Everything runs under the queue lock, on a fresh read. The ticket must still exist with the same
-    `enqueued` time (a file name can still be reused, see _enqueue_ticket), must not be granted ('running'), and must
-    have a 'priority' field (a legacy ticket is refused). A move crosses bands freely: the ticket takes the
-    `band` of the neighbour it passes and an `order` between its new neighbours. Only `band` and `order`
-    are written (atomically); `granted`, `pid`, `limit` and `priority` are never touched and no ticket is
-    removed. A move that changes nothing (already first or last) succeeds without a write or an event.
-    A `moved` event records the from and to positions. Raises ValueError for a bad `to` or ticket name.
+    Everything runs under the queue lock, on a fresh read, with one `now`. The ticket must still exist with
+    the same `enqueued` time (a file name can still be reused, see _enqueue_ticket), must not be granted
+    ('running'), and must have a 'priority' field (a legacy ticket is refused). A move crosses bands freely:
+    the ticket takes the `band` of the neighbour it passes.
+
+    Only the moved check changes place (#1131). Unmoved tickets sort by score, which changes with time, so
+    the move pins the tickets ahead of it: in the new line, every ticket of the target band up to the later
+    of the moved ticket, the ticket it passed and the last already-moved ticket gets that `band` and an
+    `order` of 1.0, 2.0, ... in line order. Later tickets of the band stay unmoved and sort by score behind
+    the pinned ones; tickets of other bands are not written. Only `band` and `order` are written
+    (atomically, re-read under the lock; a pinned ticket that vanished or was granted is skipped);
+    `granted`, `pid`, `limit`, `priority` and `score` are never touched and no ticket is removed. A move that
+    changes nothing (already first or last) succeeds without a write or an event. A `moved` event records
+    the from and to positions and `pinned`, the files newly given a band and order (not the target).
+    Raises ValueError for a bad `to` or ticket name.
     """
     if to not in MOVE_TARGETS:
         raise ValueError("to must be one of: %s" % ", ".join(MOVE_TARGETS))
@@ -698,6 +791,7 @@ def move(key: str, ticket: str, enqueued: object, to: str,
     if not re.fullmatch(r"[A-Za-z0-9._-]+", str(key)) or str(key).startswith("."):
         raise ValueError("bad queue key: %r" % (key,))
     with _locked(state_dir):
+        now = time.time()
         tickets = _read_tickets(state_dir)
         target = next((t for t in tickets if t["_file"] == ticket), None)
         if target is None or target.get("enqueued") != enqueued:
@@ -706,7 +800,7 @@ def move(key: str, ticket: str, enqueued: object, to: str,
             return MoveResult(False, reason="running")
         if "priority" not in target:
             return MoveResult(False, reason="legacy")
-        line = grant_order(tickets, fallback_limit)
+        line = grant_order(tickets, fallback_limit, now)
         names = [str(t["_file"]) for t in line]
         if ticket not in names:
             return MoveResult(False, reason="running")
@@ -715,22 +809,15 @@ def move(key: str, ticket: str, enqueued: object, to: str,
         if new == old:
             return MoveResult(True, position=old + 1, from_position=old + 1)
         rest = [t for t in line if t["_file"] != ticket]
-        prev = rest[new - 1] if new > 0 else None
-        nxt = rest[new] if new < len(rest) else None
         passed = rest[new] if new < old else rest[new - 1]  # the neighbour it moved past
         band = _ticket_band(passed)
-        in_band_prev = prev is not None and _ticket_band(prev) == band
-        in_band_next = nxt is not None and _ticket_band(nxt) == band
-        if in_band_prev and in_band_next:
-            assert prev is not None and nxt is not None
-            order = (_ticket_order(prev) + _ticket_order(nxt)) / 2.0
-        elif in_band_next:
-            assert nxt is not None
-            order = _ticket_order(nxt) - 1.0
-        else:
-            assert prev is not None
-            order = _ticket_order(prev) + 1.0
         crossed = band != _ticket_band(target)
+        new_line = rest[:new] + [target] + rest[new:]
+        section = [t for t in new_line if t is target or _ticket_band(t) == band]
+        k = max(section.index(target), section.index(passed))
+        moved_at = [i for i, t in enumerate(section) if t is not target and is_moved(t)]
+        prefix = section[:max([k] + moved_at) + 1]
+
         path = state_dir / ticket
         try:
             data = json.loads(path.read_text())
@@ -738,14 +825,36 @@ def move(key: str, ticket: str, enqueued: object, to: str,
             return MoveResult(False, reason="gone")
         if not isinstance(data, dict) or "granted" in data:
             return MoveResult(False, reason="gone" if not isinstance(data, dict) else "running")
-        data["band"] = band
-        data["order"] = order
-        tmp = state_dir / (ticket + ".tmp")
-        tmp.write_text(json.dumps(data))
-        os.replace(str(tmp), str(path))
+
+        pinned: List[str] = []
+        for i, t in enumerate(prefix):
+            fname = str(t["_file"])
+            order = float(i + 1)
+            if t is target:
+                data["band"] = band
+                data["order"] = order
+                tmp = state_dir / (ticket + ".tmp")
+                tmp.write_text(json.dumps(data))
+                os.replace(str(tmp), str(path))
+                continue
+            other_path = state_dir / fname
+            try:
+                other = json.loads(other_path.read_text())
+            except (OSError, ValueError):
+                continue
+            if not isinstance(other, dict) or "granted" in other or other.get("enqueued") != t.get("enqueued"):
+                continue
+            newly = not is_moved(other)
+            other["band"] = band
+            other["order"] = order
+            tmp = state_dir / (fname + ".tmp")
+            tmp.write_text(json.dumps(other))
+            os.replace(str(tmp), str(other_path))
+            if newly:
+                pinned.append(fname)
         _log_event(state_dir, {"event": "moved", "ticket": ticket, "label": str(data.get("label") or ""),
                                "to": to, "from_position": old + 1, "position": new + 1,
-                               "crossed_band": crossed, "at": time.time()})
+                               "crossed_band": crossed, "pinned": pinned, "at": time.time()})
         return MoveResult(True, position=new + 1, from_position=old + 1, crossed_band=crossed)
 
 
@@ -886,18 +995,36 @@ def _prune(state_dir: Path) -> List[Dict[str, object]]:
 
 
 def _enqueue(state_dir: Path, label: str, cwd: Path, limit: int, limit_source: LimitSource,
-             holder: Optional[List[str]] = None, priority: int = PRIORITY_NORMAL) -> str:
+             holder: Optional[List[str]] = None, priority: int = PRIORITY_NORMAL,
+             score_record: Optional[Mapping[str, object]] = None) -> str:
     """Write this process's ticket and return its file name (see _enqueue_ticket)."""
-    return _enqueue_ticket(state_dir, label, cwd, limit, limit_source, holder, priority)[0]
+    return _enqueue_ticket(state_dir, label, cwd, limit, limit_source, holder, priority, score_record)[0]
+
+
+def _valid_score_record(score_record: Optional[Mapping[str, object]]) -> Optional[Dict[str, object]]:
+    """The record as `QueueScore.as_record()` when parse_queue_score accepts it, else None. Never raises."""
+    if score_record is None:
+        return None
+    mod = _import_score()
+    if mod is None:
+        return None
+    try:
+        parsed = mod.parse_queue_score(dict(score_record))
+        return dict(parsed.as_record()) if parsed is not None else None
+    except Exception:
+        return None
 
 
 def _enqueue_ticket(state_dir: Path, label: str, cwd: Path, limit: int, limit_source: LimitSource,
-                    holder: Optional[List[str]] = None, priority: int = PRIORITY_NORMAL) -> Tuple[str, float]:
+                    holder: Optional[List[str]] = None, priority: int = PRIORITY_NORMAL,
+                    score_record: Optional[Mapping[str, object]] = None) -> Tuple[str, float]:
     """
     Write this process's ticket under the lock and return its file name and the 'enqueued' value written.
 
     The ticket records the limit this waiter resolved ('limit'), where it came from
     ('limit_source'), its 'priority' and its 'lane' (read from the state directory's name). A waiter keeps that snapshot for its whole wait.
+    A `score_record` that `score.parse_queue_score` accepts is written as the ticket's 'score' (#1131);
+    otherwise the field is left out and the ticket counts as priority 30 plus its wait.
     The ticket gets a 'granted' timestamp later, when it is granted a slot.
 
     Earlier moves can leave a waiter of the same band with an `order` above the new sequence number;
@@ -909,6 +1036,7 @@ def _enqueue_ticket(state_dir: Path, label: str, cwd: Path, limit: int, limit_so
     pid = os.getpid()
     start_time = _start_time(pid)
     enqueue_time = time.time()
+    record = _valid_score_record(score_record)
 
     with _locked(state_dir):
         highest = 0
@@ -931,6 +1059,8 @@ def _enqueue_ticket(state_dir: Path, label: str, cwd: Path, limit: int, limit_so
         body = {"pid": pid, "started": start_time, "cwd": str(cwd), "label": label,
                 "enqueued": enqueue_time, "limit": limit, "limit_source": limit_source,
                 "priority": priority, "lane": lane_of_key(state_dir.name)}
+        if record is not None:
+            body["score"] = record
         last = max((_ticket_order(t) for t in _read_tickets(state_dir)
                     if "granted" not in t and _ticket_band(t) == priority), default=0.0)
         if last >= highest + 1:
@@ -989,7 +1119,8 @@ def _log_done(state_dir: Path, name: str) -> None:
         data = json.loads((state_dir / name).read_text())
         granted = data.get("granted") if isinstance(data, dict) else None
         if isinstance(granted, (int, float)) and not isinstance(granted, bool):
-            _log_event(state_dir, {"event": "done", "ticket": name, "ran_secs": round(time.time() - granted, 1)})
+            at = time.time()
+            _log_event(state_dir, {"event": "done", "ticket": name, "ran_secs": round(at - granted, 1), "at": at})
     except Exception:
         pass
 
@@ -1043,16 +1174,53 @@ def _wants_ahead(fn: Callable[..., None]) -> bool:
     return positional >= 3
 
 
-def _grant_self(state_dir: Path, name: str, limit: int, deadline_passed: bool,
+def _granted_event(t: Dict[str, object], at: float, line: List[Dict[str, object]], now: float) -> Dict[str, Any]:
+    """The `granted` event for ticket `t` granted at `at`; `line` is the grant order just before the grant."""
+    parts = _score_parts(t, now)
+    record = parts["record"]
+    enqueued = _num_field(t, "enqueued")
+    if record is not None:
+        score_parts: Dict[str, Any] = {"priority": record.priority, "age": record.age,
+                                       "quick_return": record.quick_return, "kind": record.kind,
+                                       "broken_merge": record.broken_merge}
+    else:
+        score_parts = {"priority": _UNSCORED_TOTAL, "age": 0, "quick_return": 0, "kind": 0, "broken_merge": 0}
+    score_parts.update(queue_wait=parts["queue_wait"], total=parts["total"])
+    rest = [o for o in line if o.get("_file") != t.get("_file")]
+    runner_up = rest[0] if rest else None
+    pid = t.get("pid")
+    return {
+        "event": "granted", "ticket": str(t.get("_file", "")), "label": str(t.get("label") or ""),
+        "pid": pid, "at": at, "enqueued": enqueued,
+        "waited_secs": round(at - enqueued, 1) if enqueued is not None else None,
+        "class": _class_name(t), "band": _ticket_band(t), "moved": is_moved(t),
+        "scored": bool(record is not None and record.scored),
+        "repo": record.repo if record is not None else None,
+        "issue": record.issue if record is not None else None,
+        "priority": record.priority if record is not None else _UNSCORED_TOTAL,
+        "score": score_parts,
+        "queue_len": len(line),
+        "runner_up": ({"ticket": str(runner_up.get("_file", "")), "total": ticket_total(runner_up, now)}
+                      if runner_up is not None else None),
+        "granted_by": "self" if pid == os.getpid() else "head",
+        "granter_pid": os.getpid(),
+    }
+
+
+def _grant_turn(state_dir: Path, name: str, limit: int, deadline_passed: bool,
                 enqueued: Optional[float] = None) -> str:
     """
-    Decide this ticket's fate under one locked section, from a fresh re-read of the tickets.
+    Decide this ticket's fate under one locked section, from a fresh re-read of the tickets, with one `now`.
 
     Returns 'vanished' when the ticket is gone, or when the file under `name` is not ours (its pid
     or enqueue time differ: the name was reused); 'granted' when it is running (already granted, or
-    legacy first-N) or when next_to_grant picks it, in which case 'granted' is written to the ticket;
-    'timeout' when it is not granted and the deadline has passed (the ticket is removed); else 'wait'.
-    Only the waiter grants its own ticket, and a granted ticket is never removed as timed out.
+    legacy first-N). Otherwise it grants head tickets (#1131): while next_to_grant names a head, that
+    ticket gets 'granted' (whoever owns it, including a ticket of older code, which treats a 'granted'
+    written by another process as running) and a `granted` event is logged, until no waiter is left or
+    the limit is reached. It returns 'granted' when its own ticket was among them; 'timeout' when it is not
+    granted and the deadline has passed (the ticket is removed); else 'wait'. Waiters of older code grant
+    only themselves, under the same lock and limit check, so the running count never exceeds the limit.
+    A granted ticket is never removed as timed out.
     """
     with _locked(state_dir):
         tickets = _read_tickets(state_dir)
@@ -1065,18 +1233,38 @@ def _grant_self(state_dir: Path, name: str, limit: int, deadline_passed: bool,
             return "vanished"
         if is_running(tickets, index, limit):
             return "granted"
-        if next_to_grant(tickets, limit, fallback_limit=limit) == name:
-            ticket_path = state_dir / name
+        now = time.time()
+        for _ in range(len(tickets)):
+            line = grant_order(tickets, limit, now)
+            head_name = next_to_grant(tickets, limit, fallback_limit=limit, now=now)
+            if head_name is None:
+                break
+            head = next(t for t in tickets if t["_file"] == head_name)
+            head_path = state_dir / head_name
             try:
-                data = json.loads(ticket_path.read_text())
+                data = json.loads(head_path.read_text())
             except (OSError, ValueError):
-                return "vanished"
-            if not isinstance(data, dict):
-                return "vanished"
-            data["granted"] = time.time()
-            tmp = state_dir / (name + ".tmp")
+                data = None
+            if not isinstance(data, dict) or data.get("pid") != head.get("pid") \
+                    or data.get("enqueued") != head.get("enqueued"):
+                # Unreadable or changed since the read: never grant it; drop it from this pass.
+                tickets = [t for t in tickets if t["_file"] != head_name]
+                if head is owner:
+                    return "vanished"
+                continue
+            if "granted" in data:
+                head["granted"] = data["granted"]
+                continue
+            data["granted"] = now
+            tmp = state_dir / (head_name + ".tmp")
             tmp.write_text(json.dumps(data))
-            os.replace(str(tmp), str(ticket_path))
+            os.replace(str(tmp), str(head_path))
+            head["granted"] = now
+            try:
+                _log_event(state_dir, _granted_event(head, now, line, now))
+            except Exception:
+                pass
+        if "granted" in owner:
             return "granted"
         if deadline_passed:
             # Still under the lock and ownership is confirmed above: unlink our own ticket only.
@@ -1086,6 +1274,28 @@ def _grant_self(state_dir: Path, name: str, limit: int, deadline_passed: bool,
                 pass
             return "timeout"
         return "wait"
+
+
+def _refresh_own_priority(state_dir: Path, name: str, enqueued: Optional[float], value: int) -> None:
+    """Rewrite only `score.priority` of this process's own waiting ticket (ownership checked as attach_child
+    does). Never touches `band`, `order` or `priority`. Never raises."""
+    try:
+        with _locked(state_dir):
+            if not _owns(state_dir, name, enqueued):
+                return
+            path = state_dir / name
+            data = json.loads(path.read_text())
+            if not isinstance(data, dict) or "granted" in data:
+                return
+            record = data.get("score")
+            if not isinstance(record, dict):
+                return
+            record["priority"] = min(100, max(0, int(value)))
+            tmp = state_dir / (name + ".tmp")
+            tmp.write_text(json.dumps(data))
+            os.replace(str(tmp), str(path))
+    except Exception:
+        pass
 
 
 def _report_wait(state_dir: Path, name: str, limit: int, on_wait: Optional[OnWait],
@@ -1139,12 +1349,16 @@ def _report_wait(state_dir: Path, name: str, limit: int, on_wait: Optional[OnWai
 
 def _wait_turn(state_dir: Path, name: str, limit: int, on_wait: Optional[OnWait],
                deadline: Optional[float] = None, wants_ahead: bool = False,
-               enqueued: Optional[float] = None) -> bool:
+               enqueued: Optional[float] = None,
+               refresh_priority: Optional[Callable[[], int]] = None,
+               score_priority: Optional[int] = None) -> bool:
     """
     Block until this ticket is granted a slot, reporting position changes.
 
-    Each pass prunes dead tickets (unlocked, for liveness), then calls _grant_self, which grants
-    this ticket only when it is first in line and a slot is free. If the deadline (monotonic) has
+    Each pass prunes dead tickets (unlocked, for liveness), then calls _grant_turn, which grants
+    head tickets, this one included, while a slot is free. At most every SCORE_REFRESH_SECS it calls
+    `refresh_priority` outside the lock and, when the value differs from `score_priority` (the ticket's
+    `score.priority`), rewrites only that field of its own ticket; an exception from it is swallowed. If the deadline (monotonic) has
     passed and the ticket is still not granted, it is removed, a max-wait event is logged, a warning
     is printed, and False is returned. A vanished ticket logs a 'vanished' event and returns True
     (fail open). Returns True once the ticket is granted.
@@ -1152,10 +1366,21 @@ def _wait_turn(state_dir: Path, name: str, limit: int, on_wait: Optional[OnWait]
     """
     last_key: Optional[WaitKey] = None
     started = time.monotonic()
+    last_refresh = started
     while True:
+        if refresh_priority is not None and score_priority is not None \
+                and time.monotonic() - last_refresh >= SCORE_REFRESH_SECS:
+            last_refresh = time.monotonic()
+            try:
+                fresh = refresh_priority()
+                if isinstance(fresh, int) and not isinstance(fresh, bool) and fresh != score_priority:
+                    _refresh_own_priority(state_dir, name, enqueued, fresh)
+                    score_priority = fresh
+            except Exception:
+                pass
         deadline_passed = deadline is not None and time.monotonic() >= deadline
         _prune(state_dir)
-        outcome = _grant_self(state_dir, name, limit, deadline_passed, enqueued)
+        outcome = _grant_turn(state_dir, name, limit, deadline_passed, enqueued)
 
         if outcome == "granted":
             return True
@@ -1195,7 +1420,9 @@ def slot(cwd: Optional[Path], label: str = "", limit: Optional[int] = None,
          max_wait: Optional[float] = None,
          env: Optional[Mapping[str, str]] = None,
          priority: int = PRIORITY_NORMAL,
-         lane: str = LANE_MAIN) -> Iterator[Held]:
+         lane: str = LANE_MAIN,
+         score: Optional[Mapping[str, object]] = None,
+         refresh_priority: Optional[Callable[[], int]] = None) -> Iterator[Held]:
     """
     Wait for a turn, then yield the environment additions for the child.
 
@@ -1227,6 +1454,11 @@ def slot(cwd: Optional[Path], label: str = "", limit: Optional[int] = None,
       of the same repo with its own limit (resolve_lane_limit). An unknown lane is the main lane. A caller
       that already holds a turn of the repo in either lane runs at once, so a nested check in the other
       lane cannot deadlock.
+    - score: the waiter's `score.QueueScore.as_record()` (#1131). Within its class the ticket is ordered by
+      that score plus its wait, behind any moved or pinned check of its band; with no valid record it
+      counts as priority 30 plus its wait. `priority` above keeps its meaning (the class).
+    - refresh_priority: called at most every SCORE_REFRESH_SECS while waiting, outside the lock; a changed
+      value rewrites the ticket's `score.priority` only.
     """
     state_dir: Optional[Path] = None
     name = ""
@@ -1273,8 +1505,10 @@ def slot(cwd: Optional[Path], label: str = "", limit: Optional[int] = None,
             elif key is not None:
                 try:
                     state_dir = queue_root() / key
+                    record = _valid_score_record(score)
                     name, enqueued = _enqueue_ticket(state_dir, label, where, resolved,
-                                                     resolved_limit.source, holder, priority=priority)
+                                                     resolved_limit.source, holder, priority=priority,
+                                                     score_record=record)
 
                     # Set default on_wait if not provided
                     on_wait_fn = on_wait
@@ -1288,8 +1522,11 @@ def slot(cwd: Optional[Path], label: str = "", limit: Optional[int] = None,
                     wants_ahead = _wants_ahead(on_wait_fn)
 
                     # Wait for our turn
+                    own_priority = record.get("priority") if record is not None else None
                     got_turn = _wait_turn(state_dir, name, resolved, on_wait_fn, deadline,
-                                          wants_ahead=wants_ahead, enqueued=enqueued)
+                                          wants_ahead=wants_ahead, enqueued=enqueued,
+                                          refresh_priority=refresh_priority,
+                                          score_priority=own_priority if isinstance(own_priority, int) else None)
                     if got_turn:
                         # We got a turn; build the new HELD list
                         new_held_keys = held_keys + [key]
