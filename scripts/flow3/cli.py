@@ -10,6 +10,7 @@ directory (or `--repo-root`), else the only flow with that number.
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -21,7 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
-from scripts.flow3 import detach, driver as driver_mod, engine, epic, inbox, record, repoconfig, voice
+from scripts.flow3 import detach, driver as driver_mod, engine, epic, hold, inbox, record, repoconfig, voice
 from scripts.flow3 import mainsweep, mustdo, principles, questions, scratch, ticket_metrics, tickets, watch
 from scripts.flow3 import profile as profile_mod
 from scripts.flow3 import stages as stages_mod
@@ -95,6 +96,13 @@ def _common(p: argparse.ArgumentParser, root: bool = True) -> None:
     p.add_argument("--repo", default=None, help="repo name (default: the current directory's repo)")
     if root:
         p.add_argument("--repo-root", default=".", help="the repo checkout (default: .)")
+
+
+def _scope_args(p: argparse.ArgumentParser) -> None:
+    """The hold scope: exactly one of ISSUE, --epic N or --whole-repo (checked by _scope_of)."""
+    p.add_argument("issue", type=int, nargs="?", default=None, help="the ticket to hold")
+    p.add_argument("--epic", type=int, default=None, metavar="N", help="every sub-ticket of epic N")
+    p.add_argument("--whole-repo", dest="whole_repo", action="store_true", help="every unfinished flow in the repo")
 
 
 def positive_int(text: str) -> int:
@@ -226,8 +234,22 @@ def _parser() -> argparse.ArgumentParser:
     _common(p)
     p.add_argument("--wait", action="store_true")
     p = sub.add_parser("say", help="give a flow a direction that binds every later step")
-    p.add_argument("issue", type=int)
+    # `issue` is read as text: with --epic, a first word of the direction lands here, so cmd_say rejoins it.
+    p.add_argument("issue", nargs="?", default=None, help="the ticket's issue number")
     p.add_argument("text", nargs="*", help="the direction (default: read stdin)")
+    p.add_argument("--epic", type=int, default=None, metavar="N",
+                   help="give the direction to every sub-ticket of epic N (skips finished flows; safe to re-run)")
+    _common(p)
+    p = sub.add_parser("hold", help="park in-flight flows at a scope: they stop after their current step")
+    _scope_args(p)
+    p.add_argument("--reason", default="", help="why (shown on the hold and the stop)")
+    p.add_argument("--by", default=os.environ.get("USER") or "human", help="who places the hold (default: $USER)")
+    p.add_argument("--say", default=None, metavar="TEXT", help="also give this direction to every covered ticket")
+    p.add_argument("--dry-run", dest="dry_run", action="store_true", help="show what would be held; change nothing")
+    _common(p)
+    p = sub.add_parser("release", help="lift a hold; resume the covered flows it alone held")
+    _scope_args(p)
+    p.add_argument("--dry-run", dest="dry_run", action="store_true", help="show what would happen; change nothing")
     _common(p)
 
     p = sub.add_parser("gate", help="show the merge gate screen")
@@ -996,6 +1018,7 @@ def cmd_resume(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: Build
     if paths and not release:
         raise CliError("--path needs --release")
     flow = _find(args, int(raw))
+    _refuse_if_held(str(flow.get("repo")), int(raw))  # before any detach or lock
     event = Event("resume", release=release, release_paths=paths,
                   commit=bool(getattr(args, "commit", False)))
     if event.commit:
@@ -1151,11 +1174,208 @@ def cmd_reply(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
     return worst
 
 
+def _refuse_if_held(repo: str, issue: int) -> None:
+    """Refuse a start of a held ticket: CliError naming the hold and its release command."""
+    holds = hold.holds_for(repo, issue)
+    if holds:
+        raise CliError("#%d is held: %s" % (issue, hold.reason_text(holds)))
+
+
+def _scope_of(args: Any) -> Tuple[str, Optional[int]]:
+    """The one scope a hold or release names: (ticket, N), (epic, N) or (repo, None). CliError unless exactly one."""
+    given = [a for a in (args.issue is not None, args.epic is not None, bool(args.whole_repo)) if a]
+    if len(given) != 1:
+        raise CliError("give exactly one of ISSUE, --epic N or --whole-repo")
+    if args.issue is not None:
+        return "ticket", int(args.issue)
+    if args.epic is not None:
+        return "epic", int(args.epic)
+    return "repo", None
+
+
+def _scope_label(scope: str, target: Optional[int]) -> str:
+    if scope == "repo":
+        return "the whole repo"
+    return "epic #%d" % target if scope == "epic" else "#%d" % target
+
+
+def _scope_release_cmd(scope: str, target: Optional[int]) -> str:
+    if scope == "repo":
+        return "flow3 release --whole-repo"
+    return "flow3 release --epic %d" % target if scope == "epic" else "flow3 release %d" % target
+
+
+def _classify(repo: str, issue: int) -> Tuple[str, Optional[FlowDir]]:
+    """One ticket's hold group: running, not_running, already_held or no_flow; with its flow when there is one."""
+    flow = FlowDir.find(repo, issue)
+    if flow is None:
+        return "no_flow", None
+    st = flow.flow_state()
+    if st.status == "stopped" and st.stop is not None and st.stop.cls == "held":
+        return "already_held", flow
+    if st.status == "running" or inbox.is_running(flow):
+        return "running", flow
+    return "not_running", flow
+
+
+def _fan_out_say(repo: str, issues: List[int], text: str) -> List[Tuple[int, str, str]]:
+    """Give one direction to each issue's flow: (issue, outcome, detail), outcome delivered / skipped / failed.
+
+    The fan-out id is a digest of the repo, the issues and the text, so a re-run of the same say is skipped
+    for every flow that already has it. One failing flow does not stop the others.
+    """
+    fanout_id = hashlib.sha1(("%s:%s:%s" % (repo, sorted(issues), text)).encode("utf-8")).hexdigest()[:12]
+    out: List[Tuple[int, str, str]] = []
+    for issue in issues:
+        try:
+            flow = FlowDir.find(repo, issue)
+            if flow is None:
+                out.append((issue, "skipped", "no flow"))
+                continue
+            if flow.flow_state().status == "done":
+                out.append((issue, "skipped", "done"))
+                continue
+            if voice.has_fanout(flow, fanout_id):
+                out.append((issue, "skipped", "already sent"))
+                continue
+            voice.say(flow, text, source="say", fanout_id=fanout_id)
+            out.append((issue, "delivered", ""))
+        except Exception as exc:  # one bad flow must not stop the rest
+            out.append((issue, "failed", "%s: %s" % (type(exc).__name__, exc)))
+    return out
+
+
+def _read_direction(args: Any) -> str:
+    return " ".join(args.text).strip() or _read_stdin("the direction")
+
+
 def cmd_say(args: Any) -> int:
-    flow = _find(args, args.issue)
-    text = " ".join(args.text).strip() or _read_stdin("the direction")
+    if args.epic is not None:
+        if args.issue is not None:  # a first word of the direction was read as the issue
+            args.text = [str(args.issue)] + list(args.text)
+        repo = _repo_of(args)
+        issues = hold.epic_members(repo, int(args.epic))
+        if not issues:
+            raise CliError("epic #%d has no sub-tickets in %s" % (args.epic, repo))
+        text = _read_direction(args)
+        results = _fan_out_say(repo, issues, text)
+        for issue, outcome, detail in results:
+            print("#%d: %s%s" % (issue, outcome, " (%s)" % detail if detail else ""))
+        counts = {k: sum(1 for _, o, _ in results if o == k) for k in ("delivered", "skipped", "failed")}
+        print("Direction to epic #%d: %d delivered, %d skipped, %d failed." % (args.epic, counts["delivered"],
+                                                                             counts["skipped"], counts["failed"]))
+        return 1 if counts["failed"] else 0
+    if args.issue is None:
+        raise CliError("say needs an ISSUE, or --epic N")
+    try:
+        issue = int(args.issue)
+    except ValueError:
+        raise CliError("%r is not an issue number (use --epic N for an epic)" % args.issue)
+    flow = _find(args, issue)
+    text = _read_direction(args)
     voice.say(flow, text, source="say")
     print("%s: direction saved; it binds every step that starts from now on." % flow.name)
+    return 0
+
+
+def _hold_text(groups: Dict[str, List[int]]) -> List[str]:
+    """The grouped list a hold shows: running, not running, already held, no flow."""
+    lines = []
+    labels = (("running", "running (will stop after their current step)"), ("not_running", "not running"),
+              ("already_held", "already held"), ("no_flow", "no flow"))
+    for key, label in labels:
+        if groups[key]:
+            lines.append("  %s: %s" % (label, ", ".join("#%d" % i for i in groups[key])))
+    return lines
+
+
+def cmd_hold(args: Any) -> int:
+    scope, target = _scope_of(args)
+    repo = _repo_of(args)
+    issues = hold.covered(repo, scope, target)
+    groups: Dict[str, List[int]] = {"running": [], "not_running": [], "already_held": [], "no_flow": []}
+    flows: Dict[int, FlowDir] = {}
+    for issue in issues:
+        kind, flow = _classify(repo, issue)
+        groups[kind].append(issue)
+        if flow is not None:
+            flows[issue] = flow
+    if args.dry_run:
+        print("Would hold %s: %d ticket(s)." % (_scope_label(scope, target), len(issues)))
+        for line in _hold_text(groups):
+            print(line)
+        return 0
+    placed, created = hold.place(repo, scope, target, reason=args.reason or "", placed_by=args.by or "human")
+    if created:
+        for issue in issues:
+            if issue in flows:
+                flows[issue].event("hold_placed", hold=placed.to_dict())
+        running = len(groups["running"])
+        print("Held %s: %d tickets (%d running, will stop after their current step; %d not running). "
+              "Release with: %s" % (_scope_label(scope, target), len(issues), running, len(issues) - running,
+                                    _scope_release_cmd(scope, target)))
+    else:
+        print("%s is already held (id %s). Release with: %s"
+              % (_scope_label(scope, target), placed.id, _scope_release_cmd(scope, target)))
+    if args.say is not None:
+        results = _fan_out_say(repo, issues, args.say)
+        for issue, outcome, detail in results:
+            print("#%d: %s%s" % (issue, outcome, " (%s)" % detail if detail else ""))
+    return 0
+
+
+def cmd_release(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx) -> int:
+    scope, target = _scope_of(args)
+    repo = _repo_of(args)
+    label = _scope_label(scope, target)
+    covered = hold.covered(repo, scope, target)  # before anything is lifted: a bad epic changes nothing
+    mine = [h for h in hold.active(repo) if h.scope == scope and h.target == target]
+    if not mine:
+        print("nothing is held at %s" % label)
+        return 0
+    flows = {issue: FlowDir.find(repo, issue) for issue in covered}
+    if args.dry_run:
+        print("Would release %s (%s)." % (label, hold.reason_text(mine)))
+        for issue in covered:
+            flow = flows[issue]
+            if flow is None:
+                continue
+            remaining = [h for h in hold.holds_for(repo, issue) if h not in mine]
+            st = flow.flow_state()
+            if remaining:
+                print("  #%d stays held: %s" % (issue, hold.reason_text(remaining)))
+            elif st.status == "stopped" and st.stop is not None and st.stop.cls == "held":
+                print("  #%d would resume (detached)" % issue)
+        return 0
+    lifted = hold.lift(repo, scope, target)
+    if lifted is None:
+        print("nothing is held at %s" % label)
+        return 0
+    resumed: List[int] = []
+    still: List[Tuple[int, str]] = []
+    for issue in covered:
+        flow = flows[issue]
+        if flow is None:
+            continue
+        flow.event("hold_released", hold=lifted.to_dict())
+        remaining = hold.holds_for(repo, issue)
+        if remaining:
+            still.append((issue, hold.reason_text(remaining)))
+            continue
+        st = flow.flow_state()
+        if st.status == "stopped" and st.stop is not None and st.stop.cls == "held":
+            event = Event("resume")
+            refusal, _ = engine.resume_refusal(flow, event, build_ctx)
+            if refusal is not None:
+                still.append((issue, "not resumed: %s" % refusal))
+                continue
+            _drive(flow, event, True, stages, build_ctx)
+            resumed.append(issue)
+    print("Released %s." % label)
+    if resumed:
+        print("Resumed (detached): %s" % ", ".join("#%d" % i for i in resumed))
+    for issue, text in still:
+        print("Still held: #%d: %s" % (issue, text))
     return 0
 
 
@@ -1204,15 +1424,16 @@ def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
     if args.while_red and not args.do_merge:
         raise CliError("--while-red goes with --merge")
     if args.do_merge:
-        hold = _merge_hold(flow)
-        if hold and not args.while_red:
+        _refuse_if_held(str(flow.get("repo")), int(flow.get("issue") or 0))
+        red = _merge_hold(flow)
+        if red and not args.while_red:
             raise CliError("%s Merges are held. Fix the default branch and run `%s main-check --force --repo-root %s` "
                            "(a green sweep lifts the hold), or merge this one anyway with `--merge --while-red`."
-                           % (hold, DRIVER, shlex.quote(str(flow.get("repo_root")))))
+                           % (red, DRIVER, shlex.quote(str(flow.get("repo_root")))))
         # The head is carried on the event and written by the driver under its run lock (see engine._run_flow).
         _refuse_if_busy(flow)
-        if hold:
-            record.journal(flow, "The human merged while the default branch was red (--while-red): %s" % hold)
+        if red:
+            record.journal(flow, "The human merged while the default branch was red (--while-red): %s" % red)
         event = Event("merge_decision", decision="merge", expect_head=expect)
     elif args.send_back is not None:
         notes = args.send_back.strip()
@@ -1646,6 +1867,10 @@ def main(argv: Optional[List[str]] = None,
             return cmd_reply(args, stage_map, ctx_fn)
         if cmd == "say":
             return cmd_say(args)
+        if cmd == "hold":
+            return cmd_hold(args)
+        if cmd == "release":
+            return cmd_release(args, stage_map, ctx_fn)
         if cmd == "gate":
             return cmd_gate(args, ctx_fn)
         if cmd == "merge":

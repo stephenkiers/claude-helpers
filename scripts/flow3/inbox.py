@@ -21,7 +21,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from scripts.flow3 import dead_driver, mainsweep, questions, record, reply_state, state
+from scripts.flow3 import dead_driver, hold, mainsweep, questions, record, reply_state, state
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
 
@@ -237,10 +237,20 @@ def flow_entry(flow: FlowDir, events: List[Dict[str, Any]], alive: Callable[[Flo
     return row, item_for(flow, row, events, now)
 
 
+def _held_by(row: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The holds that cover this row's issue, as dicts; [] on any error (a hold must never break a status line)."""
+    try:
+        return [h.to_dict() for h in hold.holds_for(str(row["repo"]), int(row["issue"]))]
+    except Exception:
+        return []
+
+
 def flow_row(flow: FlowDir, events: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
-    """One flow's summary: stage, status, cost, elapsed, and whether it is over its soft budget."""
+    """One flow's summary: stage, status, cost, elapsed, whether it is over its soft budget, and `held_by`."""
     rows = flow.events() if events is None else events
-    return build_row(flow, rows, lambda f, _status: is_running(f))
+    row = build_row(flow, rows, lambda f, _status: is_running(f))
+    row["held_by"] = _held_by(row)
+    return row
 
 
 def _failed_read(flow: FlowDir, events: List[Dict[str, Any]]) -> str:
@@ -273,6 +283,7 @@ def collect(repo: Optional[str], now: Optional[datetime] = None) -> Dict[str, An
             source = "events.jsonl" if events is None else _failed_read(flow, events)
             flows.append(unreadable_row(flow.name, flow.path.parent.name, exc, source))
             continue
+        row["held_by"] = _held_by(row)
         flows.append(row)
         if row["status"] != "done":
             for ev in record.followup_alerts(events):
@@ -306,6 +317,9 @@ def _flow_line(row: Dict[str, Any]) -> str:
     status = row["status"]
     if status == "running" and not row["alive"]:
         status = "running (no live process: resume it)"
+    if row.get("held_by"):
+        held = row["held_by"][0]
+        status = "held (repo)" if held.get("scope") == "repo" else "held (%s #%s)" % (held.get("scope"), held.get("target"))
     line = "  %-40s %-10s %-26s $%.2f  %s" % ("%s/%s" % (row["repo"], row["name"]), row["stage"], status, row["cost_usd"],
                                              fmt_secs(row["elapsed_secs"]))
     if row["over_soft_budget"]:
