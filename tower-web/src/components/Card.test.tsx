@@ -201,16 +201,21 @@ test("card shows the question first, then Context, Impact and the options", () =
   }
 });
 
-test("long context shows its first sentence until more is pressed", async () => {
+test("long context and impact are shown in full", () => {
   render(
     <Card
-      card={{ ...base, why: "First point. Second point." }}
+      card={{
+        ...base,
+        why: "First point. Second point.",
+        impact: "First effect. Second effect.",
+      }}
       onDraft={() => {}}
     />,
   );
-  expect(screen.queryByText(/Second point/)).toBeNull();
-  await userEvent.click(screen.getByRole("button", { name: "more: Context" }));
   expect(screen.getByText(/Second point/)).toBeInTheDocument();
+  expect(screen.getByText(/Second effect/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "more: Context" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "more: Impact" })).toBeNull();
 });
 
 test("impact line with only risk shows from the risk label", () => {
