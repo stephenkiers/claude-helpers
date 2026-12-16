@@ -76,7 +76,8 @@ are accepted in any case as 100, 65, 30 and 10; only numbers are stored, and row
 written with the old words are still read. Re-adding a ticket without a priority keeps its stored number
 (an adopted `/flow3 run` row, a ticket pulled in by a plan). The web **Add ticket** form sends no priority
 until you pick one, so the same rule applies there. A change of priority takes effect at the next step
-Tower starts for the ticket; a flow3 driver already running keeps the value it was launched with. From a
+Tower starts for the ticket; a flow3 driver already running keeps the value it was launched with, except that
+its waiting checks and model calls re-read the priority every 5 s and reorder (#1131). From a
 terminal, `python3 -m scripts.flow3 priority <issue> <n>` sets the number without starting anything.
 The command is queued in
 `$TOWER_HOME/alpha/commands/`; the running orchestrator picks it up on its next tick.
@@ -113,7 +114,8 @@ caller sends one of the two lists, in order, to `POST /api/command`.
 
 A required ticket launches at no lower a priority than any unfinished ticket that requires it, directly
 or through a chain. This is worked out when launches are ordered and passed to the launched flow; the
-priority stored on its Tower row does not change.
+priority stored on its Tower row does not change. The check queue and the model-slot queue use the same
+inherited priority when they score the ticket's waiting checks and calls.
 
 ### Epics
 
@@ -424,9 +426,12 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   link is derived from the PR URL, so a flow with no PR yet shows no link.
 - **Test lineup.** A strip above the Board columns showing the per-repo check queue: running checks
   first, then waiting checks in the order they will be granted (a merge-gate check, badged `gate`,
-  goes ahead of older normal ones). Each row gives the position, the flow it belongs to (`#issue title`,
-  linking to the flow page) or else the check label and worktree folder, and how long it has waited
-  or run. The flow drawer shows one line when its flow has a check queued: `Tests: running for 3m 0s`
+  goes ahead of older normal ones). Inside a class, moved checks come first, then the rest by score,
+  highest first (#1131): the ticket's priority, plus the boosts its last answered card carried, plus 35
+  points for every 120 s waited; a check with no ticket counts as 30 plus its wait. Each row gives the
+  position, the flow it belongs to (`#issue title`, linking to the flow page) or else the check label and
+  worktree folder, how long it has waited or run, and for a waiting check `score N`, its score now. The
+  position and `behind` text count only checks of the same repo's queue. The flow drawer shows one line when its flow has a check queued: `Tests: running for 3m 0s`
   or `Tests: waiting, 2nd in line (behind #670)`. It reads `GET /api/check-queue` every 5 seconds,
   which calls `check_queue.status` (the queue's own reader and ordering) and matches a ticket to a flow
   when the ticket's worktree and the flow's recorded worktree are the same path after `realpath`.
@@ -441,7 +446,9 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   ticket, then writes only the ticket's `band` and `order` fields (never `priority`, which is shown as
   `gate`). A check moved past a merge-gate check takes that gate band, so the page asks first, and also warns
   when the check has waited, or its typical run time is long enough, that moving it behind others could
-  run into the wait ceiling. A moved check shows a `moved` badge. The same edit is available from the
+  run into the wait ceiling. A moved check shows a `moved` badge. Only the moved check changes place: because
+  unmoved checks reorder by score as they wait, the move also pins the checks of its band ahead of it (they get
+  `band` and `order` and show the `moved` badge too), and later checks sort by score behind them. The same edit is available from the
   terminal: `check-queue.py move <ticket-file> --to front|up|down` (`status` prints each ticket's file name).
   A dry-run Tower records the command and moves nothing. A waiter that vanished or started in the meantime
   is refused with a plain reason; nothing is ever removed.
@@ -590,3 +597,15 @@ priority first. Events written before this change carry no `human_answer`, so no
 quick-return bonus, and long-waiting cards gain their full age bonus at once: expect the backlog to jump
 up the list. Look at the live top of the list after restarting Tower. A hidden repo no longer shows a
 priority-100 card or a stop.
+
+## Rollout: queues by score (#1131)
+
+The check queue (inside each class) and the flow3 model-slot queue order waiters by score instead of by band
+and arrival. Score ordering is on at once; there is no flag. Restart Tower with `just tower` so the lineup shows
+`score N`. During an upgrade, checks and model calls started by old code still order by band and new ones by
+score. Neither can stall the other: in the check queue any up-to-date waiter grants the head tickets, whoever
+wrote them, and old waiters already treat such a grant as their turn; in the model-slot queue a slot left free
+for 2 s goes to whichever waiter polls it. New waiter files keep the band word, so old runners still read them.
+Grants are logged (`granted` events in each check queue's `events.jsonl` and in `<flow home>/slots/events.jsonl`)
+so the wait rate can be checked later. Let running flows finish, or resume them, so their drivers pick up the
+new ordering.

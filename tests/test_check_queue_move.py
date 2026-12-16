@@ -98,7 +98,12 @@ reset()
 write(1, "a")
 write(2, "b", order=0.5)
 write(3, "c")
-h.test_result("O2: an order field replaces the file sequence number", line() == ["b", "a", "c"], repr(line()))
+# #1131: an `order` without an int `band` is not a move (enqueue writes one), so it does not reorder.
+h.test_result("O2: an order field without a band does not reorder unmoved tickets", line() == ["a", "b", "c"],
+              repr(line()))
+write(2, "b", band=cq.PRIORITY_NORMAL, order=0.5)
+h.test_result("O2: an order field with a band (a move) replaces the file sequence number",
+              line() == ["b", "a", "c"], repr(line()))
 reset()
 write(1, "a")
 write(2, "b", band=cq.PRIORITY_GATE)
@@ -228,14 +233,16 @@ while len(granted_order) < 4 and waits < 1000:
     head = cq.next_to_grant(cq._read_tickets(state_dir), 1)
     if head is None:
         break
-    res = cq._grant_self(state_dir, head, 1, False)
-    if res != "granted":
-        # A move reordered the line between picking the head and granting it, so the ticket was
-        # correctly told to wait; it is not granted, so pick the head again.
+    res = cq._grant_turn(state_dir, head, 1, False)
+    # #1131 grant-for-head: the pass grants whichever ticket heads the line under the lock, which can differ
+    # from `head` when a move reordered the line in between. Record every ticket that is now granted.
+    newly = [t["_file"] for t in cq._read_tickets(state_dir) if "granted" in t]
+    if not newly:
         waits += 1
         continue
-    granted_order.append((head, res))
-    (state_dir / head).unlink()
+    for name in newly:
+        granted_order.append((name, "granted"))
+        (state_dir / name).unlink()
 stop.set()
 t.join()
 h.test_result("C1: every waiter was granted once, none twice, none lost",
@@ -258,8 +265,10 @@ p = cli("move", fname(3), "--to", "front")
 h.test_result("CLI1: move succeeds and reports the positions",
               p.returncode == 0 and "waiting #2 to waiting #1" in p.stdout, p.stdout + p.stderr)
 p = cli("status")
-h.test_result("CLI2: status marks the moved ticket and names the file",
-              p.returncode == 0 and "w3 moved [%s]" % fname(3) in p.stdout and "w2 moved" not in p.stdout, p.stdout)
+# #1131: a move pins the tickets it passes, so w2 (now behind w3) is marked moved too.
+h.test_result("CLI2: status marks the moved ticket and the ticket it pinned, and names the file",
+              p.returncode == 0 and "w3 moved [%s]" % fname(3) in p.stdout
+              and "w2 moved [%s]" % fname(2) in p.stdout, p.stdout)
 p = cli("move", fname(1), "--to", "front")
 h.test_result("CLI3: a refusal exits 2 with the reason", p.returncode == 2 and "already running" in p.stderr, p.stderr)
 p = cli("move", fname(3), "--to", "front", "--enqueued", "5")

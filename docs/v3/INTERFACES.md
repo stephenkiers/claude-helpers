@@ -215,21 +215,41 @@ with `schemas.validate`, writes `calls/<nnn>-<role>/` (`prompt.md`, `argv.json`,
 `call_dir`). The child gets `FLOW3_ROLE` and `FLOW3_LABEL` in its environment.
 
 **Slot order (every model call, every flow3 process on the machine).** Who tries a free slot next is
-ordered across processes:
+ordered across processes by score (#1131), the same score the check queue uses:
 
-- `$FLOW3_PRIORITY` is read at call time as a priority number (`tickets.read_priority`, so the old words
-  still work) and turned into a band (`tickets.band`): 100 urgent, 65-99 high, 30-64 normal, 0-29 low.
-  Unset, empty or unknown means 30 (`normal`), so with nobody setting it the order is arrival order. Tower sets it from a ticket's
-  priority; a terminal-launched run can set it too.
-- While a call waits for a slot, its process is listed in `flow_home()/slots/waiters/<pid>.json`
-  (`{"priority", "arrival", "slots"}`; `priority` is the band name, so the file format is unchanged by #1129; `slots` is that process's `$FLOW3_SLOTS`). Threads of one process
+- At entry, `_take_slot(flow)` builds the call's `score.QueueScore` with `queue_score.inputs_for(flow)`: the
+  ticket's effective priority read fresh from the registry (`tickets.effective_priorities`), plus the boosts its
+  last answered card carried (`score.carried_parts`, frozen at the answer). A call with no flow, or a flow with no
+  repo or issue, is unscored and uses `$FLOW3_PRIORITY` (`tickets.read_priority`, so the old words still work;
+  unset, empty or unknown means 30). Tower sets `FLOW3_PRIORITY` from a ticket's priority; a terminal-launched run
+  can set it too.
+- While a call waits for a slot, its process is listed in `flow_home()/slots/waiters/<pid>.json`:
+  `{"priority", "arrival", "slots", "score"}`. `priority` is the legacy band word of the record's priority
+  (`tickets.band`: 100 urgent, 65-99 high, 30-64 normal, 0-29 low), kept so older runners still order by band;
+  `arrival` is the earliest waiting thread's arrival; `slots` is that process's `$FLOW3_SLOTS`; `score` is the
+  `QueueScore.as_record()` of the waiting thread with the highest base (ties to the earliest arrival), shape
+  `{"v": 1, "repo", "issue", "priority", "age", "quick_return", "kind", "broken_merge"}`. Threads of one process
   share one record and are not ordered among themselves; they still respect the slot cap.
-- A waiter tries only the slots that no live waiter outranking it could use: it is outranked by a more
-  urgent waiter, or an equally urgent one that arrived earlier. An outranking waiter reserves slots
+- Order key `(-total, arrival, pid)`, with one `now` per pass: `total = score.queue_total(record, now - arrival)`,
+  the record's base plus `score.queue_wait_bonus` (35 points per 120 s, `score.QUEUE_WAIT_INTERVAL_SECS`, linear,
+  no cap). A file with no valid `score` maps its word: urgent 100, high 65, normal 30, low 10. `runner._AGING_SECS`
+  equals `score.QUEUE_WAIT_INTERVAL_SECS`.
+- A waiter tries only the slots that no live waiter ahead of it could use. A waiter ahead reserves slots
   `0..slots-1` (all of them if its record has no `slots`), so a process limited to one slot does not hold
   back other processes from the slots it cannot use.
-- Aging: a waiter's rank improves by one for every 120 s it has waited (`runner._AGING_SECS`), never past
-  `urgent`, so lower priorities are delayed, never starved.
+- Priority refresh: every 5 s (`runner._SCORE_REFRESH_SECS`) a waiter re-reads its priority with
+  `queue_score.fresh_priority`, outside the waiting lock, and rewrites its file when it changed. Any error keeps
+  the old record.
+- Free-slot guard: a reserved slot seen free on every poll for 2 s (`runner._FREE_SLOT_GRACE_SECS`) is taken
+  whatever the ranks say, so old and new waiters that disagree cannot stall each other. The slot cap stays
+  enforced by `flock` alone.
+- Grant log: each slot taken appends one line to `flow_home()/slots/events.jsonl` (rotated to `events.jsonl.1`
+  above 256 KB; never raises):
+  `{"event": "granted", "at", "pid", "arrival", "waited_secs", "slot", "repo", "issue", "scored", "priority",
+  "score": {"priority", "age", "quick_return", "kind", "broken_merge", "queue_wait", "total"}, "waiters",
+  "runner_up", "forced"}`. `waited_secs` is `round(at - arrival, 1)`; `repo` and `issue` are null when unscored;
+  `waiters` counts the other live waiter files seen on the last pass (null on the unordered path); `runner_up` is
+  `{"pid", "total"}` of the best other live waiter, or null; `forced` is true when the free-slot guard took the slot.
 - Stale rule: a waiter refreshes its record's mtime on every poll. A record untouched for 30 s
   (`runner._WAITER_STALE_SECS`), or whose pid is not alive, is ignored and removed. An unreadable record
   blocks no one.
@@ -327,13 +347,46 @@ def doctor_passed(repo_root: Path) -> bool         # a recorded pass for the cur
 
 ```python
 def run(command: str, cwd: Path, mode: str, timeout_secs: int, out_path: Path,
-        env: Optional[Mapping[str, str]] = None) -> CheckRun
+        env: Optional[Mapping[str, str]] = None,
+        on_wait: Optional[check_queue.OnWait] = None,
+        priority: int = check_queue.PRIORITY_NORMAL,
+        on_start: Optional[Callable[[], None]] = None,
+        agents_dir: Optional[Path] = None,
+        flow: Optional[object] = None) -> CheckRun
 def strip_ansi(text: str) -> str
 FAILED_TEST: Pattern                               # regex: a failed-test line from a known runner
 def trim(output: str, max_chars: int = 12000) -> str
 def passed_before(repo: str, tree: str, command: str) -> bool
 def record_pass(repo: str, tree: str, command: str) -> None
 ```
+
+**Check queue score (#1131).** When the run is queued and `flow` is given (`heal._run_check` and
+`mergegate._run_command` pass `ctx.flow`), `run` builds `queue_score.inputs_for(flow)` and calls
+`check_queue.slot(..., score=rec.as_record(), refresh_priority=queue_score.refresher(rec))`. With no flow it passes
+neither, and the check counts as priority 30 plus its wait. The ticket file (`<queue dir>/<key>/<nnnnnnnnnn>.json`)
+then carries an optional `score` field, shape `{"v": 1, "repo", "issue", "priority", "age", "quick_return", "kind",
+"broken_merge"}` (`score.QueueScore.as_record()`; `score.parse_queue_score` reads it and gives None for anything
+malformed, which orders as unscored). The waiter rewrites only `score.priority`, at most every 5 s
+(`check_queue.SCORE_REFRESH_SECS`); `band`, `order` and `priority` are never touched by the refresh.
+
+Grant order (`check_queue.grant_order`, shared by grants, `status`, `move` and the Tower lineup): band (the class,
+gate 1, normal 0, low -1, or the band a move wrote) high first; within a band, moved and pinned tickets (an int
+`band` field, `check_queue.is_moved`) first by `order`; then the rest by `check_queue.ticket_total` (record base, or
+30, plus `score.queue_wait_bonus(now - enqueued)`) highest first, then `enqueued`, then file name.
+
+Check-queue events in `<queue dir>/<key>/events.jsonl`, each with `lane` added:
+
+- `granted`: `{"event": "granted", "ticket", "label", "pid", "at", "enqueued", "waited_secs", "class", "band",
+  "moved", "scored", "repo", "issue", "priority", "score": {"priority", "age", "quick_return", "kind",
+  "broken_merge", "queue_wait", "total"}, "queue_len", "runner_up", "granted_by", "granter_pid"}`. `pid` is the
+  granted ticket's; `at` is its `granted` time; `waited_secs` is `round(at - enqueued, 1)`; `class` is `gate`,
+  `normal` or `low`; `repo` and `issue` are null and `priority` is 30 when unscored; `queue_len` counts the waiting
+  tickets before this grant; `runner_up` is `{"ticket", "total"}` of the next in grant order, or null;
+  `granted_by` is `self` when the granter owns the ticket, else `head`.
+- `moved`: `{"event": "moved", "ticket", "label", "to", "from_position", "position", "crossed_band", "pinned",
+  "at"}`. `pinned` lists the ticket files newly given `band` and `order` by this move, not the target; empty when
+  none.
+- `done`: `{"event": "done", "ticket", "ran_secs", "at"}`.
 
 ## gitops.py
 

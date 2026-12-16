@@ -75,7 +75,8 @@ def build(repos: List[str], now: Optional[float] = None,
     """Every live ticket, per queue running first and then waiting in grant order; never raises.
 
     Each row also carries what an edit needs: the queue ``key`` and its ``lane`` (main or short), the ticket file name (``ticket``), its
-    ``enqueued`` time, its effective ``band``, whether it was ``moved``, whether it is ``movable``, the Tower
+    ``enqueued`` time, its effective ``band``, whether it was ``moved`` (or pinned by a move), its queue ``score``
+    at ``now`` and whether a ticket's score record is behind it (``scored``), whether it is ``movable``, the Tower
     repo a command for it goes to (``tower_repo``, from ``repo_for_key``) and the queue's typical run time and
     wait ceiling. Still no pid or start time.
     """
@@ -122,7 +123,9 @@ def build(repos: List[str], now: Optional[float] = None,
                 "ticket": str(t.get("_file") or ""),
                 "enqueued": enq,
                 "band": check_queue.band_of(t),
-                "moved": "band" in t or "order" in t,
+                "moved": check_queue.is_moved(t),
+                "score": check_queue.ticket_total(t, now),
+                "scored": check_queue.ticket_scored(t),
                 "movable": state == "waiting" and "priority" in t and enq is not None,
                 "tower_repo": tower_repo,
                 "typical_secs": round(typical, 1) if typical is not None else None,

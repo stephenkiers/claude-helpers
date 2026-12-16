@@ -134,14 +134,14 @@ h.test_result("the waiter counts the same legacy tickets as running, so it is no
               waiter_ahead == ["legacy-a", "legacy-b"] and waiter_order == ["0000000003.json"],
               "ahead=%r order=%r" % (waiter_ahead, waiter_order))
 
-# The waiter's grant decision uses the same fallback as status(): _grant_self and next_to_grant size
+# The waiter's grant decision uses the same fallback as status(): _grant_turn and next_to_grant size
 # the legacy no-limit rows with the waiter's limit (2), so the waiter is not granted early.
 h.test_result("next_to_grant with fallback 2 does not grant the waiter over the two legacy tickets",
               check_queue.next_to_grant(tickets, 2, fallback_limit=2) is None,
               repr(check_queue.next_to_grant(tickets, 2, fallback_limit=2)))
-h.test_result("_grant_self with limit 2 returns 'wait' for the waiter behind the legacy tickets",
-              check_queue._grant_self(queue_dir, "0000000003.json", 2, False) == "wait")
-h.test_result("_grant_self did not write a grant for the waiter at limit 2",
+h.test_result("_grant_turn with limit 2 returns 'wait' for the waiter behind the legacy tickets",
+              check_queue._grant_turn(queue_dir, "0000000003.json", 2, False) == "wait")
+h.test_result("_grant_turn did not write a grant for the waiter at limit 2",
               "granted" not in check_queue._read_tickets(queue_dir)[2])
 
 # Contrast on a copy of the same state with the waiter's limit raised to 3: with fallback 3 and
@@ -156,8 +156,8 @@ waiter_file.write_text(json.dumps(waiter_body))
 h.test_result("next_to_grant with fallback 3 and limit 3 grants the waiter (contrast)",
               check_queue.next_to_grant(check_queue._read_tickets(contrast_dir), 3, fallback_limit=3)
               == "0000000003.json")
-h.test_result("_grant_self with limit 3 grants the waiter (contrast, differs from limit 2)",
-              check_queue._grant_self(contrast_dir, "0000000003.json", 3, False) == "granted")
+h.test_result("_grant_turn with limit 3 grants the waiter (contrast, differs from limit 2)",
+              check_queue._grant_turn(contrast_dir, "0000000003.json", 3, False) == "granted")
 
 # _report_wait with a two-argument (legacy) on_wait callback.
 def make_wait_dir(name):

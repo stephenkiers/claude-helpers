@@ -8,6 +8,7 @@ share a fixed number of slots (file locks) and a shared back-off file written wh
 
 import fcntl
 import json
+import math
 import os
 import signal
 import subprocess
@@ -16,7 +17,7 @@ import time
 from pathlib import Path
 from typing import IO, Any, Dict, List, Mapping, Optional, Protocol, Tuple
 
-from scripts.flow3 import agents, config, schemas, tickets
+from scripts.flow3 import agents, config, queue_score, schemas, score, tickets
 from scripts.flow3.paths import flow_home
 from scripts.flow3.types import CallResult, CallSpec, epoch_or_none
 
@@ -146,23 +147,31 @@ def _slot_count() -> int:
 
 # The slot bands, most to least urgent. FLOW3_PRIORITY holds a number 0-100 (or a pre-#1129 word) and is
 # banded where it is read (#1129 D2: 100 urgent, 65-99 high, 30-64 normal, 0-29 low); unset, empty or
-# unknown means 30, so "normal". Waiter files keep holding a band name.
+# unknown means 30, so "normal". Waiter files keep holding a band name, so a runner from before #1131 can
+# still order by band; this code orders by the `score` record beside it (#1131).
 _PRIORITIES = ("urgent", "high", "normal", "low")
 _DEFAULT_PRIORITY = "normal"
 
-# Aging: a waiter's rank improves by one for every _AGING_SECS it has waited (never past "urgent"), so a
-# steady stream of high/urgent calls cannot hold a normal or low waiter back without bound. A "low" waiter
-# ranks as "urgent" after 3 * _AGING_SECS; ties are then broken by arrival, so it beats newer urgent calls.
-_AGING_SECS = 120.0
+# Waiting raises a waiter's total by score.QUEUE_WAIT_POINTS for every _AGING_SECS it has waited, without a
+# cap (score.queue_wait_bonus), so a steady stream of higher-scored calls cannot hold a waiter back without
+# bound: it passes a newer call D points above it after about D * _AGING_SECS / QUEUE_WAIT_POINTS seconds.
+_AGING_SECS = score.QUEUE_WAIT_INTERVAL_SECS
+
+# How often a waiting call re-reads its ticket's priority from the registry (#1131).
+_SCORE_REFRESH_SECS = 5.0
+
+# A slot reserved for an outranking waiter that stays free this long (seen free on every poll) is taken
+# anyway, marked forced: waiters that disagree on the order (old and new code) can never stall a free slot.
+_FREE_SLOT_GRACE_SECS = 2.0
 
 # A waiter record with no "slots" field (written by an older runner) may use any slot.
 _ANY_SLOT = 1 << 30
 
-# This process's own waiting threads: token -> (rank, arrival, slot count). Threads of one process share one
-# waiter file (<pid>.json) holding the most urgent rank and earliest arrival among them, and the largest
-# slot count any of them may use.
+# This process's own waiting threads: token -> (arrival, slot count, score record). Threads of one process
+# share one waiter file (<pid>.json) holding the earliest arrival among them, the largest slot count any of
+# them may use, and the score record with the highest base (ties to the earliest arrival) with its band word.
 _waiting_lock = threading.Lock()
-_waiting: Dict[int, Tuple[int, float, int]] = {}
+_waiting: Dict[int, Tuple[float, int, score.QueueScore]] = {}
 _next_token = [0]
 
 
@@ -170,18 +179,6 @@ def current_priority() -> str:
     """FLOW3_PRIORITY read now, as its band: one of urgent, high, normal, low. The value is a number
     0-100 or an old word (``tickets.read_priority``); anything unreadable means 30, so normal."""
     return tickets.band(tickets.read_priority(os.environ.get("FLOW3_PRIORITY")))
-
-
-def _rank(priority: Any) -> int:
-    """0 is most urgent. An unknown name ranks as normal."""
-    return _PRIORITIES.index(priority) if priority in _PRIORITIES else _PRIORITIES.index(_DEFAULT_PRIORITY)
-
-
-def _effective(rank: int, arrival: float, now: float) -> Tuple[int, float]:
-    """(rank after aging, arrival): the key waiters are ordered by, smallest first."""
-    waited = max(0.0, now - arrival)
-    steps = int(waited // _AGING_SECS) if _AGING_SECS > 0 else 0
-    return (max(0, rank - steps), arrival)
 
 
 def _waiters_dir() -> Path:
@@ -201,22 +198,53 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
-def _outranking_reach(priority: str, arrival: float, pid: int) -> int:
+def _waiter_total(data: Mapping[str, Any], now: float) -> int:
+    """A waiter record's total at `now`: its `score` record's base, or (a record of an older runner, or an
+    unreadable `score`) its band word mapped by tickets.PRIORITY_WORDS (urgent 100, high 65, normal 30,
+    low 10; unknown 30), plus the wait bonus since its arrival. Raises ValueError, KeyError or TypeError for
+    a record with no usable arrival."""
+    arrival = float(data["arrival"])
+    if not math.isfinite(arrival):
+        raise ValueError("arrival is not finite")
+    word = data.get("priority")
+    fallback = tickets.PRIORITY_WORDS.get(word, score.UNSCORED_PRIORITY) if isinstance(word, str) \
+        else score.UNSCORED_PRIORITY
+    return score.queue_total(score.parse_queue_score(data.get("score")), now - arrival,
+                             fallback_priority=fallback)
+
+
+def _waiter_key(data: Mapping[str, Any], pid: int, now: float) -> Tuple[int, float, int]:
+    """(-total, arrival, pid): the order waiters take free slots in, smallest first. A total order: equal
+    totals go to the earlier arrival, then the lower pid. Raises as _waiter_total does."""
+    return (-_waiter_total(data, now), float(data["arrival"]), pid)
+
+
+def _outranking_reach(mine: Mapping[str, Any], pid: int, now: Optional[float] = None,
+                      seen: Optional[Dict[str, Any]] = None) -> int:
     """
-    How many of the lowest-numbered slots are reserved for live waiters that outrank (priority, arrival):
+    How many of the lowest-numbered slots are reserved for live waiters that outrank `mine` (a waiter
+    record: `arrival`, band word `priority`, optional `score`; see _waiter_key, all compared at one `now`):
     the largest slot count among them, 0 when none outranks. A waiter only tries slots it cannot be beaten
     to, so a waiter limited to slot-0 (FLOW3_SLOTS=1) does not hold back others from slots 1 and up. A
     record with no slot count reserves every slot. The record for `pid` itself never counts. Dead or stale
     waiters' files are removed; unreadable records are ignored. A directory that cannot be listed reserves
-    nothing (ordering is best effort, never a reason to stop).
+    nothing (ordering is best effort, never a reason to stop). `seen`, when given, receives `waiters` (live,
+    readable other waiters) and `runner_up` ({"pid", "total"} of the best of them, or None) for the grant log.
     """
-    now = time.time()
-    mine = _effective(_rank(priority), float(arrival), now)
+    now = time.time() if now is None else now
+    if seen is not None:
+        seen["waiters"] = 0
+        seen["runner_up"] = None
+    try:
+        my_key = _waiter_key(mine, pid, now)
+    except (ValueError, KeyError, TypeError):
+        return 0
     try:
         paths = list(_waiters_dir().glob("*.json"))
     except OSError:
         return 0
     reach = 0
+    best: Optional[Tuple[int, float, int]] = None
     for path in paths:
         try:
             other = int(path.stem)
@@ -236,10 +264,15 @@ def _outranking_reach(priority: str, arrival: float, pid: int) -> int:
             continue
         try:
             data = json.loads(path.read_text())
-            theirs = _effective(_rank(data["priority"]), float(data["arrival"]), now)
-        except (OSError, ValueError, KeyError, TypeError):
+            theirs = _waiter_key(data, other, now)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
-        if theirs < mine:
+        if seen is not None:
+            seen["waiters"] += 1
+            if best is None or theirs < best:
+                best = theirs
+                seen["runner_up"] = {"pid": other, "total": -theirs[0]}
+        if theirs < my_key:
             slots = data.get("slots")
             reach = max(reach, slots if isinstance(slots, int) and slots > 0 else _ANY_SLOT)
     return reach
@@ -247,12 +280,22 @@ def _outranking_reach(priority: str, arrival: float, pid: int) -> int:
 
 def may_take_slot(priority: str, arrival: float, pid: int) -> bool:
     """
-    False only when another live waiter outranks (priority, arrival): more urgent after aging, or as urgent
-    and earlier. The record for `pid` itself never blocks. Dead waiters' files are removed; unreadable
-    records are ignored. `_take_slot` uses the finer `_outranking_reach`, which also lets a waiter take a
-    slot that no outranking waiter could use.
+    False only when another live waiter outranks a waiter of band word `priority` (mapped as an older
+    runner's record is: urgent 100, high 65, normal 30, low 10) that arrived at `arrival`: a higher total
+    after the wait bonus, or as high and earlier. The record for `pid` itself never blocks. Dead waiters'
+    files are removed; unreadable records are ignored. `_take_slot` uses the finer `_outranking_reach`,
+    which also lets a waiter take a slot that no outranking waiter could use.
     """
-    return _outranking_reach(priority, arrival, pid) == 0
+    return _outranking_reach({"priority": priority, "arrival": arrival}, pid) == 0
+
+
+def _own_waiter_record() -> Dict[str, Any]:
+    """This process's waiter record from `_waiting` (not empty). Caller holds `_waiting_lock`."""
+    arrival = min(a for a, _, _ in _waiting.values())
+    slots = max(c for _, c, _ in _waiting.values())
+    _, _, best = min(_waiting.values(), key=lambda e: (-e[2].base(), e[0]))
+    return {"priority": tickets.band(best.priority), "arrival": arrival, "slots": slots,
+            "score": best.as_record()}
 
 
 def _write_own_waiter() -> None:
@@ -265,11 +308,10 @@ def _write_own_waiter() -> None:
         except FileNotFoundError:
             pass
         return
-    rank, arrival = min((r, a) for r, a, _ in _waiting.values())
-    slots = max(c for _, _, c in _waiting.values())
+    record = _own_waiter_record()
     directory.mkdir(parents=True, exist_ok=True)
     tmp = directory / (".%d.tmp" % os.getpid())
-    tmp.write_text(json.dumps({"priority": _PRIORITIES[rank], "arrival": arrival, "slots": slots}))
+    tmp.write_text(json.dumps(record))
     os.replace(str(tmp), str(path))
 
 
@@ -290,16 +332,32 @@ def _heartbeat_waiter() -> None:
             pass
 
 
-def _register_waiter(priority: str, arrival: float, count: int) -> Optional[int]:
+def _as_queue_score(record: Any) -> score.QueueScore:
+    """A QueueScore as given, or (a band word or a number, as callers before #1131 passed) an unscored
+    record of that priority."""
+    if isinstance(record, score.QueueScore):
+        return record
+    if isinstance(record, str):
+        priority = tickets.PRIORITY_WORDS.get(record, score.UNSCORED_PRIORITY)
+    elif isinstance(record, int) and not isinstance(record, bool):
+        priority = max(0, min(100, record))
+    else:
+        priority = score.UNSCORED_PRIORITY
+    return score.QueueScore(None, None, priority, 0, 0, 0, 0)
+
+
+def _register_waiter(record: Any, arrival: float, count: int) -> Optional[int]:
     """
-    List this thread as waiting; return its token, or None when the record cannot be written (full disk,
-    unwritable waiters directory). None means "wait unordered": every other waiter-file operation already
-    fails open, and `run` must never raise for a failed call.
+    List this thread as waiting with its score `record` (a QueueScore; a band word is accepted as an
+    unscored record of that priority); return its token, or None when the record cannot be written (full
+    disk, unwritable waiters directory). None means "wait unordered": every other waiter-file operation
+    already fails open, and `run` must never raise for a failed call.
     """
+    entry = (arrival, count, _as_queue_score(record))
     with _waiting_lock:
         _next_token[0] += 1
         token = _next_token[0]
-        _waiting[token] = (_rank(priority), arrival, count)
+        _waiting[token] = entry
         try:
             _write_own_waiter()
         except OSError:
@@ -309,6 +367,19 @@ def _register_waiter(priority: str, arrival: float, count: int) -> Optional[int]
             del _waiting[token]
             raise
     return token
+
+
+def _update_waiter(token: int, record: score.QueueScore) -> None:
+    """Replace this thread's score record and rewrite the waiter file. Never raises an OSError."""
+    with _waiting_lock:
+        entry = _waiting.get(token)
+        if entry is None:
+            return
+        _waiting[token] = (entry[0], entry[1], record)
+        try:
+            _write_own_waiter()
+        except OSError:
+            pass
 
 
 def _unregister_waiter(token: int) -> None:
@@ -321,18 +392,63 @@ def _unregister_waiter(token: int) -> None:
             pass
 
 
-def _take_slot() -> IO[str]:
+def _log_slot_event(event: Dict[str, Any]) -> None:
+    """Append one JSON line to <flow home>/slots/events.jsonl, rotating it to events.jsonl.1 above 256 KB
+    (the check queue's rule). Never raises."""
+    try:
+        directory = flow_home() / "slots"
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / "events.jsonl"
+        try:
+            if path.stat().st_size > 256 * 1024:
+                os.replace(str(path), str(directory / "events.jsonl.1"))
+        except OSError:
+            pass
+        with open(str(path), "a") as fh:
+            fh.write(json.dumps(event) + "\n")
+    except Exception:
+        pass
+
+
+def _granted_event(record: score.QueueScore, arrival: float, slot: int, seen: Optional[Dict[str, Any]],
+                   forced: bool) -> Dict[str, Any]:
+    """The `granted` line for a slot taken now. `seen` None (the unordered path) logs `waiters` null."""
+    at = time.time()
+    waited = max(0.0, at - arrival)
+    queue_wait = score.queue_wait_bonus(waited)
+    parts = record.parts().as_dict()
+    return {"event": "granted", "at": at, "pid": os.getpid(), "arrival": arrival,
+            "waited_secs": round(at - arrival, 1), "slot": slot, "repo": record.repo, "issue": record.issue,
+            "scored": record.scored, "priority": record.priority,
+            "score": {"priority": parts["priority"], "age": parts["age"],
+                      "quick_return": parts["quick_return"], "kind": parts["kind"],
+                      "broken_merge": parts["broken_merge"], "queue_wait": queue_wait,
+                      "total": record.base() + queue_wait},
+            "waiters": seen.get("waiters") if seen is not None else None,
+            "runner_up": seen.get("runner_up") if seen is not None else None,
+            "forced": forced}
+
+
+def _take_slot(flow: Optional[object] = None) -> IO[str]:
     """
     Block until one of the shared slots is free; return the open, locked file.
 
-    While waiting, this process is listed in slots/waiters/<pid>.json with its FLOW3_PRIORITY, arrival time
-    and FLOW3_SLOTS count, and tries only the slots that no live waiter outranking it could use
-    (`_outranking_reach`), so the next free slot goes to the most urgent, then earliest, waiter. Ranks age
-    (`_AGING_SECS`), so lower priorities are delayed, never starved. A held slot is never touched.
+    While waiting, this process is listed in slots/waiters/<pid>.json with its arrival time, FLOW3_SLOTS
+    count, its ticket's score record (`queue_score.inputs_for(flow)`: the ticket's fresh effective priority
+    plus the boosts its last answered card carried) and that priority's band word, kept for runners from
+    before #1131. It tries only the slots that no live waiter outranking it could use (`_outranking_reach`),
+    so the next free slot goes to the highest total (base plus `score.queue_wait_bonus` for the time waited,
+    35 points per 120 s, uncapped), then the earliest arrival. A record of an older runner (no `score`) maps
+    its band word: urgent 100, high 65, normal 30, low 10. The priority is re-read every
+    `_SCORE_REFRESH_SECS`. A reserved slot seen free on every poll for `_FREE_SLOT_GRACE_SECS` is taken
+    anyway (forced), so old and new waiters that disagree on the order cannot stall. A held slot is never
+    touched; the slot cap is enforced by the locks alone.
 
-    Ordering is between processes only. Threads of one process share one waiter record (and skip their own
-    pid), so they are not ordered among themselves; they still respect the slot cap. If the waiter record
-    cannot be written, this waits unordered (plain polling, the pre-priority behaviour) rather than raise.
+    Ordering is between processes, which is per ticket: a ticket's parallel calls share its score. Threads
+    of one process share one waiter record (and skip their own pid), so they are not ordered among
+    themselves; they still respect the slot cap. If the waiter record cannot be written, this waits
+    unordered (plain polling, the pre-priority behaviour) rather than raise. Each grant is logged to
+    slots/events.jsonl (`_log_slot_event`).
 
     Why not the check queue (scripts/workflow/check_queue.py)? That queue guards a different resource (a
     repo's check runs), admits by ticket files with its own crash recovery, and is configured per repo.
@@ -342,24 +458,57 @@ def _take_slot() -> IO[str]:
     slots = flow_home() / "slots"
     slots.mkdir(parents=True, exist_ok=True)
     count = _slot_count()
-    priority = current_priority()
+    record = queue_score.inputs_for(flow)
     arrival = time.time()
     pid = os.getpid()
-    token = _register_waiter(priority, arrival, count)
+    token = _register_waiter(record, arrival, count)
+    free_since: Dict[int, float] = {}
+    refreshed = time.monotonic()
     try:
         while True:
+            seen: Optional[Dict[str, Any]] = None
             if token is None:
                 first = 0
             else:
+                if time.monotonic() - refreshed >= _SCORE_REFRESH_SECS:
+                    refreshed = time.monotonic()
+                    try:
+                        fresh = queue_score.fresh_priority(record.repo, record.issue)
+                        if fresh != record.priority:
+                            record = record.with_priority(fresh)
+                            _update_waiter(token, record)
+                    except Exception:
+                        pass
                 _heartbeat_waiter()
-                first = _outranking_reach(priority, arrival, pid)
+                seen = {}
+                mine = {"priority": tickets.band(record.priority), "arrival": arrival,
+                        "score": record.as_record()}
+                first = min(count, _outranking_reach(mine, pid, time.time(), seen))
             for i in range(first, count):
                 fh = open(slots / ("slot-%d.lock" % i), "a+")
                 try:
                     fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    return fh
                 except OSError:
                     fh.close()
+                    continue
+                _log_slot_event(_granted_event(record, arrival, i, seen, False))
+                return fh
+            now = time.time()
+            for i in range(first):
+                fh = open(slots / ("slot-%d.lock" % i), "a+")
+                try:
+                    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    fh.close()
+                    free_since.pop(i, None)
+                    continue
+                since = free_since.get(i)
+                if since is not None and now - since >= _FREE_SLOT_GRACE_SECS:
+                    _log_slot_event(_granted_event(record, arrival, i, seen, True))
+                    return fh
+                _release_slot(fh)
+                if since is None:
+                    free_since[i] = now
             _sleep(_SLOT_POLL_SECS)
     finally:
         if token is not None:
@@ -489,7 +638,7 @@ def run(spec: CallSpec, flow: Optional[CallSink] = None,
         _sleep(wait)
     flow_path = getattr(flow, "path", None) if flow is not None else None
     agents_dir = Path(flow_path) / "agents" if flow_path is not None else None
-    slot = _take_slot()
+    slot = _take_slot(flow)
     try:
         launched = _launch(argv, spec, timeout, agents_dir)
     finally:

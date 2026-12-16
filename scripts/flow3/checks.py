@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Union
 
-from scripts.flow3 import agents, gitops, record
+from scripts.flow3 import agents, gitops, queue_score, record
 from scripts.flow3.check_shape import lane_for
 from scripts.flow3.paths import repo_dir
 from scripts.flow3.state import FlowDir
@@ -184,7 +184,8 @@ def run(command: str, cwd: Path, mode: str, timeout_secs: int, out_path: Path,
         on_wait: Optional[check_queue.OnWait] = None,
         priority: int = check_queue.PRIORITY_NORMAL,
         on_start: Optional[Callable[[], None]] = None,
-        agents_dir: Optional[Path] = None) -> CheckRun:
+        agents_dir: Optional[Path] = None,
+        flow: Optional[object] = None) -> CheckRun:
     """
     Run `command` through the shell in cwd, streaming stdout and stderr to out_path. The process runs
     in its own session; on timeout the whole group is killed. When the repo limits concurrent checks
@@ -199,12 +200,19 @@ def run(command: str, cwd: Path, mode: str, timeout_secs: int, out_path: Path,
     a dead driver can stop it (see agents.py). From just before the command starts until it is recorded, a
     `pending-*.json` placeholder in agents_dir marks the folder busy for the scratch sweep; it is deleted once the
     record is written, and in any case when the command ends.
+    flow, when given, is the ticket's FlowDir: a queued check then carries the ticket's queue score
+    (queue_score.inputs_for) and refreshes its priority while it waits (#1131). Without a flow the check is
+    ticketless and orders as priority 30 plus its wait.
     """
     out_path.parent.mkdir(parents=True, exist_ok=True)
     queued = mode not in UNQUEUED_MODES
     lane = lane_for(mode, command) if queued else check_queue.LANE_MAIN
-    turn = (check_queue.slot(cwd, label=mode, on_wait=on_wait, priority=priority, lane=lane) if queued
-            else contextlib.nullcontext({}))
+    score_kwargs: Dict[str, Any] = {}
+    if queued and flow is not None:
+        rec = queue_score.inputs_for(flow)
+        score_kwargs = {"score": rec.as_record(), "refresh_priority": queue_score.refresher(rec)}
+    turn = (check_queue.slot(cwd, label=mode, on_wait=on_wait, priority=priority, lane=lane, **score_kwargs)
+            if queued else contextlib.nullcontext({}))
     asked = time.monotonic()
     with turn as held:
         queue_wait = time.monotonic() - asked if queued else 0.0
