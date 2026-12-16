@@ -392,7 +392,9 @@ export function Card(props: {
       )}
       {enriched === false && card.similar.length === 0 && (
         <p className="text-sm text-slate-500">
-          Similar past decisions load for the 3 highest-priority tickets.
+          {
+            "Similar past decisions load for the first 3 tickets in Needs you order."
+          }
         </p>
       )}
     </section>

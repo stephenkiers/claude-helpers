@@ -374,16 +374,21 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   list at the bottom. It comes back where it was if the command fails, or if the ticket is still waiting 30
   seconds after the command finished; a new question or gate brings it back at its ranked place. A row that
   leaves for another reason is removed, unless you opened it, typed in it or picked an answer: then it stays,
-  greyed, until Re-sort. A Re-sort button appears when the order changes. Re-sort orders by priority (higher number first), then
-  merge gates first, then fewest open cards, then longest waiting. Nothing is sent until **Send reply**, which
+  greyed, until Re-sort. A Re-sort button appears when the order changes. Re-sort orders by score, highest first
+  (`scripts/flow3/score.py`): the ticket's effective priority (inherited from tickets that require it), plus an
+  age bonus `5*(2^days-1)` for days waiting, plus up to 30 for a card that arrived within 10 minutes of your last
+  answer to that ticket, plus 10 for a merge gate, plus 100 for a broken merge (a stop at the merge or merge
+  gate stage). Each part is a whole number, rounded half up. Ties go to merge gates, then questions before
+  stops, then fewest open cards, then longest waiting. An answer is a reply, an answer, a merge, a send back or a
+  resume you started; Tower's own automatic resumes (`resume --auto`) do not count. Nothing is sent until **Send reply**, which
   sends every pick and anything you typed or dictated as one reply. A card your words contradict stays open, and
   you can send with some cards unanswered. A reply shows its receipt (each card's state before and after, and the
   answer recorded)
   when the orchestrator has run it. After sending, picks are cleared only for cards the receipt says were
   answered; words on cards still open are kept, and the card says it was sent but left open. Merge gates offer
   merge, send back and stop; a conflicting one offers update from main instead of merge. The repo chips at
-  the top hide a repo's items, except ones at priority 100 and stops; stops from hidden repos show and count in
-  the browser tab-title count, and a hidden repo with a stop still shows its orchestrator banner. Each tab has a search box to find a ticket by number, text or state.
+  the top hide a repo's items: a hidden repo is never shown, counted or notified, whatever its priority, stops
+  and orchestrator banner included. Each tab has a search box to find a ticket by number, text or state.
 - **Board.** One column per stage (queued, worktree, plan, spec tests, implement, review, fix, ship,
   merge gate, done, stopped), one card per ticket, with the time in its current state counting
   live. Change a ticket's priority from its card (presets urgent 100, high 65, normal 30, low 10; any other number shows as is); the priority filter picks a band (100 urgent, 65-99 high, 30-64 normal, 0-29 low); open a card to see its timeline of state changes.
@@ -402,7 +407,7 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
 - Other words match title, stage, repo and epic; Needs you also searches kind, status, and reason.
   Matching is case-insensitive and treats `_` as a space (`merge gate` matches `merge_gate`).
 - Every word must match (AND). A space works for `_`.
-- Search never shows a hidden repo, except that on Needs you entries at priority 100 and stops from a hidden repo stay listed (as they do without a search) unless a word filters them out. The status line shows how many items match and how many urgent items are hidden.
+- Search never shows a hidden repo. The status line shows how many items match and how many urgent items are hidden.
 - Search does not persist.
 - **Flow detail.** Opening a Board card shows a side drawer (also a page at
   `/flow/<repo>/<flow>`, which survives a reload): header (priority, stage and status, time in
@@ -577,3 +582,11 @@ which rebuilds the web app when its sources changed. If you start it with `tower
 `npm run build` in `tower-web/` first. An old Tower or flow3 driver silently reads a number as `normal`
 (so a priority-100 card in a hidden repo stops showing), and the same happens after a rollback. Let
 running flows finish, or resume them, so their drivers pick up the new reading.
+
+## Rollout: Needs you by score (#1130)
+
+Needs you and `flow3 inbox` order by score (priority, age, quick return, kind, broken merge) instead of
+priority first. Events written before this change carry no `human_answer`, so no older card gets the
+quick-return bonus, and long-waiting cards gain their full age bonus at once: expect the backlog to jump
+up the list. Look at the live top of the list after restarting Tower. A hidden repo no longer shows a
+priority-100 card or a stop.

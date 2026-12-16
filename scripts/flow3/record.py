@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from scripts.flow3 import consensus, gitops
 from scripts.flow3.state import FlowDir
-from scripts.flow3.types import STAGES, Answer, StopInfo
+from scripts.flow3.types import HUMAN_ANSWER, STAGES, Answer, StopInfo
 from scripts.workflow.fsutil import atomic_write_text, read_json_object
 
 
@@ -40,6 +40,25 @@ def _append(path: Path, text: str) -> None:
 def journal(flow: FlowDir, text: str) -> None:
     """Append a timestamped entry to journal.md."""
     _append(flow.path / "journal.md", f"## {_now().isoformat()}\n\n{text}\n\n")
+
+
+# -- human answers ---------------------------------------------------------------------------
+
+HUMAN_ANSWER_VIA = ("reply", "resume", "release", "commit_resume", "merge", "send_back")
+
+
+def human_answer(flow: FlowDir, via: str) -> None:
+    """Append one `human_answer` event: a human CLI command answered this flow (#1130). The Needs You score reads
+    it to give the next card a quick-return bonus. A write failure is logged and swallowed: a missing answer only
+    costs that bonus."""
+    try:
+        st = flow.flow_state()
+        flow.event(HUMAN_ANSWER, via=via, stage=st.stage, status=st.status)
+    except (OSError, KeyError, ValueError) as exc:
+        try:
+            journal(flow, f"Could not record the human answer ({via}): {exc}")
+        except OSError:
+            pass
 
 
 # -- step records ----------------------------------------------------------------------------

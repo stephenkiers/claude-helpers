@@ -1,8 +1,9 @@
 """Where Tower keeps its state on disk."""
 from __future__ import annotations
 
-import os
 from pathlib import Path
+
+from scripts.flow3.tower_view import tower_home as _flow3_tower_home
 
 
 def tower_home() -> Path:
@@ -11,10 +12,7 @@ def tower_home() -> Path:
     ``$TOWER_HOME`` when set and non-empty, else ``~/.claude/tower``. The environment is read on
     every call. The directory is not created.
     """
-    env = os.environ.get("TOWER_HOME")
-    if env:
-        return Path(env)
-    return Path.home() / ".claude" / "tower"
+    return _flow3_tower_home()
 
 
 def repo_dir(repo: str) -> Path:

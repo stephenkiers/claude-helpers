@@ -129,6 +129,18 @@ export interface NeedsEntry {
   enriched?: boolean;
   /** On merge gates: flow3's recorded ship head, or null when none is recorded. */
   head?: string | null;
+  /** The Needs You score (scripts/flow3/score.py): the sum of score_parts; the server orders by it. */
+  score?: number;
+  /** The score's whole-number parts; `priority` is the effective (inherited) priority. */
+  score_parts?: {
+    priority: number;
+    age: number;
+    quick_return: number;
+    kind: number;
+    broken_merge: number;
+  };
+  /** When the human last answered this ticket before the card arrived (ISO time), or empty. */
+  last_answer?: string;
 }
 
 /** GET /api/merge-gate, from scripts/tower/mergecard.py `build`. */

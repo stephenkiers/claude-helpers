@@ -114,7 +114,7 @@ def add_open_batch(flow: FlowDir, stage: str, card_ids: List[str]) -> None:
               "question": "Which way for %s?" % cid,
               "options": [{"id": "a", "label": "Option A"}, {"id": "b", "label": "Option B"}]}
              for cid in card_ids]
-    batch = {"stage": stage, "created": "2026-01-01T00:00:00+00:00", "status": "open", "cards": cards}
+    batch = {"stage": stage, "created": NOW.isoformat(), "status": "open", "cards": cards}
     (flow.path / "questions.json").write_text(json.dumps(batch))
 
 

@@ -432,7 +432,8 @@ wait <issue> [--timeout SECONDS] [--grace SECONDS] [--json] [--repo-root <projec
 
 `--detach` creates the flow, starts a background driver and returns at once. Without it the driver runs in
 the foreground and prints each stage. `resume <issue>` (or `resume <repo> <issue>`) continues a flow that was
-interrupted. A flow holds a lock, so two drivers never run the same flow.
+interrupted. A flow holds a lock, so two drivers never run the same flow. A resume you start counts as your answer
+for the inbox's quick-return bonus; `resume --auto` (what Tower's own heals use) does not.
 
 A ticket's priority is a whole number 0-100; higher runs first. Input may also be one of `urgent`, `high`,
 `normal` or `low` in any case (stored as 100, 65, 30 and 10; only numbers are stored, and old word rows are
@@ -468,8 +469,12 @@ Comments are read when the plan is made, so a later comment does not reach a run
 ## Seeing what is going on
 
 - `status [--repo R | --repo-root PATH] [--json]`: every flow, its stage, running or not, and today's cost.
-- `inbox [--repo R | --repo-root PATH] [--json]`: what needs you, oldest first. Four groups: questions, merge gates, stops,
-  flows in progress. A flow whose files cannot be read (for example a torn last line in `events.jsonl`, or a
+- `inbox [--repo R | --repo-root PATH] [--json]`: what needs you. Four groups: questions, merge gates, stops,
+  flows in progress. Inside each group items are ordered by score, highest first, the same score Tower's Needs
+  you uses (`scripts/flow3/score.py`: effective priority, age, a quick-return bonus for a card that arrived soon
+  after your last answer, merge gate, broken merge); each line shows it, and `--json` carries `score` and
+  `score_parts`. Repos hidden in Tower are left out and named at the end; `--repo` or `--repo-root` shows one
+  anyway. A flow whose files cannot be read (for example a torn last line in `events.jsonl`, or a
   corrupt `state.json`) is still listed, marked `UNREADABLE` with the exception class and what failed to read
   (`"unreadable"` in `--json`); every other flow is reported normally.
 

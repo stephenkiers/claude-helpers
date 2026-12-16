@@ -276,7 +276,7 @@ test("unenriched card shows muted line Similar past decisions are loaded for the
   );
   expect(
     screen.getByText(
-      "Similar past decisions load for the 3 highest-priority tickets.",
+      "Similar past decisions load for the first 3 tickets in Needs you order.",
     ),
   ).toBeInTheDocument();
 });

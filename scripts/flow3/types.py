@@ -66,10 +66,22 @@ COMMIT_FAILED_STAGE = "resume_commit"
 def resume_bookkeeping(ev: Mapping[str, Any]) -> bool:
     """A row a resume writes before it knows whether it will run: the driver_start pin, and a refusal or a failed
     commit. The dead driver's last real event is the last row that is not one of these. The engine (dead-driver
-    record) and ticket_metrics (the active/idle split) both use this one predicate."""
+    record) and ticket_metrics (the active/idle split) both use this one predicate. Callers that ask "is this the
+    driver's own work?" use `not_driver_activity`, which also covers the human_answer row."""
     if ev.get("kind") == "driver_start":
         return True
     return ev.get("kind") == "error" and ev.get("stage") in (REFUSED_STAGE, COMMIT_FAILED_STAGE)
+
+
+# The event a human CLI command writes when it answers a flow (#1130): a full reply, resume, release,
+# commit-resume, merge or send-back. Automatic resumes never write it.
+HUMAN_ANSWER = "human_answer"
+
+
+def not_driver_activity(ev: Mapping[str, Any]) -> bool:
+    """A row that is not the driver's own work: resume bookkeeping, or a human_answer written by a human command
+    before the drive. The dead-driver record and ticket_metrics skip these."""
+    return resume_bookkeeping(ev) or ev.get("kind") == HUMAN_ANSWER
 
 
 class FlowStop(Exception):

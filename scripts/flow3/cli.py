@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from scripts.flow3 import detach, driver as driver_mod, engine, epic, inbox, record, repoconfig, voice
-from scripts.flow3 import mainsweep, mustdo, principles, questions, scratch, ticket_metrics, tickets, watch
+from scripts.flow3 import mainsweep, mustdo, principles, questions, scratch, ticket_metrics, tickets, tower_view, watch
 from scripts.flow3 import profile as profile_mod
 from scripts.flow3 import stages as stages_mod
 from scripts.flow3.engine import FlowBusy
@@ -219,12 +219,15 @@ def _parser() -> argparse.ArgumentParser:
                         "written (commit or revert those by hand). Refused during an unfinished git operation (merge, "
                         "cherry-pick, revert, rebase, unmerged files), when the PR is already merged, and on done or "
                         "parked flows")
+    p.add_argument("--auto", action="store_true",
+                   help="an automatic resume (Tower's heal); not recorded as a human answer")
 
     p = sub.add_parser("status", help="every flow's stage, state, cost and time")
     _common(p, root=False)
     p.add_argument("--repo-root", default=None, help="show only the repo of this checkout (default: every repo)")
     p.add_argument("--json", action="store_true")
-    p = sub.add_parser("inbox", help="everything waiting for you, oldest first")
+    p = sub.add_parser("inbox", help="everything waiting for you, highest score first (priority, age, quick return, "
+                                     "kind)")
     _common(p, root=False)
     p.add_argument("--repo-root", default=None, help="show only the repo of this checkout (default: every repo)")
     p.add_argument("--json", action="store_true")
@@ -1071,6 +1074,8 @@ def cmd_resume(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: Build
     # The config is read again on resume, so say which in-repo keys are ignored, as `run` does (#922 r4-18).
     if flow.get("repo_root"):
         _warn_ignored_config(Path(str(flow.get("repo_root"))))
+    if not getattr(args, "auto", False):
+        record.human_answer(flow, "commit_resume" if event.commit else "release" if event.release else "resume")
     return _drive(flow, event, args.detach, stages, build_ctx)
 
 
@@ -1090,7 +1095,10 @@ def cmd_status(args: Any) -> int:
 
 
 def cmd_inbox(args: Any) -> int:
-    data = inbox.collect(_scope_repo(args))
+    scope = _scope_repo(args)
+    # Every repo: leave out the ones hidden in Tower. Scoped to one repo: show it even when it is hidden (#1130).
+    skip = tower_view.hidden_repos() if scope is None else frozenset()
+    data = inbox.collect(scope, skip_repos=skip)
     print(json.dumps(data, indent=2, sort_keys=True) if args.json else inbox.render(data).rstrip("\n"))
     return 0
 
@@ -1136,6 +1144,7 @@ def _apply(flow: FlowDir, text: str, build_ctx: BuildCtx) -> Tuple[str, bool]:
     if flow.flow_state().status != "waiting_human":
         return (msg + "\nAll answered. The flow is %s, not waiting, so nothing was restarted."
                 % flow.flow_state().status, False)
+    record.human_answer(flow, "reply")
     return (msg + "\nAll answered.", True)
 
 
@@ -1263,12 +1272,14 @@ def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
         if hold:
             record.journal(flow, "The human merged while the default branch was red (--while-red): %s" % hold)
         event = Event("merge_decision", decision="merge", expect_head=expect)
+        record.human_answer(flow, "merge")
     elif args.send_back is not None:
         notes = args.send_back.strip()
         if not notes:
             raise CliError("--send-back needs notes saying what to change")
         voice.say(flow, notes, source="send_back")
         mustdo.record_sendback(flow, notes)  # one must-do item per point of the note (#1176)
+        record.human_answer(flow, "send_back")
         event = Event("merge_decision", decision="send_back", notes=notes)
     elif args.finish == "sonnet":
         _refuse_if_busy(flow)

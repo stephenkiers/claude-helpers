@@ -316,7 +316,7 @@ def lock_and_siblings():
 # ---- break-it regressions (the stop heal through real ticks) ---------------------------------------
 
 class TickGateway(Gateway):
-    def resume(self, repo, issue, priority=None):
+    def resume(self, repo, issue, priority=None, *, auto=False):
         return self._res("resume", repo, issue)
 
     def drive_answered(self, repo, issue, priority=None):
