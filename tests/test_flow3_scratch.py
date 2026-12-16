@@ -611,8 +611,13 @@ def test_verifier_fails_before_kill(h: Harness, tmp: Path) -> None:
     root = new_dir(tmp, "root")
     folder = dead_folder(tmp, root)
     # The shell ignores SIGTERM, and so does its child, so the group survives TERM and reaches the KILL step.
-    proc = subprocess.Popen(["sh", "-c", 'trap "" TERM; sleep 60'], start_new_session=True)
+    ready = tmp / "trap-ready"
+    proc = subprocess.Popen(["sh", "-c", 'trap "" TERM; : > "$0"; sleep 60', str(ready)], start_new_session=True)
     try:
+        # Wait until the trap is in place; a faster start-time lookup can otherwise send TERM before it is set.
+        deadline = time.time() + 10
+        while not ready.exists() and time.time() < deadline:
+            time.sleep(0.01)
         agents.record(scratch.agents_dir(folder), proc.pid, "check", "stubborn", timeout_secs=30)
         edit_record(folder, proc.pid, started_at=time.time() - 100)
         calls: List[Path] = []
