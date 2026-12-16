@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 from urllib.parse import parse_qs, urlsplit
 
+from scripts.flow3 import hold as flow_hold
 from scripts.workflow import check_queue
 
 from . import (addplan, colors, commands, disk, heals, issue_links, lineup, needs, orchestrator, precedents, reader, refs,
@@ -345,7 +346,7 @@ class TowerApp:
             "/api/receipt": self._receipt, "/api/flow": self._flow, "/api/flow-log": self._flow_log, "/api/disk": self._disk,
             "/api/check-queue": self._check_queue, "/api/check-queue/limits": self._check_limits,
             "/api/command": self._command_status, "/api/merge-gate": self._merge_gate,
-            "/api/ref": self._ref}
+            "/api/ref": self._ref, "/api/hold-preview": self._hold_preview}
         posts: Dict[str, Callable[[Dict[str, Any]], Any]] = {
             "/api/command": self._command, "/api/view": self._view, "/api/orchestrator": self._orchestrator,
             "/api/repo": self._register_repo, "/api/repo/remove": self._remove_repo, "/api/add-plan": self._add_plan,
@@ -638,6 +639,39 @@ class TowerApp:
             raise ApiError(400, "invalid number")
         target = (query.get("target") or [""])[0]
         return {"ref": refs.lookup(repo, target, int(number), config_home())}
+
+    def _hold_preview(self, query: Dict[str, List[str]]) -> Any:
+        """What a hold at (scope, target) would park, and the hold already there. Read-only; writes nothing."""
+        repo = self._repo(self._param(query, "repo"))
+        scope = self._param(query, "scope")
+        if scope not in ("ticket", "epic", "repo"):
+            raise ApiError(400, "scope must be ticket, epic or repo")
+        raw = (query.get("target") or [""])[0]
+        target: Optional[int] = None
+        if scope == "repo":
+            if raw:
+                raise ApiError(400, "a repo hold takes no target")
+        else:
+            if not re.fullmatch(r"[1-9][0-9]{0,8}", raw):
+                raise ApiError(400, "target must be a positive issue number")
+            target = int(raw)
+        try:
+            issues = flow_hold.covered(repo, scope, target)
+        except ValueError as exc:
+            raise ApiError(400, _one_line(str(exc))) from None
+        by_issue: Dict[Any, Dict[str, Any]] = {}
+        for f in reader.snapshot(repo).get("flows") or []:
+            if isinstance(f.get("issue"), int):
+                by_issue.setdefault(f["issue"], f)
+        active = flow_hold.active(repo)
+        existing = next((h.to_dict() for h in active if h.scope == scope and h.target == target), None)
+        covers = []
+        for issue in issues:
+            row = by_issue.get(issue) or {}
+            covers.append({"issue": issue, "title": row.get("title"), "status": row.get("status"),
+                           "stage": row.get("stage"), "running": bool(row.get("alive")),
+                           "held_by": [h.to_dict() for h in flow_hold.holds_for(repo, issue)]})
+        return {"scope": scope, "target": target, "covers": covers, "existing": existing}
 
     def _precedents(self, query: Dict[str, List[str]]) -> Any:
         return precedents.load(self._repo(self._param(query, "repo")))

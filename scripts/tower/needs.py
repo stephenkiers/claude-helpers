@@ -44,6 +44,8 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
         epic_by_issue = epic_labels(tickets.get(repo, []))
         hidden = (repos_view.get(repo) or {}).get("shown") is False
         best: dict[Any, dict[str, Any]] = {}
+        # A held flow is parked by a human, not waiting on one: it is not Needs You.
+        held_flows = {f.get("name") for f in snap.get("flows") or [] if isinstance(f, dict) and f.get("held_by")}
         for key, kind in _KIND_SOURCE:
             items = snap.get(key) or []
             if kind == "merge_gate":  # newest flow first: the same (created, flow) key as Orchestrator._flow_for
@@ -52,6 +54,8 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
             for item in items:
                 issue = item.get("issue")
                 if issue in best:
+                    continue
+                if item.get("cls") == "held" or (item.get("flow") is not None and item.get("flow") in held_flows):
                     continue
                 priority = prio_by_issue.get(issue, "normal")
                 # A stop is never hidden: a quietly failed ticket must always reach the human.
