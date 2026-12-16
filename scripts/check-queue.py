@@ -178,6 +178,8 @@ def _status(args: argparse.Namespace) -> int:
         print("check queue: empty")
         return 0
     now = time.time()
+    if not check_queue.score_available():
+        print("ordering: FIFO (score unavailable)")
     for key, groups in sorted(data.items()):
         first = (groups["running"] or groups["waiting"] or [{}])[0]
         repo = first.get("repo") or "-"

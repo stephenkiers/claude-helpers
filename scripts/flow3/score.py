@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, Tuple
 
-from scripts.flow3.types import STOP_CLASSES
+from scripts.flow3.types import HUMAN_ANSWER, STOP_CLASSES
 
 CardKind = Literal["merge_gate", "question", "stop"]
 
@@ -152,7 +152,6 @@ UNSCORED_PRIORITY = 30
 QUEUE_SCORE_VERSION = 1
 
 _ARRIVAL_KINDS: Mapping[str, str] = {"park": "question", "merge_gate": "merge_gate", "stop": "stop"}
-HUMAN_ANSWER_EVENT = "human_answer"
 
 
 def queue_wait_bonus(waited_secs: float) -> int:
@@ -261,7 +260,7 @@ def carried_parts(events: Sequence[Mapping[str, Any]], question_created: Optiona
             if not isinstance(row, Mapping):
                 continue
             kind = row.get("kind")
-            if kind == HUMAN_ANSWER_EVENT:
+            if kind == HUMAN_ANSWER:
                 when = parse_moment(row.get("ts"))
                 if when is not None:
                     answers.append(when)

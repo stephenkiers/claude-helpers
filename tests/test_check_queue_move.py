@@ -311,4 +311,47 @@ h.test_result("T2: a disabled ceiling is None", cq.max_wait_ceiling() is None)
 os.environ["CLAUDE_CHECK_QUEUE_MAX_WAIT"] = "120"
 h.test_result("T2: a set ceiling is its seconds", cq.max_wait_ceiling() == 120.0)
 
+# -- a failed write --------------------------------------------------------------------------
+def fail_on(method_owner, name, bad):
+    real = getattr(method_owner, name)
+
+    def fake(*args, **kwargs):
+        if bad(*args):
+            raise OSError("disk full")
+        return real(*args, **kwargs)
+
+    setattr(method_owner, name, fake)
+    return lambda: setattr(method_owner, name, real)
+
+
+def events():
+    path = state_dir / "events.jsonl"
+    return [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
+
+
+for label_, owner, attr, bad in (
+        ("writing aside", Path, "write_text", lambda p, *a: p.name == fname(3) + ".tmp"),
+        ("the target swap", cq.os, "replace", lambda src_, dst: dst.endswith(fname(3)))):
+    reset()
+    for n, lbl in ((1, "a"), (2, "b"), (3, "c")):
+        write(n, lbl)
+    seen_events = len(events())
+    restore = fail_on(owner, attr, bad)
+    try:
+        res = mv(3, "front")
+    finally:
+        restore()
+    new_events = events()[seen_events:]
+    h.test_result("a move that fails at %s returns reason 'error'" % label_,
+                  (res.ok, res.reason) == (False, "error"), str(res))
+    h.test_result("a move that fails at %s leaves the target unmoved and no .tmp files" % label_,
+                  not cq.is_moved(read(3)) and not list(state_dir.glob("*.json.tmp")), str(read(3)))
+    if attr == "write_text":
+        h.test_result("nothing is changed or logged when no file was swapped in",
+                      not cq.is_moved(read(1)) and not cq.is_moved(read(2)) and new_events == [], str(new_events))
+    else:
+        h.test_result("a partial move logs `moved` with partial true and the pinned files",
+                      [(e.get("event"), e.get("partial"), e.get("pinned")) for e in new_events]
+                      == [("moved", True, [fname(1)])], str(new_events))
+
 h.summarize_and_exit()

@@ -217,8 +217,16 @@ torn_dir = TMP / "flow-torn"
 torn_dir.mkdir()
 (torn_dir / "questions.json").write_text(json.dumps({"created": QR_CREATED}))
 torn = queue_score.inputs_for(FakeFlow(torn_dir, ValueError("torn events.jsonl")))
+tail_dir = TMP / "flow-torn-tail"
+tail_dir.mkdir()
+(tail_dir / "questions.json").write_text(json.dumps({"created": QR_CREATED}))
 h.test_result("9. events() raising ValueError gives every boost 0 and the fresh priority",
               torn == QueueScore(REPO, 1, 80, 0, 0, 0, 0), str(torn))
+good_lines = "".join(json.dumps(row) + "\n" for row in QR_EVENTS)
+(tail_dir / "events.jsonl").write_text(good_lines + '{"kind": "pa')
+tail = queue_score.inputs_for(FakeFlow(tail_dir, ValueError("torn events.jsonl")))
+(tail_dir / "events.jsonl").write_text('{"kind": "pa\n' + good_lines)
+middle = queue_score.inputs_for(FakeFlow(tail_dir, ValueError("torn events.jsonl")))
 bare_dir, batch_dir = TMP / "flow-bare", TMP / "flow-batch"
 bare_dir.mkdir()
 batch_dir.mkdir()
@@ -226,6 +234,8 @@ batch_dir.mkdir()
 no_file = queue_score.inputs_for(FakeFlow(bare_dir, QR_EVENTS))
 with_file = queue_score.inputs_for(FakeFlow(batch_dir, QR_EVENTS))
 p = score.carried_parts(QR_EVENTS, None)
+h.test_result("9. a torn last events line is skipped; a bad earlier line still gives zeros",
+              tail == with_file and middle == QueueScore(REPO, 1, 80, 0, 0, 0, 0), f"tail={tail}, middle={middle}")
 h.test_result("9. no questions.json gives the question_created=None result (with the file it differs: qr 30)",
               no_file == QueueScore(REPO, 1, 80, p.age, p.quick_return, p.kind, p.broken_merge)
               and with_file.quick_return == 30,

@@ -149,9 +149,25 @@ def _import_repoconfig() -> Any:
         return repoconfig
 
 
+_score_modules: List[Any] = []
+"""Empty until the first import attempt, then holds its result: the score module, or None."""
+
+
 def _import_score() -> Any:
     """The scripts.flow3.score module, or None on any import failure (then every unmoved ticket totals 30
-    with no wait bonus, which is plain arrival order)."""
+    with no wait bonus, which is plain arrival order). The result is kept for the life of the process, and a
+    failure is reported once on stderr."""
+    if not _score_modules:
+        _score_modules.append(_load_score())
+    return _score_modules[0]
+
+
+def score_available() -> bool:
+    """Whether unmoved checks are ordered by score; False means arrival order. Never raises."""
+    return _import_score() is not None
+
+
+def _load_score() -> Any:
     try:
         try:
             from scripts.flow3 import score
@@ -162,7 +178,8 @@ def _import_score() -> Any:
                 sys.path.insert(0, repo_root)
             from scripts.flow3 import score
             return score
-    except Exception:
+    except Exception as exc:
+        _warn("score unavailable, ordering is first in, first out (%s)" % str(exc)[:200])
         return None
 
 
@@ -752,14 +769,15 @@ class MoveResult(NamedTuple):
     position: Optional[int] = None
     from_position: Optional[int] = None
     crossed_band: bool = False
-    # 'gone' | 'running' | 'legacy' when not ok
+    # 'gone' | 'running' | 'legacy' | 'error' when not ok
     reason: str = ""
 
 
 MOVE_TARGETS = ("front", "up", "down")
 MOVE_REASONS = {"gone": "no longer waiting (the check finished or was replaced)",
                 "running": "already running",
-                "legacy": "an old-format ticket cannot be moved"}
+                "legacy": "an old-format ticket cannot be moved",
+                "error": "could not write the queue files; check the queue's order before retrying"}
 
 
 def move(key: str, ticket: str, enqueued: object, to: str,
@@ -781,6 +799,9 @@ def move(key: str, ticket: str, enqueued: object, to: str,
     `granted`, `pid`, `limit`, `priority` and `score` are never touched and no ticket is removed. A move that
     changes nothing (already first or last) succeeds without a write or an event. A `moved` event records
     the from and to positions and `pinned`, the files newly given a band and order (not the target).
+    All new files are written aside first and then swapped in, the target last. An OSError returns reason
+    'error': one before the first swap changes nothing, and one after it logs the `moved` event with
+    `partial: true`.
     Raises ValueError for a bad `to` or ticket name.
     """
     if to not in MOVE_TARGETS:
@@ -826,20 +847,18 @@ def move(key: str, ticket: str, enqueued: object, to: str,
         if not isinstance(data, dict) or "granted" in data:
             return MoveResult(False, reason="gone" if not isinstance(data, dict) else "running")
 
-        pinned: List[str] = []
+        writes: List[Tuple[str, Dict[str, object], bool]] = []  # (file, new body, newly pinned)
+        target_body: Dict[str, object] = {}
         for i, t in enumerate(prefix):
             fname = str(t["_file"])
             order = float(i + 1)
             if t is target:
                 data["band"] = band
                 data["order"] = order
-                tmp = state_dir / (ticket + ".tmp")
-                tmp.write_text(json.dumps(data))
-                os.replace(str(tmp), str(path))
+                target_body = data
                 continue
-            other_path = state_dir / fname
             try:
-                other = json.loads(other_path.read_text())
+                other = json.loads((state_dir / fname).read_text())
             except (OSError, ValueError):
                 continue
             if not isinstance(other, dict) or "granted" in other or other.get("enqueued") != t.get("enqueued"):
@@ -847,11 +866,34 @@ def move(key: str, ticket: str, enqueued: object, to: str,
             newly = not is_moved(other)
             other["band"] = band
             other["order"] = order
-            tmp = state_dir / (fname + ".tmp")
-            tmp.write_text(json.dumps(other))
-            os.replace(str(tmp), str(other_path))
-            if newly:
-                pinned.append(fname)
+            writes.append((fname, other, newly))
+        writes.append((ticket, target_body, False))
+
+        pinned: List[str] = []
+        swapped = 0
+        failed = False
+        try:
+            for fname, body, _ in writes:
+                (state_dir / (fname + ".tmp")).write_text(json.dumps(body))
+            for fname, _, newly in writes:
+                os.replace(str(state_dir / (fname + ".tmp")), str(state_dir / fname))
+                swapped += 1
+                if newly:
+                    pinned.append(fname)
+        except OSError:
+            failed = True
+            for fname, _, _ in writes:
+                try:
+                    (state_dir / (fname + ".tmp")).unlink()
+                except OSError:
+                    pass
+        if failed:
+            if swapped:
+                _log_event(state_dir, {"event": "moved", "ticket": ticket, "label": str(data.get("label") or ""),
+                                       "to": to, "from_position": old + 1, "position": new + 1,
+                                       "crossed_band": crossed, "pinned": pinned, "partial": True,
+                                       "at": time.time()})
+            return MoveResult(False, reason="error")
         _log_event(state_dir, {"event": "moved", "ticket": ticket, "label": str(data.get("label") or ""),
                                "to": to, "from_position": old + 1, "position": new + 1,
                                "crossed_band": crossed, "pinned": pinned, "at": time.time()})

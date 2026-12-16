@@ -96,20 +96,23 @@ class Stop(Exception):
     pass
 
 
-def guarded_slot(h: Harness, label: str, step_hook) -> "IO[str] | None":
+def guarded_slot(h: Harness, label: str, step_hook, reach=lambda: 1, wall_step: float = 0.0) -> "IO[str] | None":
     """Run _take_slot under a fake clock (advanced only by _sleep, 0.5 s per poll) with slot 0 reserved for
-    an outranking waiter. `step_hook(clock_after_sleep)` may raise Stop or lock/unlock slot 0."""
+    an outranking waiter while `reach()` is 1. `step_hook(clock_after_sleep)` may raise Stop or lock/unlock
+    slot 0. `wall_step` moves only the wall clock forward on every poll."""
     clock = [1000.0]
-    fake_time = types.SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0])
+    wall = [0.0]
+    fake_time = types.SimpleNamespace(time=lambda: clock[0] + wall[0], monotonic=lambda: clock[0])
     saved = (runner.time, runner._sleep, runner._outranking_reach)
 
     def fake_sleep(_secs: float) -> None:
         step_hook(clock[0] + 0.5)
         clock[0] += 0.5
+        wall[0] += wall_step
 
     runner.time = fake_time  # type: ignore[assignment]
     runner._sleep = fake_sleep
-    runner._outranking_reach = lambda mine, pid, now=None, seen=None: 1  # type: ignore[assignment]
+    runner._outranking_reach = lambda mine, pid, now=None, seen=None: reach()  # type: ignore[assignment]
     os.environ["FLOW3_SLOTS"] = "1"
     try:
         return runner._take_slot()
@@ -167,6 +170,36 @@ def test_26(h: Harness) -> None:
         h.test_result("26c: taken 2.0 s after slot 0 was free again (1001.5 + 2.0), forced",
                       abs(float(ev.get("at", 0)) - 1003.5) < 1e-6 and ev.get("forced") is True, repr(ev))
         runner._release_slot(fh)
+    # 26d: slot 0 stops being reserved (and is busy) for a while, then is reserved again.
+    reach: List[int] = [1]
+
+    def reserved_again(t: float) -> None:
+        if abs(t - 1001.0) < 1e-6:
+            reach[0] = 0
+            held[0] = try_lock(0)
+        elif abs(t - 1003.0) < 1e-6:
+            reach[0] = 1
+            runner._release_slot(held[0])
+            held[0] = None
+
+    fh = guarded_slot(h, "stale", reserved_again, reach=lambda: reach[0])
+    if held[0] is not None:
+        runner._release_slot(held[0])
+        held[0] = None
+    ev = last_event() if fh is not None else {}
+    h.test_result("26d: a slot reserved again starts a new 2.0 s window (1003.0 + 2.0)",
+                  abs(float(ev.get("at", 0)) - 1005.0) < 1e-6, repr(ev.get("at")))
+    if fh is not None:
+        runner._release_slot(fh)
+
+    # 26e: the wall clock jumps forward; the grace follows the monotonic clock.
+    fh = guarded_slot(h, "jump", lambda t: None, wall_step=3600.0)
+    ev = last_event() if fh is not None else {}
+    h.test_result("26e: a wall-clock jump does not shorten the 2.0 s window",
+                  abs(float(ev.get("at", 0)) - (1002.0 + 4 * 3600.0)) < 1e-6, repr(ev.get("at")))
+    if fh is not None:
+        runner._release_slot(fh)
+
     h.test_result("26: no waiter files left behind", not list(WAITERS.glob("*.json")) if WAITERS.is_dir() else True)
 
 
