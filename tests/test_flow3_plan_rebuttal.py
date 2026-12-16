@@ -368,10 +368,12 @@ h.test_result("T7: a new split id in batch 2 gets its own round",
               and card_of(ctx, "s7b").get("panel") is True, repr((res, exc, [c["label"] for c in second])))
 h.test_result("T7: an id already seen is not put through a second round",
               all("s7a" not in c["prompt"] for c in second) and len(second) == 3)
-h.test_result("T7: the reused id's card is the stored post-round version",
-              card_of(ctx, "s7a").get("panel") is True
-              and (experts_by_who(card_of(ctx, "s7a")).get(RACHEL) or {}).get("why", "").startswith("ARG-RACHEL-s7a"),
-              repr(card_of(ctx, "s7a")))
+# #1217: an id the human already answered is not asked again; its stored post-round version is kept, not redone.
+s7a_final = ((((ctx.flow.data("plan") or {}).get("rebuttal") or {}).get("final") or {}).get("s7a") or {}).get("q") or {}
+h.test_result("T7: the answered id is not re-carded and its stored post-round version is kept",
+              card_of(ctx, "s7a") == {} and s7a_final.get("panel") is True
+              and next((v for v in s7a_final.get("expert_views") or [] if v.get("expert") == RACHEL), {}).get("why", "").startswith("ARG-RACHEL-s7a"),
+              repr((card_of(ctx, "s7a"), s7a_final)))
 
 ctx = make_ctx()
 script([router()] + experts() + [
