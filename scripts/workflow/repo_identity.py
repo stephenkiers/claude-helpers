@@ -48,6 +48,18 @@ def _config_stamp(repo_root: Path) -> Optional[Tuple[str, int, int]]:
     return str(common), st.st_mtime_ns, st.st_size
 
 
+def common_dir_from_files(repo_root: Path) -> Optional[str]:
+    """The resolved git common dir of a checkout or linked worktree, read from its `.git` entry without running
+    git; None when that cannot be done (nested or bare path, no HEAD file), so the caller asks git."""
+    stamp = _config_stamp(Path(repo_root))
+    if stamp is None or not (Path(stamp[0]) / "HEAD").is_file():
+        return None
+    try:
+        return str(Path(stamp[0]).resolve())
+    except OSError:
+        return None
+
+
 def _origin_url(repo_root: Path) -> str:
     """_read_origin_url, remembered per repo until its git config file changes (one `git remote` per repo, not
     one per call). Nothing is remembered when the config file cannot be found."""

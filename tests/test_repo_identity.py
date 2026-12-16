@@ -135,4 +135,21 @@ try:
 finally:
     repo_identity._read_origin_url = _real_read
 
+# common_dir_from_files answers without git and agrees with git; it declines what it cannot read.
+def _git_common(path):
+    out = subprocess.run(["git", "-C", str(path), "rev-parse", "--git-common-dir"], stdout=subprocess.PIPE,
+                         universal_newlines=True, check=True).stdout.strip()
+    p = Path(out)
+    return str((p if p.is_absolute() else Path(path) / p).resolve())
+
+
+h.test_result("common dir of a checkout matches git",
+              repo_identity.common_dir_from_files(cached) == _git_common(cached))
+h.test_result("common dir of a linked worktree is the main checkout's",
+              repo_identity.common_dir_from_files(linked) == _git_common(cached) == _git_common(linked))
+h.test_result("common dir of a plain folder is None", repo_identity.common_dir_from_files(TMP / "no-such-dir") is None)
+(cached / "sub").mkdir(exist_ok=True)
+h.test_result("common dir of a folder inside a repo is None (git decides)",
+              repo_identity.common_dir_from_files(cached / "sub") is None)
+
 h.summarize_and_exit()
