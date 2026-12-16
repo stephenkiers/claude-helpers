@@ -552,6 +552,10 @@ CARD_MATCHER: Schema = _obj(
     required=["groups"],
 )
 
+# Which open issue, if any, already tracks a review finding (review_route.judge_borderline, #1210). `issue` is one of
+# the numbers offered, or 0 when none is the same problem.
+DUP_JUDGE: Schema = _obj({"issue": _INT, "reason": _STR}, required=["issue"])
+
 PRINCIPLE_RESOLVER: Schema = _obj(
     {
         "results": _arr(
@@ -641,6 +645,7 @@ BY_ROLE: Dict[str, Schema] = {
     "resolver": PRINCIPLE_RESOLVER,
     "epic_matcher": EPIC_MATCHER,
     "card_matcher": CARD_MATCHER,
+    "dup_judge": DUP_JUDGE,
     "voice": VOICE,
     "pr_text": PR_TEXT,
     "finding_summary": FINDING_SUMMARY,
