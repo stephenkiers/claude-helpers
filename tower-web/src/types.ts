@@ -600,6 +600,10 @@ export interface LineupTicket {
   typical_secs?: number | null;
   /** Wait ceiling in seconds; null = none. */
   ceiling_secs?: number | null;
+  /** The ticket's queue score (higher is granted first within its band). */
+  score?: number;
+  /** True when a score record with an issue backs the score. */
+  scored?: boolean;
 }
 
 export type MoveTo = "front" | "up" | "down";
