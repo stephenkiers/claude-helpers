@@ -866,6 +866,109 @@ res = plan.run(ctx)
 h.test_result("a model cannot force a card with must_ask: the driver strips it and the detail is settled as before",
               res.kind == "done", repr(res))
 
+# ---- #1217: a recorded answer reaches the next revise; answered ids are reused; the cap stop can be resumed ----
+def bad_plan():
+    doc = good_plan()
+    doc["units"][1]["acceptance"] = ["c1"]  # c2 is listed by no unit: the driver's validation fails
+    return doc
+
+
+ctx = make_ctx()
+script([router()] + experts() + [
+    {"role": "plan_synthesis", "output": {"status": "needs_answers", "questions": [q("h1", "architecture")],
+                                          "plan": bad_plan()}}, verdict("h1")])
+plan.run(ctx)
+questions.apply_reply(ctx, "h1: a")
+script([AUDIT_PASS, synth_done()])
+res = plan.run(ctx)
+syn = invocations("plan_synthesis")
+h.test_result("#1217: an answer kept with the draft reaches the next validation revise's New answers section",
+              res.kind == "done" and len(syn) == 1 and "mechanical validation" in syn[0]["prompt"]
+              and "Question h1" in syn[0]["prompt"] and "Chosen option: a" in syn[0]["prompt"]
+              and "(no new answers)" not in syn[0]["prompt"]
+              and not ctx.flow.data("plan").get("unsent_answers"),
+              repr((res, [c["prompt"][-700:] for c in syn])))
+
+_rounds = plan.MAX_QUESTION_ROUNDS
+try:
+    plan.MAX_QUESTION_ROUNDS = 1  # one round used: a repeat counted as a round would stop at the cap
+    ctx = make_ctx()
+    script([router()] + experts() + [synth_asks(q("h1", "architecture")), verdict("h1")])
+    plan.run(ctx)
+    questions.apply_reply(ctx, "h1: b")
+    script([synth_asks(q("h1", "architecture")), synth_done(), AUDIT_PASS])
+    exc = stop_of(ctx)
+    d = ctx.flow.data("plan")
+    syn = invocations("plan_synthesis")
+    h.test_result("#1217: a synthesis question whose id is already answered is not asked again and adds no round",
+                  exc is None and d.get("phase") == "done" and d["q_rounds"] == 1 and questions.open_batch(ctx.flow) is None
+                  and len(syn) == 2 and "Question h1 (already answered earlier" in syn[1]["prompt"]
+                  and "Chosen option: b" in syn[1]["prompt"], repr((exc, d.get("q_rounds"), len(syn))))
+
+    ctx = make_ctx()
+    script([router()] + experts() + [synth_asks(q("h1", "architecture")), verdict("h1")])
+    plan.run(ctx)
+    questions.apply_reply(ctx, "h1: b")
+    script([synth_asks(q("h1", "architecture")), synth_asks_with_draft(q("h1", "architecture")), AUDIT_PASS])
+    exc = stop_of(ctx)
+    d = ctx.flow.data("plan")
+    h.test_result("#1217: asked again after the earlier answer was re-sent, the plan written beside it is used",
+                  exc is None and d.get("phase") == "done" and len(invocations("plan_synthesis")) == 2
+                  and d["q_rounds"] == 1, repr((exc, d.get("phase"))))
+
+    ctx = make_ctx()
+    script([router()] + experts() + [synth_asks(q("h1", "architecture")), verdict("h1")])
+    plan.run(ctx)
+    questions.apply_reply(ctx, "h1: b")
+    script([synth_asks(q("h1", "architecture")), synth_asks(q("h1", "architecture"))])
+    exc = stop_of(ctx)
+    h.test_result("#1217: a synthesis that keeps repeating an answered question with no plan stops, saying resume helps",
+                  exc is not None and exc.cls == "runner" and "already answered" in exc.reason
+                  and "plain resume" in exc.reason, repr(exc))
+    script([synth_done(), AUDIT_PASS])
+    exc = stop_of(ctx)
+    syn = invocations("plan_synthesis")
+    h.test_result("#1217: a plain resume after that stop re-sends the earlier answer and the plan goes on",
+                  exc is None and ctx.flow.data("plan").get("phase") == "done" and len(syn) == 1
+                  and "Question h1 (already answered earlier" in syn[0]["prompt"], repr((exc, len(syn))))
+
+    ctx = make_ctx()
+    script([router()] + experts() + [synth_asks(q("h1", "architecture")), verdict("h1")])
+    plan.run(ctx)
+    questions.apply_reply(ctx, "h1: b")
+    script([synth_asks(q("h2", "architecture"))])
+    exc = stop_of(ctx)
+    h.test_result("#1217: a new question past the round cap stops, and the stop says a plain resume asks it",
+                  exc is not None and "question rounds" in exc.reason and "plain resume" in exc.reason, repr(exc))
+    script([verdict("h2")])
+    exc = stop_of(ctx)
+    cards = (questions.open_batch(ctx.flow) or {}).get("cards") or []
+    h.test_result("#1217: resuming the round-cap stop asks the question as one more round, with no hand edit",
+                  exc is None and [c["id"] for c in cards] == ["h2"] and ctx.flow.data("plan")["q_rounds"] == 2,
+                  repr((exc, [c.get("id") for c in cards])))
+    questions.apply_reply(ctx, "h2: b")
+    script([synth_done(), AUDIT_PASS])
+    exc = stop_of(ctx)
+    h.test_result("#1217: once answered, the extra round's answer goes to the synthesis and the plan finishes",
+                  exc is None and ctx.flow.data("plan").get("phase") == "done"
+                  and "Question h2" in invocations("plan_synthesis")[0]["prompt"], repr(exc))
+finally:
+    plan.MAX_QUESTION_ROUNDS = _rounds
+
+ctx = make_ctx()
+script([router()] + experts() + [synth_beyond()])
+plan.run(ctx)
+questions.apply_reply(ctx, "beyond-b1: fix")
+script([synth_done(), AUDIT_PASS])
+plan.run(ctx)
+aud = invocations("plan_auditor")
+h.test_result("#1217: the auditor is told what an answered beyond card's chosen option means, not only its label",
+              len(aud) == 1 and "beyond-b1" in aud[0]["prompt"]
+              and "the chosen option means: COST-B1 two more files" in aud[0]["prompt"],
+              aud[0]["prompt"][-1500:] if aud else "no audit")
+h.test_result("#1217: the auditor template says to judge a beyond answer by what its chosen option means",
+              "not against the option's label alone" in (ROOT / "prompts" / "flow3" / "plan_auditor.md").read_text())
+
 # The three planning templates carry the driver tag and one byte-identical comments block (D15)
 _tmpl = [(ROOT / "prompts" / "flow3" / (n + ".md")).read_text()
          for n in ("plan_expert", "plan_carl", "plan_synthesis", "plan_auditor")]

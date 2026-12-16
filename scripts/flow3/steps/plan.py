@@ -47,6 +47,12 @@ CONFIRM_ID = "plan-confirm"
 READ_ONLY = ("Read", "Grep", "Glob")
 # Question rounds the synthesis may open before the step gives up (the first, and one more).
 MAX_QUESTION_ROUNDS = 2
+# What a revise prompt says when it carries no answers.
+NO_ANSWERS = "(no new answers)"
+# The stop kinds a plain resume clears (see _clear_stop): a stop at the question-round cap grants one more round,
+# and a stop on a synthesis that keeps re-asking an answered question re-sends that answer once more.
+STOP_ROUNDS = "rounds"
+STOP_REPEAT = "repeat"
 # Rebuttal calls per plan: (MAX_EXPERTS + 2 for Nick and Carl) * rounds.
 MAX_REBUTTAL_CALLS: int = (MAX_EXPERTS + 2) * MAX_QUESTION_ROUNDS
 # The retry policy for an expert's call (MAX_RESUMABLE_ATTEMPTS, RUN_LEVEL_CLASSES) lives in scripts/flow3/retry.py,
@@ -439,10 +445,28 @@ def _first_synthesis(ctx: Ctx, d: Dict[str, Any], inp: Dict[str, str]) -> None:
     _take(ctx, d, _call(ctx, _spec(ctx, "plan_synthesis", prompt, "synthesis")), "plan synthesis")
 
 
+def _queue_unsent(d: Dict[str, Any], text: str) -> None:
+    """Keep answer text the synthesis session has not heard yet, for the next resume to carry (#1217)."""
+    if text.strip():
+        d["unsent_answers"] = list(d.get("unsent_answers") or []) + [text]
+
+
 def _resume(ctx: Ctx, d: Dict[str, Any], template: str, **values: str) -> None:
+    """
+    Resume the synthesis session. Answers recorded since the session last heard any (a kept draft's answers, an
+    already-answered question it repeated) go into the prompt's answers section, whatever the revise is for: a
+    validation or audit revise that said "(no new answers)" while an answer was waiting lost it, and the synthesis
+    asked the same question again (#1217). They are cleared only once the call has returned.
+    """
+    unsent = "\n\n".join(str(t) for t in d.get("unsent_answers") or [] if str(t).strip())
+    if unsent and "answers" in values:
+        given = values["answers"]
+        values["answers"] = unsent if given.strip() in ("", NO_ANSWERS) else unsent + "\n\n" + given
     prompt = prompts.render(template, directions=voice.directions_text(ctx.flow), **values)
-    _take(ctx, d, _call(ctx, _spec(ctx, "plan_synthesis", prompt, "synthesis", resume=d.get("session"))),
-          "plan synthesis")
+    result = _call(ctx, _spec(ctx, "plan_synthesis", prompt, "synthesis", resume=d.get("session")))
+    if unsent and "answers" in values:
+        d.pop("unsent_answers", None)
+    _take(ctx, d, result, "plan synthesis")
 
 
 def _keep_draft(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer]) -> bool:
@@ -474,6 +498,8 @@ def _keep_draft(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer]) -> bool
                 return False
     d["syn"] = {"status": "done", "plan": syn["plan"], "questions": []}
     d["draft_kept"] = True
+    # The session never heard these answers. If it is resumed later (a validation or audit revise), it must (#1217).
+    _queue_unsent(d, questions.answers_for_prompt(answers))
     _save(ctx, d)
     record.journal(ctx.flow, "Plan: every question was answered with its recommended option, so the draft plan "
                              "written with the questions was kept and the synthesis was not called again.")
@@ -490,15 +516,44 @@ def _note_answers(d: Dict[str, Any], answers: Dict[str, Answer]) -> None:
         else:
             who = questions.source_label(a.source)
         d.setdefault("qa", []).append({"id": qid, "question": asked.get(qid, ""), "answer": a.text,
-                                       "by": who, "reason": a.reason, "source": a.source})
+                                       "by": who, "reason": a.reason, "source": a.source, "option": a.option_id})
 
 
 def _qa_text(d: Dict[str, Any]) -> str:
+    """The answers so far, one line each. An answer to a beyond-the-ticket card also says what the chosen option
+    means (its consequence), so "Fix it in this ticket" is read as the fix the card described (#1217)."""
     qa = d.get("qa") or []
     if not qa:
         return "(no questions were asked)"
-    return "\n".join("- %s: %s -> %s (decided by %s%s)" % (
-        q["id"], q["question"], q["answer"], q["by"], "; " + q["reason"] if q["reason"] else "") for q in qa)
+    lines: List[str] = []
+    for q in qa:
+        line = "- %s: %s -> %s (decided by %s%s)" % (
+            q["id"], q["question"], q["answer"], q["by"], "; " + q["reason"] if q["reason"] else "")
+        means = plan_beyond.chosen_consequence(d, str(q["id"]), str(q.get("option") or ""), str(q.get("answer") or ""))
+        if means:
+            line += "; the chosen option means: %s" % means
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def _answered(d: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """The recorded answer for each question id, the latest one when an id was answered twice."""
+    return {str(q.get("id")): q for q in d.get("qa") or [] if isinstance(q, dict) and str(q.get("id") or "")}
+
+
+def _reused_text(ids: List[str], answered: Dict[str, Dict[str, Any]]) -> str:
+    """Prompt text for questions the synthesis asked again although they were already answered."""
+    blocks: List[str] = []
+    for qid in ids:
+        a = answered[qid]
+        blocks.append("\n".join([
+            "Question %s (already answered earlier; do not ask it again)" % qid,
+            "  Chosen option: %s" % (a.get("option") or "(not recorded)"),
+            "  Answer: %s" % a.get("answer", ""),
+            "  Decided by: %s" % a.get("by", ""),
+            "  Reason: %s" % (a.get("reason") or "(none given)"),
+        ]))
+    return "\n\n".join(blocks)
 
 
 def _settle(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], tag: str, source_role: str,
@@ -1480,7 +1535,7 @@ def _revise(ctx: Ctx, d: Dict[str, Any], gaps: List[str], answers: Dict[str, Ans
     d["audit_handled"] = True
     if answers:
         _note_answers(d, answers)
-    answer_text = questions.answers_for_prompt(answers) if answers else "(no new answers)"
+    answer_text = questions.answers_for_prompt(answers) if answers else NO_ANSWERS
     if gaps:
         _resume(ctx, d, "plan_synthesis_gaps", gaps="\n".join("- " + g for g in gaps), answers=answer_text)
     else:
@@ -1613,6 +1668,79 @@ def _finish(ctx: Ctx, d: Dict[str, Any]) -> StageResult:
     return StageResult("done", {})
 
 
+# -- repeated and capped questions (#1217) -----------------------------------------------------
+
+def _drop_answered(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]],
+                   extra: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], str]:
+    """
+    Take out of the synthesis's questions every one whose id already has a recorded answer: it is never asked
+    again and never counts as a question round. Returns (the questions still to ask, what happened):
+
+    - "" when nothing was repeated, or the repeats were set aside beside new questions (their answers then go
+      with the next resume of the synthesis);
+    - "resumed" when only repeats were asked: the synthesis was resumed with their earlier answers, once per id;
+    - "kept" when the synthesis repeated answered questions it had already been re-sent, and wrote a plan beside
+      them: that plan is taken as done.
+
+    A synthesis that repeats an already re-sent question and writes no plan stops; a plain resume re-sends the
+    answers once more (_clear_stop).
+    """
+    answered = _answered(d)
+    repeats = [str(q.get("id")) for q in qs if str(q.get("id")) in answered]
+    if not repeats:
+        return qs, ""
+    rest = [q for q in qs if str(q.get("id")) not in answered]
+    sent: List[str] = list(d.get("reused_sent") or [])
+    fresh = [i for i in repeats if i not in sent]
+    record.journal(ctx.flow, "Plan: the synthesis asked again what was already answered (%s); the earlier answer "
+                             "is used and the question is not asked again." % ", ".join(repeats))
+    if rest or extra:
+        # New questions are asked as usual; the earlier answers go with the resume that follows them.
+        _queue_unsent(d, _reused_text(repeats, answered))
+        d["reused_sent"] = sent + fresh
+        d["syn"] = dict(d["syn"], questions=rest)
+        _save(ctx, d)
+        return rest, ""
+    syn = d["syn"]
+    if fresh:
+        d["reused_sent"] = sent + fresh
+        _save(ctx, d)
+        _resume(ctx, d, "plan_synthesis_answers", answers=_reused_text(repeats, answered))
+        return [], "resumed"
+    if isinstance(syn.get("plan"), dict):
+        d["syn"] = {"status": "done", "plan": syn["plan"], "questions": []}
+        _save(ctx, d)
+        record.journal(ctx.flow, "Plan: the synthesis was given those answers again and still asked; the plan it "
+                                 "wrote beside the questions is used.")
+        return [], "kept"
+    d["stopped_on"] = STOP_REPEAT
+    _save(ctx, d)
+    raise FlowStop("runner", "the plan synthesis keeps asking questions that are already answered (%s), and wrote "
+                   "no plan. A plain resume sends it the earlier answers once more; to steer the plan, say what "
+                   "you want and then resume" % ", ".join(repeats),
+                   tried=["sent the earlier answers back to the synthesis once"])
+
+
+def _clear_stop(ctx: Ctx, d: Dict[str, Any]) -> None:
+    """
+    A resume after a plan stop that the stored synthesis output would only repeat moves it on, so a plain
+    resume never fails the same way again (#1217): after the question-round cap, one more round is allowed;
+    after a synthesis kept repeating answered questions, their answers are sent once more.
+    """
+    kind = d.pop("stopped_on", None)
+    if kind is None:
+        return
+    if kind == STOP_ROUNDS:
+        d["extra_rounds"] = int(d.get("extra_rounds") or 0) + 1
+        record.journal(ctx.flow, "Plan: resumed after the question-round cap; the synthesis's questions are asked "
+                                 "as one more round.")
+    elif kind == STOP_REPEAT:
+        d["reused_sent"] = []
+        record.journal(ctx.flow, "Plan: resumed after the synthesis kept asking answered questions; their answers "
+                                 "are sent to it once more.")
+    _save(ctx, d)
+
+
 # -- the stage --------------------------------------------------------------------------------
 
 def run(ctx: Ctx) -> StageResult:
@@ -1639,6 +1767,7 @@ def run(ctx: Ctx) -> StageResult:
         d["phase"] = "synthesis"
         _first_synthesis(ctx, d, inp)
     d.setdefault("q_rounds", 0)
+    _clear_stop(ctx, d)
 
     while True:
         waiting = d.get("waiting")
@@ -1700,13 +1829,21 @@ def run(ctx: Ctx) -> StageResult:
         qs = [q for q in syn.get("questions") or [] if isinstance(q, dict)]
         plan_beyond.auto_decide(ctx, d, lambda dd: _save(ctx, dd))  # file or leave without a card (#1066)
         extra = plan_beyond.pending(d)
+        qs, repeat_step = _drop_answered(ctx, d, qs, extra)
+        if repeat_step:
+            continue  # the synthesis output changed: read it again
         if syn.get("status") == "needs_answers" or qs or extra:
             if not qs and not extra:
                 raise FlowStop("runner", "the plan synthesis asked for answers but gave no questions",
                                tried=["called the synthesis once"] + (["resumed it with answers"] if d["q_rounds"] else []))
-            if qs and d["q_rounds"] >= MAX_QUESTION_ROUNDS:
-                raise FlowStop("runner", "the plan synthesis still needs answers after %d question rounds"
-                               % d["q_rounds"], tried=["answered %d batches of questions" % d["q_rounds"]])
+            limit = MAX_QUESTION_ROUNDS + int(d.get("extra_rounds") or 0)
+            if qs and d["q_rounds"] >= limit:
+                d["stopped_on"] = STOP_ROUNDS
+                _save(ctx, d)
+                raise FlowStop("runner", "the plan synthesis still needs answers after %d question rounds. A plain "
+                               "resume asks its new questions anyway, as one more round; to steer the plan "
+                               "first, say what you want and then resume" % d["q_rounds"],
+                               tried=["answered %d batches of questions" % d["q_rounds"]])
             if qs:
                 qs = _deliberate(ctx, d, qs, inp)
                 d["q_rounds"] += 1
@@ -1757,7 +1894,7 @@ def run(ctx: Ctx) -> StageResult:
             _resume(ctx, d, "plan_synthesis_gaps",
                     gaps="The plan failed the driver's mechanical validation:\n"
                          + "\n".join("- " + e for e in errors),
-                    answers="(no new answers)")
+                    answers=NO_ANSWERS)
             continue
         bad_home = home_errors(syn["plan"])
         if bad_home and not d.get("home_sent"):
@@ -1766,7 +1903,7 @@ def run(ctx: Ctx) -> StageResult:
             _resume(ctx, d, "plan_synthesis_gaps",
                     gaps="Some test_spec items name a bad `home` (the owner suite the test belongs in):\n"
                          + "\n".join("- " + e for e in bad_home),
-                    answers="(no new answers)")
+                    answers=NO_ANSWERS)
             continue
         d["home_warnings"] = bad_home  # kept, not a stop: the later tidy stage needs only a usable home
         stop = plan_split_step.check(ctx, d, _settle, lambda dd: _save(ctx, dd))
