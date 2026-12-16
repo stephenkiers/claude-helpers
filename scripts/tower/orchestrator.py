@@ -61,6 +61,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
 
+from scripts.flow3 import hold
 from scripts.workflow import check_queue
 
 from . import commands, heals, precedents, reader, tickets, timeline, timings
@@ -208,6 +209,14 @@ def _default_close_issue(repo_root: str) -> Callable[[int], None]:
         provider.for_repo(root, repoconfig.load(root)).close_issue(number)
 
     return close
+
+
+def _launch_held(repo: str, issue: int) -> bool:
+    """True when a hold covers the ticket, or the hold store cannot be read (fail closed)."""
+    try:
+        return bool(hold.holds_for(repo, issue))
+    except Exception:
+        return True
 
 
 def _git_head(worktree: Optional[str]) -> Optional[str]:
@@ -742,6 +751,8 @@ class Orchestrator:
             for tk in pick["launch"]:
                 res: Any = None
                 err: Optional[str]
+                if _launch_held(self.repo, tk["issue"]):
+                    continue  # a held ticket is never launched; it stays queued, not launched or failed
                 try:
                     res = self.gateway.run_detached(self.repo_root, tk["issue"], tk.get("title") or "",
                                                     effective[tk["issue"]], repo=self.repo)

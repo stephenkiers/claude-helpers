@@ -44,7 +44,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from scripts.flow3 import epic_matcher, epic_rulings, inbox, record
+from scripts.flow3 import epic_matcher, epic_rulings, hold, inbox, record
 from scripts.flow3.state import FlowDir
 from scripts.flow3.types import epoch_or_none
 
@@ -54,6 +54,9 @@ from .store import atomic_write_json, read_json
 from .util import exc_line, parse_iso
 
 COOLOFF_SECS = {"limit": 900, "merge-contended": 120}
+# Stop classes Tower never resumes on its own. COOLOFF_SECS must never contain `held`: a held flow waits for
+# `flow3 release`, and only a human's command may start it.
+NEVER_HEALED = ("held", "human")
 MAX_PER_CLASS = 2
 RESET_SLACK_SECS = 60  # a limit stop with a known reset time is resumed this long after it
 RESET_HORIZON_SECS = 7 * 24 * 3600  # a reset time further than this after the stop is treated as unknown
@@ -188,6 +191,14 @@ def _driver_running(flow: Path) -> bool:
     return False
 
 
+def _held(repo: str, issue: int) -> bool:
+    """True when a hold covers the issue. Fails closed: an unreadable hold store counts as held."""
+    try:
+        return bool(hold.holds_for(repo, issue))
+    except Exception:
+        return True
+
+
 def _still_stopped(path: Path, cls: str, since: str) -> bool:
     """The flow still holds the same stop (status, class and newest stop event unchanged) and no driver runs.
 
@@ -247,6 +258,8 @@ def _heal_stops(repo: str, doc: dict[str, Any], stops: list[dict[str, Any]], ok:
         if cls not in COOLOFF_SECS or not ok(item):
             continue
         assert isinstance(issue, int)
+        if _held(repo, issue):
+            continue
         done = resumes.get(str(issue), {}).get(cls) or []
         stamp = _stamp(item)
         if stamp in done:
@@ -286,6 +299,8 @@ def _heal_stops(repo: str, doc: dict[str, Any], stops: list[dict[str, Any]], ok:
             continue
         if not _still_stopped(path, cls, str(item.get("since") or "")):
             continue  # changed since the snapshot; the next tick judges it afresh
+        if _held(repo, issue):
+            continue  # a hold placed since the snapshot
         # Will try to send: mark pending now if not already marked
         if not fails and issue not in pending:
             pending.append(issue)
@@ -341,6 +356,8 @@ def _heal_answered(repo: str, doc: dict[str, Any], waiting: list[dict[str, Any]]
         if path is None or not ok(item):
             continue
         assert isinstance(issue, int)
+        if _held(repo, issue):
+            continue
         batch = _answered_batch(path)
         if batch is None:
             continue
@@ -359,6 +376,8 @@ def _heal_answered(repo: str, doc: dict[str, Any], waiting: list[dict[str, Any]]
             continue
         if paused or sent >= room or _driver_running(path):
             continue
+        if _held(repo, issue):
+            continue  # a hold placed since the snapshot
         res: Any = None
         try:
             res = gateway.drive_answered(repo, issue, priority=prio(issue))
