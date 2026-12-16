@@ -179,6 +179,25 @@ def apply_answers(ctx: Ctx, d: Doc, answers: Dict[str, Answer], save: Save) -> N
         save(d)
 
 
+def chosen_consequence(d: Doc, qid: str, option_id: str, label: str = "") -> str:
+    """
+    What the chosen option of a beyond-the-ticket card said it would do (its `consequence`), or "" when `qid` is
+    not such a card or the option cannot be found. The label alone ("Fix it in this ticket") does not say what the
+    fix is; the consequence does (for example "One sentence in the docs; no code"), so the auditor is shown it.
+    The option is matched by id, or by label when the answer recorded no option id.
+    """
+    if not qid.startswith("beyond-"):
+        return ""
+    bid = qid[len("beyond-"):]
+    b = (d.get("beyond") or {}).get(bid)
+    if not isinstance(b, dict):
+        return ""
+    for o in _question(bid, b).get("options") or []:
+        if (option_id and str(o.get("id")) == option_id) or (not option_id and label and o.get("label") == label):
+            return str(o.get("consequence") or "").strip()
+    return ""
+
+
 def outcome_text(d: Doc, bid: str) -> str:
     """What happened to one finding, for the plan record's "Found beyond the ticket" section."""
     out = (d.get("beyond_out") or {}).get(bid)

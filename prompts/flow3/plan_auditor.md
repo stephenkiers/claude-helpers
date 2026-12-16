@@ -60,7 +60,10 @@ Check that the plan took account of them: a comment from a project member that c
 ## What to check
 
 1. Does the plan do what the ticket asked, and only that?
-2. Does it honour every answer and every direction?
+2. Does it honour every answer and every direction? Where an answer says what the chosen option means,
+   that is what the human chose: judge the plan against it, not against the option's label alone. For
+   example, "Fix it in this ticket" whose option means "one sentence in the docs; no code" is honoured by
+   that sentence, and a plan that changes no code is right.
 3. Is anything in it a decision nobody made: a choice of behaviour, architecture, or scope that a
    human should have decided and nobody did?
 4. Does it respect the principles, or knowingly depart from one?
