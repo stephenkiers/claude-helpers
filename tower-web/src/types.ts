@@ -13,7 +13,22 @@ export type CommandKind =
   | "set_priority"
   | "pause"
   | "retire_precedent"
-  | "make_rule";
+  | "make_rule"
+  | "hold"
+  | "release";
+
+export type HoldScope = "ticket" | "epic" | "repo";
+
+/** A hold on a ticket, an epic's group or the whole repo (scripts/flow3/hold.py `Hold`). */
+export interface Hold {
+  id: string;
+  repo: string;
+  scope: HoldScope;
+  target: number | null;
+  reason: string;
+  placed_at: string;
+  placed_by: string;
+}
 
 export type Priority = "urgent" | "high" | "normal" | "low";
 export type NeedsKind = "question" | "merge_gate" | "stop";
@@ -202,6 +217,8 @@ export interface ReadableFlowRow {
   last_activity?: string;
   alive?: boolean;
   cost_usd?: number;
+  /** Holds covering this flow's ticket; absent or empty when none. */
+  held_by?: Hold[];
 }
 
 /** A flow whose state could not be read (reader.py `_unreadable`): no issue, title or stage. */
@@ -292,6 +309,29 @@ export interface CommandPayloads {
   retire_precedent: { decision_key: string; retired: boolean };
   /** A stated rule for epic `epic`'s ledger; `issue` must be in that epic's group. */
   make_rule: { issue: number; epic: number; text: string };
+  hold: {
+    scope: HoldScope;
+    target?: number;
+    reason?: string;
+    /** A message sent to every ticket the hold covers. */
+    say?: string;
+  };
+  release: { scope: HoldScope; target?: number };
+}
+
+/** GET /api/hold-preview: what a hold would cover, and any hold already in place. */
+export interface HoldPreview {
+  scope: HoldScope;
+  target: number | null;
+  covers: {
+    issue: number;
+    title: string;
+    status: string;
+    stage: string | null;
+    running: boolean;
+    held_by: Hold[];
+  }[];
+  existing: Hold | null;
 }
 
 export type MergeAction =
@@ -337,6 +377,8 @@ export interface Snapshot {
   dry_run?: boolean;
   /** Optional: repos whose orchestrator is paused. */
   paused?: Record<string, boolean>;
+  /** Optional: holds in place for the repo. */
+  holds?: Hold[];
   /** Optional: queued and tracked tickets per repo. */
   tickets?: Record<string, TicketRow[]>;
   /** Per repo: whether an orchestrator holds the repo lock, and its last tick error. */

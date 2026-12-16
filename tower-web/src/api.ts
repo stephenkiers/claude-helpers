@@ -10,6 +10,8 @@ import type {
   Decision,
   DiskRow,
   FlowDetail,
+  HoldPreview,
+  HoldScope,
   LineupTicket,
   MergeRecap,
   Priority,
@@ -177,6 +179,17 @@ export function registerRepo(
     repo,
     repo_root: repoRoot,
   });
+}
+
+/** GET /api/hold-preview: the tickets a hold on `scope`/`target` would cover, and any hold in place. */
+export function holdPreview(
+  repo: string,
+  scope: HoldScope,
+  target: number | null,
+): Promise<HoldPreview> {
+  const q = new URLSearchParams({ repo, scope });
+  if (target !== null) q.set("target", String(target));
+  return request<HoldPreview>(`/api/hold-preview?${q.toString()}`);
 }
 
 export function getTimeline(
