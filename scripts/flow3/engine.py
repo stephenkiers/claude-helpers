@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, List, Mapping, NoReturn, Optional, Sequence, Tuple
 
-from scripts.flow3 import agents, checks, codepin, dead_driver, driver, gitops, heal, record
+from scripts.flow3 import agents, checks, codepin, dead_driver, driver, gitops, heal, hold, record
 from scripts.flow3.gitops import GitError
 from scripts.flow3.stages import StageFn
 from scripts.flow3.state import FlowDir
@@ -178,6 +178,15 @@ def _dirty_files(flow: FlowDir) -> List[str]:
 def _dirty_files_strict(flow: FlowDir) -> List[str]:
     """The dirty files for a commit decision. Raises GitError when git cannot say."""
     return record.uncommitted_strict(str(flow.get("worktree") or ""))
+
+
+def _holds_now(flow: FlowDir) -> List[hold.Hold]:
+    """The holds that cover this flow, read now. Fails closed: a check that cannot run is itself a hold."""
+    try:
+        return hold.holds_for(flow.path.parent.name, int(flow.get("issue") or 0))
+    except Exception as exc:
+        return [hold.Hold(id="", repo=flow.path.parent.name, scope="repo", target=None,
+                          reason="hold check failed: %s" % exc, placed_at="", placed_by="unknown")]
 
 
 def _merged_dirty_refusal(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) -> Optional[str]:
@@ -884,6 +893,18 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
                 event = Event("stage_failed", stage=action.stage, stop_cls=asked.cls, reason=asked.reason,
                               tried=tuple(asked.tried),
                               blocked=dict(blocked_here) if blocked_here is not None else None)
+                continue
+            holds = _holds_now(flow)
+            if holds:
+                # Parked before the stage starts: the stage function is never called. A release ends here too, as it
+                # does for a dirty stop, and nothing it granted carries into the stop.
+                if this_release or this_continuing:
+                    _end_release(flow)
+                flow.set_data("card_release", {})
+                attempt_released = ()
+                flow.event("held", stage=action.stage, holds=[h.to_dict() for h in holds])
+                record.journal(flow, "Held before %s: %s" % (action.stage, hold.reason_text(holds)))
+                event = Event("stage_failed", stage=action.stage, stop_cls="held", reason=hold.reason_text(holds))
                 continue
             # Clears the marker only when git strictly says the tree is clean and no agent record is live (see the helper).
             _clear_dead_driver_marker_if_settled(flow)
