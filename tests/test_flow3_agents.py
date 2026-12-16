@@ -237,6 +237,24 @@ def test_runner_records(h: Harness, tmp: Path) -> None:
     h.test_result("T13 no record after run returns", left == [], repr(left))
 
 
+def test_lstart_sources(h: Harness) -> None:
+    """The in-process start time must equal what ps prints, and `_lstart` must fall back to ps when it is empty."""
+    me = os.getpid()
+    want = agents._ps_lstart(me)
+    h.test_result("T30 ps start time readable", bool(want), repr(want))
+    got = agents._libproc_lstart(me)
+    h.test_result("T30 in-process start time is '' or equals ps", got in ("", want), "%r vs %r" % (got, want))
+    if sys.platform == "darwin":
+        h.test_result("T30 in-process start time used on macOS", got == want, "%r vs %r" % (got, want))
+    h.test_result("T30 unknown pid reads as ''", agents._libproc_lstart(2 ** 22 + 12345) == "")
+    with mock.patch.object(agents, "_libproc_lstart", return_value=""), \
+            mock.patch.object(agents, "_ps_lstart", return_value="ps-text") as ps:
+        h.test_result("T30 falls back to ps", agents._lstart(me) == "ps-text" and ps.call_count == 1)
+    with mock.patch.object(agents, "_libproc_lstart", return_value="lib-text"), \
+            mock.patch.object(agents, "_ps_lstart", return_value="ps-text") as ps:
+        h.test_result("T30 no ps call when libproc answers", agents._lstart(me) == "lib-text" and ps.call_count == 0)
+
+
 def main() -> None:
     h = Harness("Flow v3 agents")
     tmp = Path(temp_dir(prefix="flow3-agents-"))
@@ -247,6 +265,7 @@ def main() -> None:
     test_unverified_records(h, tmp)
     test_leader_gone_group(h, tmp)
     test_runner_records(h, tmp)
+    test_lstart_sources(h)
     h.summarize_and_exit()
 
 
