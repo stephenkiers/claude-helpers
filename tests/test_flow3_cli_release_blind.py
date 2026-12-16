@@ -54,6 +54,7 @@ def call(argv):
 
 proj = make_repo("proj")
 REPO = repoconfig.repo_name(proj)
+repoconfig.doctor_passed = lambda root: True  # cmd_run refuses to start until doctor passes
 # #1, #2 and #4 stop as 'held'; #3 stops on a usage limit.
 PLAN.write_text(json.dumps({
     "1": {"plan": {"mode": "stop", "cls": "held"}},
