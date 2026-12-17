@@ -562,7 +562,8 @@ def _stop_refusal(flow: FlowDir, event: Event,
                     "the worktree since. Edit the blocked file(s) in %s, or resume without --release: %s"
                     % (flow.get("worktree"), ", ".join(files))), None
         return None, _no_state_notice(stop)
-    if not other_file:
+    # A held stop only carries the block along: the resume that reached the hold already passed this check.
+    if not other_file or stop.cls == "held":
         return None, None
     files = _blocked_files(blocked)
     note = _no_state_notice(stop)
