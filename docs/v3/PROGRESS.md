@@ -797,6 +797,22 @@ If this session restarts: read this file first, then continue from the first uni
     refusal says how to keep the files (commit them by hand) or discard them (revert them). A merge-stage command of a
     dead driver is refused, not killed (it may be merging the PR), and the PR state is read again after any stop.
 
+75. **Parent answers reach split children through a local split record, not the matcher (2026-12-17, #1144).**
+    When a plan is split, the parent's answers are not sent to the matcher. The split writes a local record,
+    `<tickets dir>/splits/<parent>.json` (`split_record.py`), that lists the children, the decided text and the
+    inherited rulings. Each child's plan stage seeds its own answer list from that record, so a child starts with
+    the parent's answers already in place and does not ask them again. The same rulings are written to the split
+    group's ledger, `epic-<parent>`, by `epic_rulings.backfill` before the children are filed. Backfill skips any
+    flow, question and answer that is already active, so a resumed split does not write them twice. A split record
+    defines the rulings group `epic-<parent>` until #1145 gives split groups their own home.
+    Decisions 57 and 58 are unchanged. Risk and purpose answers are carried only for the same question, and never
+    to a different question. The matcher still never reuses them: an inherited answer is a seed for the same
+    question, not a ruling applied to another. Under decision 58 a matcher suggestion still shows as a card, and
+    `questions.epic_answers` keeps its meaning.
+    Dependency lines: both providers now read `Depends on` and `Blocked by` through `provider.dependency_numbers`,
+    which skips fenced code and accepts only issue references after the keyword. A line that mixes in other text
+    is not a dependency.
+
 ## Spend (notional USD, real model calls)
 
 | What | Cost |

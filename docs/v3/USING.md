@@ -148,6 +148,40 @@ plan:
   split_over_units: 5       # 5 (default) | 0 (off)
 ```
 
+### Split tickets
+
+The split option's consequence says it: the tickets carry your earlier answers, and you may get one round of
+questions about gaps before they are filed.
+
+**What a child body contains.** Each part's body is its own piece of the work, followed by the heading
+`## Already decided (do not ask again)`, which lists the answers the parent already settled that the part depends on.
+The body carries a `Depends on:` line only when the part must follow another part.
+
+**The readiness round.** After you choose `split` and before the first ticket is filed, the flow shows the composed
+ticket texts to a fresh check session that looks for gaps: a question a part cannot start without. Each gap becomes a
+card with id `split-ready-<ticket>-<n>`, under the waiting tag `split_ready`. Your answers are folded into the affected
+bodies, for one round only; there is no second check. If the check fails or returns output it cannot use, the tickets
+are filed anyway, and the journal and the stop reason record that the tickets were not checked.
+
+**Parent answers in child runs.** The parent's answers are not sent to the matcher. The split writes a local record,
+`splits/<parent>.json` under the tickets directory, that lists the children, the decided text and the inherited rulings.
+Each child's plan stage seeds its answer list from that record, so the child does not ask again what you already
+answered. The same rulings are written to the split group's ledger, `epic-<parent>`, before the children are filed,
+and the qa rows for them read `source: parent`, `by: you, on #<parent>`. A resumed split does not write them twice.
+Risk and purpose answers are carried only to the same question. The record defines the `epic-<parent>` group until
+#1145 gives split groups their own home. See PROGRESS.md decision 75, which also says how this relates to
+decisions 57 and 58.
+
+**The edited-section card.** When an inherited answer section is edited by hand before the child plan runs, the card
+(waiting tag `inherit_edit`, card id `plan-inherit-edit`) asks you to confirm it, with the options `edited` or `saved`.
+
+**Reading a split from Tower.** The flow detail carries `split_children`, the list of children (always present, empty
+when there are none), and `split_complete`, which is `true` or `false` once a split was chosen and `null` when none was.
+
+**Dependency lines.** A `Depends on` or `Blocked by` line counts only when it is followed by issue references and
+nothing else, for example `Depends on: #12, #14`. It is read outside code fences only. Any other text on the line
+means it is not a dependency. Both providers read these lines the same way.
+
 `questions.panel_stances` takes `false` (the default) or `true`. At `true`, after the plan is written and after the
 review is triaged, each seated expert and Contrarian Carl gives its own stance on every open question, so a card
 shows one view per expert (an expert that gave none is shown as giving no stance, with the reason). The experts
