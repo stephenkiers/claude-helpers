@@ -31,9 +31,39 @@ CASES = [
     ("line after a closed fence counts", "```\nDepends on: #9\n```\nDepends on: #2", (2,)),
     ("CRLF line endings", "Depends on: #4, #5\r\nblocked by #6\r\n", (4, 5, 6)),
 ]
+CASES += [
+    ("tilde line inside a backtick fence does not close it",
+     "```\n~~~\nDepends on: #9\n```\nDepends on: #2", (2,)),
+    ("backtick line inside a four-tick fence does not close it",
+     "````\n```\nDepends on: #9\n````\nblocked by #3", (3,)),
+    ("closer shorter than the opener does not close it",
+     "````\nDepends on: #9\n```\nDepends on: #8\n````\nDepends on: #2", (2,)),
+    ("space-separated reference list", "Depends on #1 #2 #3", (1, 2, 3)),
+]
 for name, body, want in CASES:
     got = provider.dependency_numbers(body)
     h.test_result("dependency_numbers: " + name, got == want, "%r -> %r, wanted %r" % (body, got, want))
+
+# A keyword line with trailing text is not a dependency (the gate does not apply), but it is reported as a
+# near miss so it is not silently dropped.
+NEAR = "Depends on #12 (needs the API)"
+h.test_result("trailing text is not a dependency", provider.dependency_numbers(NEAR) == (),
+              repr(provider.dependency_numbers(NEAR)))
+h.test_result("trailing text is reported as a near miss",
+              provider.dependency_near_misses(NEAR + "\nDepends on: #2") == (NEAR,),
+              repr(provider.dependency_near_misses(NEAR + "\nDepends on: #2")))
+h.test_result("fenced near miss is not reported",
+              provider.dependency_near_misses("```\n" + NEAR + "\n```") == (),
+              repr(provider.dependency_near_misses("```\n" + NEAR + "\n```")))
+
+# Regex must not backtrack exponentially on a long space-separated list followed by other text.
+import time  # noqa: E402
+slow_body = "Depends on " + " ".join("#%d" % i for i in range(1, 31)) + " (see notes)"
+started = time.monotonic()
+slow_got = provider.dependency_numbers(slow_body)
+elapsed = time.monotonic() - started
+h.test_result("long reference list with trailing text returns quickly", elapsed < 2.0 and slow_got == (),
+              "%.3fs, %r" % (elapsed, slow_got))
 
 # A local issue keeps the explicit dependencies and ignores prose that merely starts with "Depends on".
 prov = provider.LocalProvider(TMP / "origin", "local/test")
