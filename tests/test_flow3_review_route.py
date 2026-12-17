@@ -116,6 +116,41 @@ t = copy.deepcopy(t0)
 rr.route_triage(t, {"m-in": F_MED_IN, "m-out": F_MED_OUT}, CHANGED)
 h.test_result("route_triage: items without scope are left byte-for-byte as they were", t == t0, str(t))
 
+# A tracked name with ' (' is a changed file: it is routed inside the change and stored exactly as written.
+PAREN = "docs/plan (draft).md"
+CHANGED_PAREN = CHANGED + [PAREN]
+F_PAREN = fnd("p-in", file=PAREN)
+t = tri(deferred=[{"finding_id": "p-in", "reason": "r", "scope": "own_change"}])
+rr.route_triage(t, {"p-in": F_PAREN}, CHANGED_PAREN)
+h.test_result("route_triage: a finding on a changed file named 'docs/plan (draft).md' is inside the change and its "
+              "stored files keep the name unchanged",
+              ids(t, "doing_it") == ["p-in"] and t["deferred"] == [] and t["doing_it"][0]["files"] == [PAREN]
+              and t["doing_it"][0]["route"]["action"] == "fix", str(t))
+h.test_result("named_files: a changed or own file with ' (' is kept whole for routing",
+              rr.named_files({"files": [PAREN]}, fnd("x"), CHANGED_PAREN) == [PAREN]
+              and rr.named_files({}, F_PAREN, CHANGED_PAREN) == [PAREN])
+h.test_result("raw_files: entries are stored as written, never split (a comma name or a note-only entry)",
+              rr.raw_files({"files": ["src/x,y.py", "(see notes)"]}, fnd("x")) == ["src/x,y.py", "(see notes)"]
+              and rr.raw_files({"files": []}, F_PAREN) == [PAREN])
+h.test_result("named_files: an entry that splits to nothing is kept as written",
+              rr.named_files({"files": ["(see notes)"]}, fnd("x")) == ["(see notes)"])
+
+# A combined finding file is split for routing when the triage item names no files, and when it copies the string.
+COMBINED = "src/a.py, src/b.py"
+BOTH = ["src/a.py", "src/b.py"]
+F_COMBINED = fnd("c-in", file=COMBINED)
+h.test_result("named_files: a finding's combined file with no triage files is split into its paths",
+              rr.named_files({}, F_COMBINED, BOTH) == BOTH, repr(rr.named_files({}, F_COMBINED, BOTH)))
+h.test_result("named_files: a triage entry copying a combined file string is split into its paths",
+              rr.named_files({"files": [COMBINED]}, F_COMBINED, BOTH) == BOTH,
+              repr(rr.named_files({"files": [COMBINED]}, F_COMBINED, BOTH)))
+s = rr.signals({"scope": "own_change"}, F_COMBINED, BOTH)
+h.test_result("signals: a combined finding file whose paths are all changed is not outside the change",
+              s is not None and s.outside_files is False, repr(s))
+s = rr.signals({"scope": "own_change", "files": [COMBINED]}, F_COMBINED, BOTH)
+h.test_result("signals: a triage entry copying a combined file whose paths are all changed is not outside the change",
+              s is not None and s.outside_files is False, repr(s))
+
 # ---- auto_file_items --------------------------------------------------------------------------
 t = tri(deferred=[{"finding_id": "m-in", "reason": "r", "scope": "beyond"},
                   {"finding_id": "l-out", "reason": "r", "scope": "beyond"},

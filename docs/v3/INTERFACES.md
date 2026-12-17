@@ -489,6 +489,20 @@ def revert_paths(cwd: Path, paths: List[str]) -> None
 def match_any(path: str, patterns: Sequence[str]) -> bool   # exact path, directory prefix, or glob
 ```
 
+## entries.py
+
+```python
+@dataclass(frozen=True) class Resolved: raw: str; paths: Tuple[str, ...]; rewritten: bool   # paths never empty; a dir ends with '/'; no backticks or leading './'
+@dataclass(frozen=True) class Unresolved: raw: str; part: str; reason: str   # reason: 'names no path', 'is outside the repo', 'is not a path', 'matches no file', 'matches several files: ...'
+def tracked_files(wt: Path, rev: str = 'HEAD') -> List[str]   # `git ls-tree -r --name-only -z rev`, NUL-split
+def split_entry(raw: str) -> List[str]   # pure: strips notes (whitespace then parenthesised), splits on commas outside parentheses, cleans each piece
+def resolve_entry(raw: str, tracked: Sequence[str], existing: bool = False) -> Union[Resolved, Unresolved]   # literal first, then piece by piece; existing=True adds 'matches no file'
+def resolve_all(raws: Sequence[Any], tracked: Sequence[str], existing: bool = False) -> Tuple[List[str], List[Resolved], List[Unresolved]]   # (paths de-duplicated in order, rewritten entries, unresolved entries)
+def entry_error(raw: str, tracked: Sequence[str], existing: bool = False) -> Optional[str]   # strict plan check, no backtick or './' stripping; None when acceptable
+def shape_error(raw: str, tracked: Sequence[str]) -> Optional[str]   # test_spec test_file: None when tracked or one plain path
+def dead_entries(allowed: Sequence[str], paths: Sequence[str]) -> List[str]   # allowed entries that match none of paths
+```
+
 ## provider.py
 
 ```python
@@ -627,6 +641,10 @@ Review routing, low stakes and the open list (#981, #1117, #1118):
   `scope_inferred: true`; with no merge base every such item is `own_change`. The merge gate lists them under
   "Scope inferred by the driver". A `needs_you` or `deferred` item may carry `basis`
   (`schemas.BASIS`: `{"type": "human_answer" | "project_rule" | "code_pattern", "ref", "quote", "files"}`).
+- **`doing_it[].files`** (routed or answered "fix") holds the triage entries exactly as written
+  (`review_route.raw_files`), never split, so `fix.scan` resolves each one literal-first with `entries.resolve_all`.
+  Only routing (`review_route.named_files`: outside-the-change and scope inference) splits entries; a changed file or
+  the finding's own file is kept whole there, and an entry that splits to nothing is kept as written.
 - **`filed[<finding id>]`** on a review round: `{"issue": n, "title", "key", "matched": false | true | "likely",
   "score"?: float, "alerted"?: true}`, or `{"error": str, "draft": path, ...}` when filing failed (the draft is kept and listed as
   not filed). `matched: true` is an exact match on the follow-up key; `"likely"` is a likely title match against an

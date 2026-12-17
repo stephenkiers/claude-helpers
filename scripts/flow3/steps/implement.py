@@ -17,8 +17,8 @@ import re
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
-from scripts.flow3 import (config, gitops, heal, plan_interfaces, prompts, questions, record, repoconfig, schemas,
-                           spec_weaken, voice)
+from scripts.flow3 import (config, entries, gitops, heal, plan_interfaces, prompts, questions, record, repoconfig,
+                           schemas, spec_weaken, voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import work
 from scripts.flow3.types import Answer, CallResult, CallSpec, CheckRun, FlowStop, StageResult
@@ -239,6 +239,8 @@ class _Stage:
         d["handed_to_human"] = [h if isinstance(h, dict) else {"unit": str(h), "files": [], "head": ""}
                                 for h in d["handed_to_human"]]
         handed = {str(h["unit"]): h for h in d["handed_to_human"]}
+        # Every stored file entry is read against the tree the stage started from, once.
+        tracked = entries.tracked_files(self.wt, str(d["start_head"]))
         # Units that need a hand edit and have no files left. They stop in units(), in plan order, once the units
         # before them have run; a unit is not stopped here, so the flow never asks for an edit ahead of its deps.
         self.hand_units: Dict[str, List[str]] = {}
@@ -246,7 +248,28 @@ class _Stage:
             if not isinstance(unit, dict):
                 continue
             uid = str(unit.get("id"))
-            files = [str(f) for f in unit.get("files") or []]
+            paths, rewrites, bad = entries.resolve_all(unit.get("files") or [], tracked)
+            if uid in d["done_units"] or uid in handed:
+                # Finished or handed over: never stopped, never journaled. An unreadable entry is kept as written.
+                files = paths + [b.raw for b in bad]
+            else:
+                if bad:
+                    b = bad[0]
+                    part = "" if b.part == b.raw else ' (the part "%s")' % b.part
+                    raise FlowStop("implement", 'unit %s file entry "%s"%s %s' % (uid, b.raw, part, b.reason),
+                                   tried=["tried the entry as a path, then split it on commas, stripped notes and "
+                                          "resolved short names against the repo at the flow start"],
+                                   evidence="Each unit file entry must be one repo-relative path or glob. A plain "
+                                            "resume reads the same stored plan and stops again: abandon this flow "
+                                            "(flow3 abandon %d) and run the ticket again so the plan is rewritten."
+                                            % ctx.issue)
+                for r in rewrites:
+                    key = "resolve|%s|%s" % (uid, r.raw)
+                    if key not in d["journaled_drops"]:
+                        d["journaled_drops"].append(key)
+                        record.journal(ctx.flow, 'Unit %s: read "%s" as %s' % (uid, r.raw, ", ".join(r.paths)))
+                        self.save()  # a later entry may stop the flow; this line must not be journaled twice
+                files = paths
             dropped = [f for f in files if repoconfig.is_always_protected(f, ctx.cfg) or gitops.match_protected(f, guarded)]
             dropped_human = [f for f in dropped
                              if repoconfig.is_always_protected(f, ctx.cfg) or gitops.match_protected(f, human_guard)]
@@ -294,7 +317,28 @@ class _Stage:
             if dropped_human and not unit["files"]:
                 self.hand_units[uid] = dropped_human
         edits = []
-        for e in split_edit_entries(self.wt, self.plan.get("existing_test_edits") or []):
+        strict = not d.get("edits_done")
+        if strict:
+            # Each rewritten existing-test edit entry is journaled once, before the edits are made.
+            for e in self.plan.get("existing_test_edits") or []:
+                if not isinstance(e, dict):
+                    continue
+                raw = str(e.get("file") or "")
+                res = entries.resolve_entry(raw, tracked, existing=True)
+                key = "resolve|edit|%s" % raw
+                if isinstance(res, entries.Resolved) and res.rewritten and key not in d["journaled_drops"]:
+                    d["journaled_drops"].append(key)
+                    record.journal(ctx.flow, 'Existing-test edit: read "%s" as %s' % (raw, ", ".join(res.paths)))
+                    self.save()
+        # Once the edits are made, a resume never stops on an entry: it is kept as written where it cannot resolve.
+        try:
+            split = split_edit_entries(self.wt, self.plan.get("existing_test_edits") or [],
+                                       rev=str(d["start_head"]), strict=strict)
+        except FlowStop as stop:
+            # split_edit_entries has no issue number, so its recovery command is completed here.
+            ev = stop.evidence.replace("(flow3 abandon)", "(flow3 abandon %d)" % ctx.issue) if stop.evidence else None
+            raise FlowStop(stop.cls, stop.reason, evidence=ev, tried=stop.tried) from stop
+        for e in split:
             name = str(e.get("file"))
             if repoconfig.is_always_protected(name, ctx.cfg) or gitops.match_protected(name, guarded):
                 key = "edit|%s" % name
@@ -1084,41 +1128,35 @@ def _check_only_need(ctx: Ctx, stop: "heal.Blocked") -> bool:
     return any(c and c in what for c in commands) or bool(_CHECK_WORD.search(what))
 
 
-_GLOB = re.compile(r"[*?\[]")
-
-
-def split_edit_entries(wt: Path, entries: List[Any]) -> List[Dict[str, Any]]:
+def split_edit_entries(wt: Path, entries_list: List[Any], rev: str = "HEAD",
+                       strict: bool = True) -> List[Dict[str, Any]]:
     """
     #937: a plan's existing_test_edits entry may name several files in one string, with notes and short
-    names ("pkg/a.rs, b.rs (test mod)"). Each becomes one entry per repo-relative path or glob, so the path
-    guard and the protected filter see real paths. A short name is resolved to the one tracked file it ends.
-    A clean single entry is kept as written; a combined one naming a file that cannot be resolved is a stop
-    naming the entry. Pure but for one `git ls-files`.
+    names ("pkg/a.rs, b.rs (test mod)"). Each becomes one entry per repo-relative path or glob, read against
+    the tree at `rev`, so the path guard and the protected filter see real paths. A short name is resolved
+    to the one tracked file it ends. An entry that cannot be resolved is a stop naming it when `strict`, and
+    is kept as written when not.
     """
+    tracked = entries.tracked_files(wt, rev)
     out: List[Dict[str, Any]] = []
-    tracked: Optional[List[str]] = None
-    for e in entries:
+    for e in entries_list:
         if not isinstance(e, dict):
             continue
         raw = str(e.get("file") or "")
-        parts = [re.sub(r"\s*\([^)]*\)\s*$", "", p).strip().strip("`") for p in raw.split(",")]
-        parts = [p for p in parts if p]
-        if len(parts) <= 1 and (not parts or parts[0] == raw.strip()):
-            out.append(e)
-            continue
-        for part in parts:
-            path = part[2:] if part.startswith("./") else part
-            if not _GLOB.search(path) and not (wt / path).exists():
-                if tracked is None:
-                    tracked = gitops.git(["ls-files"], wt, check=False).splitlines()
-                hits = [t for t in tracked if t.endswith("/" + path)]
-                if len(hits) != 1:
-                    raise FlowStop("implement", "the plan's existing-test edit entry %r names %r, which %s"
-                                   % (raw, part, "matches several files" if hits else "matches no file"),
-                                   tried=["split the entry on commas and resolved short names against the repo"],
-                                   evidence="Each existing_test_edits entry should be one repo-relative path or glob.")
-                path = hits[0]
-            out.append(dict(e, file=path))
+        r = entries.resolve_entry(raw, tracked, existing=True)
+        if isinstance(r, entries.Unresolved):
+            if not strict:
+                out.append(e)
+                continue
+            raise FlowStop("implement", "the plan's existing-test edit entry %r names %r, which %s"
+                           % (raw, r.part, r.reason),
+                           tried=["tried the entry as a path, then split it on commas, stripped notes and resolved "
+                                  "short names against the repo at the flow start"],
+                           evidence="Each existing_test_edits entry should be one repo-relative path or glob. A plain "
+                                    "resume reads the same stored plan: abandon this flow (flow3 abandon) and run the "
+                                    "ticket again so the plan is rewritten.")
+        for p in r.paths:
+            out.append(dict(e, file=p))
     return out
 
 

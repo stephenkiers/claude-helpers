@@ -12,7 +12,10 @@ and you must respect them).
 
 - **doing_it** is the default; most findings belong here. It is a real defect with a clear fix that
   needs no decision from a person. For each, say in `fix` what to change, and list the `files` it
-  touches. These are fixed automatically by a cheaper model, so be specific.
+  touches. Each entry in `files` is one repo-relative path, directory or glob, never a description, a
+  list or a note: good `docs/adr/0029-amend.md` or `docs/adr/*.md`; bad `docs/adr (ADR file holding the
+  amendment)`. A new file whose exact name is not yet known is written as a glob, such as
+  `docs/adr/*.md`. These are fixed automatically by a cheaper model, so be specific.
 - **needs_you** is narrow, and over-escalating is the failure to avoid: a list long enough to skim
   is a list nobody reads. Use it only when the right answer depends on something only the human can
   decide: product behaviour, a trade-off between goals, weakening or deleting a test, security

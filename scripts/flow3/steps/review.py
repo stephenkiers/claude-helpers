@@ -1614,7 +1614,7 @@ def _apply_answers(ctx: Ctx, cur: Doc, triage: Doc, answers: Dict[str, Answer], 
                 if a.source == "human" and a.text.strip() and a.text.strip() != "Fix it":
                     note += " Human note: %s" % a.text.strip()
                 triage["doing_it"].append({"finding_id": fid, "fix": note,
-                                           "files": _named_files(item, f) or [str(f.get("file") or "")]})
+                                           "files": review_route.raw_files(item, f) or [str(f.get("file") or "")]})
             elif (item.get("deferral") or {}).get("private_security"):
                 private = a.option_id == PRIVATE_OPTION
                 triage["deferred"].append({
