@@ -83,8 +83,8 @@ ctx = make_ctx()
 
 REPLY = "Queue yes, because I hate polling. Call it Bar. And stop adding wrappers around everything."
 out_doc = {"answers": [
-    {"question_id": "q1", "option_id": "a", "answer": "Yes", "reason_quote": "I hate polling", "confidence": "high"},
-    {"question_id": "q2", "option_id": "y", "answer": "Bar", "reason_quote": "", "confidence": "low"}],
+    {"question_id": "q1", "text_verbatim": "Queue yes", "reason_quote": "I hate polling", "confidence": "high"},
+    {"question_id": "q2", "text_verbatim": "Call it Bar", "reason_quote": "", "confidence": "low"}],
     "directions": [{"text": "Do not add wrappers", "quote": "stop adding wrappers around everything"}],
     "unplaced": []}
 script([{"role": "voice", "output": out_doc}])

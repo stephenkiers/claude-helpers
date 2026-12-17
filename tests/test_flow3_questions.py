@@ -497,7 +497,7 @@ h.test_result("a failed interpretation leaves every card open", all(c["status"] 
 # The fast path makes zero model calls.
 ctx = fresh_batch()
 script([], default={"mode": "api_error", "status": 404})
-res = questions.apply_reply(ctx, "t1: a\n\nt2=b\n")
+res = questions.apply_reply(ctx, "t1: a\n\nt2: b\n")
 batch = questions.open_batch(ctx.flow)
 h.test_result("fast path: both answered with no model call", res["answered"] == ["t1", "t2"] and res["still_open"] == []
               and res["complete"] is True and res["directions"] == [] and invocations() == [])
@@ -518,64 +518,63 @@ res = questions.apply_reply(ctx, "t1: zzz")
 h.test_result("an unknown option id is not the fast path", len(invocations("voice")) == 1 and res["complete"] is False
               and res["still_open"] == ["t1", "t2"] and "could not tell" in res["summary"])
 
-# A spoken reply covering two cards plus a direction.
+# A spoken reply covering two cards plus a direction: the agent reads the words, the cards stay open
+# showing what was heard, and only the agent's direction is saved.
 ctx = fresh_batch()
 spoken = {"answers": [
-    {"question_id": "t1", "option_id": "b", "answer": "Option B", "reason_quote": "the second option is cleaner", "confidence": "high"},
-    {"question_id": "t2", "option_id": "", "answer": "Do neither; split the ticket", "reason_quote": "it is two jobs", "confidence": "high"}],
+    {"question_id": "t1", "text_verbatim": "the second option", "reason_quote": "the second option is cleaner", "confidence": "high"},
+    {"question_id": "t2", "text_verbatim": "neither, split the ticket", "reason_quote": "it is two jobs", "confidence": "high"}],
     "directions": [{"text": "Stop adding wrappers around everything.", "quote": "stop adding wrappers"}], "unplaced": []}
 script([{"role": "voice", "output": spoken}])
 res = questions.apply_reply(ctx, "dictated: second option for the first. For the other, neither, split it. And stop adding wrappers.")
 batch = questions.open_batch(ctx.flow)
-ans = {c["id"]: c["answer"] for c in batch["cards"]}
-h.test_result("a spoken reply answers both cards, quoting the human's words",
-              res["answered"] == ["t1", "t2"] and res["complete"] is True and ans["t1"]["reason"] == "the second option is cleaner"
-              and ans["t2"]["option_id"] == "" and ans["t2"]["text"] == "Do neither; split the ticket" and ans["t2"]["source"] == "human")
+h.test_result("a spoken reply is read by the agent: no card is closed by the dictated words, and both stay open",
+              res["answered"] == [] and res["still_open"] == ["t1", "t2"] and res["complete"] is False
+              and all(c["status"] == "open" for c in batch["cards"]))
+h.test_result("the summary shows what was heard for each card",
+              "the second option" in res["summary"] and "neither, split the ticket" in res["summary"])
 h.test_result("the direction is recorded in state and directions_text",
               res["directions"] == ["Stop adding wrappers around everything."]
               and [d["text"] for d in ctx.flow.get("directions")] == ["Stop adding wrappers around everything."]
               and ctx.flow.get("directions")[0]["source"] == "reply"
               and "1. Stop adding wrappers around everything." in voice.directions_text(ctx.flow))
-h.test_result("the summary shows the answers, the quote and the direction",
-              "the second option is cleaner" in res["summary"] and "Direction noted" in res["summary"])
-rows = [r for r in decision_rows(ctx) if r["id"] == "t1"]
-h.test_result("a spoken answer's row has the human's words and the verbatim path", rows[0]["reason"] == "the second option is cleaner"
-              and rows[0]["verbatim"].startswith("human/") and rows[0]["source"] == "human")
-h.test_result("record.why shows the human's words for a spoken answer", "the second option is cleaner" in record.why(ctx.flow, "t1"))
+h.test_result("only the agent's direction is saved, not the whole reply",
+              [d["text"] for d in ctx.flow.get("directions")] == ["Stop adding wrappers around everything."])
+h.test_result("a dictated reply records no decision row yet", [r for r in decision_rows(ctx) if r["id"] == "t1"] == [])
 h.test_result("the interpretation is saved beside the reply", len(list((ctx.flow.path / "human").glob("*.interpretation.json"))) == 1)
 
-# A low-confidence item stays open; a second reply closes it.
+# A low-confidence item is not dropped: it stays open and its heard words are shown back; a second reply closes both.
 ctx = fresh_batch()
 spoken = {"answers": [
-    {"question_id": "t1", "option_id": "a", "answer": "Option A", "reason_quote": "go with A", "confidence": "high"},
-    {"question_id": "t2", "option_id": "b", "answer": "Option B", "reason_quote": "", "confidence": "low"}],
+    {"question_id": "t1", "text_verbatim": "go with A", "reason_quote": "go with A", "confidence": "high"},
+    {"question_id": "t2", "text_verbatim": "maybe B", "reason_quote": "", "confidence": "low"}],
     "directions": [], "unplaced": []}
 script([{"role": "voice", "output": spoken}])
 res = questions.apply_reply(ctx, "Go with A for the first. Hmm, maybe B on the other, not sure.")
-h.test_result("a low-confidence item stays open and the reply is not complete", res["answered"] == ["t1"]
-              and res["still_open"] == ["t2"] and res["complete"] is False and "Still open: t2" in res["summary"])
+h.test_result("a low-confidence item stays open with what was heard shown, and the reply is not complete",
+              res["still_open"] == ["t1", "t2"] and res["complete"] is False and "maybe B" in res["summary"])
 raised = False
 try:
     questions.take_answers(ctx, "plan")
 except RuntimeError:
     raised = True
 h.test_result("take_answers with open cards raises", raised and questions.open_batch(ctx.flow) is not None)
-res = questions.apply_reply(ctx, "t2: b")
-h.test_result("a second reply closes it", res["answered"] == ["t2"] and res["still_open"] == [] and res["complete"] is True)
+res = questions.apply_reply(ctx, "t1: a\n\nt2: b\n")
+h.test_result("a second reply with plain picks closes both", res["answered"] == ["t1", "t2"] and res["still_open"] == [] and res["complete"] is True)
 
 h.test_result("take_answers for another stage returns nothing and consumes nothing",
               questions.take_answers(ctx, "review") == {} and questions.open_batch(ctx.flow) is not None)
 got = questions.take_answers(ctx, "plan")
 h.test_result("take_answers returns auto and human answers", sorted(got) == ["t1", "t2", "t3"]
               and got["t3"].source == "assumed" and got["t3"].option_id == "b" and got["t1"].source == "human"
-              and got["t1"].reason == "go with A" and got["t2"].option_id == "b")
+              and got["t1"].option_id == "a" and got["t2"].option_id == "b")
 h.test_result("take_answers consumes the batch", questions.open_batch(ctx.flow) is None
               and json.loads((ctx.flow.path / "questions.json").read_text())["status"] == "consumed"
               and questions.take_answers(ctx, "plan") == {})
 
 text = questions.answers_for_prompt(got)
 h.test_result("answers_for_prompt names id, option, who and why",
-              "Question t1" in text and "Chosen option: a" in text and "Decided by: human" in text and "go with A" in text
+              "Question t1" in text and "Chosen option: a" in text and "Decided by: human" in text
               and "Decided by: assumed" in text and "Question t3" in text, text)
 h.test_result("answers_for_prompt on nothing", questions.answers_for_prompt({}) == "")
 

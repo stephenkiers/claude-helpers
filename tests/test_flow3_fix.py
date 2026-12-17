@@ -838,6 +838,17 @@ h.test_result("an earlier round's fix check is not asked for regressions, and no
               res.kind == "done" and "## Regressions" not in vp and not b.rounds()[0].get("regressions"),
               "%s %s" % (res.kind, b.rounds()))
 
+# -- typed words that name no option: a follow-up card quoting the words, not a generic re-ask ----------
+
+FU_CARD = {"id": "fu1", "question": "Which name?", "options": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}]}
+FU_ANSWER = Answer("fu1", "", "call it the queue helper", "human", free_text=True, entry="marked")
+FU_READING = {"option_id": "", "instruction": "", "clear": False, "heard": "call it the queue helper",
+              "plan_instead": "", "pivot": False, "directions": []}
+fu = questions.followup_card(FU_CARD, FU_ANSWER, FU_READING)
+h.test_result("typed words that name no option become a follow-up card that quotes the words",
+              fu.get("followup_of") == "fu1" and "call it the queue helper" in json.dumps(fu)
+              and "did not pick one of the options" not in json.dumps(fu), json.dumps(fu))
+
 if __name__ == "__main__":
     heal._sleep, runner._sleep = _REAL_SLEEPS
     h.summarize_and_exit()
