@@ -663,13 +663,13 @@ def _gate_words(ctx: Ctx, p: Doc, a: Any, ids: List[str]) -> StageResult:
     person ("This is what we're going to do instead"). Nothing is disposed until that card is answered.
     """
     g = p["gate"]
-    base = str(g.get("base") or a.question_id)
     rows = [r for r in mustdo.open_items(ctx.flow) if str(r["id"]) in ids]
-    card = gate_question(base, rows, bool(p.get("retry")), "")
+    # The card keeps the id that was answered, so a follow-up of a follow-up counts up (-words-2).
+    card = gate_question(a.question_id, rows, bool(p.get("retry")), "")
     card = dict(card, decision=str(card.get("question") or ""), why=str(card.get("context") or ""))
     reading = questions.read_free_text(ctx, STAGE, card, a)
     follow = questions.followup_card(card, a, reading)
-    g.update({"card": str(follow["id"]), "base": base, "ids": ids, "words": a.text,
+    g.update({"card": str(follow["id"]), "ids": ids, "words": a.text,
               "plan_instead": reading["plan_instead"], "read_as": reading["option_id"] if reading["clear"] else ""})
     _save(ctx, p)
     questions.raise_card(ctx, STAGE, follow)
@@ -684,11 +684,13 @@ def _apply_gate(ctx: Ctx, p: Doc, a: Any, ids: List[str]) -> Optional[StageResul
     g = p["gate"]
     if a.free_text:
         return _gate_words(ctx, p, a, ids)
+    instead = ""
     if a.option_id == "go_ahead" and g.get("read_as"):
         # A follow-up's go_ahead acts on what the words were read as, with the person's words kept with it.
         words = str(g.get("words") or "")
+        instead = " ".join(str(g.get("plan_instead") or "").split())
         a = Answer(a.question_id, str(g["read_as"]), words, "human", reason=words)
-        g.update({"read_as": "", "words": "", "plan_instead": "", "base": ""})
+        g.update({"read_as": "", "words": "", "plan_instead": ""})
     words = _human_words(a)
     if a.option_id == common.LEAVE_OPTION:
         if not words:
@@ -720,7 +722,8 @@ def _apply_gate(ctx: Ctx, p: Doc, a: Any, ids: List[str]) -> Optional[StageResul
                        % (", ".join(ids), ctx.worktree, ctx.issue))
     elif a.option_id == GATE_RETRY:
         if words:
-            added = mustdo.record_sendback(flow, words)
+            # The agreed plan rides on the same line as the words, so it does not become a point of its own.
+            added = mustdo.record_sendback(flow, "%s (do this instead: %s)" % (words, instead) if instead else words)
             record.journal(flow, "Your note at the must-do gate became send-back points: %s." % ", ".join(added))
         record.journal(flow, "Trying the open must-do items once more, as you asked.")
         fresh = _fresh(ctx, retry=True)

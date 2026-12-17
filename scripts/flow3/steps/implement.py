@@ -108,7 +108,8 @@ def _words_followup(ctx: Ctx, card: Dict[str, Any], a: Answer) -> Dict[str, Any]
     Typed or dictated words on a gated card: an agent reads them and a follow-up card is raised. Grants nothing,
     releases nothing, applies no edit. Returns the state kept until the follow-up is answered.
     """
-    card = dict(card, decision=str(card.get("decision") or card.get("question") or ""),
+    # The card takes the id that was answered, so a follow-up of a follow-up counts up (-words-2).
+    card = dict(card, id=a.question_id, decision=str(card.get("decision") or card.get("question") or ""),
                 why=str(card.get("why") or card.get("context") or ""))
     reading = questions.read_free_text(ctx, STAGE, card, a)
     follow = questions.followup_card(card, a, reading)
@@ -501,6 +502,7 @@ class _Stage:
                 entry["kept"] = True  # the human kept the test: work.protected_paths guards it from now on (#812)
             if lead:
                 entry["human_words"] = lead
+                voice.say(ctx.flow, lead, source="reply", card=str(p["followup"]["qid"]))  # later agents read it
             d["test_edits"].append(entry)
             record.journal(ctx.flow, "Edit to %s %s." % (p["file"], "applied after approval" if apply
                                                            else "not applied; the test is unchanged"))
@@ -1312,6 +1314,7 @@ def _settle_blocked_card(ctx: Ctx, stage: "_Stage", answers: Optional[Dict[str, 
         choice, lead = _followup_act(ans, pend["followup"], "stop")
         if lead:
             record.journal(ctx.flow, "Blocked files, as you put it: %s" % lead)
+            voice.say(ctx.flow, lead, source="reply", card=ans.question_id)  # the released attempt reads directions
     else:
         choice = ans.option_id if ans is not None else "stop"
     if choice == "fixed":
