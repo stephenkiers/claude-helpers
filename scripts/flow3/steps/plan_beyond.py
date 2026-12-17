@@ -23,7 +23,7 @@ from scripts.flow3.followup_match import Candidate, Marker, exact_match, finding
 from scripts.flow3.steps import common, review_route
 from scripts.flow3.types import Answer
 
-__all__ = ["MAX_CARDS", "auto_decide", "apply_answers", "decide", "file_followup", "outcome_text", "pending",
+__all__ = ["MAX_CARDS", "auto_decide", "apply_answers", "decide", "file_followup", "open_cards", "outcome_text", "pending",
            "recommended_option"]
 
 # Cards for findings beyond the ticket, per plan. Only findings recommended "fix here" count.
@@ -101,6 +101,13 @@ def _open(d: Doc) -> List[Tuple[int, str, Doc]]:
             for bid, b in (d.get("beyond") or {}).items()
             if bid not in asked and bid not in done and not b.get("same_bug_sibling")]
     return sorted(rows, key=lambda r: (r[0], r[1]))
+
+
+def open_cards(d: Doc) -> List[Doc]:
+    """The card of every finding still without an outcome that gets a card, asked already or not."""
+    done = d.get("beyond_out") or {}
+    return [_question(bid, b) for bid, b in (d.get("beyond") or {}).items()
+            if bid not in done and not b.get("same_bug_sibling") and decide(b) == "card"]
 
 
 def pending(d: Doc) -> List[Doc]:

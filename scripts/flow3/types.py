@@ -404,6 +404,10 @@ class Answer:
     settled: str = ""
     # The verified basis lines behind a low-stakes answer (stakes.verify_basis), one per finding it covers.
     basis: Tuple[str, ...] = ()
+    # True when the answer is the human's own written or dictated words; such an answer names no option (#1232).
+    free_text: bool = False
+    # how the answer arrived: an option picked, a marked own-words block, or a span the voice agent split out
+    entry: Literal["option", "marked", "split"] = "option"
 
     def __post_init__(self) -> None:
         """Validate the answer. Each rule below raises ValueError when broken:

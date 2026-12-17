@@ -1864,6 +1864,23 @@ def open_batch(flow: FlowDir) -> Optional[Dict[str, Any]]:
     return None
 
 
+def raise_card(ctx: Ctx, stage: str, card: Dict[str, Any]) -> None:
+    """
+    Put one more open card to the person at `stage`: added to the stage's open batch, or the start of a new batch when
+    none is open. A card id already in the open batch is not added again.
+    """
+    with _batch_lock(ctx.flow):
+        batch = open_batch(ctx.flow)
+        if batch is None:
+            batch = {"stage": stage, "created": _now(), "status": "open", "cards": [], "auto": {}}
+        elif batch.get("stage") != stage:
+            raise RuntimeError("cannot raise a card at %s while cards are open at %s" % (stage, batch.get("stage")))
+        if str(card.get("id")) in {str(c.get("id")) for c in batch["cards"]}:
+            return
+        batch["cards"].append(card)
+        _save_batch(ctx.flow, batch)
+
+
 def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optional[Repair] = None,
             owner: Optional[Owner] = None, propose: bool = False,
             preface: str = "") -> Tuple[Dict[str, Answer], List[Dict[str, Any]]]:

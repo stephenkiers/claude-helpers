@@ -21,7 +21,7 @@ from scripts.flow3.context import Ctx
 from scripts.flow3.provider import ProviderError
 from scripts.flow3.types import Answer, CallSpec, FlowStop, StageResult
 
-__all__ = ["check", "take_answer", "file_and_stop"]
+__all__ = ["card", "check", "take_answer", "file_and_stop"]
 
 ROLE = "plan_split"
 READ_ONLY = ("Read", "Grep", "Glob")
@@ -77,6 +77,11 @@ def _propose(ctx: Ctx, d: Dict[str, Any], plan: Dict[str, Any], limit: int) -> T
     return None, errors
 
 
+def card(ctx: Ctx, d: Dict[str, Any]) -> Dict[str, Any]:
+    """The split card for the stored proposal."""
+    return plan_split.split_question(_plan(d), _state(d)["proposal"], int(ctx.cfg.plan_split_over_units or 0))
+
+
 def check(ctx: Ctx, d: Dict[str, Any], settle: Settle, save: Save) -> Optional[StageResult]:
     """
     Called by the plan stage after the plan passes validation and before the confirm card. None means the flow
@@ -104,8 +109,7 @@ def check(ctx: Ctx, d: Dict[str, Any], settle: Settle, save: Save) -> Optional[S
         save(d)
     d["phase"] = "split"
     cards_before = d.get("human_cards")
-    answers = settle(ctx, d, [plan_split.split_question(plan, st["proposal"], limit)], "split", "plan_synthesis",
-                     d.get("session"))
+    answers = settle(ctx, d, [card(ctx, d)], "split", "plan_synthesis", d.get("session"))
     if answers is None:
         # The split card is not a question about the plan, so it does not stand in for the confirm card.
         d["human_cards"] = int(cards_before or 0)

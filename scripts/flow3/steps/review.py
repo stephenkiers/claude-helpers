@@ -1611,7 +1611,7 @@ def _apply_answers(ctx: Ctx, cur: Doc, triage: Doc, answers: Dict[str, Answer], 
                 card = questions.build_card(ctx, STAGE, dict(item.get("question") or {}, id=fid))
                 reading = questions.read_free_text(ctx, STAGE, card, a)
                 if (item.get("deferral") or {}).get("private_security"):
-                    reading = dict(reading, clear=False)  # a held security finding is always checked with the person
+                    reading = {**reading, "clear": False}  # a held security finding is always checked with the person
                 if not reading["clear"] or reading["option_id"] not in FREE_TEXT_ROUTES:
                     _raise_card(ctx.flow, cur, questions.clarify_card(card, a, reading), fid)
                     continue

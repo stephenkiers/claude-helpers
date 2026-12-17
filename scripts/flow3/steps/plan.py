@@ -27,7 +27,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Literal, Optional, Set, Tuple
+from typing import Any, Collection, Dict, List, Literal, Optional, Set, Tuple
 
 from scripts.flow3 import (comments as issue_comments, config, consensus, heal, north_star, principles, prompts,
                            questions, record, schemas, siblings, voice)
@@ -473,11 +473,14 @@ def _resume(ctx: Ctx, d: Dict[str, Any], template: str, **values: str) -> None:
     _take(ctx, d, result, "plan synthesis")
 
 
-def _typed_turns(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], answers: Dict[str, Answer]) -> None:
+def _typed_turns(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], answers: Dict[str, Answer],
+                 discrete: Collection[str] = ()) -> None:
     """
-    Typed words on a synthesis question are read and a follow-up card is raised; the words are removed from `answers`.
+    Typed words on a question in `qs` are read and a follow-up card is raised; the words are removed from `answers`.
     A follow-up answered goes back to its question: a picked option is that answer; go_ahead gives the synthesis the
-    person's words (as the decision) with the plan the reading gave. While a follow-up is unanswered, the other
+    person's words (as the decision) with the plan the reading gave. A card in `discrete` (split, beyond the ticket)
+    only ever takes one of its options: go_ahead is the option the reading named, and a reading that named none
+    offers no go_ahead. While a follow-up is unanswered, the other
     answers are held in d["held_answers"], `answers` is emptied and the stage must wait. Changes are saved here.
     """
     typed: Dict[str, Any] = d.setdefault("typed_words", {})
@@ -490,11 +493,17 @@ def _typed_turns(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], answers:
         # Typed words on a follow-up are read against the question it came from.
         base = next((b for b, st in typed.items() if str(st.get("qid")) == key), key)
         if base not in by_id:
-            continue  # a beyond-the-ticket card is read by plan_beyond.apply_answers
+            continue
         card = dict(by_id[base], id=key)
         key = base
         reading = questions.read_free_text(ctx, "synthesis", card, a)
         follow = questions.followup_card(card, a, reading)
+        if key in discrete and not reading["clear"]:
+            follow.update(
+                why='You answered in your own words: "%s"\n\nI could not turn that into one of the choices, so '
+                    'please pick one.' % a.text,
+                options=[o for o in follow["options"] if o["id"] != "go_ahead"],
+                recommended=str(by_id[key].get("recommended") or ""))
         typed[key] = {"qid": str(follow["id"]), "words": a.text, "plan_instead": reading["plan_instead"],
                       "read_as": reading["option_id"] if reading["clear"] else ""}
         questions.raise_card(ctx, "plan", follow)
@@ -505,7 +514,10 @@ def _typed_turns(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], answers:
         if fu is None:
             continue
         del answers[str(st.get("qid"))]
-        if fu.option_id == "go_ahead":
+        if fu.option_id == "go_ahead" and base in discrete:
+            answers[base] = Answer(base, str(st.get("read_as") or ""), str(st.get("read_as") or ""), "human",
+                                   reason=str(st.get("words") or ""))
+        elif fu.option_id == "go_ahead":
             answers[base] = Answer(base, "", str(st.get("words") or ""), "human", free_text=True, entry="marked",
                                    reason=str(st.get("plan_instead") or ""))
         else:
@@ -521,6 +533,14 @@ def _typed_turns(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], answers:
     _save(ctx, d)
 
 
+def _read_typed(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer]) -> None:
+    """_typed_turns over a question batch: the synthesis questions and the beyond-the-ticket cards beside them."""
+    syn = d.get("syn") or {}
+    qs = [q for q in syn.get("questions") or [] if isinstance(q, dict)]
+    beyond = plan_beyond.open_cards(d)
+    _typed_turns(ctx, d, qs + beyond, answers, discrete={str(q["id"]) for q in beyond})
+
+
 def _keep_draft(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer]) -> bool:
     """
     Keep the draft plan the synthesis returned beside its questions, when the answers change nothing in
@@ -530,13 +550,10 @@ def _keep_draft(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer]) -> bool
     Then the second synthesis call (the most expensive call of a small ticket) is not made. Anything else
     returns False and the caller resumes the synthesis with the answers, as before.
 
-    Typed or dictated words grant nothing here: they are taken out of `answers` (so the synthesis does not get them
-    as a decision), and a follow-up card asks the person again. A follow-up's go_ahead hands the words and the plan
-    the reading gave to the synthesis as the person's own decision.
+    The caller runs _read_typed first; while a follow-up card is waiting nothing is kept.
     """
     syn = d.get("syn") or {}
     qs = [q for q in syn.get("questions") or [] if isinstance(q, dict)]
-    _typed_turns(ctx, d, qs, answers)
     if "held_answers" in d:
         return False  # a follow-up card is waiting; the caller returns needs_human
     if not isinstance(syn.get("plan"), dict) or not qs:
@@ -1900,8 +1917,15 @@ def run(ctx: Ctx) -> StageResult:
                                              "confirm question is asked again: %s" % (hint, hint))
                     _save(ctx, d)
             elif waiting == "split":
+                split = plan_split_step.card(ctx, d)
+                _typed_turns(ctx, d, [split], answers, discrete={str(split["id"])})
+                if "held_answers" in d:
+                    d["waiting"] = "split"
+                    _save(ctx, d)
+                    return StageResult("needs_human")
                 plan_split_step.take_answer(ctx, d, answers, lambda dd: _save(ctx, dd))
             else:
+                _read_typed(ctx, d, answers)
                 _note_answers(d, answers)
                 plan_beyond.apply_answers(ctx, d, answers, lambda dd: _save(ctx, dd))
                 # The beyond-the-ticket cards in this batch are answered; mark them so they are not asked again
@@ -1950,6 +1974,7 @@ def run(ctx: Ctx) -> StageResult:
             if answers_now is None:
                 return StageResult("needs_human")
             d["beyond_asked"] = list(d.get("beyond_asked") or []) + [str(q["id"])[len("beyond-"):] for q in extra]
+            _read_typed(ctx, d, answers_now)
             _note_answers(d, answers_now)
             kept = _keep_draft(ctx, d, answers_now)
             d["batch_extra"] = []
