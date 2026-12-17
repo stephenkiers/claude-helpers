@@ -8,6 +8,7 @@ import io
 import os
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -286,6 +287,12 @@ def resume_and_record(repo):
     class StubFlow:
         def get(self, key, default=None):
             return str(repo) if key == "repo_root" else default
+
+        def flow_state(self):
+            return types.SimpleNamespace(stage="plan", status="stopped")
+
+        def event(self, kind, **data):
+            pass
 
     def drive(*args, **kwargs):
         seen.append(err.getvalue())
