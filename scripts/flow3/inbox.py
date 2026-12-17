@@ -29,7 +29,6 @@ from scripts.workflow.fsutil import LockHeld, nonblocking_flock
 
 DRIVER = "python3 -m scripts.flow3"
 _HEAD_RE = re.compile(r"[0-9a-f]{7,64}")  # used with fullmatch: a trailing newline does not pass
-_WAITING_REASON = "restarting: waiting for Tower"
 
 
 def is_running(flow: FlowDir) -> bool:
@@ -291,8 +290,7 @@ def _held_by(row: Dict[str, Any]) -> List[Dict[str, Any]]:
         out = [h.to_dict() for h in hold.holds_for(repo, issue) if h.scope != hold.SHUTDOWN_SCOPE]
         cover = hold.shutdown_cover(repo, issue)  # a drain, or the wait to be restarted
         if cover is not None:
-            state, held = cover
-            out.append(dict(held, reason=_WAITING_REASON) if state == "waiting" else held)
+            out.append(cover[1])
         return out
     except Exception:
         return []
