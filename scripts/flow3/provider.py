@@ -93,6 +93,10 @@ DEPENDS = re.compile(r"^[ \t]*(?:depends[ \t]+on|blocked[ \t]+by)\b[ \t]*:?[ \t]
                      re.IGNORECASE)
 # A line that starts with the keyword and names an issue. Used to warn about near misses to DEPENDS.
 _KEYWORD_LINE = re.compile(r"^[ \t]*(?:depends[ \t]+on|blocked[ \t]+by)\b", re.IGNORECASE)
+# The lenient reading for hand-written lines: every #N in a row after the keyword, stopping at the first word
+# that is not a reference (so 'Depends on #12 (needs the API)' still names #12, as it did before DEPENDS).
+_LENIENT_DEPENDS = re.compile(r"^[ \t]*(?:depends[ \t]+on|blocked[ \t]+by)\b[ \t]*:?[ \t]*"
+                              r"((?:#\d+)(?:[ \t]*(?:,|and|&)?[ \t]*#\d+)*)", re.IGNORECASE)
 _FENCE_OPEN = re.compile(r"[ \t]*(`{3,}|~{3,})")
 _FENCE_CLOSE = re.compile(r"[ \t]*(`{3,}|~{3,})[ \t]*")
 
@@ -118,10 +122,14 @@ def _lines_outside_fences(body: str) -> List[str]:
 
 def dependency_numbers(body: str) -> Tuple[int, ...]:
     """The issue numbers named by dependency lines in an issue body, in order, without repeats. Lines inside
-    ``` or ~~~ fences are skipped, and so is any line that is not a whole dependency line."""
+    ``` or ~~~ fences are skipped. A whole dependency line (DEPENDS) counts in full; a hand-written line that
+    starts with the keyword and names issues counts the references after the keyword (_LENIENT_DEPENDS), so an
+    existing ticket keeps its gate. Those lines are also reported by dependency_near_misses."""
     found: List[int] = []
     for line in _lines_outside_fences(body):
         match = DEPENDS.fullmatch(line)
+        if match is None and _KEYWORD_LINE.match(line):
+            match = _LENIENT_DEPENDS.match(line)
         if match:
             found += [int(n) for n in re.findall(r"#(\d+)", match.group(1))]
     return tuple(dict.fromkeys(found))
@@ -129,8 +137,8 @@ def dependency_numbers(body: str) -> Tuple[int, ...]:
 
 def dependency_near_misses(body: str) -> Tuple[str, ...]:
     """Lines outside fences that start with 'Depends on' or 'Blocked by' and name an issue, but are not a whole
-    dependency line. They are not read as dependencies; they are returned, stripped and in order, so the caller
-    can warn about them. A dependency gate is not applied to them."""
+    dependency line. They ARE read as dependencies (leniently, see dependency_numbers), so the gate applies to
+    them; they are returned, stripped and in order, so the caller can warn that the line should be tidied."""
     out: List[str] = []
     for line in _lines_outside_fences(body):
         if _KEYWORD_LINE.match(line) and not DEPENDS.fullmatch(line) and re.search(r"#\d+", line):
