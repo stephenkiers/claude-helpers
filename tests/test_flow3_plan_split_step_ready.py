@@ -200,7 +200,7 @@ script([], default={"output": {"advice": ["x"]}})
 stop = stop_of(lambda: plan.run(ctx))
 kids = ctx.provider.sub_issues(ctx.issue)
 h.test_result("split readiness: the answer is filed in the affected ticket's body and the choice stays split",
-              stop is not None and stop.cls == "human" and len(kids) == 3
+              stop is not None and stop.cls == "split" and len(kids) == 3
               and ANSWER_MARK in issue_text(ctx, kids[0]) and ANSWER_MARK not in issue_text(ctx, kids[2])
               and ctx.flow.data("plan")["split"]["choice"] == "split" and invocations("plan_split_ready") == [],
               repr((stop, kids)))
@@ -217,7 +217,7 @@ for label, entry, default, unchecked in (
     stop = stop_of(lambda: plan_split_step.check(ctx, d, settle, lambda dd: ctx.flow.set_data("plan", dd)))
     h.test_result("split readiness: %s still files the tickets %s" % (label, "and says they were not checked" if unchecked
                                                                       else "without a card"),
-                  stop is not None and stop.cls == "human" and len(ctx.provider.sub_issues(ctx.issue)) == 3
+                  stop is not None and stop.cls == "split" and len(ctx.provider.sub_issues(ctx.issue)) == 3
                   and settle.asked == [] and ("not checked" in stop.reason) == unchecked
                   and (not unchecked or "checked" in journal(ctx).lower()), repr((stop, settle.asked)))
 

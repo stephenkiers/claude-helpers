@@ -158,7 +158,7 @@ h.test_result("resume: the readiness call count stays the same and no card is ra
               len(ready_calls()) == calls_before and settle1.asked == [] and settle2.asked == [],
               repr((len(ready_calls()), settle1.asked, settle2.asked)))
 h.test_result("resume: ticket 2 is filed with the body it failed with, and ticket 3 with the body saved earlier",
-              stop2 is not None and stop2.cls == "human"
+              stop2 is not None and stop2.cls == "split"
               and len(bodies.get("Split B", [])) == 2 and bodies["Split B"][0] == bodies["Split B"][1]
               and len(bodies.get("Split C", [])) == 1 and "CHANGED-AFTER-FAILURE" not in bodies["Split C"][0]
               and "CHANGED-AFTER-FAILURE" not in bodies["Split B"][1], repr((stop2, bodies)))

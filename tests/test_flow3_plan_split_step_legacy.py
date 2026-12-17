@@ -139,7 +139,7 @@ stop1, bodies1, d1, asked1 = run_split(
     901, {"proposal": tickets(False), "choice": "split"},
     [{"role": "plan_split", "output": tickets(True)}])
 h.test_result("stored proposal without tests and nothing filed: re-proposed once, then filed",
-              len(calls_of("plan_split")) == 1 and stop1 is not None and stop1.cls == "human"
+              len(calls_of("plan_split")) == 1 and stop1 is not None and stop1.cls == "split"
               and all("tests" in t for t in d1["split"]["proposal"]["tickets"])
               and set(bodies1) == {"Split A", "Split B"} and asked1 == [plan_split.SPLIT_ID],
               repr((stop1, list(bodies1))))
@@ -148,7 +148,7 @@ h.test_result("stored proposal without tests and nothing filed: re-proposed once
 stop2, bodies2, d2, asked2 = run_split(
     902, {"proposal": tickets(False), "choice": "split", "filed": [{"intent": "file", "title": "Split A"}]}, [])
 h.test_result("stored proposal without tests and filing started: not re-proposed",
-              len(calls_of("plan_split")) == 0 and stop2 is not None and stop2.cls == "human"
+              len(calls_of("plan_split")) == 0 and stop2 is not None and stop2.cls == "split"
               and set(bodies2) == {"Split A", "Split B"} and asked2 == [],
               repr((stop2, list(bodies2))))
 h.test_result("filed bodies have a Tests section saying test specs were not assigned",
