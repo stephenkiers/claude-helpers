@@ -290,6 +290,9 @@ def _parser() -> argparse.ArgumentParser:
                    help="also record flows marked running that have no live driver (after a crash), so Tower "
                         "resumes them")
     p.add_argument("--dry-run", dest="dry_run", action="store_true", help="show what would happen; change nothing")
+    p.add_argument("--ask", action="store_true",
+                   help="ask before releasing and recording, and say nothing when there is nothing to do (used by "
+                        "`just tower --live`)")
 
     p = sub.add_parser("gate", help="show the merge gate screen")
     p.add_argument("issue", type=int)
@@ -1497,8 +1500,47 @@ def _startup_verdict(entry: shutdown.Entry, build_ctx: BuildCtx) -> Tuple[str, s
     return "pending", "", ""
 
 
-def cmd_startup(args: Any, build_ctx: BuildCtx) -> int:
+def _ask_startup(args: Any, build_ctx: BuildCtx) -> int:
+    """For `just tower --live`: when a shutdown is draining or a flow was cut off, list them and run
+    `startup --recover` on a yes. Without a terminal it only says what to run. A record that is already starting
+    was released by the human, so it asks nothing."""
+    try:
+        rec = shutdown.load()
+    except shutdown.ShutdownError as exc:
+        print("%s. No flow can start while it is there; clear it with `%s shutdown --cancel`." % (exc, DRIVER))
+        return 0
+    recorded = {(e.repo, e.issue) for e in rec.entries} if rec else set()
+    cut_off = [(e.repo, e.issue) for e in _driverless_running() if (e.repo, e.issue) not in recorded]
+    draining = rec is not None and rec.phase == "draining"
+    if not draining and not cut_off:
+        return 0
+    if draining:
+        print("A shutdown is in place, so nothing is resumed or started until it is released.")
+        for entry in rec.entries if rec else ():
+            if entry.status in ("pending", "sent"):
+                print("  %s #%d is parked" % (entry.repo, entry.issue))
+    if cut_off:
+        print("Cut off (marked running, with no live driver):")
+        for repo, issue in cut_off:
+            print("  %s #%d" % (repo, issue))
+    command = "%s startup --recover" % DRIVER
+    answer = ""
+    if not args.dry_run and sys.stdin.isatty():
+        try:
+            answer = input("Resume these, and let new work start? [y/N] ")
+        except EOFError:
+            print()
+    if answer.strip().lower() not in ("y", "yes"):
+        print("Left as it is. To resume later, run `%s`." % command)
+        return 0
+    args.ask, args.recover = False, True
+    return cmd_startup(args, build_ctx, tower_starting=True)
+
+
+def cmd_startup(args: Any, build_ctx: BuildCtx, tower_starting: bool = False) -> int:
     """Release a shutdown: move the record to starting and say what Tower will resume. Launches nothing."""
+    if args.ask:
+        return _ask_startup(args, build_ctx)
     dry_run = bool(args.dry_run)
     try:
         rec = shutdown.load()
@@ -1592,7 +1634,7 @@ def cmd_startup(args: Any, build_ctx: BuildCtx) -> int:
             print("  %s #%d" % (entry.repo, entry.issue))
         print("Record them, so Tower resumes them, with `%s startup --recover`." % DRIVER)
     for repo in sorted({e.repo for e in waiting}):
-        if _tower_live(repo):
+        if tower_starting or _tower_live(repo):
             continue
         print("warning: Tower for %s is not running live, so nothing there is resumed. Start it with "
               "`tower up --live`, or run:" % repo)

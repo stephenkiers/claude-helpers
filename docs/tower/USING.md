@@ -74,6 +74,10 @@ Before restarting the machine or Tower, run `python3 -m scripts.flow3 shutdown` 
 - `python3 -m scripts.tower up --live` is the engine that acts: it resumes the parked flows and launches queued
   tickets.
 
+`just tower --live` can give that permission for you. When a shutdown is still draining, or a flow was cut off, it
+lists them and asks `Resume these, and let new work start? [y/N]`. A yes runs `flow3 startup --recover` before
+Tower starts. A no, or no terminal, changes nothing. `python3 -m scripts.tower up --live` never asks.
+
 Starting Tower live before `startup` resumes no parked flow, and while the shutdown is draining it launches
 nothing. After `startup`, parked flows and new tickets share the free slots in one priority order. A paused repo
 has its parked flows resumed, but launches no new tickets. A flow that was not resumed shows the reason in

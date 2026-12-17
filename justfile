@@ -49,7 +49,8 @@ web-check:
     @if [ ! -d tower-web/node_modules ]; then echo "web-check: tower-web/node_modules absent, skipped (cd tower-web && npm ci)"; else cd tower-web && npm run check; fi
 
 # Start Tower: install and build the web app when needed, then serve it. Extra args go to `tower up`
-# (e.g. `just tower --repo alpha --repo-root ~/src/alpha`, `just tower --live`).
+# (e.g. `just tower --repo alpha --repo-root ~/src/alpha`, `just tower --live`). With --live it first asks whether
+# to resume flows parked by a shutdown or cut off.
 [positional-arguments]
 tower *ARGS:
     #!/usr/bin/env bash
@@ -60,4 +61,10 @@ tower *ARGS:
         npm run build
     fi
     cd ..
+    for arg in "$@"; do
+        if [ "$arg" = "--live" ]; then
+            python3 -m scripts.flow3 startup --ask || echo "warning: could not check for flows to resume" >&2
+            break
+        fi
+    done
     exec python3 -m scripts.tower up "$@"

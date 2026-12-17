@@ -679,7 +679,8 @@ shutdown, and a live Tower resumes the parked flows. Epic sweeps and main checks
 them yourself. A review follow-up ticket that was to start now is queued in Tower instead, and starts after the
 shutdown. One launched moments before the shutdown may be missing from the list.
 
-Nothing starts until you run `startup` or `shutdown --cancel`. Starting Tower live does not end a shutdown.
+Nothing starts until you run `startup` or `shutdown --cancel`. Starting Tower live does not end a shutdown by
+itself. `just tower --live` asks first (`flow3 startup --ask`), and on a yes runs `startup --recover`.
 
 After the restart, do both of these, in either order (`startup` first, then Tower, is the usual way):
 
