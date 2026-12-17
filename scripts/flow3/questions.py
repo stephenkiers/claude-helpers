@@ -3152,7 +3152,7 @@ def read_free_text(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer) -
     }
     key = record.note_free_text(ctx.flow, {
         "stage": stage, "batch": _batch_id(open_batch(ctx.flow) or {}), "question_id": cid, "entry": answer.entry,
-        "text": answer.text, "reading": json.dumps(reading, sort_keys=True),
+        "text": answer.text, "reading": reading,
         "confidence": "high" if clear else "low",
     })
     record.note_free_text_outcome(ctx.flow, key, "read_as:%s" % option if clear else "sent_back")

@@ -134,7 +134,7 @@ def note_free_text(flow: FlowDir, row: Dict[str, Any]) -> str:
     doc: Dict[str, Any] = {
         "kind": "answer", "key": key, "ts": _now().isoformat(), "stage": str(row.get("stage") or ""),
         "batch": batch, "question_id": qid, "entry": entry, "text": text,
-        "human": str(row.get("human") or ""), "reading": str(row.get("reading") or ""),
+        "human": str(row.get("human") or ""), "reading": row.get("reading") or "",
         "confidence": str(row.get("confidence") or ""),
     }
     _append(flow.path / FREE_TEXT_FILE, json.dumps(doc, sort_keys=True) + "\n")
