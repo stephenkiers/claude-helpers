@@ -1440,15 +1440,25 @@ _FIXED_TEXT = {
     "revisit_plan": "Stop: the human asked to revisit the plan.",
 }
 def _settle_fact_choices(cards: Dict[str, Dict[str, Any]], placed: Dict[str, Dict[str, str]],
-                         unplaced: List[str]) -> None:
+                         unplaced: List[str], readings: Optional[Dict[str, Any]] = None) -> None:
     """
     Turn the human's choice on each proposal card into the text the asking step will receive (`text`,
     with the guess line) and the shape the plan's interfaces record (`shape`, shape only).
+    `readings` (cid -> FreeTextReading, from _apply_reply) gives the option a typed answer was read as. An unclear
+    reading settles nothing: the placement is removed, and the card stays open for a clarify card.
     """
     for cid in list(placed):
         card = cards[cid]
         if not card.get("from_fact"):
             continue
+        reading = (readings or {}).get(cid)
+        if reading is not None:
+            if not reading["clear"]:
+                del placed[cid]
+                continue
+            # A clear reading is followed as if the person had picked that option; the words stay in the reason.
+            placed[cid]["option_id"] = reading["option_id"]
+            placed[cid]["reason"] = 'In the person\'s own words: "%s"' % " ".join(placed[cid]["text"].split())
         oid = placed[cid]["option_id"]
         proposal = card.get("proposal") if isinstance(card.get("proposal"), dict) else None
         if oid == "accept":
@@ -2711,9 +2721,23 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     record.save_interpretation(flow, rel, dict(interp, unplaced=list(out.get("unplaced") or []),
                                               directions=[{"text": t, "question_id": q} for t, q in directions]))
 
-    _settle_fact_choices(cards, placed, unplaced)
-    answered: List[str] = []
+    # A typed or dictated answer to a fact card is read before it is applied: the words are already saved (rel).
     stage = str(batch.get("stage") or "")
+    typed = {cid: Answer(cid, "", p["text"], "human", free_text=True, entry=p.get("entry", "option"))
+             for cid, p in placed.items() if cards[cid].get("from_fact") and p.get("free_text")}
+    readings = {cid: read_free_text(ctx, stage, cards[cid], a) for cid, a in typed.items()}
+    _settle_fact_choices(cards, placed, unplaced, readings)
+    for cid, reading in readings.items():
+        if reading["clear"]:
+            continue
+        # Unclear: nothing is amended or dropped. The card stays open and a check card asks what was meant.
+        heard[cid] = reading["heard"] or typed[cid].text
+        check = clarify_card(cards[cid], typed[cid], reading)
+        if check["id"] not in {str(c.get("id")) for c in batch["cards"]}:
+            batch["cards"].append(check)
+            record.journal(flow, "Question %s: your words were not clear, so it was sent back to you as %s."
+                           % (cid, check["id"]))
+    answered: List[str] = []
     amend: List[Tuple[Dict[str, Any], Answer]] = []
     batch_id = _batch_id(batch)
     for cid, p in placed.items():
