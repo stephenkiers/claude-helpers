@@ -338,14 +338,68 @@ raises something new.
 An answer is free text. The human can pick options, or talk: paste a dictated transcript that covers
 several questions, argues with the framing, and adds instructions nobody asked about.
 
+**Wire markers.** Tower's reply box sends answers in a fixed shape (`tower-web/src/drafts.ts`):
+
+- `<card> (own words): <text>` holds the person's words for one card. The text runs over line breaks
+  until the next card marker line or a `(general):` line.
+- `(general): <text>` is a note not addressed to a card. It runs to the end or to the next card marker.
+
+**Plain picks are recorded directly, with no model call.** A plain pick is either:
+
+- a clicked button, including Tower's `<card id>: <option> — <note>`, where the note is kept verbatim as
+  the reason; or
+- a line that is only `<card id>: <option id>`.
+
+Each is parsed by `scripts/flow3/questions.py` and recorded as an `option` answer.
+
+**Everything else that has written words goes to an agent.** That includes an own-words block, a general
+note, and any free text that is not a plain pick. This replaces the earlier rule of "recorded with no model
+call" for words the person typed or dictated.
+
+**Blocks run until the next marker.** The parser splits a reply at each card marker line and each
+`(general):` line. Line breaks inside a block are kept. Nothing is cut at a sentence.
+
 1. The reply is saved verbatim first (`human/<timestamp>.md`), before anything interprets it.
-2. One call (`voice.py`) reads the reply against the open cards and returns, per question: the answer,
-   the reason in the human's own words (quoted), and a confidence. It also returns **directions**:
-   anything said that is not an answer to a card ("and stop adding wrappers around everything").
-3. The interpretation is shown back in a few lines. Confident items proceed immediately. Only
-   an item the call could not place, or a contradiction, is asked again.
-4. Each answer becomes a decision record (section 8). Each direction is binding on every later step
+2. **Typed answer record.** Each own-words block becomes an `Answer` with `question_id` = the card,
+   `option_id` = "", `text` = the person's words verbatim, `source` = `human`, `free_text` = true, and
+   `entry` = `marked` (the card was marked by the person) or `split` (the reply was split from a
+   multi-card note). Its text is never rewritten.
+3. **Multi-card replies are split by card.** One call (`voice.py`) reads the whole reply against the open
+   cards and returns, per question, `text_verbatim` (an exact span of the reply, never paraphrased), an
+   optional `reason_quote`, and a `confidence` of `high` or `low`. An item with no option id for written
+   words is fine: the words are the answer. It also returns **directions**: anything said that is not an
+   answer to a card ("and stop adding wrappers around everything"), and **unplaced** lines it could not
+   attach to a card. If it cannot split the reply, it returns what it heard instead of guessing.
+4. **Reading each typed answer.** Each typed answer is read by `read_free_text` (`scripts/flow3/questions.py`),
+   which returns `{option_id, instruction, clear, heard, plan_instead, pivot, directions}`. The agent
+   goes with a decision and a path it can read clearly from the words. When it is not clear, the card is
+   sent back with a simple "is this what you meant?" check, and it stays open with an `open_reason`.
+5. **Routing per card type.** The read answer decides the next step for that card:
+   - a clear option read from words is recorded as `read_as` (the person's words kept as the reason);
+   - a clear instruction or pivot raises a follow-up card (`followup_card`, or `clarify_card` where the
+     words are a question back to the person); a follow-up card carries `followup_of`;
+   - a gated card (one that must not be granted by words alone) grants nothing and only raises a
+     follow-up; and
+   - an unclear answer is sent back (`open_reason` set).
+6. **Agent doubt becomes a new card.** An agent that doubts a typed answer raises a new question card. It
+   does not override the typed answer. Every stage prompt states that a typed human answer is the decision.
+7. **Shared typed answers.** A typed answer shared with an epic is shown as context to the matcher on
+   other tickets. A ruling with `free_text: true` has no option chosen, so the epic matcher uses it as
+   context only: it never returns an option id for that ruling, and it never counts as the ruling it applies.
+8. **Plain-text confirmation.** The interpretation is shown back in a few lines. Confident items proceed
+   immediately. An item the call could not place, a contradiction, or a line that is still unclear is shown
+   as "this is what I heard", so nothing is dropped silently.
+9. **Receipt.** Each card that has a recorded answer, is sent back, or is followed up is listed on the
+   receipt as `{question_id, how, text}`, where `how` is `option`, `read_as`, `sent_back` or `followup`,
+   and `text` is the recorded words, or `open_reason` when sent back. A sent-back card returns to the top
+   of the open batch so it is seen again quickly. Its message is "sent back, still open" and, when a reason
+   exists, the reason is shown with it.
+10. Each answer becomes a decision record (section 8). Each direction is binding on every later step
    of that flow, is shown at the merge gate with how it was honoured, and is a candidate principle.
+
+**Telemetry.** Every typed answer and every dictated answer that was pasted in is kept as a record of its
+verbatim text, its interpretation and its routing, for later analysis, telemetry and learning. These
+records sit with the decision records in section 8.
 
 `flow3 say <flow> "<text>"` gives a direction at any time, not only when asked. It reaches the next
 step that starts; a running step is not interrupted.
