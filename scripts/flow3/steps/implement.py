@@ -103,6 +103,36 @@ def _heal_count(ctx: Ctx) -> int:
     return len([e for e in ctx.flow.events() if e.get("kind") == "heal"])
 
 
+def _words_followup(ctx: Ctx, card: Dict[str, Any], a: Answer) -> Dict[str, Any]:
+    """
+    Typed or dictated words on a gated card: an agent reads them and a follow-up card is raised. Grants nothing,
+    releases nothing, applies no edit. Returns the state kept until the follow-up is answered.
+    """
+    card = dict(card, decision=str(card.get("decision") or card.get("question") or ""),
+                why=str(card.get("why") or card.get("context") or ""))
+    reading = questions.read_free_text(ctx, STAGE, card, a)
+    follow = questions.followup_card(card, a, reading)
+    questions.raise_card(ctx, STAGE, follow)
+    record.journal(ctx.flow, "Question %s: your words were not applied; they went back to you as %s."
+                   % (card.get("id"), follow["id"]))
+    return {"qid": str(follow["id"]), "base": str(card.get("id") or ""), "words": a.text,
+            "plan_instead": reading["plan_instead"], "read_as": reading["option_id"] if reading["clear"] else ""}
+
+
+def _followup_act(ans: Answer, st: Dict[str, Any], default: str) -> Tuple[str, str]:
+    """
+    (option, lead) for an answer to a follow-up card. Any option the person picked is used as it is. go_ahead acts
+    on what the words were read as (or `default` when they were not clear), and the lead carries the plan and the
+    person's verbatim words to the agent.
+    """
+    if ans.option_id != "go_ahead":
+        return ans.option_id, ""
+    option = str(st.get("read_as") or default)
+    lead = 'The person answered in their own words: "%s". Do this instead: %s' % (
+        str(st.get("words") or "").strip(), str(st.get("plan_instead") or "").strip())
+    return option, lead
+
+
 def _question(qid: str, text: str, context: str, risk: str, options: List[Tuple[str, str, str]],
               recommended: str) -> Dict[str, Any]:
     return {"id": qid, "question": text, "context": context, "kind": "risk", "reversible": True,
@@ -332,8 +362,7 @@ class _Stage:
             return False
         if d["phase"] == "waiting_edits":
             answers = questions.take_answers(ctx, STAGE)
-            self._settle_edits(answers)
-            return False
+            return self._settle_edits(answers)
         files = [str(e["file"]) for e in wanted]
         # The only paths this call may change. The judge, the revert and the record are limited to them, so a
         # commit a human makes between a stop and the re-entry (it falls inside edit_base..HEAD) is never judged.
@@ -411,8 +440,7 @@ class _Stage:
         if cards:
             self.park("waiting_edits")
             return True
-        self._settle_edits(auto)
-        return False
+        return self._settle_edits(auto)
 
     def _judge_edits(self, pre: str, post: str, wanted: List[Dict[str, Any]],
                      scope: List[str]) -> Dict[str, Dict[str, Any]]:
@@ -447,11 +475,20 @@ class _Stage:
         else:
             gitops.git(["rm", "-q", "-f", "--", path], self.wt, check=False)
 
-    def _settle_edits(self, answers: Dict[str, Answer]) -> None:
+    def _settle_edits(self, answers: Dict[str, Answer]) -> bool:
+        """Act on the answered edit cards. True when a card is still open (typed words went back as a follow-up)."""
         ctx, d, wt = self.ctx, self.d, self.wt
+        still: List[Dict[str, Any]] = []
         for p in d["pending_edits"]:
-            ans = answers.get(p["qid"])
-            apply = ans is not None and ans.option_id == "apply"
+            ans = answers.get(str(p.get("ask") or p["qid"]))
+            if ans is not None and ans.free_text:
+                p["followup"] = _words_followup(ctx, _edit_question(p), ans)
+                p["ask"] = p["followup"]["qid"]
+                still.append(p)
+                continue
+            option, lead = (_followup_act(ans, p["followup"], "keep") if ans is not None and p.get("followup")
+                            else ((ans.option_id if ans is not None else ""), ""))
+            apply = option == "apply"
             if apply:
                 ref, path = p["edit_commit"], p["file"]
                 if gitops.git(["ls-tree", ref, "--", path], wt):
@@ -462,15 +499,22 @@ class _Stage:
             entry = {"file": p["file"], "verdict": "weakens", "reason": p["reason"], "applied": apply}
             if not apply:
                 entry["kept"] = True  # the human kept the test: work.protected_paths guards it from now on (#812)
+            if lead:
+                entry["human_words"] = lead
             d["test_edits"].append(entry)
             record.journal(ctx.flow, "Edit to %s %s." % (p["file"], "applied after approval" if apply
                                                            else "not applied; the test is unchanged"))
-        d["pending_edits"] = []
+        d["pending_edits"] = still
+        if still:
+            d["phase"] = "waiting_edits"
+            self.save()
+            return True
         d["edits_done"] = True
         d.pop("edit_base", None)
         d.pop("edit_scope", None)
         d["phase"] = "units"
         self.save()
+        return False
 
     # -- step 2: units ----------------------------------------------------------------------
 
@@ -863,7 +907,7 @@ class _Stage:
              ("keep", "Keep the test as it is", "The test is untouched; the code is fixed to satisfy it as written, and the stage measures again.")],
             "keep")
         auto, cards = questions.resolve(ctx, STAGE, [q], repair=_local_repair([q]), propose=True)
-        d["pending"] = {"kind": "judge", "unit": uid, "row": row, "qid": q["id"], "failure": failure}
+        d["pending"] = {"kind": "judge", "unit": uid, "row": row, "qid": q["id"], "failure": failure, "card": q}
         if cards:
             self.park("waiting_judge")
             return True
@@ -885,8 +929,18 @@ class _Stage:
         d = self.d
         pend = d["pending"]
         row = pend["row"]
-        ans = answers.get(str(pend["qid"]))
-        if ans is not None and ans.option_id == "apply":
+        ans = answers.get(str(pend.get("ask") or pend["qid"]))
+        if ans is not None and ans.free_text:
+            # Typed words grant nothing: a follow-up card asks again; the test and the code stay as they are.
+            pend["followup"] = _words_followup(self.ctx, dict(pend["card"]), ans)
+            pend["ask"] = pend["followup"]["qid"]
+            self.park("waiting_judge")
+            return True
+        option, lead = (_followup_act(ans, pend["followup"], "keep") if ans is not None and pend.get("followup")
+                        else ((ans.option_id if ans is not None else ""), ""))
+        if option == "apply":
+            if lead:
+                row = dict(row, test_edit="%s %s" % (str(row.get("test_edit") or ""), lead))
             try:
                 self._edit_tests(row)
             except FlowStop:
@@ -908,7 +962,7 @@ class _Stage:
                                         "applied": str(f) in partial})
             self._fix_code(unit, str(pend.get("failure") or "(none)"),
                            "The spec tests are red. The human ruled the test right, so the code must satisfy it as "
-                           "written: %s" % row["reason"])
+                           "written: %s%s" % (row["reason"], ("\n" + lead) if lead else ""))
         d["pending"] = {}
         d["phase"] = "units"
         self.save()
@@ -1230,7 +1284,7 @@ def _blocked_card(ctx: Ctx, stage: "_Stage", stop: "heal.Blocked") -> Tuple[Opti
     auto, cards = questions.resolve(ctx, STAGE, [q], repair=_local_repair([q]), propose=True)
     stage.d["blocked_card"] = {"cls": stop.cls, "reason": stop.reason, "evidence": stop.evidence,
                                "tried": list(stop.tried), "record": rec, "files": files,
-                               "fingerprint": _fingerprint(ctx), "qid": qid}
+                               "fingerprint": _fingerprint(ctx), "qid": qid, "card": q}
     ctx.flow.event("heal", cls="blocked", action="blocked %s put to the human as a card"
                    % ("files outside the list" if source else "spec files"), files=files)
     if cards:
@@ -1246,8 +1300,20 @@ def _settle_blocked_card(ctx: Ctx, stage: "_Stage", answers: Optional[Dict[str, 
     if answers is None:
         check_revisit(STAGE, questions.peek_answers(ctx, STAGE))
         answers = questions.take_answers(ctx, STAGE)
-    ans = answers.get(str(pend.get("qid")))
-    choice = ans.option_id if ans is not None else "stop"
+    ans = answers.get(str(pend.get("ask") or pend.get("qid")))
+    if ans is not None and ans.free_text:
+        # Typed words grant no release: a follow-up card asks again, and the flow parks on it (see run).
+        pend["followup"] = _words_followup(ctx, dict(pend["card"]), ans)
+        pend["ask"] = pend["followup"]["qid"]
+        stage.d["blocked_card"] = pend
+        stage.park("waiting_blocked")
+        return False
+    if ans is not None and pend.get("followup"):
+        choice, lead = _followup_act(ans, pend["followup"], "stop")
+        if lead:
+            record.journal(ctx.flow, "Blocked files, as you put it: %s" % lead)
+    else:
+        choice = ans.option_id if ans is not None else "stop"
     if choice == "fixed":
         now = _fingerprint(ctx)
         if not now or now == pend.get("fingerprint"):
@@ -1287,6 +1353,9 @@ def run(ctx: Ctx) -> StageResult:
     try:
         if stage.d.get("blocked_card"):
             released = _settle_blocked_card(ctx, stage) or released
+            if stage.d.get("blocked_card"):  # typed words went back as a follow-up: wait for the person
+                result = StageResult("needs_human", {})
+                return result
         try:
             result = _body(stage)
         except heal.Blocked as stop:

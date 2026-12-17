@@ -472,6 +472,44 @@ def _resume(ctx: Ctx, d: Dict[str, Any], template: str, **values: str) -> None:
     _take(ctx, d, result, "plan synthesis")
 
 
+def _typed_turns(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], answers: Dict[str, Answer]) -> None:
+    """
+    Typed words on a synthesis question are read and a follow-up card is raised; the words are removed from `answers`.
+    A follow-up answered goes back to its question: a picked option is that answer; go_ahead gives the synthesis the
+    person's words (as the decision) with the plan the reading gave. Changes are saved here.
+    """
+    typed: Dict[str, Any] = d.setdefault("typed_words", {})
+    by_id = {str(q.get("id")): q for q in qs}
+    for key, a in list(answers.items()):
+        if not a.free_text:
+            continue
+        del answers[key]
+        card = by_id.get(key)
+        if card is None:
+            continue  # a beyond-the-ticket card is read by plan_beyond.apply_answers
+        reading = questions.read_free_text(ctx, "synthesis", card, a)
+        follow = questions.followup_card(card, a, reading)
+        typed[key] = {"qid": str(follow["id"]), "words": a.text, "plan_instead": reading["plan_instead"],
+                      "read_as": reading["option_id"] if reading["clear"] else ""}
+        questions.raise_card(ctx, "synthesis", follow)
+        record.journal(ctx.flow, "Question %s: your words were not applied; they went back to you as %s."
+                       % (key, follow["id"]))
+    for base, st in list(typed.items()):
+        fu = answers.get(str(st.get("qid")))
+        if fu is None:
+            continue
+        del answers[str(st.get("qid"))]
+        if fu.option_id == "go_ahead":
+            if not st.get("read_as"):
+                continue  # the words did not decide it: the question is not answered
+            answers[base] = Answer(base, "", str(st.get("words") or ""), "human", free_text=True, entry="marked",
+                                   reason=str(st.get("plan_instead") or ""))
+        else:
+            answers[base] = fu
+        typed.pop(base, None)
+    _save(ctx, d)
+
+
 def _keep_draft(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer]) -> bool:
     """
     Keep the draft plan the synthesis returned beside its questions, when the answers change nothing in
@@ -480,9 +518,14 @@ def _keep_draft(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer]) -> bool
     arrived since the draft was written. Beyond-ticket cards are not counted: they are always asked fresh.
     Then the second synthesis call (the most expensive call of a small ticket) is not made. Anything else
     returns False and the caller resumes the synthesis with the answers, as before.
+
+    Typed or dictated words grant nothing here: they are taken out of `answers` (so the synthesis does not get them
+    as a decision), and a follow-up card asks the person again. A follow-up's go_ahead hands the words and the plan
+    the reading gave to the synthesis as the person's own decision.
     """
     syn = d.get("syn") or {}
     qs = [q for q in syn.get("questions") or [] if isinstance(q, dict)]
+    _typed_turns(ctx, d, qs, answers)
     if not isinstance(syn.get("plan"), dict) or not qs:
         return False
     if len(ctx.flow.get("directions") or []) != d.get("directions_seen"):

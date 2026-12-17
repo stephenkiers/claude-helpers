@@ -50,7 +50,7 @@ from scripts.flow3.steps import common
 from scripts.flow3.steps import implement as implement_stage
 from scripts.flow3.steps import review as review_stage
 from scripts.flow3.steps import work
-from scripts.flow3.types import CallResult, CallSpec, FlowStop, StageResult
+from scripts.flow3.types import Answer, CallResult, CallSpec, FlowStop, StageResult
 
 STAGE = "fix"
 PROGRESS = "fix_progress"
@@ -657,11 +657,39 @@ def _gate(ctx: Ctx, p: Doc) -> Optional[StageResult]:
     return StageResult("needs_human", {})
 
 
+def _gate_words(ctx: Ctx, p: Doc, a: Any, ids: List[str]) -> StageResult:
+    """
+    Typed or dictated gate words grant nothing: an agent reads them and a follow-up card puts the plan back to the
+    person ("This is what we're going to do instead"). Nothing is disposed until that card is answered.
+    """
+    g = p["gate"]
+    base = str(g.get("base") or a.question_id)
+    rows = [r for r in mustdo.open_items(ctx.flow) if str(r["id"]) in ids]
+    card = gate_question(base, rows, bool(p.get("retry")), "")
+    card = dict(card, decision=str(card.get("question") or ""), why=str(card.get("context") or ""))
+    reading = questions.read_free_text(ctx, STAGE, card, a)
+    follow = questions.followup_card(card, a, reading)
+    g.update({"card": str(follow["id"]), "base": base, "ids": ids, "words": a.text,
+              "plan_instead": reading["plan_instead"], "read_as": reading["option_id"] if reading["clear"] else ""})
+    _save(ctx, p)
+    questions.raise_card(ctx, STAGE, follow)
+    record.journal(ctx.flow, "Must-do items %s: your words were not applied; they went back to you as %s."
+                   % (", ".join(ids), follow["id"]))
+    return StageResult("needs_human", {})
+
+
 def _apply_gate(ctx: Ctx, p: Doc, a: Any, ids: List[str]) -> Optional[StageResult]:
     """Act on the gate answer. Every option records a disposition, or (retry) a new fix round."""
     flow = ctx.flow
-    words = _human_words(a)
     g = p["gate"]
+    if a.free_text:
+        return _gate_words(ctx, p, a, ids)
+    if a.option_id == "go_ahead" and g.get("read_as"):
+        # A follow-up's go_ahead acts on what the words were read as, with the person's words kept with it.
+        words = str(g.get("words") or "")
+        a = Answer(a.question_id, str(g["read_as"]), words, "human", reason=words)
+        g.update({"read_as": "", "words": "", "plan_instead": "", "base": ""})
+    words = _human_words(a)
     if a.option_id == common.LEAVE_OPTION:
         if not words:
             g["note"] = "You chose to leave these as-is without saying why. Leaving them needs a reason."
