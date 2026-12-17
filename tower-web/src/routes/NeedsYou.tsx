@@ -107,10 +107,19 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   const typed = useRef<Set<string>>(new Set());
   const opened = useRef<Set<string>>(new Set());
   const wasSent = useRef<Set<string>>(new Set());
+  // Tickets with a card the reply sent back (it carries the heard text) or a follow-up raised for it.
+  const sentBack = new Set(
+    serverList
+      .filter((e) =>
+        e.cards.some((c) => Boolean(c.open_reason || c.followup_of)),
+      )
+      .map(keyOf),
+  );
 
   useLayoutEffect(() => {
     const drop: string[] = [];
     const rerank: string[] = [];
+    const top: string[] = [];
     for (const key of order) {
       const flight = flights.get(key);
       const live = serverSet.has(key);
@@ -125,13 +134,16 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
         if (sent || !using) drop.push(key);
       } else if (sent && !flight) {
         wasSent.current.delete(key);
-        if (flights.changed(key)) {
+        if (sentBack.has(key)) {
+          // A ticket sent for that comes back with a card sent back or followed up moves to the top at once.
+          top.push(key);
+        } else if (flights.changed(key)) {
           typed.current.delete(key);
           rerank.push(key);
         }
       }
     }
-    if (drop.length === 0 && rerank.length === 0) return;
+    if (drop.length === 0 && rerank.length === 0 && top.length === 0) return;
     for (const key of drop) {
       if (wasSent.current.delete(key)) returning.current.add(key);
       lastSeen.current.delete(key);
@@ -140,6 +152,7 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
     }
     let next = order.filter((k) => !drop.includes(k));
     for (const key of rerank) next = insertAtRank(next, key, serverKeys);
+    for (const key of top) next = [key, ...next.filter((k) => k !== key)];
     setStoredOrder(next);
   });
 

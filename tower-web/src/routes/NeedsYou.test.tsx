@@ -1549,18 +1549,33 @@ describe("send state of the reply box", () => {
             card: "q9",
             question: "Question q9?",
             before: "open",
-            after: "sent_back",
+            after: "open",
             answer: "",
           },
         ],
       });
-    render(ui(snap([entry(), entry({ issue: 13, cards: [card("q9")] })])));
+    const { rerender } = render(
+      ui(snap([entry(), entry({ issue: 13, cards: [card("q9")] })])),
+    );
     expect(rowOrder()).toEqual(["ticket-alpha-12", "ticket-alpha-13"]);
     // The second row starts collapsed (#681): expand it before using its reply box.
     await userEvent.click(rowToggle(screen.getByTestId("ticket-alpha-13")));
     const t = within(screen.getByTestId("ticket-alpha-13"));
     await userEvent.type(t.getByRole("textbox", { name: /reply/i }), "not this");
     await userEvent.click(t.getByRole("button", { name: "Send reply" }));
+    await waitFor(() => expect(commandsPosted()).toHaveLength(1));
+    // The next snapshot carries the card sent back with what was heard.
+    rerender(
+      ui(
+        snap([
+          entry(),
+          entry({
+            issue: 13,
+            cards: [card("q9", { open_reason: "not this, the other one" })],
+          }),
+        ]),
+      ),
+    );
     await waitFor(() =>
       expect(rowOrder()).toEqual(["ticket-alpha-13", "ticket-alpha-12"]),
     );

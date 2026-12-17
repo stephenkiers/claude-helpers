@@ -82,6 +82,10 @@ export interface QuestionCard {
   outcome?: string;
   risk?: string;
   reversible?: boolean;
+  /** What Tower heard from a typed or dictated reply that could not be bound to this card; shown as "This is what I heard". */
+  open_reason?: string;
+  /** The card this follow-up or check card was raised for (set by followup_card and clarify_card). */
+  followup_of?: string;
 }
 
 /** What a blocked implement fixer is stuck on (a protected spec test file), for a stop entry. */
@@ -446,6 +450,12 @@ export interface Receipt {
     after: string;
     /** Always a display string (the server projects a structured answer to text). */
     answer: string | null;
+  }[];
+  /** Per card, how the reply was taken and the recorded text (the person's own words for a typed answer). */
+  entries?: {
+    question_id: string;
+    how: "option" | "read_as" | "sent_back" | "followup";
+    text: string;
   }[];
 }
 

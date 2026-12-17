@@ -230,9 +230,15 @@ export function Card(props: {
         ))}
       </h4>
 
-      {sentOpen && (
+      {(sentOpen || card.open_reason) && (
         <p className="text-sm font-medium text-blue-800">
-          Sent, but this question is still open.
+          {card.open_reason ? (
+            <>
+              This is what I heard: <q>{card.open_reason}</q>
+            </>
+          ) : (
+            "Sent, but this question is still open."
+          )}
         </p>
       )}
 

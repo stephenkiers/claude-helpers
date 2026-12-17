@@ -1,6 +1,12 @@
 // Tests for TicketRow.tsx: the R3 similar-list retention (#681 review M6, L7) and the read-only header (M3).
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { NeedsEntry, QuestionCard, Similar } from "../types";
@@ -211,6 +217,71 @@ test("the header chevron turns when the row is expanded", () => {
   );
   expect(screen.getByTestId("ticket-chevron")).not.toHaveClass("rotate-90");
 });
+
+const HOWS: [string, string][] = [
+  ["option", "Chose an option"],
+  ["read_as", "Own words, read as an option"],
+  ["sent_back", "Sent back with what was heard"],
+  ["followup", "Follow-up question raised"],
+];
+
+test.each(HOWS)(
+  "the receipt shows the recorded text and how it was taken (%s)",
+  async (how, label) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: unknown) => {
+        const u = String(url);
+        if (u === "/api/command")
+          return new Response(JSON.stringify({ id: "cmd1" }), { status: 200 });
+        if (u.startsWith("/api/receipt"))
+          return new Response(
+            JSON.stringify({
+              command: "cmd1",
+              ok: true,
+              dry_run: false,
+              issue: 12,
+              cards: [
+                {
+                  card: "q1",
+                  question: "Question q1?",
+                  before: "open",
+                  after: "answered",
+                  answer: "Alpha",
+                },
+              ],
+              entries: [{ question_id: "q1", how, text: "use the queue" }],
+            }),
+            { status: 200 },
+          );
+        if (u.startsWith("/api/command?"))
+          return new Response(
+            JSON.stringify({
+              id: "cmd1",
+              kind: "reply",
+              status: "ok",
+              receipt_id: "cmd1",
+              detail: null,
+              submitted_at: null,
+              finished_at: null,
+            }),
+            { status: 200 },
+          );
+        return new Response("{}", { status: 200 });
+      }),
+    );
+    render(row(entry()));
+    fireEvent.change(screen.getByRole("textbox", { name: /reply/i }), {
+      target: { value: "use the queue" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
+    const list = await screen.findByRole("list", {
+      name: "How each answer was taken",
+    });
+    expect(within(list).getByText("use the queue")).toBeInTheDocument();
+    expect(within(list).getByText(new RegExp(label))).toBeInTheDocument();
+  },
+);
 
 test("picking brings the next open question to the top, then the reply box", () => {
   const seen: string[] = [];

@@ -26,6 +26,32 @@ import { RefRepo } from "./RefLink";
 import { flowHref, StopActions, StopSummary } from "./StopDetail";
 import { TicketHeader } from "./TicketHeader";
 
+/** How flow3 took each card's answer, in words a person reads. */
+const HOW_LABEL: Record<string, string> = {
+  option: "Chose an option",
+  read_as: "Own words, read as an option",
+  sent_back: "Sent back with what was heard",
+  followup: "Follow-up question raised",
+};
+
+/** Per card: how the reply was taken and the recorded text (the person's own words for a typed answer). */
+function ReceiptEntries(props: {
+  entries: NonNullable<ReceiptData["entries"]>;
+}) {
+  return (
+    <ul aria-label="How each answer was taken" className="space-y-1 text-sm">
+      {props.entries.map((e, i) => (
+        <li key={`${e.question_id}-${i}`}>
+          <span className="font-semibold">
+            {e.question_id}: {HOW_LABEL[e.how] ?? e.how}.
+          </span>{" "}
+          <span>{e.text}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /** A receipt the server sent for a reply that did not go through (not ok, or a dry run). */
 function refusedText(r: ReceiptData): string {
   if (r.error) return r.error;
@@ -564,6 +590,9 @@ export function TicketRow(props: {
               );
             })}
             {okReceipt && <Receipt receipt={okReceipt} />}
+            {okReceipt?.entries && okReceipt.entries.length > 0 && (
+              <ReceiptEntries entries={okReceipt.entries} />
+            )}
             <div id={replyDomId} tabIndex={-1} className="scroll-mt-4">
               <ReplyBox
                 entry={entry}

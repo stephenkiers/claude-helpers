@@ -350,6 +350,31 @@ test("any card takes an answer in the human's own words", async () => {
   expect(onDraft).toHaveBeenCalledWith({ text: "neither, drop it" });
 });
 
+test("a sent-back card shows what was heard in place of the still-open line", () => {
+  render(
+    <Card
+      card={{ ...base, open_reason: "Probably the queue, not the cache" }}
+      sentOpen={{ text: "half thought" }}
+      onDraft={() => {}}
+    />,
+  );
+  expect(screen.getByText(/This is what I heard:/)).toBeInTheDocument();
+  expect(
+    screen.getByText("Probably the queue, not the cache"),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByText("Sent, but this question is still open."),
+  ).toBeNull();
+});
+
+test("a card sent with no reason still shows the general still-open line", () => {
+  render(<Card card={base} sentOpen={{ text: "half thought" }} onDraft={() => {}} />);
+  expect(
+    screen.getByText("Sent, but this question is still open."),
+  ).toBeInTheDocument();
+  expect(screen.queryByText(/This is what I heard/)).toBeNull();
+});
+
 test("a rejected option is hidden, listed at the end, and can be restored", async () => {
   const onRejected = vi.fn();
   const onDraft = vi.fn();
