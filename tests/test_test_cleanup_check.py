@@ -15,6 +15,9 @@ Driven only through the CLI (subprocess) against tiny throwaway git repos. Cover
 Run with: python3 tests/test_test_cleanup_check.py
 """
 
+import contextlib
+import importlib.util
+import io
 import json
 import os
 import re
@@ -149,10 +152,39 @@ def make_repo(root, files):
     return repo, commit(repo, files, "base")
 
 
+def _load_checker():
+    spec = importlib.util.spec_from_file_location("test_cleanup_check", CHECK)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+CHECKER = _load_checker()
+
+
+def cli(cwd, argv):
+    """Run the checker's main() in this process as the command line would, with that cwd.
+    The interpreter start is most of a subprocess run; a few cases below still run the real script."""
+    out, err = io.StringIO(), io.StringIO()
+    before_cwd, before_argv = os.getcwd(), sys.argv
+    os.chdir(cwd)
+    sys.argv = [str(CHECK), *argv]
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = CHECKER.main(argv)
+            except SystemExit as exc:
+                rc = exc.code
+    finally:
+        os.chdir(before_cwd)
+        sys.argv = before_argv
+    return subprocess.CompletedProcess(argv, rc, out.getvalue(), err.getvalue())
+
+
 def run(repo, argv):
     """Run the checker with cwd=repo. Returns (rc, stdout, stderr)."""
-    result = subprocess.run([sys.executable, str(CHECK), *argv], cwd=str(repo),
-                            capture_output=True, text=True)
+    result = cli(repo, [str(a) for a in argv])
     return result.returncode, result.stdout, result.stderr
 
 
@@ -1487,8 +1519,7 @@ SUSPICIOUS_CASES = [
 def run_empty_suites(root, rels):
     """Run `empty-suites --root <root> <rels...>` with cwd=root. Returns (rc, findings, stdout, stderr).
     findings is the parsed top-level `findings` list, or None when stdout is not that JSON object."""
-    result = subprocess.run([sys.executable, str(CHECK), "empty-suites", "--root", str(root), *rels],
-                            cwd=str(root), capture_output=True, text=True)
+    result = cli(root, ["empty-suites", "--root", str(root), *(str(r) for r in rels)])
     try:
         data = json.loads(result.stdout)
     except ValueError:
