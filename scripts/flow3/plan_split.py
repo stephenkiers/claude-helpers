@@ -211,9 +211,9 @@ def split_question(plan: Mapping[str, Any], split: Mapping[str, Any], limit: int
 
 def defuse(text: str) -> str:
     """Prefix '> ' to every line that a dependency reader would match, so model- or human-written text in a child
-    body cannot declare a dependency. Matched lines are: tower/addplan._LINE (an optional bullet, checkbox or bold
+    body cannot declare a dependency. Matched lines are: tower/addplan.LINE (an optional bullet, checkbox or bold
     marker, then 'requires', 'blocked by' or 'depends on' and a '#N'; read by addplan.body_requirements),
-    addplan._TASK (a '- [ ] #N' task-list line; read by addplan.task_list_refs), and provider.DEPENDS (read by
+    addplan.TASK (a '- [ ] #N' task-list line; read by addplan.task_list_refs), and provider.DEPENDS (read by
     provider.dependency_numbers). DEPENDS is a subset of _LINE; it is named so the guarantee holds if either changes.
     Other lines are returned unchanged. Idempotent: a prefixed line starts with '>' and matches none of them."""
     from scripts.flow3 import provider  # lazy: keeps this module's import graph small
@@ -222,7 +222,7 @@ def defuse(text: str) -> str:
     lines: List[str] = []
     # splitlines, as the readers do: a lone CR or U+2028 also starts a new line for them.
     for line in str(text).splitlines():
-        hit = addplan._LINE.match(line) or addplan._TASK.match(line) or provider.DEPENDS.match(line)
+        hit = addplan.LINE.match(line) or addplan.TASK.match(line) or provider.DEPENDS.match(line)
         lines.append("> " + line if hit else line)
     return "\n".join(lines)
 
@@ -330,10 +330,12 @@ def _fit(build: Any, sanitize: Any) -> str:
     for stage in range(4):
         text, left = build(stage)
         # defuse runs last: sanitize can delete a closing keyword and so bring a dependency line to the start of a line.
-        body = defuse(sanitize(text))
+        # defuse drops the trailing newline, so the note goes on its own line after the 'Split from #N.' line.
+        body = defuse(sanitize(text)).rstrip("\n")
         note = _note(left)
-        if len(body) + len(note) <= MAX_BODY:
-            return body + note
+        joined = body + "\n" + note if note else body
+        if len(joined) <= MAX_BODY:
+            return joined
     left = left + ["the end of the text, beyond what GitHub accepts"]
     note = _note(left)
     return body[: MAX_BODY - len(note) - 1] + "\n" + note
