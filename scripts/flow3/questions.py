@@ -2725,6 +2725,9 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
         card["answer"] = dict(dataclasses.asdict(answer), key=voice.binding_key(batch_id, cid, answer.text))
         card.pop("open_reason", None)
         _record(ctx, stage, card, answer, batch_id)
+        if p.get("free_text"):
+            record.note_free_text(flow, {"stage": stage, "batch": batch_id, "question_id": cid,
+                                         "entry": p.get("entry", "option"), "text": answer.text, "human": rel})
         if cid in grouped:
             record.journal(flow, "Question %s answered by you (approved with the panel group): %s" % (cid, answer.text))
         else:
@@ -2763,6 +2766,14 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
         elif c.get("status") == "open":
             c.pop("open_reason", None)
     _save_batch(flow, batch)
+    for u in unplaced:
+        # What the person wrote that no card took is kept as telemetry, with the outcome 'unplaced'.
+        uid = u.split(":", 1)[0].strip() if ":" in u else ""
+        uid = uid if uid in cards else ""
+        words = heard.get(uid) or " ".join(u.split())
+        key = record.note_free_text(flow, {"stage": stage, "batch": batch_id, "question_id": uid,
+                                           "entry": "unplaced", "text": words, "human": rel})
+        record.note_free_text_outcome(flow, key, "unplaced")
     for card, answer in amend:
         ctx.flow.event("proposal_answered", stage=stage, question=answer.question_id, option=answer.option_id)
 

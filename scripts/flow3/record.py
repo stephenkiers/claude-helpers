@@ -4,6 +4,7 @@ output paths, and the stop screen. Everything here is written by the driver, nev
 """
 
 import dataclasses
+import hashlib
 import json
 import re
 import shlex
@@ -91,6 +92,64 @@ def save_interpretation(flow: FlowDir, human_rel: str, interpretation: Dict[str,
     src = flow.path / human_rel
     target = src.with_name(src.stem + ".interpretation.json")
     atomic_write_text(target, json.dumps(interpretation, indent=2, sort_keys=True) + "\n")
+
+
+# -- free-text telemetry ---------------------------------------------------------------------
+
+FREE_TEXT_FILE = "free_text_answers.jsonl"
+
+
+def _free_text_rows(flow: FlowDir) -> List[Dict[str, Any]]:
+    """Every row of the free-text telemetry record, oldest first. A line that is not an object is skipped."""
+    path = flow.path / FREE_TEXT_FILE
+    if not path.is_file():
+        return []
+    rows: List[Dict[str, Any]] = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            doc = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(doc, dict):
+            rows.append(doc)
+    return rows
+
+
+def note_free_text(flow: FlowDir, row: Dict[str, Any]) -> str:
+    """
+    Append one typed or dictated answer to free_text_answers.jsonl. `row` carries stage, batch, question_id,
+    entry ('marked' or 'split'), text (the person's words verbatim), human (the saved reply file), and optionally
+    reading and confidence. Returns the key. A second call for the same key appends nothing.
+    """
+    batch = str(row.get("batch") or "")
+    qid = str(row.get("question_id") or "")
+    entry = str(row.get("entry") or "")
+    text = str(row.get("text") or "")
+    seed = json.dumps([batch, qid, entry, text])
+    key = hashlib.sha1(seed.encode("utf-8")).hexdigest()[:16]
+    if any(r.get("kind") == "answer" and r.get("key") == key for r in _free_text_rows(flow)):
+        return key
+    doc: Dict[str, Any] = {
+        "kind": "answer", "key": key, "ts": _now().isoformat(), "stage": str(row.get("stage") or ""),
+        "batch": batch, "question_id": qid, "entry": entry, "text": text,
+        "human": str(row.get("human") or ""), "reading": str(row.get("reading") or ""),
+        "confidence": str(row.get("confidence") or ""),
+    }
+    _append(flow.path / FREE_TEXT_FILE, json.dumps(doc, sort_keys=True) + "\n")
+    return key
+
+
+def note_free_text_outcome(flow: FlowDir, key: str, outcome: str) -> None:
+    """
+    Append what became of a recorded free-text answer: 'read_as:<option>', 'sent_back', 'followup',
+    'fact_provided', 'context_only' or 'unplaced'. Only the first outcome for a key is written.
+    """
+    if any(r.get("kind") == "outcome" and r.get("key") == key for r in _free_text_rows(flow)):
+        return
+    doc = {"kind": "outcome", "key": key, "ts": _now().isoformat(), "outcome": outcome}
+    _append(flow.path / FREE_TEXT_FILE, json.dumps(doc, sort_keys=True) + "\n")
 
 
 # -- decisions -------------------------------------------------------------------------------
