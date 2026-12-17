@@ -91,6 +91,7 @@ class OpenItem:
 # separated by commas, 'and' or '&', with an optional final period. Applied per line; see dependency_numbers.
 DEPENDS = re.compile(r"^[ \t]*(?:depends[ \t]+on|blocked[ \t]+by)\b[ \t]*:?[ \t]*(#\d+(?:[ \t]*(?:(?:,|and|&)[ \t]*)?#\d+)*)[ \t]*\.?[ \t]*$",
                      re.IGNORECASE)
+_DEPENDS = _DEPENDS_LINE = DEPENDS  # kept as aliases
 # A line that starts with the keyword and names an issue. Used to warn about near misses to DEPENDS.
 _KEYWORD_LINE = re.compile(r"^[ \t]*(?:depends[ \t]+on|blocked[ \t]+by)\b", re.IGNORECASE)
 _FENCE_OPEN = re.compile(r"[ \t]*(`{3,}|~{3,})")
