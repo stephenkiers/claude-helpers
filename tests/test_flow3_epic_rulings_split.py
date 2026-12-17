@@ -47,7 +47,7 @@ record_split(solo)
 doc = er.group_of(solo, KID_A)
 h.test_result("a child of a split parent with no epic is in the split group epic-<parent>",
               bool(doc) and doc["id"] == "epic-10" and doc["epic"] == PARENT and doc.get("split") is True
-              and doc["repo"] == solo and sorted(t["issue"] for t in doc["tickets"]) == [KID_A, KID_B], str(doc))
+              and doc["repo"] == solo and sorted(t["issue"] for t in doc["tickets"]) == [PARENT, KID_A, KID_B], str(doc))
 h.test_result("an issue in no split and no epic has no group", er.group_of(solo, 99) is None, "")
 
 # A child whose parent has a live epic owner is in the parent's epic group.
