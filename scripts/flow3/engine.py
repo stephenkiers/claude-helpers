@@ -198,7 +198,7 @@ def _release_command(flow: FlowDir, holds: List[hold.Hold]) -> str:
     parts = []
     for h in holds:
         where = "--whole-repo" if h.scope == "repo" else (
-            "--epic %d" % h.target if h.scope == "epic" else "%d" % h.target)
+            "--epic %s" % h.target if h.scope == "epic" else "%s" % h.target)
         parts.append("python3 -m scripts.flow3 release %s --repo %s" % (where, repo))
     return " && ".join(parts)
 

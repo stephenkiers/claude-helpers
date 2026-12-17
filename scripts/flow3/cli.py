@@ -1256,13 +1256,13 @@ def _scope_of(args: Any) -> Tuple[str, Optional[int]]:
 def _scope_label(scope: str, target: Optional[int]) -> str:
     if scope == "repo":
         return "the whole repo"
-    return "epic #%d" % target if scope == "epic" else "#%d" % target
+    return "epic #%s" % target if scope == "epic" else "#%s" % target
 
 
 def _scope_release_cmd(scope: str, target: Optional[int]) -> str:
     if scope == "repo":
         return "flow3 release --whole-repo"
-    return "flow3 release --epic %d" % target if scope == "epic" else "flow3 release %d" % target
+    return "flow3 release --epic %s" % target if scope == "epic" else "flow3 release %s" % target
 
 
 def _is_held_stop(flow: FlowDir) -> bool:
@@ -1378,7 +1378,7 @@ def cmd_hold(args: Any) -> int:
         groups[kind].append(issue)
         if flow is not None:
             flows[issue] = flow
-    if args.dry_run:
+    if placed is None:  # --dry-run
         print("Would hold %s: %d ticket(s)." % (_scope_label(scope, target), len(issues)))
         for line in _hold_text(groups):
             print(line)
@@ -1499,19 +1499,19 @@ def cmd_release(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: Buil
     failed = False
     for issue in issues:
         try:
-            flow = held_flows.get(issue) or FlowDir.find(repo, issue)
-            if flow is None:
+            candidate = held_flows.get(issue) or FlowDir.find(repo, issue)
+            if candidate is None:
                 continue
             if lifted is not None and issue in covered:
-                flow.event("hold_released", hold=lifted.to_dict())
+                candidate.event("hold_released", hold=lifted.to_dict())
             remaining = hold.holds_for(repo, issue)
             if remaining:
                 if issue in covered:
                     still.append((issue, hold.reason_text(remaining)))
                 continue
-            if issue not in held_flows and not _is_held_stop(flow):
+            if issue not in held_flows and not _is_held_stop(candidate):
                 continue
-            outcome, why = _resume_held(flow, stages, build_ctx)
+            outcome, why = _resume_held(candidate, stages, build_ctx)
         except Exception as exc:  # one bad flow must not leave the rest stopped
             outcome, why = "failed", "%s: %s" % (type(exc).__name__, exc)
         if outcome == "resumed":

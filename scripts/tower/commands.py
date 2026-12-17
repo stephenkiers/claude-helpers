@@ -35,7 +35,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, TypeGuard
 
 from . import tickets
 from .paths import repo_dir
@@ -96,7 +96,7 @@ _ts_lock = threading.Lock()
 PENDING, RUNNING, DONE, REJECTED = "commands", "commands-running", "commands-done", "commands-rejected"
 
 
-def _is_int(v: Any) -> bool:
+def _is_int(v: Any) -> TypeGuard[int]:
     return isinstance(v, int) and not isinstance(v, bool)
 
 
