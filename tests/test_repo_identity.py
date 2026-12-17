@@ -152,4 +152,48 @@ h.test_result("common dir of a plain folder is None", repo_identity.common_dir_f
 h.test_result("common dir of a folder inside a repo is None (git decides)",
               repo_identity.common_dir_from_files(cached / "sub") is None)
 
+# head_from_files and queue_key answer without git exactly what git would say.
+def _git_head(path):
+    return subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"], stdout=subprocess.PIPE,
+                          universal_newlines=True, check=True).stdout.strip()
+
+
+def _both_heads():
+    return [(repo_identity.head_from_files(p), _git_head(p)) for p in (cached, linked)]
+
+
+h.test_result("head of a branch matches git", all(a == b for a, b in _both_heads()), _both_heads())
+sh(["git", "-c", "user.name=t", "-c", "user.email=t@x.invalid", "commit", "-q", "--allow-empty", "-m", "n"], linked)
+sh(["git", "pack-refs", "--all"], cached)
+h.test_result("a new commit and packed refs are both seen", all(a == b for a, b in _both_heads()), _both_heads())
+sh(["git", "-c", "user.name=t", "-c", "user.email=t@x.invalid", "commit", "-q", "--allow-empty", "-m", "o"], linked)
+h.test_result("a loose ref wins over a stale packed one", all(a == b for a, b in _both_heads()), _both_heads())
+sh(["git", "checkout", "-q", "--detach"], linked)
+h.test_result("a detached head matches git", all(a == b for a, b in _both_heads()), _both_heads())
+sh(["git", "init", "-q", str(TMP / "unborn")], TMP)
+h.test_result("an unborn branch is left to git", repo_identity.head_from_files(TMP / "unborn") is None)
+
+(TMP / "alias").symlink_to(cached)
+_paths = [cached, linked, TMP / "alias"]
+_fast = [cq.queue_key(p) for p in _paths]
+_real_common = repo_identity.common_dir_from_files
+repo_identity.common_dir_from_files = lambda p: None
+try:
+    _slow = [cq.queue_key(p) for p in _paths]
+finally:
+    repo_identity.common_dir_from_files = _real_common
+h.test_result("queue_key is the same read from files as asked of git", _fast == _slow and len(set(_fast)) == 1,
+              (_fast, _slow))
+
+_miscased = cached.parent / cached.name.swapcase()
+if _miscased.is_dir():  # only a case-insensitive filesystem
+    h.test_result("queue_key ignores the letter case the caller typed", cq.queue_key(_miscased) == cq.queue_key(cached),
+                  (cq.queue_key(_miscased), cq.queue_key(cached)))
+
+(TMP / "garbled").mkdir()
+(TMP / "garbled" / ".git").write_bytes(b"gitdir: \xff\xfe\n")
+h.test_result("undecodable .git metadata is left to git",
+              repo_identity.common_dir_from_files(TMP / "garbled") is None
+              and repo_identity.head_from_files(TMP / "garbled") is None)
+
 h.summarize_and_exit()

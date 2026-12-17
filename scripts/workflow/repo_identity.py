@@ -43,21 +43,50 @@ def _config_stamp(repo_root: Path) -> Optional[Tuple[str, int, int]]:
         else:
             return None
         st = (common / "config").stat()
-    except (OSError, IndexError):
+    except (OSError, IndexError, ValueError):  # ValueError: undecodable .git or commondir
         return None
     return str(common), st.st_mtime_ns, st.st_size
 
 
 def common_dir_from_files(repo_root: Path) -> Optional[str]:
     """The resolved git common dir of a checkout or linked worktree, read from its `.git` entry without running
-    git; None when that cannot be done (nested or bare path, no HEAD file), so the caller asks git."""
+    git; None when that cannot be done (nested or bare path, no HEAD file or objects directory), so the caller
+    asks git. A non-None result is a check of the layout, not proof that git accepts the repo."""
     stamp = _config_stamp(Path(repo_root))
-    if stamp is None or not (Path(stamp[0]) / "HEAD").is_file():
+    if stamp is None or not (Path(stamp[0]) / "HEAD").is_file() or not (Path(stamp[0]) / "objects").is_dir():
         return None
     try:
         return str(Path(stamp[0]).resolve())
     except OSError:
         return None
+
+
+def head_from_files(repo_root: Path) -> Optional[str]:
+    """The commit HEAD points at, read from the repo's files without running git; None when that cannot be done
+    (nested or bare path, unborn branch, reftable, anything unexpected), so the caller asks git. Never cached."""
+    common = common_dir_from_files(repo_root)
+    if common is None:
+        return None
+    try:
+        dot_git = Path(repo_root) / ".git"
+        gitdir = dot_git
+        if dot_git.is_file():
+            gitdir = Path(repo_root) / dot_git.read_text().split("gitdir:", 1)[1].strip()
+        value = (gitdir / "HEAD").read_text().strip()
+        if value.startswith("ref: "):
+            ref = value[5:]
+            loose = Path(common) / ref
+            if loose.is_file():
+                value = loose.read_text().strip()
+            else:
+                value = ""
+                for line in (Path(common) / "packed-refs").read_text().splitlines():
+                    sha, _, name = line.partition(" ")
+                    if name == ref:
+                        value = sha
+    except (OSError, IndexError, UnicodeDecodeError):
+        return None
+    return value if len(value) in (40, 64) and all(c in "0123456789abcdef" for c in value) else None
 
 
 def _origin_url(repo_root: Path) -> str:

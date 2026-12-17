@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Dict, List
 
 from scripts.flow3.detach import CHECKOUT_ROOT
+from scripts.workflow import repo_identity
 
 # Modules imported inside functions only, outside scripts.flow3 (the walk below finds every scripts.flow3 module).
 EXTRA_MODULES = ("scripts.workflow.merge_queue", "scripts.workflow.gate_reuse")
@@ -81,6 +82,9 @@ def clear() -> None:
 
 def checkout_head() -> str:
     """The checkout's current commit, or "" when git cannot read it. Never raises."""
+    head = repo_identity.head_from_files(CHECKOUT_ROOT)
+    if head is not None:
+        return head
     try:
         proc = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(CHECKOUT_ROOT), stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True,
