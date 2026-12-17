@@ -1095,7 +1095,7 @@ def cmd_resume(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: Build
         raise CliError("--path needs --release")
     flow = _find(args, int(raw))
     _refuse_if_held(str(flow.get("repo")), int(raw))  # before any detach or lock
-    if getattr(args, "auto", False) and not release and _is_held_stop(candidate):
+    if getattr(args, "auto", False) and not release and _is_held_stop(flow):
         # A release granted before the flow was parked has not run yet: carry it, as _resume_held does.
         granted = engine.held_release(flow)
         release, paths = bool(granted), granted
@@ -1866,6 +1866,7 @@ def cmd_hold(args: Any) -> int:
         for line in _hold_text(groups):
             print(line)
         return 0
+    assert placed is not None  # only a dry run places nothing
     if created:
         for issue in issues:
             if issue in flows:

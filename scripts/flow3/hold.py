@@ -25,7 +25,7 @@ from scripts.flow3 import paths, shutdown, state, tickets
 
 Scope = Literal["ticket", "epic", "repo", "shutdown"]
 SCOPES: Tuple[str, ...] = ("ticket", "epic", "repo")  # the scopes a hold file can have; 'shutdown' has no file
-SHUTDOWN_SCOPE = "shutdown"
+SHUTDOWN_SCOPE: Scope = "shutdown"
 _DRAINING_REASON = ("a shutdown is draining; nothing starts until `flow3 startup` (after the restart) or "
                     "`flow3 shutdown --cancel`, and starting Tower live alone does not end it")
 
@@ -247,7 +247,7 @@ def epic_members(repo: str, epic: int) -> List[int]:
     tickets.RegistryCorrupt when the registry cannot be read cleanly: the members are then unknown, not empty.
     """
     row = _epic_row(repo, epic)
-    return [] if row is None else sorted(tickets.requires_of(row))
+    return [] if row is None else sorted(tickets.requires_of(dict(row)))
 
 
 def _epic_covers(hold: Hold, issue: int) -> bool:
@@ -261,7 +261,7 @@ def _epic_covers(hold: Hold, issue: int) -> bool:
         log.warning("flow3: the hold on epic #%s (%s) covers nothing: the registry has no such epic",
                     hold.target, hold.repo)
         return False
-    return issue in tickets.requires_of(row)
+    return issue in tickets.requires_of(dict(row))
 
 
 def _shutdown_hold(repo: str, issue: int) -> Optional[Hold]:
@@ -320,7 +320,7 @@ def covered(repo: str, scope: str, target: Optional[int]) -> List[int]:
         row = _epic_row(repo, target)  # type: ignore[arg-type]
         if row is None:
             raise ValueError("not an epic: #%s" % (target,))
-        return sorted(tickets.requires_of(row))
+        return sorted(tickets.requires_of(dict(row)))
     issues = {row["issue"] for row in tickets.load(repo)
               if row.get("state") == "queued" and row.get("kind") != "epic"}
     done = set()
