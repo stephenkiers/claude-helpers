@@ -1,4 +1,5 @@
 import { cardPrompt, claudeCommand } from "../claudePrompts";
+import { PRIORITY_URGENT } from "../priority";
 import type { NeedsEntry } from "../types";
 import { CopyFlowCommand } from "./CopyFlowCommand";
 import { IssueLink } from "./IssueLink";
@@ -21,6 +22,10 @@ export function TicketHeader(props: {
   worktree: string | null;
   onToggle: () => void;
   readOnly?: boolean;
+  /** Questions with a pick the reader has not sent yet. */
+  unsent?: number;
+  /** The reader collapsed this ticket by hand; it waits, collapsed, in its ranked place. */
+  setAside?: boolean;
 }) {
   const {
     entry,
@@ -32,13 +37,17 @@ export function TicketHeader(props: {
     worktree,
     onToggle,
     readOnly,
+    unsent,
   } = props;
 
   const tagText: string[] = [];
-  if (entry.priority === "urgent") {
+  if (entry.priority >= PRIORITY_URGENT) {
     tagText.push("Urgent");
   }
   tagText.push(entry.stage);
+  if (props.setAside) {
+    tagText.push("set aside");
+  }
   if (entry.epic) {
     tagText.push(entry.epic);
   }
@@ -87,6 +96,7 @@ export function TicketHeader(props: {
         </span>
         <span className="block text-sm text-slate-500">
           {tagText.join(" · ")} · {summary}
+          {unsent ? ` · ${unsent} picked, not sent` : ""}
         </span>
       </button>
       <div className="relative z-10 flex items-center gap-2">

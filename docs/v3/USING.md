@@ -71,6 +71,7 @@ questions:
   confirm_plan: true        # true (default) | false
   panel_stances: false      # false (default) | true: see Questions
   consensus: show           # show (default) | apply: see Questions
+  stakes: low               # low (default) | off (quoted or not): see Questions
 ```
 
 `check.tests` may also be a mapping, for a repo with tests in more than one language:
@@ -228,6 +229,23 @@ that was ignored. To move a key, copy `.claude/flow.yaml` to the outside path, t
 edit `.claude/flow.yaml` or the principles file in a ticket. Command keys from an in-repo file still run as
 written; that gap is open (#729).
 
+`questions.stakes` takes `low` (the default) or `off` (#1118); an unquoted `off`, which YAML reads as false, means
+`off` too. At `low`, a review question can be settled without a card, but only when two things hold (#1117):
+
+- It is eligible: every finding behind it is low or nit severity (a `minor` finding counts as low), names a file
+  this ticket changes, and is not security-flagged, and the question is not a `risk` or `purpose` question.
+  Security, risk and purpose questions are never low stakes, and a question with no finding behind it is never
+  low stakes.
+- The Triage Chief cited a basis for the recommendation and the driver checked it: an answer you gave earlier
+  (never one the driver, a principle, the panel or a reuse gave), a project or personal principle by its id (never
+  a seed principle), or a quote of 1 to 20 lines that is in a named file as it was at the merge base (a pattern
+  that predates this ticket). Severity alone settles nothing: an eligible question with no checked basis is asked.
+
+The driver then takes the recommended option and records it as its own answer, with the basis as its reason. Every
+answer settled this way is listed at the merge gate with its basis, where you can overrule it. `off` sends every
+such question to you. The key does not widen trust (an in-repo file can only make it stricter), so it is read
+from either file.
+
 Above the cards of a plan you always see who advised and why, what was decided without you, and what is worth a
 look. A finding wider than the ticket comes as its own card (fix it here, file it, leave it) only when the plan
 recommends fixing it here; if you choose to file it, the driver files the issue and the plan record carries its
@@ -301,31 +319,52 @@ missed and disputes what he thinks is wrong; his reason is shown beside the find
 caused it), `required` (the ticket cannot be done without it) or `beyond` (a real problem outside this
 ticket), and says whether fixing it would widen the pull request. The driver then decides, not the model:
 
-- A finding is fixed in this pull request when it is the change's own, is required, is high or critical, or
-  is a low-severity fix inside files the pull request already changes that does not widen it.
-- Any other medium finding is filed as a follow-up issue at once, with no card. The issue ends with a
-  follow-up marker (the flow, the pull request, the severity, the files, and a key made from the finding's
-  file and title). Before filing, the driver looks for an exact match: an issue this flow already filed in
-  any round, or an open issue with the same marker key. On a match nothing new is filed. The merge gate's
-  deferred list shows "filed as #N" or "already tracked as #N". A filing that fails keeps a draft in the
-  flow's `followups/` folder and says it is not filed; the flow does not stop.
-  When you answer "file it" on a deferral card, the same exact match runs first, and a card that says it
-  duplicates another ("Duplicate of r0-1", "File it together with r0-5") is recorded against that card's
-  issue when it is filed, so no second issue is filed. A filed body has each finding id replaced by its issue
-  number (`#N`), or marked "(not filed)", and carries the same follow-up marker.
-- A deferred low finding outside the pull request's files, or one that would widen it, goes on the repo's
-  low-severity tracker issue ("Low-severity review follow-ups"), with no card. The tracker is one standing
-  issue per repo: a checklist, one line per finding (its title, file, flow and pull request), each line keyed
-  by the finding's file and title, so the same finding raised again by any flow adds nothing, even after its
-  line is ticked. The first use creates the tracker; its number is kept in
+- Own-change and required findings are fixed in this pull request, and so is a high or critical finding that is
+  not beyond the ticket, and a low-severity fix inside files the pull request already changes that does not widen
+  it. A finding beyond the ticket is never fixed for its severity alone.
+- A high or critical finding beyond the ticket (or one of unknown severity) is filed as a follow-up issue at once,
+  with no card. Before filing, the driver searches every open issue: first for an exact match (an issue this flow
+  already filed in any round, or an open issue whose follow-up marker has the same key, made from the finding's
+  file and title), then for a likely match (the open issue whose title shares enough words with the finding's title, with a bonus
+  when it names the finding's file). On
+  either match nothing new is filed and nothing is written to the matched issue; the record says `matched` or
+  `likely`. A filed issue ends with a follow-up marker (the flow, the pull request, the severity, the files and
+  the key). Each high or critical finding filed, matched or not filed raises an ALERT: it is listed at the top of
+  `status`, of the inbox and of the merge gate ("ALERTS: high/critical findings filed as follow-up issues"), with
+  the issue it went to. A filing that fails keeps a draft in the flow's `followups/` folder and is alerted as
+  NOT FILED; the flow does not stop.
+- A medium or low finding beyond the ticket, or a low one that would widen the pull request, goes on the repo's
+  low-severity tracker issue ("Low-severity review follow-ups"), with no card and no alert. The tracker is one
+  standing issue per repo: a checklist, one line per finding (its title, file, flow and pull request), each line
+  keyed by the finding's file and title, so the same finding raised again by any flow adds nothing, even after
+  its line is ticked. The first use creates the tracker; its number is kept in
   `<config home>/<owner>.<name>.low-tracker.json`, and adds are serialised by a lock beside it. Tick or delete
-  lines on a low-hanging-fruit day. A low already tracked exactly as an open follow-up issue is not added, and
-  its reason names that issue. The merge gate's deferred list shows "added to the low-severity tracker #N" or
-  "already on the low-severity tracker #N". When the tracker cannot be updated (the provider fails, the body
+  lines on a low-hanging-fruit day. A finding already tracked exactly as an open follow-up issue is not added,
+  and its reason names that issue. The merge gate's deferred list shows "added to the low-severity tracker #N"
+  or "already on the low-severity tracker #N". When the tracker cannot be updated (the provider fails, the body
   would grow past 60,000 characters, or the edit does not read back after one retry), the failure is journalled
   and those findings become cards as before; the flow does not stop.
-- Any deferred finding the triage gave no scope becomes a card as before. A plan non-goal stays deferred as
-  before.
+- A security finding beyond the ticket (a security lens, flag or category) of any severity on a repository that is
+  not private (public, of unknown visibility, or with no remote) is never filed, since an issue would publish an unfixed vulnerability. It is
+  put to you as a card instead, recommending you fix it in this pull request; the other options are "File it
+  privately later" (listed at the merge gate as yours to report privately) and "Leave as-is". This card is
+  never merged with another, never settled on low stakes and never answered by reuse. On a private repository a
+  security finding is filed like any other high one.
+- A deferred finding the triage gave no scope gets one from the driver when it names a file: `beyond` when every
+  file it names is outside the files this pull request changes, `own_change` otherwise. With no merge base the
+  pull request's files are not known, so inference fails closed: the finding is `own_change` and fixed here,
+  never filed. Each inferred scope is marked, and the merge gate lists them under "Scope inferred by the driver"
+  so you can check the guesses. A deferred finding that names no file becomes a card as before. A plan non-goal
+  stays deferred as before.
+
+When you answer "file it" on a deferral card, the same exact match runs first, and a card that says it
+duplicates another ("Duplicate of r0-1", "File it together with r0-5") is recorded against that card's issue
+when it is filed, so no second issue is filed. A filed body has each finding id replaced by its issue number
+(`#N`), or marked "(not filed)", and carries the same follow-up marker. The merge gate's deferred list shows
+"filed as #N" or "already tracked as #N".
+
+Filing beyond-ticket high and critical findings at once reverses one part of #981's "no card: fix it or file it"
+shape: such findings are filed, not fixed, and the alert is how you hear about them (#1117).
 
 Each such card has three options: fix it here, file it, or leave it. If you choose "file it" the driver
 files the issue and the record carries its number. A round asks at most eight of these, worst first; any
@@ -344,7 +383,7 @@ and the merge gate name the spec files a fixer did edit this way. A path listed 
 `check.max_concurrent: <n>` in `flow.yaml` limits how many checks of this repo run at once on this machine.
 Many sessions in different worktrees can each start a check that is itself parallel, and several at once make
 timing tests fail. Every check waits for a turn: the queue is per repo, shared by all of its worktrees, and waiters are
-granted in grant order (priority, then first in first out). Time spent waiting does not count against `check.timeout_secs` or the reported duration. Installs and
+granted in grant order (class, then score). Time spent waiting does not count against `check.timeout_secs` or the reported duration. Installs and
 format runs are not queued. A repo that sets no limit anywhere runs one check at a time (limit 1). The same limit
 applies to the checks that `/shipit`, `checks validate` and the other `/expert-flow` tools run, and to the local
 merge queue's gate steps. A check typed directly into a shell is not queued, unless the repo's own recipe calls
@@ -354,15 +393,27 @@ in the first column; waiters show `waiting #N` in grant order; a gate step's lab
 
 `check-queue.py run --priority gate -- <command>` queues a check with merge-gate priority, so it is granted ahead of
 ordinary (`normal`) waiters. Priority orders the waiting line only: a running check is never demoted, and a grant, once
-given, is never revoked. Among equal priority, the earlier arrival goes first.
+given, is never revoked.
+
+Inside a class (gate, normal, low) waiters are ordered by score, highest first (#1131). A flow3 check of a ticket
+(its checks, heals and merge-gate commands) carries the ticket's score: its effective priority, plus the boosts its last
+answered card had when you answered it (age, quick return, kind, broken merge; see the inbox score), plus 35 points for
+every 120 s it has waited, with no cap. The priority is re-read from the ticket registry every 5 s while the check waits,
+so a priority change shows within one refresh. A check with no ticket (`/shipit`, `checks validate`, the merge queue's
+gate steps) counts as priority 30 plus its wait. Equal scores go to the earlier arrival. Waiting always adds points, so
+a low check is never passed for ever; the bound and a worked example are in ADR-0021's #1131 amendment. `status` prints
+` score N` after each waiting check's label. Each grant is logged as a `granted` event in the queue's `events.jsonl`, with
+the waited seconds, the score parts and the runner-up, so the wait rate can be measured later.
 
 `python3 ~/.claude/scripts/check-queue.py move <ticket-file> --to front|up|down` moves one waiting check. The ticket
 file name is the `[<file>]` that `status` prints after the label. It runs under the queue lock, refuses a ticket that is
 gone, already running, or an old-format ticket (exit 2 with one line), and writes only the optional `band` and `order`
-fields on the ticket; `priority` is never changed, and a moved ticket is marked `moved` in `status`. A ticket with neither
-field is ordered exactly as before. Moving a check past a gate check puts it in the gate band, and past the last gate check
+fields; `priority` and `score` are never changed, and a moved ticket is marked `moved` in `status`. Only the moved check
+changes place: since unmoved checks sort by score, which changes as they wait, the move also pins the checks of its band
+ahead of it (they get `band` and `order` and show as `moved` too). Moved and pinned checks stay first in their band; later
+checks sort by score behind them. Moving a check past a gate check puts it in the gate band, and past the last gate check
 out of it. `--enqueued T` guards against a reused file name; without it the time is read from the ticket. Each move is logged
-as a `moved` event, and the queue also logs a `done` event with `ran_secs` when a check finishes.
+as a `moved` event (with a `pinned` list), and the queue also logs a `done` event with `ran_secs` and `at` when a check finishes.
 
 The limit is the first of these that is set:
 
@@ -420,13 +471,39 @@ tests are written before the implementation and cannot pass such a hook. Only th
 ## One ticket
 
 ```
-run <issue> --repo-root <project> [--title TEXT] [--detach]
+run <issue> --repo-root <project> [--title TEXT] [--priority N] [--detach]
+priority <issue> <n> [--repo-root <project> | --repo R]
 wait <issue> [--timeout SECONDS] [--grace SECONDS] [--json] [--repo-root <project>]
 ```
 
 `--detach` creates the flow, starts a background driver and returns at once. Without it the driver runs in
 the foreground and prints each stage. `resume <issue>` (or `resume <repo> <issue>`) continues a flow that was
-interrupted. A flow holds a lock, so two drivers never run the same flow.
+interrupted. A flow holds a lock, so two drivers never run the same flow. A resume you start counts as your answer
+for the inbox's quick-return bonus; `resume --auto` (what Tower's own heals use) does not.
+
+A ticket's priority is a whole number 0-100; higher runs first. Input may also be one of `urgent`, `high`,
+`normal` or `low` in any case (stored as 100, 65, 30 and 10; only numbers are stored, and old word rows are
+still read). `run --priority N` sets it before the flow starts; a new flow without it gets 30, and an existing
+ticket keeps its stored number. `priority <issue> <n>` only sets the number and never starts a flow; it
+prints the repo key it wrote to and the ticket's state, and exits 1 when there is no ticket or flow for the
+issue. A change takes effect at the next step Tower starts; a driver already running keeps its launch value,
+except in the check queue and the model-slot queue, where a waiting call re-reads it from the registry every 5 s.
+
+Model calls of all flow3 processes on the machine share `$FLOW3_SLOTS` slots, and a free slot goes to the waiter
+with the highest score (#1131), the same score the check queue uses: the ticket's effective priority, plus the boosts
+its last answered card had when you answered it, plus 35 points for every 120 s waited, with no cap. A carried quick
+return means that card arrived within a minute of your previous answer to the ticket (+30; a smaller bonus up to ten
+minutes): the ticket keeps that bonus while it runs, until its next card arrives. A call with no ticket
+counts as `$FLOW3_PRIORITY` (30 when unset) plus its wait. Ordering is per process, which is per ticket: a ticket's
+parallel calls all carry its score and are not ordered among themselves. Each waiter file under
+`<flow home>/slots/waiters/` keeps the legacy band word in `priority` (so an older runner still orders it by band) and
+adds a `score` record; a reader maps a file with no `score` from its word (urgent 100, high 65, normal 30, low 10). If
+an old and a new waiter ever each defer to the other, a slot that stays free for 2 s goes to whichever waiter polls
+it, so neither can stall. The slot cap itself is enforced by file locks and never exceeded. Each grant appends a
+`granted` line to `<flow home>/slots/events.jsonl` (waited seconds, score parts, other waiters, runner-up, and
+`forced` when the 2 s guard took the slot). There is no wait ceiling here, unlike the check queue's 3600 s: a waiter
+whose base score is D points below a newer one passes it after about D × 120/35 s more waiting (342 s for priority 0
+against 100, 787 s against a priority-100 broken-merge stop answered quickly).
 
 `wait` blocks until no driver holds the flow's run lock and its state has settled (stopped, waiting, merge-gate,
 done or died). A freshly launched detached driver that has not yet taken the lock counts as holding it, for a
@@ -455,8 +532,12 @@ Comments are read when the plan is made, so a later comment does not reach a run
 ## Seeing what is going on
 
 - `status [--repo R | --repo-root PATH] [--json]`: every flow, its stage, running or not, and today's cost.
-- `inbox [--repo R | --repo-root PATH] [--json]`: what needs you, oldest first. Four groups: questions, merge gates, stops,
-  flows in progress. A flow whose files cannot be read (for example a torn last line in `events.jsonl`, or a
+- `inbox [--repo R | --repo-root PATH] [--json]`: what needs you. Four groups: questions, merge gates, stops,
+  flows in progress. Inside each group items are ordered by score, highest first, the same score Tower's Needs
+  you uses (`scripts/flow3/score.py`: effective priority, age, a quick-return bonus for a card that arrived soon
+  after your last answer, merge gate, broken merge); each line shows it, and `--json` carries `score` and
+  `score_parts`. Repos hidden in Tower are left out and named at the end; `--repo` or `--repo-root` shows one
+  anyway. A flow whose files cannot be read (for example a torn last line in `events.jsonl`, or a
   corrupt `state.json`) is still listed, marked `UNREADABLE` with the exception class and what failed to read
   (`"unreadable"` in `--json`); every other flow is reported normally.
 
@@ -485,6 +566,10 @@ the UTC date of the finish, not your local date. Each column:
 - **Spend**: flow3 driver call spend only, not the `/flow3` front-end session. `+N` means N calls were unparsed or timed
   out, so their cost may be missing or partial.
 - **Plan**: spend in the plan stages.
+- **Later review**: spend in review rounds after the first (#1117).
+- **Later (found/major/at gate)**: findings the later review rounds kept (not refuted), how many of those were high or
+  critical, and how many reached the merge gate unfixed (later-round *doing it* items not fixed, plus regressions the
+  last fix check named). `-` when the flow had no later round.
 - **Active**: time flow3 was running, including after your answer arrives and including check run time and queue wait. It
   never includes time waiting on you or idle time, so ticket cost and duration can be compared on active time alone.
 - **You**: from a card being raised (park, or a stop that needs you) or the merge gate until the flow runs again. It
@@ -532,6 +617,112 @@ The `/flow3` front door runs `answer`, `reply`, `merge`, `run` and `resume` in t
 
 `overrule <issue> <question> <option> --reason TEXT` changes an earlier answer and records why.
 
+A question you already answered in this flow is not asked again (#1118). A later review round's finding that
+repeats one you answered gets the same answer when that option is on its card; any other question of a reusable
+kind (not `risk` or `purpose`) is checked against your earlier answers by the same matcher linked tickets use
+(`questions.epic_answers: off` turns that check off). A reused answer is journaled (`answer_reused`) and listed at
+the merge gate as "your earlier answer in this flow (X)"; send back with notes naming the id to change it.
+
+## Holds
+
+A hold is a human pause on tickets. It is placed on one ticket, on an epic (its member tickets), or on a whole
+repo, and it stops those flows at their next stage boundary with stop class `held`. A held flow is never
+auto-resumed, and `resume` and `merge --merge` are refused while a hold covers it. `flow3 release` lifts the hold
+and resumes, in the background, every held flow that no hold covers any more.
+
+```
+python3 -m scripts.flow3 hold 629 --repo-root <project> --reason "waiting on the API review"
+python3 -m scripts.flow3 hold --epic 600 --repo-root <project> --say "use the v2 schema"
+python3 -m scripts.flow3 hold --whole-repo --repo-root <project> --dry-run
+python3 -m scripts.flow3 release 629 --repo-root <project>
+python3 -m scripts.flow3 release --epic 600 --repo-root <project>
+python3 -m scripts.flow3 say --epic 600 --repo-root <project> use the v2 schema
+```
+
+- `hold [ISSUE | --epic N | --whole-repo] [--repo NAME] [--reason TEXT] [--by NAME] [--say TEXT] [--dry-run]`.
+  `--say` gives a direction to the covered flows in the same step. The hold is placed first: if a message
+  delivery fails, the hold stays in place and the command exits 1, naming how many failed. `--dry-run` lists the
+  covered tickets and changes nothing. A whole-repo hold also covers queued tickets that have no flow yet; a
+  message reaches only tickets that already have a flow.
+- `release [ISSUE | --epic N | --whole-repo] [--repo NAME] [--dry-run]`. A release lifts the hold on that
+  scope only. A ticket covered by another hold (its own, its epic's or the repo's) stays held until every
+  covering hold is released. The output names the flows it resumed and those still held, with the reason
+  (another hold, or a refused resume such as a dirty worktree). `--dry-run` shows the same without changing anything.
+  It also resumes flows that an earlier release left stopped as `held`, even when nothing is held at the named scope
+  any more. One flow that fails does not stop the others; the command exits 1 if any failed. Paths you had already
+  granted a parked flow are granted again when it resumes.
+- `say [ISSUE | --epic N] TEXT...` gives a direction to one ticket, or to every member of an epic. Its text is
+  kept with the flow like any `say`. Repeating the same message at the same scope does not add it again while it is
+  still the flow's latest direction.
+
+A running flow finishes its current step first; the hold takes effect at the next stage boundary (`status` shows
+"will hold after this step" until then). The flow
+records a `hold_placed` event when the hold goes on, and a `held` event with the stage when it parks. Answers given while a flow is held are
+kept: the reply is saved and read as usual, and the flow stays parked until it is released. Holds are stored one
+file per scope under `$FLOW3_HOME/<repo>/holds/` (`ticket-<n>.json`, `epic-<n>.json`, `repo.json`), written
+atomically. Pausing a repo from Tower stops only new launches and is separate from a hold.
+
+## Shutdown and startup
+
+Use these before restarting the machine or Tower. They cover every repo.
+
+```
+python3 -m scripts.flow3 shutdown [--cancel] [--dry-run]
+python3 -m scripts.flow3 startup [--recover] [--dry-run]
+```
+
+`shutdown` stops anything new from starting. Each running flow finishes its current stage and parks before the
+next one, as `held`. Nothing is killed. In a terminal it keeps reporting what is still running until it prints
+`Safe to restart.`; it never times out, and Ctrl-C only stops watching. Without a terminal it reports once and
+exits 1 while anything runs. `--dry-run` lists what is running and changes nothing. `--cancel` lifts the
+shutdown, and a live Tower resumes the parked flows. Epic sweeps and main checks are not tracked, so check for
+them yourself. A review follow-up ticket that was to start now is queued in Tower instead, and starts after the
+shutdown. One launched moments before the shutdown may be missing from the list.
+
+Nothing starts until you run `startup` or `shutdown --cancel`. Starting Tower live does not end a shutdown.
+
+After the restart, do both of these, in either order (`startup` first, then Tower, is the usual way):
+
+- `flow3 startup` is your permission. It ends the shutdown and says what will be resumed. It launches nothing.
+- `python3 -m scripts.tower up --live` is the engine that acts. It resumes the parked flows and launches new
+  tickets.
+
+Starting Tower live before `startup` resumes no parked flow, and while the shutdown is draining it launches
+nothing. After `startup`, parked flows and new tickets share the free slots in one priority order. A paused repo
+has its parked flows resumed, but its new tickets stay unlaunched. A flow under a hold stays parked until you
+release it. A dry-run Tower resumes nothing. With no live Tower, `startup` warns you and prints the
+`resume <repo> <issue> --auto` commands. Tower counts as live only if it has ticked in the last 10 minutes.
+
+A flow whose old agent processes are still running is not resumed. `startup` lists it under Problems with each
+process group, and it waits until you stop them by hand.
+
+### A stuck step
+
+Dealing with it is manual. Open Claude and ask it to look, or use the commands `shutdown` prints under the flow:
+
+```
+kill <driver pid>
+kill -- -<pgid>      # once for each agent process group listed
+```
+
+A `kill` command is printed only for a process group confirmed to be that flow's agent. For one that cannot be
+confirmed, check it with `ps -g <pgid>` first.
+
+A flow killed this way shows as cut off and not recorded. It stops blocking `Safe to restart.` once its
+processes are gone. A killed step may leave uncommitted files in the worktree: look at them before resuming,
+because a resume of a dirty worktree is refused (see [When a flow stops](#when-a-flow-stops)). Then run
+`flow3 startup --recover`, which records every flow that is marked running with no live driver; a live Tower
+resumes it.
+
+### Flows that were not resumed
+
+A flow is skipped when it has moved on, is refused by the normal resume checks, or its resume did not start. A
+resume that fails for another reason, such as a busy flow, is tried 3 times first. The reason is shown in the
+output of `startup` and `shutdown --cancel`, in the `inbox` banner and under the flow's line there, and in Tower.
+Once everything else is finished, dismiss the skipped flows with `shutdown --cancel`. A flow that is abandoned,
+merged elsewhere, started again or no longer on disk is dropped from the list. See
+[ADR-0030](../adr/0030-flow3-shutdown.md).
+
 ## The merge gate
 
 Nothing merges without you. At the gate:
@@ -541,9 +732,20 @@ gate <issue>                      show the screen: the diff summary, checks, ope
 merge <issue> --merge             merge it (held while the default branch sweep is red)
 merge <issue> --merge --while-red merge it even though the default branch sweep is red
 merge <issue> --send-back NOTES   run fix again with your notes
+merge <issue> --finish sonnet     one more fix round on Sonnet over every open fix item, then ship (not reviewed)
+merge <issue> --finish hand       print the worktree to finish in; then `resume <issue> --commit`
 merge <issue> --update            merge the base branch in, ask a card if the sides disagree, return to the gate
 merge <issue> --stop [NOTES]      stop the flow
 ```
+
+A send-back note is split into points (one per bullet or numbered line, else per line, else per sentence), and
+each point goes on the ticket's must-do list with the findings you answered `fix` on and any critical or high finding
+still open when the review rounds ran out. The fix verifier rules on each point. If any item is still open before
+ship, or after a round your send-back drove, you get one card listing them: try again (one more fix round; a note
+becomes new points), file a follow-up issue, leave as-is (say why; a choice with no reason is asked again), or take
+over by hand (the flow stops and prints the worktree and `resume <issue> --commit`). The screen's `Must-do list`
+section, and Tower's merge card, show one line per item: `OPEN`, `FIXED`, or what you decided with your reason. Tower
+warns while one is open.
 
 The screen's `Check` section lists, for the ticket's own spec tests, the fast check and the full check, the
 newest recorded result (`passed` or `FAILED`, marked when a recorded result was reused) and its tree. A result

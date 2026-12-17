@@ -452,6 +452,15 @@ export function CheckLineup({
                     gate
                   </span>
                 ) : null}
+                {t.state === "waiting" && t.score !== undefined ? (
+                  <span
+                    data-testid="lineup-score"
+                    className="text-xs text-slate-500"
+                  >
+                    {" "}
+                    score {t.score}
+                  </span>
+                ) : null}
                 {secs !== null ? (
                   <span className="text-slate-500">
                     {t.state === "running" ? "running" : "waited"}{" "}

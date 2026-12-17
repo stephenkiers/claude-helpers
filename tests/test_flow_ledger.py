@@ -566,24 +566,12 @@ def main():
 
         flow = flow_dir(root, "lock-list")
         append(flow, text="one")
-        held = open(flow / "human.jsonl.lock", "a")
-        fcntl.flock(held, fcntl.LOCK_EX)
-        try:
-            try:
-                listed = subprocess.run(
-                    [sys.executable, str(LEDGER), "list", "--flow-dir", str(flow), "--md"],
-                    capture_output=True, timeout=60, stdin=subprocess.DEVNULL,
-                )
-                completed = True
-                list_rc, list_out = listed.returncode, listed.stdout.decode("utf-8")
-            except subprocess.TimeoutExpired:
-                completed = False
-                list_rc, list_out = None, ""
-        finally:
-            fcntl.flock(held, fcntl.LOCK_UN)
-            held.close()
+        blocked, unchanged, rc, out, err = run_while_locked(
+            flow, ["list", "--flow-dir", str(flow), "--md"])
         h.test_result("list blocks while an exclusive lock is held (shared lock, C6)",
-                      not completed, f"completed={completed} rc={list_rc} out={list_out!r}")
+                      blocked, f"rc={rc} out={out!r}")
+        h.test_result("blocked list completes after release and shows the record",
+                      rc == 0 and unchanged and "one" in out, err or repr(out))
 
         flow = flow_dir(root, "list-no-lock-file")
         append(flow, text="one")

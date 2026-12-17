@@ -34,7 +34,7 @@ os.environ["FLOW3_FAKE_LOG"] = str(LOG)
 from _test_harness import Harness  # noqa: E402
 from _template_repo import seeded_repo  # noqa: E402
 
-from scripts.flow3 import context, heal, principles, questions, repoconfig, runner, schemas  # noqa: E402
+from scripts.flow3 import context, finding_dedupe, heal, principles, questions, repoconfig, runner, schemas  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.steps import review  # noqa: E402
 from scripts.flow3.types import Answer, FlowStop  # noqa: E402
@@ -691,6 +691,12 @@ same = review_merge.merge_question([(risk_q("r1-1", "same risk", "same"), findin
                                     (risk_q("r1-4", "same risk", "same"), finding("r1-4"), [SPEC_FILE])])
 h.test_result("T25: an identical risk is shown once, unprefixed", same.get("risk") == "same risk", str(same.get("risk")))
 
+pair = [risk_q("r1-1", "a", "b"), risk_q("r1-4", "a", "b")]
+for q, text in zip(pair, ("breaks one", "breaks two")):
+    q["options"][0]["risk"] = text
+got = review_merge.merge_question([(q, finding(q["id"]), [SPEC_FILE]) for q in pair])["options"][0].get("risk")
+h.test_result("T25: a merged option keeps every member's risk", got == "r1-1: breaks one r1-4: breaks two", str(got))
+
 # ---- T26: each option's impact is restated for the whole group (review fix 3) ----------------------------
 
 opts = {o["id"]: o for o in m["options"]}
@@ -777,5 +783,45 @@ cur = box.flow.data("review").get("current") or {}
 h.test_result("T30: the round keeps the split card's covered ids",
               (cur.get("split_groups") or {}).get("r1-1") == FOUR, str(cur.get("split_groups")))
 
+# ---- T31: file sets that overlap may merge; disjoint ones may not (#1118) --------------------------------
+
+ka = review_merge.structure_key(risk_q("r1-1", "r", "i"), ["src/a.py", "src/b.py"])
+kb = review_merge.structure_key(risk_q("r1-4", "r", "i"), ["src/b.py"])
+kc = review_merge.structure_key(risk_q("r1-5", "r", "i"), ["src/c.py"])
+kd = review_merge.structure_key(dict(risk_q("r1-6", "r", "i"), recommended="leave"), ["src/a.py"])
+h.test_result("T31: overlapping file sets are compatible", review_merge.compatible([ka, kb]))
+h.test_result("T31: disjoint file sets are not", not review_merge.compatible([kb, kc]))
+h.test_result("T31: a different recommendation is not, even on the same file", not review_merge.compatible([ka, kd]))
+acc, rej = review_merge.check_groups([["r1-1", "r1-4"], ["r1-5", "r1-6"]], ["r1-1", "r1-4", "r1-5", "r1-6"],
+                                     {"r1-1": ka, "r1-4": kb, "r1-5": kc, "r1-6": kd}, {"r1-1", "r1-4", "r1-5", "r1-6"})
+h.test_result("T31: check_groups accepts the overlapping pair and rejects the mismatched one",
+              acc.get("r1-1") == ["r1-1", "r1-4"] and rej == [["r1-5", "r1-6"]], repr((acc, rej)))
+
+# ---- T32: two deferrals of one defect become one card that names the copy (#1117 F5) ----------------------
+
+dup = [finding("r1-1"), dict(finding("r1-4"), title=finding("r1-1")["title"])]
+for x in dup:
+    x.update(file=SPEC_FILE, severity="medium")
+cur32: Dict[str, Any] = {"findings": dup}
+kept32 = finding_dedupe.into(cur32)
+tri32: Dict[str, Any] = {"doing_it": [], "needs_you": [], "needs_measurement": [], "gut_check": "",
+                         "deferred": [{"finding_id": "r1-1", "reason": "later", "kind": "beyond_ticket"}]}
+review._deferral_cards(tri32, {str(x["id"]): x for x in kept32}, [])
+h.test_result("T32: the copies collapse to one finding before triage",
+              [x["id"] for x in kept32] == ["r1-1"] and kept32[0].get("merged") == ["r1-4"], repr(kept32))
+h.test_result("T32: one deferral card, nothing left deferred, and its context names the absorbed copy",
+              len(tri32["needs_you"]) == 1 and tri32["deferred"] == []
+              and "the same defect as r1-4" in tri32["needs_you"][0]["question"]["context"]
+              and "defer_group" not in tri32["needs_you"][0]["question"], repr(tri32))
+
 heal._sleep, runner._sleep = _REAL_SLEEPS
+
+# ---- T33: a repeat's card names the earlier finding, so its answer can be reused (#1118) ------------------
+_f33 = {"id": "r1-1", "title": "Retry loop never stops", "lens": "Rachel", "file": "src/mod.py", "detail": "d",
+        "severity": "medium", "repeat_of": "r0-1"}
+_q33 = review._build_question({"question": {"repeat_of": "stale"}}, _f33)
+_q33b = review._build_question({"question": {"repeat_of": "stale"}}, {**_f33, "repeat_of": None})
+h.test_result("T33: the card carries the finding's repeat_of, and a model-supplied one is dropped",
+              _q33.get("repeat_of") == "r0-1" and "repeat_of" not in _q33b, "%r / %r" % (_q33.get("repeat_of"), _q33b.get("repeat_of")))
+
 h.summarize_and_exit()

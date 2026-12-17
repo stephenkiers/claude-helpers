@@ -44,9 +44,19 @@ Pass the human's arguments through to the driver as they typed them. The surface
 - `tests-command PATTERN COMMAND`: save the command that runs one kind of spec test file (for example `'*.rs'`), when a flow stops because `check.tests` has none for it. After saving, it runs the repo's install command (if set) and then the saved tests command, once, on a clean base, filled in with one existing base file that matches the pattern; it never runs `check.fast` or `check.full`. If no base file matches, the tests command is skipped and reported as NOT run, so nothing is validated: say so to the human. It does not prove the command selects the spec tests, only that it starts on that file and the base is green. If it exits 1, show the output and do not resume (the command stays saved). Use `--no-check` only when the human asks.
 - `wait <issue> [--timeout SECONDS]`: blocks until no driver holds the flow's run lock (and no freshly launched detached driver is still about to take it) and its state has settled (stopped, waiting, merge-gate, done or died), or until the timeout passes, when it prints `FLOW running`; see "Watching a flow"
 - `principles init`, `principles suggest`
-- `run <issue> [--detach]`, `resume <issue> [--detach]`
+- `run <issue> [--priority N] [--detach]`, `resume <issue> [--detach]`. `--priority N` sets the ticket's priority before the flow starts: a whole number 0-100 (higher runs first), or one of `urgent`, `high`, `normal`, `low` (100, 65, 30, 10) in any case. A new flow with no `--priority` gets 30; an existing ticket keeps its stored number.
+- `priority <issue> <n>`: set a ticket's priority (same values as `--priority`) without starting anything. The reply names the repo key it wrote to and the ticket's state. A change takes effect at the next step Tower starts; a driver already running keeps the value it was launched with. There is no `<issue> priority <n>` form.
 - `status`, `inbox`: add `--json` for machine output
-- `reply`, `answer <issue>`, `say <issue> <text>`
+- `reply`, `answer <issue>`, `say <issue> <text>`, `say --epic N <text>`
+- `hold [ISSUE | --epic N | --whole-repo] [--repo NAME] [--reason TEXT] [--by NAME] [--say TEXT] [--dry-run]`,
+  `release [ISSUE | --epic N | --whole-repo] [--repo NAME] [--dry-run]`: a human hold parks covered flows at
+  their next stage boundary (stop class `held`). Nothing auto-resumes them, and `resume` and `merge --merge` are
+  refused while held. `release` lifts the hold and itself resumes, in the background, the flows no other hold
+  covers, so do not run `resume` after it; watch each one it lists as resumed (see "Watching a flow"). A running
+  flow finishes its current step first. Answers given while held are kept.
+  Examples: `hold 629 --reason "waiting on API review"`, `hold --epic 600 --say "use the v2 schema"`,
+  `release --epic 600`, `say --epic 600 use the v2 schema`. Only the human places or lifts a hold; never run
+  `hold` or `release` on the human's behalf unless they ask for it.
 - `gate <issue>`, `merge <issue> --merge | --send-back NOTES | --stop [NOTES]`
 - `overrule <issue> <question> <option> --reason TEXT`
 - `stop-screen <issue>`, `why <issue> <query>`

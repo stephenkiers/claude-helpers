@@ -14,8 +14,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-from scripts.flow3 import (checks, config, finding_dedupe, gate_checks, gitops, heal, mainsweep, north_star,
-                           panel_decided, record, repoconfig, ticket_metrics)
+from scripts.flow3 import (checks, config, finding_dedupe, finding_summary, gate_checks, gitops, heal, mainsweep,
+                           mustdo, north_star, panel_decided, record, repoconfig, ticket_metrics)
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import BaseMoved, ProviderError
 from scripts.flow3.types import FlowStop, StageResult
@@ -114,9 +114,10 @@ def _named(ids: List[Any], titles: Dict[str, str], also: Optional[Dict[str, str]
 
 def _findings(ctx: Ctx) -> List[str]:
     """
-    Fixed and open findings. Open is every *doing it* finding no fix round fixed, from every review round.
-    Each open line says why when the fix record knows (open_reason). A finding the human answered `fix`
-    that is still open is marked, because the human was told it was recorded.
+    Fixed and open findings. Open is every *doing it* finding no fix round fixed, from every review round, plus
+    every regression a fix check found that no fix round fixed (gate_open, from every fix round, so a send-back
+    fix round does not hide them). Each open line says why when the fix record knows (open_reason). A finding the
+    human answered `fix` that is still open is marked, because the human was told it was recorded.
     """
     titles, merged = _finding_titles(ctx), _merged(ctx)
     also = {k: finding_dedupe.also_text(v) for k, v in merged.items()}
@@ -132,43 +133,22 @@ def _findings(ctx: Ctx) -> List[str]:
         lines.append("  Spec test files a fixer edited under an automatic release: " + ", ".join(auto))
     if not rounds and not review:
         return lines
-    asked = {str(k) for r in review for k, a in _d(r.get("answers")).items()
-             if _d(a).get("source") == "human" and _d(a).get("option_id") == "fix"}
-    done = {str(i) for i in fixed}
-    still: List[str] = []
-    for rnd in review:
-        for f in rnd.get("findings") or []:
-            fid = str(_d(f).get("id"))
-            if _d(f).get("bucket") == "doing_it" and fid not in done and fid not in still:
-                still.append(fid)
-    for i in (rounds[-1].get("open") or []) if rounds else []:
-        if str(i) not in still and str(i) not in done and str(i) not in gone:
-            still.append(str(i))
-    if not still:
+    items = finding_summary.still_open(ctx.flow)
+    if not items:
         lines.append("  Open: none")
         return lines
-    lines.append("  Open (%d), not fixed:" % len(still))
-    last = rounds[-1] if rounds else {}
-    for fid in still:
-        why = open_reason(fid, last)
-        lines.append("  - %s (%s)%s%s%s" % (fid, titles.get(fid, ""), also.get(fid, ""), (": " + why) if why else "",
-                                          ": YOU ANSWERED `fix`, and it was not done" if fid in asked else ""))
+    lines.append("  Open (%d), not fixed:" % len(items))
+    grouped = finding_summary.problems(ctx.flow, items)
+    for n, p in enumerate(grouped, 1):
+        lines.append("  %d. %s" % (n, p["headline"]))
+        lines += ["       %s" % point for point in p["points"]]
+    if grouped:
+        lines.append("  Each finding:")
+    for i in items:
+        why = i["why"]
+        lines.append("  - %s (%s)%s%s%s" % (i["id"], i["title"], also.get(i["id"], ""), (": " + why) if why else "",
+                                          ": YOU ANSWERED `fix`, and it was not done" if i["asked"] else ""))
     return lines
-
-
-def open_reason(fid: str, fix_round: Dict[str, Any]) -> str:
-    """
-    Why a finding is still open, from what the latest fix round recorded (data.fix.rounds[-1]): the round
-    lists every finding it was given and did not fix (a fixer declined or was blocked, the fix verify did
-    not call it addressed, or its files are protected) under `open`, and the fix step record gives each
-    one's cause. A reason the round recorded for the finding (`reasons`, e.g. a reverted spec test edit) comes
-    first. "" when the round does not name it.
-    """
-    if _d(_d(fix_round).get("reasons")).get(fid):
-        return str(_d(_d(fix_round).get("reasons"))[fid])
-    if fid in {str(i) for i in _d(fix_round).get("open") or []}:
-        return "the last fix round was given it and left it open (the fix step record says why)"
-    return ""
 
 
 def _deferred(ctx: Ctx) -> List[str]:
@@ -214,6 +194,37 @@ def _north_star_unread(ctx: Ctx) -> List[str]:
     return lines
 
 
+def _scope_inferred(ctx: Ctx) -> List[str]:
+    """
+    Every review item whose scope the driver inferred from the files it names (#1117, review_route.infer_scopes), in
+    any bucket of any round, with what became of it: fixed, still open, filed, deferred, or asked you.
+    """
+    titles = _finding_titles(ctx)
+    files_of = {str(f.get("id")): str(f.get("file") or "") for r in ctx.flow.data("review").get("rounds") or []
+                for f in _d(r).get("findings") or [] if isinstance(f, dict)}
+    fixed = {str(i) for r in ctx.flow.data("fix").get("rounds") or [] for i in _d(r).get("fixed") or []}
+    lines: List[str] = []
+    for rnd in ctx.flow.data("review").get("rounds") or []:
+        triage, filed = _d(_d(rnd).get("triage")), _d(_d(rnd).get("filed"))
+        for bucket in ("doing_it", "deferred", "needs_you"):
+            for item in triage.get(bucket) or []:
+                if not (isinstance(item, dict) and item.get("scope_inferred")):
+                    continue
+                fid = str(item.get("finding_id"))
+                if bucket == "doing_it":
+                    what = "fixed" if fid in fixed else "still open"
+                elif bucket == "needs_you":
+                    what = "asked you"
+                elif isinstance(_d(filed.get(fid)).get("issue"), int):
+                    what = "filed as #%d" % _d(filed.get(fid))["issue"]
+                else:
+                    what = "deferred: %s" % item.get("reason")
+                named = [str(x) for x in item.get("files") or [] if x] or [files_of.get(fid) or "no file"]
+                lines.append("  - %s: inferred %s from the files it names (%s); %s"
+                             % (_named([fid], titles), item.get("scope"), ", ".join(named), what))
+    return lines
+
+
 def _measurements(ctx: Ctx) -> List[str]:
     lines: List[str] = []
     for rnd in ctx.flow.data("review").get("rounds") or []:
@@ -256,15 +267,22 @@ def _decisions(ctx: Ctx) -> List[str]:
     for doc in record.read_decisions(ctx.flow):
         ans = _d(doc.get("answer"))
         source = str(ans.get("source") or "")
-        if source not in ("assumed", "principle", "fact", "driver", "epic"):
+        if source not in ("assumed", "principle", "fact", "driver", "epic", "reused"):
             continue
         who = "principle %s" % ans.get("principle_id") if source == "principle" else source
         if source == "epic":
             who = "your earlier answer in this epic, ruling %s" % ans.get("ruling_id")
+        if source == "reused":
+            who = "your earlier answer in this flow (%s)" % ans.get("ruling_id")
         card = _d(doc.get("card"))
-        lines.append("  - [%s] %s -> %s (%s). Reason: %s" % (
+        why = "(%s). Reason: %s" % (who, ans.get("reason") or "none given")
+        if source == "driver" and ans.get("settled") == "low_stakes":
+            # A low-stakes question settled without the human (#1117): shown with the basis the driver checked.
+            why = "(settled without you (low stakes)) because: %s" % (
+                "; ".join(str(b) for b in ans.get("basis") or []) or "none recorded")
+        lines.append("  - [%s] %s -> %s %s" % (
             doc.get("question_id"), card.get("decision") or card.get("question") or "", ans.get("text")
-            or ans.get("option_id") or "", who, ans.get("reason") or "none given"))
+            or ans.get("option_id") or "", why))
     if lines:
         lines.append("  To overrule one: choose \"send back with notes\" and name its id in the notes.")
     return lines
@@ -306,6 +324,10 @@ def screen(ctx: Ctx) -> str:
     ship = ctx.flow.data("ship")
     out = ["MERGE GATE  #%s  %s" % (ctx.flow.get("issue"), ctx.flow.get("title")),
            "Pull request: %s" % (ship.get("url") or "(none recorded)")]
+    alerts = record.followup_alerts(ctx.flow.events())
+    if alerts:
+        out += _section("ALERTS: high/critical findings filed as follow-up issues",
+                        [record.alert_line(ctx.flow.get("issue"), ctx.flow.name, ev) for ev in alerts])
     hold = _sweep_hold(ctx)
     if hold:
         out += _section("Default branch", ["  " + hold, "  Merges are held until a sweep is green, or use --while-red."])
@@ -316,11 +338,16 @@ def screen(ctx: Ctx) -> str:
         out += _section("Conflicts settled when the base branch was merged in", conflicts)
     out += _section("Tests added (inform only)", _tests_added(ctx))
     out += _section("Findings", _findings(ctx))
+    if mustdo.items(ctx.flow):  # #1176: what this ticket must not ship without, one line per item
+        out += _section("Must-do list", mustdo.lines(ctx.flow))
     unread = _north_star_unread(ctx)
     if unread:
         out += _section("North Star lenses Nick could not read", unread)
     out += _section("Deferred, with reasons", _deferred(ctx))
     out += _section("Measurements not run", _measurements(ctx))
+    inferred = _scope_inferred(ctx)
+    if inferred:
+        out += _section("Scope inferred by the driver (%d)" % len(inferred), inferred)
     out += _section("Existing tests edited without asking you", _test_edits(ctx))
     widened = _widened(ctx)
     if widened:
@@ -431,7 +458,7 @@ def _run_command(ctx: Ctx, command: str, cwd: Path, mode: str, env: Optional[Dic
         ctx.flow.event("check-wait", mode=mode, position=position, limit=limit)
 
     run = checks.run(command, cwd, mode, ctx.cfg.check_timeout_secs, out, env=env, on_wait=on_wait_callback,
-                     agents_dir=ctx.flow.path / "agents")
+                     agents_dir=ctx.flow.path / "agents", flow=ctx.flow)
     ctx.flow.event("check", mode=mode, ok=run.ok, exit_code=run.exit_code, timed_out=run.timed_out,
                    tree=run.tree, output=run.output_path, command=command, **checks.timing_fields(run))
     return run

@@ -24,7 +24,7 @@ FAILURE_CLASSES: Tuple[str, ...] = (
 # Stop classes: what stop.json may carry. A failure class maps to the stop class in STOP_FOR.
 STOP_CLASSES: Tuple[str, ...] = (
     "limit", "runner", "environment", "conflict", "check", "implement", "permission", "protected",
-    "base-red", "budget", "merge-contended", "merge", "dependency", "config", "human",
+    "base-red", "budget", "merge-contended", "merge", "dependency", "config", "human", "held", "split",
 )
 
 # What a failure class becomes once its heal budget is spent. "check-flaky" and "cleanup" never stop.
@@ -45,11 +45,15 @@ QUESTION_KINDS: Tuple[str, ...] = ("purpose", "architecture", "behaviour", "risk
 # Kinds that always go to the human unless a principle may decide them (see questions.py).
 HUMAN_KINDS: Tuple[str, ...] = ("purpose", "architecture", "behaviour", "risk")
 # Who answered a question.
-ANSWER_SOURCES: Tuple[str, ...] = ("human", "principle", "assumed", "fact", "driver", "epic", "consensus")
-AnswerSource = Literal["human", "principle", "assumed", "fact", "driver", "epic", "consensus"]
+ANSWER_SOURCES: Tuple[str, ...] = ("human", "principle", "assumed", "fact", "driver", "epic", "consensus", "reused")
+AnswerSource = Literal["human", "principle", "assumed", "fact", "driver", "epic", "consensus", "reused"]
+# The sources that carry the id of the earlier answer they took: an epic ruling, or an earlier question in this flow.
+RULING_SOURCES: Tuple[str, ...] = ("epic", "reused")
 # Where a fact was settled: "" (not a fact, or a decision file from before this field existed), or
 # the source a fact scout may name.
 SETTLED_FROM: Tuple[str, ...] = ("", "repo", "ticket_body", "comment", "plan")
+# How the driver settled a question without the human, when it did so on stakes (#1117): "" or "low_stakes".
+SETTLED_HOW: Tuple[str, ...] = ("", "low_stakes")
 SettledFrom = Literal["", "repo", "ticket_body", "comment", "plan"]
 
 FLOW_STATUSES: Tuple[str, ...] = ("running", "waiting_human", "merge_gate", "stopped", "done")
@@ -62,10 +66,22 @@ COMMIT_FAILED_STAGE = "resume_commit"
 def resume_bookkeeping(ev: Mapping[str, Any]) -> bool:
     """A row a resume writes before it knows whether it will run: the driver_start pin, and a refusal or a failed
     commit. The dead driver's last real event is the last row that is not one of these. The engine (dead-driver
-    record) and ticket_metrics (the active/idle split) both use this one predicate."""
+    record) and ticket_metrics (the active/idle split) both use this one predicate. Callers that ask "is this the
+    driver's own work?" use `not_driver_activity`, which also covers the human_answer row."""
     if ev.get("kind") == "driver_start":
         return True
     return ev.get("kind") == "error" and ev.get("stage") in (REFUSED_STAGE, COMMIT_FAILED_STAGE)
+
+
+# The event a human CLI command writes when it answers a flow (#1130): a full reply, resume, release,
+# commit-resume, merge or send-back. Automatic resumes never write it.
+HUMAN_ANSWER = "human_answer"
+
+
+def not_driver_activity(ev: Mapping[str, Any]) -> bool:
+    """A row that is not the driver's own work: resume bookkeeping, or a human_answer written by a human command
+    before the drive. The dead-driver record and ticket_metrics skip these."""
+    return resume_bookkeeping(ev) or ev.get("kind") == HUMAN_ANSWER
 
 
 class FlowStop(Exception):
@@ -317,7 +333,7 @@ class Event:
       "stage_needs_human" stage                 a stage wrote a question batch
       "stage_failed"   stage, stop_cls, reason, evidence, tried
       "answered"                                the open batch has been answered
-      "merge_decision" decision ("merge" | "send_back" | "update" | "stop"), notes, expect_head
+      "merge_decision" decision ("merge" | "send_back" | "finish" | "update" | "stop"), notes, expect_head
       "resume"                                  the human (or Tower) re-entered the flow; release and
                                                 release_paths ask for the one-attempt spec-file release
       "merged_elsewhere"                        the flow's PR was merged outside flow3, and the caller has
@@ -389,11 +405,17 @@ class Answer:
     # `text` is what the asking step receives and may include guess wording; `shape` is the verbatim
     # contract recorded in the plan's interfaces. "" means record `text`.
     shape: str = ""
-    ruling_id: str = ""  # the epic ruling reused, when source == "epic" (docs/tower/USING.md "Epic groups")
+    # the epic ruling reused, when source == "epic" (docs/tower/USING.md "Epic groups"); the earlier question id in
+    # this flow, when source == "reused" (#1118)
+    ruling_id: str = ""
     # the voters, when source == "consensus"
     consensus_experts: Tuple[str, ...] = ()
     # True when the human answered through `approve-panel` (#708): the answer is still the human's.
     in_group: bool = False
+    # "low_stakes" when the driver settled a low-stakes question on a verified basis (stakes.py, #1117); "" otherwise.
+    settled: str = ""
+    # The verified basis lines behind a low-stakes answer (stakes.verify_basis), one per finding it covers.
+    basis: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         """Validate the answer. Each rule below raises ValueError when broken:
@@ -401,11 +423,12 @@ class Answer:
         1. source must be in ANSWER_SOURCES.
         2. settled_from must be in SETTLED_FROM.
         3. a non-empty settled_from is only allowed when source == 'fact'.
-        4. source == 'epic' requires a non-empty ruling_id.
-        5. a non-empty ruling_id is only allowed when source == 'epic'.
+        4. source 'epic' or 'reused' requires a non-empty ruling_id.
+        5. a non-empty ruling_id is only allowed when source is 'epic' or 'reused'.
         6. source == 'consensus' requires at least 3 voters in consensus_experts, each non-blank and distinct
            (compared without surrounding whitespace and case), and a non-empty option_id.
         7. any other source with non-empty consensus_experts is invalid.
+        8. settled must be in SETTLED_HOW; "low_stakes" only with source 'driver' and at least one basis line.
 
         consensus_experts may be given as any iterable of names (a list, a generator); it is stored as a tuple of str.
         A plain string is rejected rather than split into letters.
@@ -414,16 +437,24 @@ class Answer:
             raise ValueError("consensus_experts must be a sequence of names, not one string")
         if not isinstance(self.consensus_experts, tuple) or not all(isinstance(x, str) for x in self.consensus_experts):
             object.__setattr__(self, "consensus_experts", tuple(str(x) for x in self.consensus_experts))
+        if isinstance(self.basis, str):
+            raise ValueError("basis must be a sequence of lines, not one string")
+        if not isinstance(self.basis, tuple) or not all(isinstance(x, str) for x in self.basis):
+            object.__setattr__(self, "basis", tuple(str(x) for x in self.basis))
+        if self.settled not in SETTLED_HOW:
+            raise ValueError(f"unknown settled: {self.settled!r}")
+        if self.settled and (self.source != "driver" or not self.basis):
+            raise ValueError("a low-stakes answer must be the driver's and name its basis")
         if self.source not in ANSWER_SOURCES:
             raise ValueError(f"unknown answer source: {self.source!r}")
         if self.settled_from not in SETTLED_FROM:
             raise ValueError(f"unknown settled_from: {self.settled_from!r}")
         if self.settled_from and self.source != "fact":
             raise ValueError(f"settled_from {self.settled_from!r} is only valid for a fact, not {self.source!r}")
-        if self.source == "epic" and not self.ruling_id:
-            raise ValueError("an epic answer requires the ruling_id it reuses")
-        if self.ruling_id and self.source != "epic":
-            raise ValueError("only an epic answer may name a ruling_id")
+        if self.source in RULING_SOURCES and not self.ruling_id:
+            raise ValueError("an %s answer requires the ruling_id it reuses" % self.source)
+        if self.ruling_id and self.source not in RULING_SOURCES:
+            raise ValueError("only an epic answer may name a ruling_id (or a reused one, naming the earlier question)")
         if self.source == "consensus":
             if len(self.consensus_experts) < 3:
                 raise ValueError(f"a consensus answer requires at least 3 voters, got {len(self.consensus_experts)}")

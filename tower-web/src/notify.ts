@@ -1,3 +1,4 @@
+import { PRIORITY_DEFAULT } from "./priority";
 import {
   isReadable,
   type NeedsKind,
@@ -32,9 +33,10 @@ function keyOf(e: { repo: string; issue: number; kind: string }): string {
 }
 
 /**
- * The full needs set, hidden repos included: needs.top (only the first few per repo, and hidden non-urgent
- * items left out) plus every flow waiting on the human. One item per repo#issue, preferring
- * merge_gate > question > stop.
+ * The full needs set, hidden repos included: needs.top (only the first few, with hidden repos left out by the
+ * server) plus every flow waiting on the human. One item per repo#issue, preferring merge_gate > question > stop.
+ * Hidden repos are kept here only so that showing a repo again does not announce what was already waiting; they
+ * are never notified or counted (isNotifiable).
  */
 export function allNeeds(snapshot: Snapshot): NeedItem[] {
   const byIssue = new Map<string, NeedItem>();
@@ -65,7 +67,7 @@ export function allNeeds(snapshot: Snapshot): NeedItem[] {
         repo,
         issue: r.issue,
         kind,
-        priority: ticket?.priority ?? r.priority ?? "normal",
+        priority: ticket?.priority ?? r.priority ?? PRIORITY_DEFAULT,
         title: r.title,
       });
     }
@@ -73,24 +75,22 @@ export function allNeeds(snapshot: Snapshot): NeedItem[] {
   return [...byIssue.values()];
 }
 
-/** One key per need, hidden repos included: `${repo}#${issue}:${kind}`. */
+/** One key per need, hidden repos included (so showing a repo again announces nothing old): `${repo}#${issue}:${kind}`. */
 export function needsKeys(snapshot: Snapshot): Set<string> {
   return new Set(allNeeds(snapshot).map(keyOf));
 }
 
+/** A need from a hidden repo is never notified or counted, whatever its priority or kind (#1130). */
 export function isNotifiable(
   snapshot: Snapshot,
   entry: { repo: string; priority: Priority },
 ): boolean {
-  return (
-    snapshot.view.repos[entry.repo]?.shown !== false ||
-    entry.priority === "urgent"
-  );
+  return snapshot.view.repos[entry.repo]?.shown !== false;
 }
 
 /**
- * Keys of notifiable needs that were not in `prev` (null on first load: nothing is new). `prev` holds hidden
- * needs too, so showing a hidden repo again does not announce what was already waiting.
+ * Keys of notifiable needs that were not in `prev` (null on first load: nothing is new). Hidden repos are never
+ * notified. `prev` holds hidden needs too, so showing a hidden repo again does not announce what was already waiting.
  */
 export function newNeedsKeys(
   prev: Set<string> | null,
@@ -107,20 +107,14 @@ export function newNeedsKeys(
   return out;
 }
 
-/** Notifiable needs plus all stops: the full set including all stop entries (even from hidden repos), never fewer than the server's top plus its counts beyond the top. */
+/** Notifiable needs (hidden repos are never counted), never fewer than the server's top plus its counts beyond the top. */
 export function needsCount(snapshot: Snapshot): number {
-  const full = allNeeds(snapshot).filter((e) => {
-    // Always count stops (even from hidden repos)
-    if (e.kind === "stop") return true;
-    // Otherwise check if notifiable
-    return isNotifiable(snapshot, e);
-  }).length;
-  const top = snapshot.needs.top.filter((e) => {
-    // Always count stops (even from hidden repos)
-    if (e.kind === "stop") return true;
-    // Otherwise check if notifiable
-    return isNotifiable(snapshot, e);
-  }).length;
+  const full = allNeeds(snapshot).filter((e) =>
+    isNotifiable(snapshot, e),
+  ).length;
+  const top = snapshot.needs.top.filter((e) =>
+    isNotifiable(snapshot, e),
+  ).length;
   let rest = 0;
   for (const kinds of Object.values(snapshot.needs.rest)) {
     for (const n of Object.values(kinds)) rest += n;

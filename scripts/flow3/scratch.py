@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Literal, Mapping, Optional, TextIO, Tuple
 
+from scripts.workflow import repo_identity
+
 from . import agents
 
 PREFIXES: Tuple[str, ...] = ("flow3-merge-", "flow3-doctor-", "flow3-testscheck-", "flow3-main-check-")
@@ -111,7 +113,14 @@ def _remedy(folder: Path, pgid: Any = None) -> str:
 
 
 def _common_dir(repo_root: Path) -> Optional[str]:
-    """The absolute git common dir of repo_root, or None on any git failure."""
+    """The absolute git common dir of repo_root, or None on any git failure.
+
+    A checkout whose `.git` is a directory, or a linked worktree's `.git` file, is answered by reading it (no git
+    process); anything else, and any repo without a HEAD file, is left to `git rev-parse`.
+    """
+    fast = repo_identity.common_dir_from_files(Path(repo_root))
+    if fast is not None:
+        return fast
     try:
         out = subprocess.run(["git", "-C", str(repo_root), "rev-parse", "--git-common-dir"],
                              stdin=subprocess.DEVNULL, capture_output=True, text=True)
@@ -184,7 +193,7 @@ def _repo_git(marker: Mapping[str, Any]) -> Optional[_GitRun]:
         # git walks up from a plain directory into any enclosing repo, so repo_root is accepted only when its common
         # dir is the recorded one (when the marker recorded one).
         same_repo = bool(repo) and Path(repo).is_dir() and _git_works(["git", "-C", str(repo)],
-                                                                      ["rev-parse", "--git-common-dir"])
+                                                                     ["rev-parse", "--git-common-dir"])
         if same_repo and (not common or _common_dir(Path(repo)) == common):
             argv = ["git", "-C", str(repo)]
         elif common and Path(common).exists() and _git_works(["git", "--git-dir=" + str(common)],

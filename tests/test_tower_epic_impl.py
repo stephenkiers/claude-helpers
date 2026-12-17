@@ -103,9 +103,9 @@ def test_local_provider_sub_issues_and_close():
 def test_marking_a_held_ticket_unions_requirements():
     repo = "r1.repo"
     tickets.add(repo, 1, "held", "high", [2])
-    tickets.add(repo, 1, "ignored", "normal", [3], kind="epic")
+    tickets.add(repo, 1, "ignored", None, [3], kind="epic")
     held = row(repo, 1)
-    eq((held["kind"], held["requires"], held["priority"], held["title"]), ("epic", [2, 3], "high", "held"))
+    eq((held["kind"], held["requires"], held["priority"], held["title"]), ("epic", [2, 3], 65, "held"))
     eq(tickets.epic_labels(tickets.load(repo)), {2: "#1 held", 3: "#1 held"})
 
 

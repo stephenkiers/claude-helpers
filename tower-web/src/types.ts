@@ -13,9 +13,35 @@ export type CommandKind =
   | "set_priority"
   | "pause"
   | "retire_precedent"
-  | "make_rule";
+  | "make_rule"
+  | "hold"
+  | "release";
 
-export type Priority = "urgent" | "high" | "normal" | "low";
+export type HoldScope = "ticket" | "epic" | "repo";
+
+/**
+ * A hold on a ticket, an epic's group or the whole repo (scripts/flow3/hold.py `Hold`), or the
+ * `shutdown` hold of a graceful shutdown, which cannot be released.
+ */
+export interface Hold {
+  id: string;
+  repo: string;
+  scope: HoldScope | "shutdown";
+  target: number | null;
+  reason: string;
+  placed_at: string;
+  placed_by: string;
+}
+
+/** A hold someone placed, so it can be released. */
+export type PlacedHold = Hold & { scope: HoldScope };
+
+export function isPlacedHold(hold: Hold): hold is PlacedHold {
+  return hold.scope !== "shutdown";
+}
+
+/** A whole number 0-100 (scripts/flow3/tickets.py); higher runs first. */
+export type Priority = number;
 export type NeedsKind = "question" | "merge_gate" | "stop";
 
 export interface CardOption {
@@ -25,6 +51,8 @@ export interface CardOption {
   needs_text?: boolean;
   /** Per-option impact, #639 */
   impact?: string;
+  /** What can go wrong under this option; always shown in full, apart from the consequence. */
+  risk?: string;
   /** Issues affected by choosing this option, #679. `how` is optional (docs/tower/PLAN.md). */
   affects?: { issue: number; how?: string }[];
 }
@@ -126,9 +154,48 @@ export interface NeedsEntry {
   enriched?: boolean;
   /** On merge gates: flow3's recorded ship head, or null when none is recorded. */
   head?: string | null;
+  /** The holds covering this entry's flow; empty when none. */
+  held_by?: Hold[];
+  /** Why the flow was not restarted after a shutdown. */
+  shutdown_skip?: string;
+  /** The Needs You score (scripts/flow3/score.py): the sum of score_parts; the server orders by it. */
+  score?: number;
+  /** The score's whole-number parts; `priority` is the effective (inherited) priority. */
+  score_parts?: {
+    priority: number;
+    age: number;
+    quick_return: number;
+    kind: number;
+    broken_merge: number;
+  };
+  /** When the human last answered this ticket before the card arrived (ISO time), or empty. */
+  last_answer?: string;
 }
 
 /** GET /api/merge-gate, from scripts/tower/mergecard.py `build`. */
+export interface UnfixedItem {
+  id: string;
+  title: string;
+  copies: string[];
+  asked: boolean;
+  tried: boolean;
+  why: string;
+}
+
+export interface UnfixedFindings {
+  /** Empty when there is no plain-words grouping; the items are then listed one by one. */
+  problems: {
+    headline: string;
+    points: string[];
+    finding_ids: string[];
+    severity: string;
+    count: number;
+    tried: boolean;
+    asked: boolean;
+  }[];
+  items: UnfixedItem[];
+}
+
 export interface MergeRecap {
   level: "ok" | "warn" | "danger";
   warnings: string[];
@@ -146,6 +213,7 @@ export interface MergeRecap {
     fetched_at: string | null;
   };
   sections: { title: string; lines: string[] }[];
+  unfixed?: UnfixedFindings;
   cost_usd: number | null;
   pr_url: string | null;
 }
@@ -169,11 +237,17 @@ export interface ReadableFlowRow {
   epic?: string | null;
   in_state_secs?: number;
   stale?: boolean;
+  /** Tickets this flow was split into; non-empty means the flow is finished, not waiting on anyone. */
+  split_into?: number[];
   worktree?: string | null;
   created?: string;
   last_activity?: string;
   alive?: boolean;
   cost_usd?: number;
+  /** Holds covering this flow's ticket; absent or empty when none. */
+  held_by?: Hold[];
+  /** Why the flow was not restarted after a shutdown. */
+  shutdown_skip?: string;
 }
 
 /** A flow whose state could not be read (reader.py `_unreadable`): no issue, title or stage. */
@@ -209,6 +283,10 @@ export interface CommandRecord {
   submitted_at: string;
   finished_at: string | null;
   receipt_id: string | null;
+  /** The ticket the command is about; null or absent for repo-wide commands. */
+  issue?: number | null;
+  /** A merge command's decision. */
+  action?: string | null;
 }
 
 export interface OrchestratorState {
@@ -260,9 +338,38 @@ export interface CommandPayloads {
   retire_precedent: { decision_key: string; retired: boolean };
   /** A stated rule for epic `epic`'s ledger; `issue` must be in that epic's group. */
   make_rule: { issue: number; epic: number; text: string };
+  hold: {
+    scope: HoldScope;
+    target?: number;
+    reason?: string;
+    /** A message sent to every ticket the hold covers. */
+    say?: string;
+  };
+  release: { scope: HoldScope; target?: number };
 }
 
-export type MergeAction = "merge" | "send_back" | "update" | "stop";
+/** GET /api/hold-preview: what a hold would cover, and any hold already in place. */
+export interface HoldPreview {
+  scope: HoldScope;
+  target: number | null;
+  covers: {
+    issue: number;
+    title: string | null;
+    status: string | null;
+    stage: string | null;
+    running: boolean;
+    held_by: Hold[];
+  }[];
+  existing: Hold | null;
+}
+
+export type MergeAction =
+  | "merge"
+  | "send_back"
+  | "finish_sonnet"
+  | "finish_hand"
+  | "update"
+  | "stop";
 
 /** One command as a discriminated union on `kind`. */
 export type CommandInput = {
@@ -299,6 +406,8 @@ export interface Snapshot {
   dry_run?: boolean;
   /** Optional: repos whose orchestrator is paused. */
   paused?: Record<string, boolean>;
+  /** Holds in place, by repo. The server always sends it; optional so older fixtures still type. */
+  holds?: Record<string, Hold[]>;
   /** Optional: queued and tracked tickets per repo. */
   tickets?: Record<string, TicketRow[]>;
   /** Per repo: whether an orchestrator holds the repo lock, and its last tick error. */
@@ -382,6 +491,10 @@ export interface TicketRow {
   state: string;
   attempts?: number;
   last_error?: string;
+  /** The holds covering this ticket; empty when none or when it is finished. */
+  held_by?: Hold[];
+  /** Why the ticket's flow was not restarted after a shutdown. */
+  shutdown_skip?: string;
 }
 
 export interface TimelineRow {
@@ -395,6 +508,14 @@ export interface TimelineRow {
 export interface Receipt {
   command: string;
   issue: number;
+  /** Optional outcome fields the server sends with a receipt (scripts/tower/orchestrator.py `_receipt`). */
+  status?: string;
+  ok?: boolean;
+  error?: string | null;
+  dry_run?: boolean;
+  kind?: string;
+  /** Hold and release only: the end of what flow3 printed. */
+  output?: string;
   cards: {
     card: string;
     question: string;
@@ -543,6 +664,10 @@ export interface LineupTicket {
   typical_secs?: number | null;
   /** Wait ceiling in seconds; null = none. */
   ceiling_secs?: number | null;
+  /** The ticket's queue score (higher is granted first within its band). */
+  score?: number;
+  /** True when a score record with an issue backs the score. */
+  scored?: boolean;
 }
 
 export type MoveTo = "front" | "up" | "down";
@@ -603,6 +728,8 @@ export interface FlowDetail {
   base: string | null;
   pr: string | { url?: string; number?: number } | number | null;
   head: string | null;
+  /** Why the flow was not restarted after a shutdown. */
+  shutdown_skip?: string;
   stages: FlowStage[];
   journal: { ts: string; text: string }[];
   calls: FlowCall[];

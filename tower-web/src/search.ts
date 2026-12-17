@@ -17,7 +17,6 @@ export interface SearchFields {
   issue: number;
   title: string;
   stage: string;
-  priority: string;
   repo: string;
   status?: string | null;
   epic?: string | null;
@@ -33,14 +32,7 @@ const LINK_KEYS = {
 } as const;
 type LinkKey = (typeof LINK_KEYS)[keyof typeof LINK_KEYS];
 
-export const PREFIX_KEYS = [
-  "status",
-  "stage",
-  "priority",
-  "repo",
-  "epic",
-  "kind",
-] as const;
+export const PREFIX_KEYS = ["status", "stage", "repo", "epic", "kind"] as const;
 export type PrefixKey = (typeof PREFIX_KEYS)[number];
 
 // Compile-time check that PrefixKey extends keyof SearchFields
@@ -139,12 +131,12 @@ export function matchesTokens(
         break;
       }
       case "text": {
-        // Match against any present plain-text field: title, stage, status, priority, repo, epic, kind, reason
+        // Match against any present plain-text field: title, stage, status, repo, epic, kind, reason.
+        // Priority is a number and is not searched (#1129); the Board filters it by band.
         const textFields = [
           fields.title,
           fields.stage,
           fields.status,
-          fields.priority,
           fields.repo,
           fields.epic,
           fields.kind,

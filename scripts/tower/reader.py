@@ -15,8 +15,9 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from scripts.flow3 import hold as flow_hold
 from scripts.flow3 import inbox, record
 from scripts.flow3.state import FlowDir
 
@@ -75,9 +76,58 @@ def _alive(flow: FlowDir, status: str = "running") -> bool:
     return False
 
 
+def _load_holds(repo: str) -> Tuple[List[Any], Callable[[Any], List[Dict[str, Any]]]]:
+    """The repo's active holds, and a function giving the hold dicts covering one issue.
+
+    Membership of each epic hold is read once here. Fails closed: a holds directory that cannot be listed counts
+    as a repo hold, and an epic hold whose members cannot be read covers every issue.
+    """
+    try:
+        holds = flow_hold.active(repo)
+    except Exception as exc:
+        holds = [flow_hold.Hold(id="", repo=repo, scope="repo", target=None, reason="hold check failed: %s" % exc,
+                                placed_at="", placed_by="unknown")]
+    members: Dict[int, Optional[List[int]]] = {}
+
+    def covering(issue: Any) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        for h in holds:
+            if h.scope == "repo":
+                covers = True
+            elif h.scope == "ticket":
+                covers = h.target == issue
+            elif h.target is None:
+                covers = False
+            else:
+                if h.target not in members:
+                    try:
+                        members[h.target] = flow_hold.epic_members(repo, h.target)
+                    except Exception:
+                        members[h.target] = None  # unknown, not empty
+                known = members.get(h.target)
+                covers = known is None or issue in known
+            if covers:
+                out.append(h.to_dict())
+        if isinstance(issue, int):
+            # A draining (or unreadable) shutdown record, or the wait to be restarted; never both.
+            cover = flow_hold.shutdown_cover(repo, issue)
+            if cover is not None:
+                out.append(cover[1])
+        return out
+
+    return holds, covering
+
+
+def hold_cover(repo: str) -> Callable[[Any], List[Dict[str, Any]]]:
+    """A function giving the hold dicts covering one issue: the same one the flow rows' `held_by` uses."""
+    return _load_holds(repo)[1]
+
+
 def snapshot(repo: str) -> Dict[str, Any]:
-    """Flows, open questions (full cards), merge gates and stops for one repo, as plain data."""
+    """Flows, open questions (full cards), merge gates, stops and holds for one repo, as plain data."""
     out: Dict[str, Any] = {"repo": repo, "flows": [], "questions": [], "merge_gates": [], "stops": []}
+    holds, covering = _load_holds(repo)
+    out["holds"] = [h.to_dict() for h in holds]
     for flow in _flow_dirs(repo):
         try:
             events = _events(flow.path)
@@ -89,9 +139,23 @@ def snapshot(repo: str) -> Dict[str, Any]:
         except Exception as exc:  # a bad flow must not hide the others
             out["flows"].append(inbox.unreadable_row(flow.name, repo, exc))
             continue
+        if item is not None and item[0] == "stops":
+            row["stop_cls"] = item[1].get("cls")  # the Board tells a parked (held) stop from one to act on
         out["flows"].append(row)
         if item is not None:
             out[item[0]].append(item[1])
+    for row in out["flows"]:
+        try:
+            issue = row.get("issue")
+            done = row.get("status") == "done"  # nothing is left to hold
+            row["held_by"] = covering(issue) if isinstance(issue, int) and not done else []
+        except Exception:  # a hold that cannot be resolved must not hide the flow
+            row["held_by"] = []
+        issue = row.get("issue")
+        if isinstance(issue, int) and row.get("status") != "done":
+            skipped = inbox.not_restarted(repo, issue)
+            if skipped is not None:
+                row["shutdown_skip"] = skipped
     for key in ("questions", "merge_gates", "stops"):
         out[key].sort(key=lambda r: str(r.get("since") or ""))
     return out
@@ -407,6 +471,9 @@ def flow_detail(repo: str, flow: str) -> Dict[str, Any]:
         "pr": pr if isinstance(pr, (str, dict, int)) else None,
         "stages": _stages(events), "journal": _journal(path), "calls": _calls(events),
     }
+    skipped = inbox.not_restarted(repo, row["issue"]) if row["status"] != "done" else None
+    if skipped is not None:
+        out["shutdown_skip"] = skipped
     out.update(_checks(path, events))
     out.update(_heals_stops(events))
     out.update(_questions(path, flow, repo))

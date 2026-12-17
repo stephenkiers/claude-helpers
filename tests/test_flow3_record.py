@@ -126,6 +126,8 @@ for source in ANSWER_SOURCES:
         test_ans = Answer("test_" + source, "a", "Yes", source, reason="Fact established", settled_from="repo")
     elif source == "epic":
         test_ans = Answer("test_" + source, "a", "Yes", source, reason="Epic ruling", ruling_id="R1")
+    elif source == "reused":
+        test_ans = Answer("test_" + source, "a", "Yes", source, reason="Earlier answer", ruling_id="r0-1")
     elif source == "consensus":
         test_ans = Answer("test_" + source, "a", "Yes", source, reason="Panel agrees", consensus_experts=("alice", "bob", "carol"))
     else:

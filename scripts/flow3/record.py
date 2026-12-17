@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from scripts.flow3 import consensus, gitops
 from scripts.flow3.state import FlowDir
-from scripts.flow3.types import STAGES, Answer, StopInfo
+from scripts.flow3.types import HUMAN_ANSWER, STAGES, Answer, StopInfo
 from scripts.workflow.fsutil import atomic_write_text, read_json_object
 
 
@@ -42,7 +42,45 @@ def journal(flow: FlowDir, text: str) -> None:
     _append(flow.path / "journal.md", f"## {_now().isoformat()}\n\n{text}\n\n")
 
 
+# -- human answers ---------------------------------------------------------------------------
+
+HUMAN_ANSWER_VIA = ("reply", "resume", "release", "commit_resume", "merge", "send_back")
+
+
+def human_answer(flow: FlowDir, via: str) -> None:
+    """Append one `human_answer` event: a human CLI command answered this flow (#1130). The Needs You score reads
+    it to give the next card a quick-return bonus. A write failure is logged and swallowed: a missing answer only
+    costs that bonus."""
+    try:
+        st = flow.flow_state()
+        flow.event(HUMAN_ANSWER, via=via, stage=st.stage, status=st.status)
+    except (OSError, KeyError, ValueError) as exc:
+        try:
+            journal(flow, f"Could not record the human answer ({via}): {exc}")
+        except OSError:
+            pass
+
+
 # -- step records ----------------------------------------------------------------------------
+
+FOLLOWUP_ALERT = "followup_alert"
+_ALERT_HOW = {"filed": "filed", "matched": "already tracked", "likely": "likely already tracked", "failed": "NOT FILED"}
+
+
+def followup_alerts(events: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The `followup_alert` events of one flow (#1117): a high or critical review finding filed as a follow-up issue,
+    matched to an open one, or that could not be filed."""
+    return [ev for ev in events if ev.get("kind") == FOLLOWUP_ALERT]
+
+
+def alert_line(flow_issue: Any, flow_name: str, ev: Dict[str, Any]) -> str:
+    """One alert line: `#<flow issue> <flow name>: [<severity>] <title> -> #<follow-up> (<how>)`."""
+    issue = ev.get("issue") if ev.get("issue") is not None else ev.get("followup")
+    how = str(ev.get("how") or "filed")
+    target = "#%s" % issue if issue else "(no issue)"
+    return "  #%s %s: [%s] %s -> %s (%s)" % (flow_issue, flow_name, ev.get("severity") or "?", ev.get("title") or "",
+                                             target, _ALERT_HOW.get(how, how))
+
 
 def write_step_record(flow: FlowDir, stage: str, sections: List[Tuple[str, str]]) -> Path:
     """steps/<nn>-<stage>.md. A second call for the same stage appends its sections."""
@@ -428,6 +466,8 @@ def _explain(doc: Dict[str, Any]) -> str:
         source += f" ({answer.get('principle_id', '')})"
     elif source == "epic":
         source = f"your earlier answer in this epic (ruling {answer.get('ruling_id', '')})"
+    elif source == "reused":
+        source = f"your earlier answer in this flow (question {answer.get('ruling_id', '')})"
     elif source == "consensus":
         source = consensus.panel_label(answer.get("consensus_experts") or [])
     lines.append(f"Decided by: {source}")

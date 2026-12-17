@@ -190,13 +190,23 @@ fl = flow_of(REPO, 1)
 h.test_result("send-back saves the direction and the notes, then detaches a drive child",
               rc == 0 and launched and launched[-1][0][:4] == ["drive", REPO, "1", "merge_decision"]
               and "send_back" in launched[-1][0] and "tighten the docs" in launched[-1][0]
-              and fl.data("sendback") == {"notes": "tighten the docs", "handled": False}
+              and fl.data("sendback") == {"notes": "tighten the docs", "handled": False, "items": ["sb1-1"]}
+              and [(i["id"], i["source"], i["status"]) for i in fl.data("mustdo")["items"]] == [("sb1-1", "sendback", "open")]
               and any("tighten the docs" in str(d.get("text")) for d in fl.get("directions")),
               "%s %s" % (launched, out + err))
 rc, out, err = call(["merge", "1", "--repo", REPO, "--update"])
 h.test_result("--update detaches a drive child with the update decision",
               rc == 0 and launched[-1][0][:4] == ["drive", REPO, "1", "merge_decision"]
               and "update" in launched[-1][0], "%s %s" % (launched, out + err))
+rc, out, err = call(["merge", "1", "--repo", REPO, "--finish", "sonnet"])
+fl = flow_of(REPO, 1)
+h.test_result("--finish sonnet records the model and drives a finish decision",
+              rc == 0 and launched[-1][0][:4] == ["drive", REPO, "1", "merge_decision"] and "finish" in launched[-1][0]
+              and fl.data("finish") == {"model": "sonnet", "done": False}, "%s %s" % (launched[-1], out + err))
+n = len(launched)
+rc, out, err = call(["merge", "1", "--repo", REPO, "--finish", "hand"])
+h.test_result("--finish hand drives nothing and says how to resume", rc == 0 and len(launched) == n
+              and "resume 1 --commit" in out, out + err)
 detach.launch_detached = real_launch
 rc, out, err = call(["merge", "1", "--repo", REPO, "--send-back", "tighten the docs", "--wait"])
 fl = flow_of(REPO, 1)

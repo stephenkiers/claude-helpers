@@ -1113,7 +1113,7 @@ def _run_check(ctx: Ctx, mode: str, command: str,
         clean[0] = _was_clean(wt)
 
     run = checks.run(command, wt, mode, ctx.cfg.check_timeout_secs, out, on_wait=waiting, priority=priority,
-                     on_start=started, agents_dir=ctx.flow.path / "agents")
+                     on_start=started, agents_dir=ctx.flow.path / "agents", flow=ctx.flow)
     if not clean[0]:
         _check_event(ctx, mode, run)
         return run

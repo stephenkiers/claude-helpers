@@ -4,10 +4,12 @@ synthesis proposes a split into linked tickets and the human chooses split or co
 
 On split the tickets are composed (each with the parent flow's own answers and directions carried in), checked once
 for readiness by a fresh session that sees only the ticket text, and filed in order (each with `Depends on:` lines
-for the tickets it follows), linked as sub-issues of the original, and the original flow stops with a human stop
-naming them; the human runs them from Tower. A gap the check finds is asked once, as a card, and its answer is
-folded into the affected body. On continue the flow goes on as one ticket. A proposal that is still invalid after
-one repair call is not shown: the flow goes on as one ticket and the journal says why.
+for the tickets it follows), linked as sub-issues of the original, and the original flow stops with a `split` stop
+naming them (finished: Tower shows no card and no alert for it); the human runs the new tickets from Tower. A gap the
+check finds is asked once, as a card, and its answer is folded into the affected body. A split record that cannot be
+saved stops the flow as `human` instead, so a resume tries it again. On continue the flow goes on as one ticket. A
+proposal that is still invalid after one repair call is not shown: the flow goes on as one ticket and the journal says
+why.
 
 State lives in the plan data under `d["split"]` and is saved after every change, so every point is safe to
 re-enter: a ticket's intent is saved before it is filed, and a re-entered intent with no number first looks for
@@ -374,11 +376,12 @@ def take_answer(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer], save: S
 
 
 def _stop_reason(issue: int, filed: List[Dict[str, Any]], checked: bool = True, record_error: str = "") -> str:
-    """The human stop's reason, naming every filed ticket, any that could not be linked, whether the tickets were
+    """The stop's reason, naming every filed ticket, any that could not be linked, whether the tickets were
     checked for readiness, and whether the split record could not be saved."""
     nums = ", ".join("#%d" % int(r["number"]) for r in filed)
-    reason = ("the plan was split into %s (sub-issues of #%d); run them from Tower. This flow stays stopped."
-              % (nums, issue))
+    reason = "the plan was split into %s (sub-issues of #%d); run them from Tower." % (nums, issue)
+    if not record_error:
+        reason += " This flow is finished and needs nothing from you."
     unlinked = ["#%d (%s)" % (int(r["number"]), r["link_error"]) for r in filed if r.get("link_error")]
     if unlinked:
         reason += " Not linked as sub-issues: %s." % "; ".join(unlinked)
@@ -424,12 +427,12 @@ def _write_record(ctx: Ctx, st: Dict[str, Any], filed: List[Dict[str, Any]], tic
 def file_and_stop(ctx: Ctx, d: Dict[str, Any], save: Save) -> NoReturn:
     """
     File the split tickets in order, link each as a sub-issue of the original, save the split record, and stop the
-    flow with a human stop naming them. Re-entrant: a ticket with a number is never filed again, and a ticket whose
+    flow with a `split` stop naming them. Re-entrant: a ticket with a number is never filed again, and a ticket whose
     intent was saved but whose number was not is first looked for among the open issues by its exact title. The
     bodies filed are the saved ones; when none are saved yet they are composed, with the carried answers, and saved
     before the first filing. A filing failure stops the flow as `environment`, so a resume continues from the first
-    unfiled ticket; a link failure is recorded once and named in the stop reason; a failed record write is named too
-    and tried again on resume.
+    unfiled ticket; a link failure is recorded once and named in the stop reason; a failed record write stops the flow
+    as `human`, is named too, and is tried again on resume.
     """
     st = _state(d)
     if not st.get("done") and not isinstance(st.get("bodies"), list):
@@ -482,4 +485,4 @@ def file_and_stop(ctx: Ctx, d: Dict[str, Any], save: Save) -> NoReturn:
         record.journal(ctx.flow, "Plan: split into %s, filed as sub-issues of #%d:\n%s" % (
             ", ".join("#%d" % int(r["number"]) for r in filed), ctx.issue,
             "\n".join("- #%d %s" % (int(r["number"]), r["title"]) for r in filed)))
-    raise FlowStop("human", _stop_reason(ctx.issue, filed, checked, str(st.get("record_error") or "")))
+    raise FlowStop("split", _stop_reason(ctx.issue, filed, checked))

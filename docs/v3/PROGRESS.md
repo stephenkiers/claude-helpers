@@ -421,6 +421,9 @@ If this session restarts: read this file first, then continue from the first uni
     and old-code processes may still over-start during rollout. Gates can starve ordinary checks; this is accepted.
     The lock order is merge lock, then check slot. Both wait lines end with a `behind <label> in <worktree>`
     clause when something is ahead. The "Interim risk" paragraph in ADR-0021 is replaced by its amendment.
+    *Amended by #1131 (2026-12-15): inside each class the check queue orders by score (priority, carried card
+    boosts, 35 points per 120 s waited), and any up-to-date poller grants head tickets; model-slot bands also
+    become score ordering. See the ADR-0021 #1131 amendment.*
 57. **Auto-resume and the answered heal are bounded, named cases in the stop table (2026-12-03).** A
     fleet is run as one epic (since removed in #787; see `docs/tower/USING.md`). Answers given in a fleet are rulings, and one matcher
     call may reuse a ruling for the same question in another ticket. `questions.epic_answers` sets this:

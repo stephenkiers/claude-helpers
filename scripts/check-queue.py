@@ -178,6 +178,8 @@ def _status(args: argparse.Namespace) -> int:
         print("check queue: empty")
         return 0
     now = time.time()
+    if not check_queue.score_available():
+        print("ordering: FIFO (score unavailable)")
     for key, groups in sorted(data.items()):
         first = (groups["running"] or groups["waiting"] or [{}])[0]
         repo = first.get("repo") or "-"
@@ -192,10 +194,12 @@ def _status(args: argparse.Namespace) -> int:
                 label = str(t.get("label") or "-")
                 if t.get("priority") == check_queue.PRIORITY_GATE:
                     label += " gate"
-                if "band" in t or "order" in t:
+                if check_queue.is_moved(t):
                     label += " moved"
                 if t.get("_file"):
                     label += " [%s]" % t["_file"]
+                if kind == "waiting":
+                    label += " score %d" % check_queue.ticket_total(t, now)
                 print("  %-12s pid %s  %s  %s  %s  %s" % (where, t.get("pid"), age, lim_text,
                                                        label, t.get("cwd")))
     return 0

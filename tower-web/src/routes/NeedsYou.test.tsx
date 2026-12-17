@@ -9,7 +9,7 @@
 //       needs: { top: NeedsEntry[]; rest: Record<repo, Record<kind, number>>; entries?: NeedsEntry[] };
 //       counts: Record<string, unknown> }
 //     NeedsEntry = { repo: string; issue: number; kind: "question" | "merge_gate" | "stop";
-//                    priority: "urgent" | "high" | "normal" | "low"; cards: QuestionCard[];
+//                    priority: number (0-100); cards: QuestionCard[];
 //                    waiting_secs: number; title: string; flow: string; stage: string; since: string;
 //                    reason: string | null }
 //     (QuestionCard: see components/Card.test.tsx.)
@@ -19,8 +19,8 @@
 //     holding its title and its cards (via Card). Only the top row starts expanded; a row's header toggle is a
 //     button with aria-expanded whose name contains the title (#681). A collapsed row's body stays mounted
 //     but hidden.
-//   - Entries of a repo that the view hides (view.repos[repo].shown === false) are NOT rendered unless the
-//     entry's priority is "urgent" or it is a stop. The component filters itself; it does not rely on the server having done it.
+//   - Entries of a repo that the view hides (view.repos[repo].shown === false) are NOT rendered, whatever their
+//     priority or kind (#1130). The component filters itself; it does not rely on the server having done it.
 //   - Question entry: one textbox with accessible name /reply/i and a button named "Send reply". Sending POSTs
 //     /api/command {repo, kind: "reply", payload: {issue, text}} via api.postCommand. From the send until the
 //     receipt exists, the textbox and the Send button are disabled. The receipt is fetched with
@@ -43,6 +43,10 @@
 //   - Every entry is a row; there is no needs-rest counts block on this tab (#681).
 //   - The copy button is named "Copy command to open this flow in Claude"; its visible text reports
 //     "Copied" or "Copy failed".
+// @ts-expect-error -- tower-web has no @types/node; vitest runs this in node
+import { execFileSync } from "node:child_process";
+// @ts-expect-error -- tower-web has no @types/node; vitest runs this in node
+import { resolve } from "node:path";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   fireEvent,
@@ -52,7 +56,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { TOKEN_KEY } from "../api";
 import { renderInRouter } from "../test-router";
 import type { NeedsEntry, QuestionCard, Snapshot } from "../types";
@@ -84,7 +88,7 @@ function entry(over: Partial<NeedsEntry> = {}): NeedsEntry {
     repo: "alpha",
     issue: 12,
     kind: "question",
-    priority: "normal",
+    priority: 30,
     cards: [card("q1")],
     waiting_secs: 60,
     title: "Ticket twelve",
@@ -139,6 +143,7 @@ function commandsPosted(): {
 }
 
 beforeEach(() => {
+  sessionStorage.clear();
   receiptReady = false;
   fetchMock.mockReset();
   fetchMock.mockImplementation(async (url: unknown) => {
@@ -203,7 +208,9 @@ test("sending a reply disables the box until the receipt arrives", async () => {
     payload: { issue: 12, text: "take option a" },
   });
   await waitFor(() => expect(box).toBeDisabled());
-  expect(ticket.getByRole("button", { name: "Send reply" })).toBeDisabled();
+  expect(
+    ticket.getByRole("button", { name: "Send reply", hidden: true }),
+  ).toBeDisabled();
 
   // Still waiting: receipt answers 404 for a while.
   await new Promise((r) => setTimeout(r, 1300));
@@ -254,7 +261,9 @@ test("a reply box belongs to one ticket: replying on one leaves the other enable
   await userEvent.type(one.getByRole("textbox", { name: /reply/i }), "hello");
   await userEvent.click(one.getByRole("button", { name: "Send reply" }));
   await waitFor(() =>
-    expect(one.getByRole("textbox", { name: /reply/i })).toBeDisabled(),
+    expect(
+      one.getByRole("textbox", { name: /reply/i, hidden: true }),
+    ).toBeDisabled(),
   );
   expect(two.getByRole("textbox", { name: /reply/i })).toBeEnabled();
   expect(commandsPosted()[0]?.payload).toEqual({ issue: 12, text: "hello" });
@@ -285,30 +294,30 @@ test("picks are held until Send reply, then go as one reply with the words", asy
   });
 });
 
-test("hiding a repo removes its tickets unless urgent", () => {
+test("hiding a repo removes all its tickets, priority 100 included", () => {
   const top = [
     entry({ repo: "alpha", issue: 1, title: "Alpha normal" }),
     entry({
       repo: "alpha",
       issue: 2,
       title: "Alpha urgent",
-      priority: "urgent",
+      priority: 100,
     }),
     entry({ repo: "beta", issue: 3, title: "Beta normal" }),
   ];
   render(ui(snap(top, { view: { repos: { alpha: { shown: false } } } })));
   expect(screen.queryByTestId("ticket-alpha-1")).toBeNull();
-  expect(screen.getByTestId("ticket-alpha-2")).toBeInTheDocument();
+  expect(screen.queryByTestId("ticket-alpha-2")).toBeNull();
   expect(screen.getByTestId("ticket-beta-3")).toBeInTheDocument();
 });
 
-test("a non-urgent stop in a hidden repo is still shown", () => {
+test("a stop in a hidden repo is not shown", () => {
   const top = [entry({ repo: "alpha", issue: 4, kind: "stop", cards: [] })];
   render(ui(snap(top, { view: { repos: { alpha: { shown: false } } } })));
-  expect(screen.getByTestId("ticket-alpha-4")).toBeInTheDocument();
+  expect(screen.queryByTestId("ticket-alpha-4")).toBeNull();
 });
 
-test("the orchestrator banner is kept for a hidden repo with a stop", async () => {
+test("a hidden repo with a stop shows neither the stop nor its orchestrator banner", async () => {
   const reason = "orchestrator crashed";
   await renderInRouter(
     ui(
@@ -323,17 +332,32 @@ test("the orchestrator banner is kept for a hidden repo with a stop", async () =
       ),
     ),
   );
+  expect(screen.queryByTestId("orchestrator-notice-beta")).toBeNull();
+  expect(screen.queryByTestId("ticket-beta-7")).toBeNull();
+});
+
+test("the orchestrator banner shows for a shown repo with a stop", async () => {
+  const reason = "orchestrator crashed";
+  await renderInRouter(
+    ui(
+      snap(
+        [entry({ repo: "beta", issue: 7, kind: "stop", cards: [], reason })],
+        {
+          orchestrators: {
+            beta: { alive: false, last_tick: null, last_error: "lock held" },
+          },
+        },
+      ),
+    ),
+  );
   const notice = screen.getByTestId("orchestrator-notice-beta");
   expect(notice).toHaveTextContent(/beta: orchestrator not running/);
   expect(within(notice).getByRole("status")).toBeVisible();
 
   const stopRow = screen.getByTestId("ticket-beta-7");
-  expect(stopRow).toBeInTheDocument();
   expect(stopRow).toBeVisible();
-
   expect(within(stopRow).getByText(new RegExp(reason))).toBeInTheDocument();
   const resumeBtn = within(stopRow).getByRole("button", { name: "Resume" });
-  expect(resumeBtn).toBeInTheDocument();
   expect(resumeBtn).not.toBeDisabled();
 });
 
@@ -398,11 +422,11 @@ test("stop sends, then every decision button is disabled", async () => {
     action: "stop",
     flow: "12-ticket-aaaa",
   });
-  await waitFor(() =>
-    expect(t.getByRole("button", { name: "Stop" })).toBeDisabled(),
-  );
-  expect(t.getByRole("button", { name: "Merge" })).toBeDisabled();
-  expect(t.getByRole("status")).toHaveTextContent(
+  const button = (name: string) =>
+    t.getByRole("button", { name, hidden: true });
+  await waitFor(() => expect(button("Stop")).toBeDisabled());
+  expect(button("Merge")).toBeDisabled();
+  expect(t.getByRole("status", { hidden: true })).toHaveTextContent(
     /waiting for the orchestrator/,
   );
 });
@@ -519,12 +543,18 @@ test("cards the receipt reports as still open stay on screen", async () => {
   await userEvent.type(t.getByRole("textbox", { name: /reply/i }), "q1 a");
   await userEvent.click(t.getByRole("button", { name: "Send reply" }));
   await waitFor(() =>
-    expect(t.queryByRole("group", { name: /Alpha q1/ })).toBeNull(),
+    expect(
+      t.queryByRole("group", { name: /Alpha q1/, hidden: true }),
+    ).toBeNull(),
   );
   expect(
-    within(t.getByRole("group", { name: /Alpha q2/ })).getByRole("button", {
-      name: /^Select this option: /,
-    }),
+    within(t.getByRole("group", { name: /Alpha q2/, hidden: true })).getByRole(
+      "button",
+      {
+        name: /^Select this option: /,
+        hidden: true,
+      },
+    ),
   ).toBeEnabled();
 });
 
@@ -581,7 +611,7 @@ test("the copy button reports success and failure", async () => {
         title: "Ticket twelve",
         stage: "plan",
         status: "waiting_human",
-        priority: "normal",
+        priority: 30,
         epic: null,
         in_state_secs: 1,
         stale: false,
@@ -828,7 +858,7 @@ test("copy button is named Copy command to open this flow in Claude", () => {
         title: "Ticket twelve",
         stage: "plan",
         status: "waiting_human",
-        priority: "normal",
+        priority: 30,
         epic: null,
         in_state_secs: 1,
         stale: false,
@@ -973,6 +1003,8 @@ test("a ticket missing from a later snapshot stays visible read-only with No lon
     },
   } as Partial<Snapshot>);
   const { rerender } = render(ui(snap1));
+  // Opening a row marks it as in use, so it is kept when it leaves.
+  await userEvent.click(rowToggle(screen.getByTestId("ticket-alpha-2")));
   const snap2 = snap([entry({ issue: 1 })], {
     needs: {
       top: [entry({ issue: 1 })],
@@ -1009,6 +1041,8 @@ test("Re-sort button shows count of changed items including vanished rows", asyn
     } as Partial<Snapshot>,
   );
   const { rerender } = render(ui(snap1));
+  // Opening a row marks it as in use, so it is kept when it leaves.
+  await userEvent.click(rowToggle(screen.getByTestId("ticket-alpha-2")));
   // Issue 2 vanishes, 1 and 3 swap
   const snap2 = snap([entry({ issue: 3 }), entry({ issue: 1 })], {
     needs: {
@@ -1076,7 +1110,7 @@ test("a new urgent ticket the server lists first renders last and collapsed", ()
   rerender(
     ui(
       snapEntries([
-        entry({ issue: 3, priority: "urgent" }),
+        entry({ issue: 3, priority: 100 }),
         entry({ issue: 1 }),
         entry({ issue: 2 }),
       ]),
@@ -1127,6 +1161,8 @@ test("a vanish-only change shows Re-sort (1 changed), and Re-sort removes the ro
       ]),
     ),
   );
+  // Opening a row marks it as in use, so it is kept when it leaves.
+  await userEvent.click(rowToggle(screen.getByTestId("ticket-alpha-2")));
   rerender(ui(snapEntries([entry({ issue: 1 }), entry({ issue: 3 })])));
   expect(rowOrder()).toEqual([
     "ticket-alpha-1",
@@ -1151,32 +1187,18 @@ test("a vanish-only change shows Re-sort (1 changed), and Re-sort removes the ro
   );
 });
 
-// R2: after Re-sort, a key that becomes the displayed top for the first time gets the expanded default once.
-test("when the top row vanishes, Re-sort expands the new top", async () => {
+// R2: a key that becomes the displayed top for the first time gets the expanded default once.
+test("an untouched row that vanishes is removed at once and the new top expands", () => {
   const { rerender } = render(
-    ui(
-      snapEntries([
-        entry({ issue: 1 }),
-        entry({ issue: 2 }),
-        entry({ issue: 3 }),
-      ]),
-    ),
+    ui(snapEntries([entry({ issue: 1 }), entry({ issue: 2 })])),
   );
-  rerender(ui(snapEntries([entry({ issue: 2 }), entry({ issue: 3 })])));
-  expect(rowToggle(screen.getByTestId("ticket-alpha-2"))).toHaveAttribute(
-    "aria-expanded",
-    "false",
-  );
-  await userEvent.click(screen.getByRole("button", { name: /Re-sort/ }));
-  expect(rowOrder()).toEqual(["ticket-alpha-2", "ticket-alpha-3"]);
+  rerender(ui(snapEntries([entry({ issue: 2 })])));
+  expect(rowOrder()).toEqual(["ticket-alpha-2"]);
   expect(rowToggle(screen.getByTestId("ticket-alpha-2"))).toHaveAttribute(
     "aria-expanded",
     "true",
   );
-  expect(rowToggle(screen.getByTestId("ticket-alpha-3"))).toHaveAttribute(
-    "aria-expanded",
-    "false",
-  );
+  expect(screen.queryByRole("button", { name: /Re-sort/ })).toBeNull();
 });
 
 // M1: hiding a repo while the tab is mounted hides its rows; it does not mark them "No longer waiting".
@@ -1274,9 +1296,9 @@ test("with zero entries and an empty query, Nothing is waiting message is shown"
 
 test("when the search hides an entry with priority urgent, the status line includes N urgent hidden", () => {
   const entries = [
-    entry({ issue: 1, priority: "urgent", title: "Critical" }),
-    entry({ issue: 2, priority: "normal", title: "Normal" }),
-    entry({ issue: 3, priority: "urgent", title: "Another critical" }),
+    entry({ issue: 1, priority: 100, title: "Critical" }),
+    entry({ issue: 2, priority: 30, title: "Normal" }),
+    entry({ issue: 3, priority: 100, title: "Another critical" }),
   ];
   render(ui(snapEntries(entries)));
   const searchbox = screen.getByRole("searchbox", { name: /search/i });
@@ -1325,13 +1347,13 @@ test("kind:merge_gate filters by kind, and status: matches the Board vocabulary"
   expect(rowOrder()).toEqual(["ticket-alpha-1"]);
 });
 
-test("an urgent entry in a hidden repo stays visible with an empty query and search can filter it out", () => {
+test("an urgent entry in a hidden repo is not shown with an empty query or by a search that matches it", () => {
   const entries = [
-    entry({ issue: 1, priority: "urgent", title: "Urgent visible" }),
+    entry({ issue: 1, priority: 100, title: "Urgent visible" }),
     entry({
       repo: "beta",
       issue: 99,
-      priority: "urgent",
+      priority: 100,
       title: "Urgent hidden",
     }),
   ];
@@ -1343,12 +1365,12 @@ test("an urgent entry in a hidden repo stays visible with an empty query and sea
     ),
   );
 
-  expect(rowOrder()).toEqual(["ticket-alpha-1", "ticket-beta-99"]);
+  expect(rowOrder()).toEqual(["ticket-alpha-1"]);
 
   const searchbox = screen.getByRole("searchbox", { name: /search/i });
-  fireEvent.change(searchbox, { target: { value: "Urgent visible" } });
+  fireEvent.change(searchbox, { target: { value: "Urgent hidden" } });
 
-  expect(rowOrder()).toEqual(["ticket-alpha-1"]);
+  expect(screen.queryAllByTestId(/^ticket-.+-\d+$/)).toHaveLength(0);
 });
 
 test("clearing the query restores every row in the same order as before typing", () => {
@@ -1369,4 +1391,320 @@ test("clearing the query restores every row in the same order as before typing",
     "ticket-alpha-2",
     "ticket-alpha-3",
   ]);
+});
+
+describe("send state of the reply box", () => {
+  // @ts-expect-error -- tower-web has no @types/node; vitest runs this in node
+  const ROOT = resolve(process.cwd(), "..");
+  let receiptResponse: () => Response;
+
+  function receiptCalls(): string[] {
+    return fetchMock.mock.calls
+      .map((c) => String(c[0]))
+      .filter((u) => u.startsWith("/api/receipt"));
+  }
+
+  function pickOption(t: ReturnType<typeof within>, group: RegExp) {
+    return userEvent.click(
+      within(t.getByRole("group", { name: group })).getByRole("button", {
+        name: /^Select this option: /,
+      }),
+    );
+  }
+
+  beforeEach(() => {
+    receiptResponse = () => json({ error: "no such receipt" }, 404);
+    fetchMock.mockReset();
+    fetchMock.mockImplementation(async (url: unknown) => {
+      const u = String(url);
+      if (u === "/api/command") return json({ id: "cmd1" });
+      if (u.startsWith("/api/receipt")) return receiptResponse();
+      if (u.startsWith("/api/command?"))
+        return json({
+          id: "cmd1",
+          kind: "reply",
+          status: "ok",
+          receipt_id: "cmd1",
+          detail: null,
+          submitted_at: null,
+          finished_at: null,
+        });
+      return json({});
+    });
+  });
+
+  test.each([
+    [
+      "a refused receipt",
+      { command: "cmd1", ok: false, error: "refused", cards: [] },
+    ],
+    [
+      "a dry-run receipt",
+      { command: "cmd1", ok: true, dry_run: true, cards: [] },
+    ],
+  ])("%s keeps the picks and unlocks Send reply", async (_name, body) => {
+    receiptResponse = () => json(body);
+    render(ui(snap([entry({ cards: [card("q1"), card("q2")] })])));
+    const t = within(screen.getByTestId("ticket-alpha-12"));
+    await pickOption(t, /Beta q1/);
+    await pickOption(t, /Alpha q2/);
+    await userEvent.click(t.getByRole("button", { name: "Send reply" }));
+    await waitFor(() => expect(commandsPosted()).toHaveLength(1));
+    await waitFor(() =>
+      expect(t.getByRole("button", { name: "Send reply" })).toBeEnabled(),
+    );
+    expect(t.getByText("2 of 2 picked, not sent")).toBeInTheDocument();
+  });
+
+  test("unsent picks are counted as not sent", async () => {
+    render(ui(snap([entry({ cards: [card("q1"), card("q2")] })])));
+    const t = within(screen.getByTestId("ticket-alpha-12"));
+    await pickOption(t, /Beta q1/);
+    expect(t.getByText("1 of 2 picked, not sent")).toBeInTheDocument();
+  });
+
+  test("after a remount the in-flight command keeps Send locked and its receipt is still asked for", async () => {
+    const first = render(ui(snap([entry()])));
+    const t = within(screen.getByTestId("ticket-alpha-12"));
+    await userEvent.type(t.getByRole("textbox", { name: /reply/i }), "x");
+    await userEvent.click(t.getByRole("button", { name: "Send reply" }));
+    await waitFor(() => expect(commandsPosted()).toHaveLength(1));
+    const before = receiptCalls().length;
+    first.unmount();
+
+    render(ui(snap([entry()])));
+    const again = within(screen.getByTestId("ticket-alpha-12"));
+    await waitFor(() =>
+      expect(again.getByRole("textbox", { name: /reply/i })).toBeDisabled(),
+    );
+    await waitFor(() => expect(receiptCalls().length).toBeGreaterThan(before));
+    expect(receiptCalls().some((u) => u.includes("id=cmd1"))).toBe(true);
+  });
+
+  test("Stop waiting appears when the receipt lookup fails and unlocks Send reply", async () => {
+    receiptResponse = () => json({ error: "gateway down" }, 500);
+    render(ui(snap([entry()])));
+    const t = within(screen.getByTestId("ticket-alpha-12"));
+    await userEvent.type(t.getByRole("textbox", { name: /reply/i }), "x");
+    await userEvent.click(t.getByRole("button", { name: "Send reply" }));
+    const stop = await t.findByRole(
+      "button",
+      { name: "Stop waiting" },
+      { timeout: 5000 },
+    );
+    await userEvent.click(stop);
+    await waitFor(() =>
+      expect(t.getByRole("button", { name: "Send reply" })).toBeEnabled(),
+    );
+  });
+
+  test("a card the receipt leaves open is shown as sent but still open, with its typed words kept", async () => {
+    receiptResponse = () =>
+      json({
+        command: "cmd1",
+        ok: true,
+        dry_run: false,
+        issue: 12,
+        cards: [
+          {
+            card: "q1",
+            question: "Question q1?",
+            before: "open",
+            after: "answered",
+            answer: "Beta q1",
+          },
+          {
+            card: "q2",
+            question: "Question q2?",
+            before: "open",
+            after: "open",
+            answer: "",
+          },
+        ],
+      });
+    render(ui(snap([entry({ cards: [card("q1"), card("q2")] })])));
+    const t = within(screen.getByTestId("ticket-alpha-12"));
+    await pickOption(t, /Beta q1/);
+    await pickOption(t, /Alpha q2/);
+    await userEvent.type(
+      t.getByRole("textbox", { name: /reply/i }),
+      "half thought",
+    );
+    await userEvent.click(t.getByRole("button", { name: "Send reply" }));
+    await waitFor(() =>
+      expect(
+        t.getByText("Sent, but this question is still open."),
+      ).toBeInTheDocument(),
+    );
+  });
+
+  test("plain option picks compose a reply that the flow3 fast path accepts", async () => {
+    render(ui(snap([entry({ cards: [card("q1"), card("q2")] })])));
+    const t = within(screen.getByTestId("ticket-alpha-12"));
+    await pickOption(t, /Beta q1/);
+    await pickOption(t, /Alpha q2/);
+    await userEvent.click(t.getByRole("button", { name: "Send reply" }));
+    await waitFor(() => expect(commandsPosted()).toHaveLength(1));
+    const text = String(commandsPosted()[0]?.payload.text);
+
+    const script = [
+      "import json, sys",
+      "sys.path.insert(0, sys.argv[1])",
+      "from scripts.flow3.questions import _fast_path",
+      "cards = json.loads(sys.argv[3])",
+      "r = _fast_path(sys.argv[2], cards)",
+      "print(json.dumps(None if r is None else {'picks': r.picks, 'group': r.group}))",
+    ].join("\n");
+    const cards = {
+      q1: { options: [{ id: "a" }, { id: "b" }] },
+      q2: { options: [{ id: "a" }, { id: "b" }] },
+    };
+    const out = execFileSync(
+      "python3",
+      ["-I", "-c", script, ROOT, text, JSON.stringify(cards)],
+      { encoding: "utf8" },
+    );
+    expect(JSON.parse(out)).toEqual({
+      picks: { q1: "b", q2: "a" },
+      group: false,
+    });
+  });
+});
+
+function record(over: Record<string, unknown> = {}) {
+  return {
+    id: "c9",
+    kind: "reply",
+    status: "running",
+    detail: null,
+    submitted_at: new Date().toISOString(),
+    finished_at: null,
+    receipt_id: null,
+    issue: 12,
+    ...over,
+  };
+}
+
+const withCommand = (e: NeedsEntry, over: Record<string, unknown> = {}) =>
+  snap([e], { commands: { alpha: [record(over)] } } as Partial<Snapshot>);
+
+const row12 = () => screen.getByTestId("ticket-alpha-12");
+const inProgress = () => screen.queryByRole("region", { name: "In progress" });
+
+test("sending hides the row at once and lists it under In progress", async () => {
+  fetchMock.mockImplementation(async (url: unknown) => {
+    const u = String(url);
+    if (u.startsWith("/api/receipt")) return json({ error: "none yet" }, 404);
+    if (u.startsWith("/api/command?")) return json(record({ id: "cmd1" }));
+    return json({ id: "cmd1" });
+  });
+  render(ui(snap([entry()])));
+  const t = within(row12());
+  await userEvent.type(t.getByRole("textbox", { name: /reply/i }), "a");
+  await userEvent.click(t.getByRole("button", { name: "Send reply" }));
+  await waitFor(() => expect(row12()).not.toBeVisible());
+  expect(inProgress()).toHaveTextContent("alpha#12 · reply");
+});
+
+test("a refused send brings the row back with the typed text", async () => {
+  fetchMock.mockImplementation(async () => json({ error: "nope" }, 400));
+  render(ui(snap([entry()])));
+  const t = within(row12());
+  await userEvent.type(t.getByRole("textbox", { name: /reply/i }), "keep me");
+  await userEvent.click(t.getByRole("button", { name: "Send reply" }));
+  expect(await t.findByRole("alert")).toHaveTextContent("nope");
+  expect(row12()).toBeVisible();
+  expect(t.getByRole("textbox", { name: /reply/i })).toHaveValue("keep me");
+  expect(inProgress()).toBeNull();
+});
+
+test("a command record hides its row after a reload, until a new question arrives", () => {
+  const { rerender } = render(ui(withCommand(entry())));
+  expect(row12()).not.toBeVisible();
+  rerender(ui(withCommand(entry({ cards: [card("q2")] }))));
+  expect(row12()).toBeVisible();
+  expect(inProgress()).toBeNull();
+});
+
+test("an ok command whose ticket is still waiting hides it only briefly", () => {
+  const finished = (ago: number) => ({
+    status: "ok",
+    finished_at: new Date(Date.now() - ago).toISOString(),
+  });
+  const { unmount } = render(ui(withCommand(entry(), finished(1000))));
+  expect(row12()).not.toBeVisible();
+  unmount();
+  render(ui(withCommand(entry(), finished(60_000))));
+  expect(row12()).toBeVisible();
+});
+
+function manyEntries(...issues: number[]): Snapshot {
+  const list = issues.map((issue) => entry({ issue }));
+  return snap(list, {
+    needs: { top: list, rest: {}, entries: list },
+  } as Partial<Snapshot>);
+}
+
+const expandedOf = (issue: number) =>
+  rowToggle(screen.getByTestId(`ticket-alpha-${issue}`)).getAttribute(
+    "aria-expanded",
+  );
+
+test("collapsing the active ticket expands the next one and scrolls it to the top", async () => {
+  const scroll = vi.fn();
+  Element.prototype.scrollIntoView = scroll;
+  render(ui(manyEntries(1, 2, 3)));
+  expect(expandedOf(1)).toBe("true");
+  expect(expandedOf(2)).toBe("false");
+  await userEvent.click(rowToggle(screen.getByTestId("ticket-alpha-1")));
+  expect(expandedOf(1)).toBe("false");
+  expect(expandedOf(2)).toBe("true");
+  expect(
+    within(screen.getByTestId("ticket-alpha-1")).getByText(/set aside/),
+  ).toBeInTheDocument();
+  await waitFor(() =>
+    expect(scroll.mock.contexts.at(-1)).toBe(
+      screen.getByTestId("ticket-alpha-2"),
+    ),
+  );
+});
+
+test("a set-aside ticket can be opened again and then loses its tag", async () => {
+  render(ui(manyEntries(1, 2)));
+  await userEvent.click(rowToggle(screen.getByTestId("ticket-alpha-1")));
+  await userEvent.click(rowToggle(screen.getByTestId("ticket-alpha-1")));
+  expect(expandedOf(1)).toBe("true");
+  expect(screen.queryByText(/set aside/)).toBeNull();
+});
+
+test("a ticket with new work after being set aside is active again", async () => {
+  const { rerender } = render(ui(manyEntries(1, 2)));
+  await userEvent.click(rowToggle(screen.getByTestId("ticket-alpha-1")));
+  expect(expandedOf(2)).toBe("true");
+  const fresh = [
+    entry({ issue: 1, kind: "stop", reason: "broke", cards: [] }),
+    entry({ issue: 2 }),
+  ];
+  rerender(
+    ui(
+      snap(fresh, {
+        needs: { top: fresh, rest: {}, entries: fresh },
+      } as Partial<Snapshot>),
+    ),
+  );
+  expect(expandedOf(1)).toBe("true");
+});
+
+// Spec 18 (#1129): priority is not searched on Needs You either.
+test("searching urgent or priority:urgent does not match an entry by its priority alone", () => {
+  render(
+    ui(snapEntries([entry({ issue: 1, priority: 100, title: "Fix parser" })])),
+  );
+  const searchbox = screen.getByRole("searchbox", { name: /search/i });
+  fireEvent.change(searchbox, { target: { value: "urgent" } });
+  expect(screen.queryAllByTestId(/^ticket-.+-\d+$/)).toHaveLength(0);
+  fireEvent.change(searchbox, { target: { value: "priority:urgent" } });
+  expect(screen.queryAllByTestId(/^ticket-.+-\d+$/)).toHaveLength(0);
+  fireEvent.change(searchbox, { target: { value: "parser" } });
+  expect(rowOrder()).toEqual(["ticket-alpha-1"]);
 });

@@ -40,13 +40,17 @@ import logging
 import os
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Literal, Optional, TypedDict, get_args
+from typing import Any, Callable, Iterable, Iterator, Literal, NewType, Optional, TypedDict, get_args
 
 from scripts.workflow.fsutil import atomic_write_text
 
 log = logging.getLogger("flow3")
 
-Priority = Literal["urgent", "high", "normal", "low"]
+# A ticket's priority: a whole number from 0 (lowest) to 100 (most urgent), 30 by default (#1129).
+# Rows written before #1129 hold one of four words; reads convert them with PRIORITY_WORDS, and the
+# words stay accepted as input aliases. Band is the four-step view the model-slot queue uses.
+Priority = NewType("Priority", int)
+Band = Literal["urgent", "high", "normal", "low"]
 State = Literal["queued", "launched", "launch_failed", "done", "removed", "ready_to_close"]
 Source = Literal["tower", "flow3", "backfill"]
 
@@ -59,7 +63,11 @@ class RequirementStatus(TypedDict):
     why: Literal["merged", "closed", "stopped", "open", "unknown"]
 
 
-PRIORITIES: tuple[str, ...] = get_args(Priority)
+PRIORITY_MIN = 0
+PRIORITY_MAX = 100
+PRIORITY_DEFAULT = Priority(30)
+PRIORITY_URGENT = Priority(100)
+PRIORITY_WORDS: dict[str, int] = {"urgent": 100, "high": 65, "normal": 30, "low": 10}
 STATES: tuple[str, ...] = get_args(State)
 SOURCES: tuple[str, ...] = get_args(Source)
 # The states each source may write through ensure(). flow3 and backfill rows only mirror a flow
@@ -222,6 +230,7 @@ def _normalize(row: Ticket) -> Ticket:
         row["requires"] = _int_list(legacy)
     row.setdefault("related", [])
     row.pop("epic", None)  # the pre-#637 free-text label
+    row["priority"] = read_priority(row.get("priority"))  # pre-#1129 words become numbers
     return row
 
 
@@ -296,9 +305,44 @@ def source_of(row: Ticket) -> Optional[Source]:
     return None
 
 
-def _check_priority(priority: str) -> None:
-    if priority not in PRIORITIES:
-        raise ValueError(f"invalid priority {priority!r} (use one of: {', '.join(PRIORITIES)})")
+def parse_priority(value: object) -> Priority:
+    """Strict parse of new priority input: an int 0-100 (not a bool), a string of decimal digits in
+    0-100 (surrounding whitespace ignored), or a word of PRIORITY_WORDS in any case.
+
+    Raises ValueError for anything else (bools, floats, ``"70.5"``, out-of-range numbers, junk).
+    """
+    number: Optional[int] = None
+    if isinstance(value, int) and not isinstance(value, bool):
+        number = value
+    elif isinstance(value, str):
+        text = value.strip()
+        if text.isascii() and text.isdigit():
+            number = int(text)
+        elif text.lower() in PRIORITY_WORDS:
+            number = PRIORITY_WORDS[text.lower()]
+    if number is None or not PRIORITY_MIN <= number <= PRIORITY_MAX:
+        raise ValueError(f"invalid priority {value!r} (use a whole number 0-100, or urgent/high/normal/low)")
+    return Priority(number)
+
+
+def read_priority(value: object) -> Priority:
+    """Total read of a stored priority: ``parse_priority(value)`` when that succeeds, else
+    PRIORITY_DEFAULT (including None). Never raises."""
+    try:
+        return parse_priority(value)
+    except ValueError:
+        return PRIORITY_DEFAULT
+
+
+def band(p: int) -> Band:
+    """The four-step band of a priority: 100 urgent, 65-99 high, 30-64 normal, 0-29 low."""
+    if p >= PRIORITY_URGENT:
+        return "urgent"
+    if p >= 65:
+        return "high"
+    if p >= 30:
+        return "normal"
+    return "low"
 
 
 def _check_state_source(state: str, source: str) -> None:
@@ -354,12 +398,12 @@ def _iso(now: datetime.datetime) -> str:
     return now.astimezone(datetime.timezone.utc).isoformat()
 
 
-def _new_row(issue: int, title: str, *, state: str, source: str, priority: Optional[str],
+def _new_row(issue: int, title: str, *, state: str, source: str, priority: Optional[int],
              requires: list[int], related: list[int], stamp: str) -> Ticket:
     return {
         "issue": issue,
         "title": title,
-        "priority": priority or "normal",
+        "priority": PRIORITY_DEFAULT if priority is None else priority,
         "requires": requires,
         "related": related,
         "added": stamp,
@@ -383,7 +427,7 @@ def _ensure_locked(
     *,
     state: str,
     source: str,
-    priority: Optional[str] = None,
+    priority: Optional[int] = None,
     kind: Optional[str] = None,
     requires: Optional[list[int]] = None,
     related: Optional[list[int]] = None,
@@ -401,7 +445,7 @@ def _ensure_locked(
     origins = {k: v for k, v in (requires_source or {}).items() if k.isdigit() and int(k) in deps}
     _check_state_source(state, source)
     if priority is not None:
-        _check_priority(priority)
+        priority = parse_priority(priority)
     if _has_cycle(rows, issue, deps):
         raise ValueError(f"requirement cycle: issue {issue} cannot require {deps}")
 
@@ -439,10 +483,15 @@ def _ensure_locked(
         if status == "done":
             raise ValueError(f"issue {issue} is already done")
         if status is None:
+            if priority is None:
+                priority = read_priority(existing.get("priority"))
             row = fresh()
             rows[idx] = row
             return row, True
-        existing.update(priority=priority or "normal", requires=deps, related=links)
+        # A re-add with no priority keeps the stored one (#1129 D8).
+        if priority is not None:
+            existing["priority"] = priority
+        existing.update(requires=deps, related=links)
         existing.pop("requires_source", None)
         if origins:
             existing["requires_source"] = origins
@@ -466,7 +515,7 @@ def _ensure_locked(
                         last_error=None, next_attempt_at=None, launched_at=None)
         if origins:
             existing["requires_source"] = {**origins, **(existing.get("requires_source") or {})}
-        if priority not in (None, "normal"):
+        if priority is not None:
             existing["priority"] = priority
         if not existing.get("title") and title:
             existing["title"] = title
@@ -510,7 +559,7 @@ def ensure(
     *,
     state: str,
     source: str,
-    priority: Optional[str] = None,
+    priority: Optional[int | str] = None,
     kind: Optional[str] = None,
     requires: Optional[Iterable[int]] = None,
     related: Optional[Iterable[int]] = None,
@@ -523,13 +572,15 @@ def ensure(
     ``source`` names the writer and must allow ``state`` (see SOURCE_STATES): ``tower`` may write any
     state; ``flow3`` and ``backfill`` only ``launched`` or ``done``. ``now`` is the ISO stamp for a new
     row's ``added`` (default: now). ``lock_retries`` bounds the lock wait (default: about MUTATOR_LOCK_SECS).
+    ``priority`` is parsed with ``parse_priority`` (a number 0-100 or an old word); None means not
+    given: a new row gets PRIORITY_DEFAULT and an adopted row keeps its own.
 
     The first rule that matches wins:
 
     1. No row: a new row stores every argument.
     2. Tower add (``tower``/``queued``) on a live ``flow3`` or ``backfill`` row: with a live flow dir,
-       the row is adopted (priority, requires and related are written; state, source, added and a
-       non-empty title are kept); with no flow dir, a fresh Tower row replaces it; a done flow is
+       the row is adopted (requires and related are written, and priority when given; state, source,
+       added, a non-empty title and, with no priority given, the stored priority are kept); with no flow dir, a fresh Tower row replaces it; a done flow is
        refused.
     3. Tower add on a live Tower row: refused, unless ``kind`` is ``"epic"``: then the row becomes an
        epic, the new requires and related are added to its own, and it is queued again.
@@ -549,6 +600,7 @@ def ensure(
         RegistryBusy: ``lock_retries`` ran out.
         OSError: the lock or the file could not be opened or written.
     """
+    prio = None if priority is None else parse_priority(priority)
     deps = [int(d) for d in requires] if requires is not None else []
     links = [int(d) for d in related] if related is not None else []
     stamp = now if now is not None else _now_iso()
@@ -560,7 +612,7 @@ def ensure(
     with _locked(repo, _mutator_retries() if lock_retries is None else lock_retries):
         rows = _load_strict(repo)
         row, changed = _ensure_locked(
-            rows, issue, title, state=state, source=source, priority=priority, kind=kind,
+            rows, issue, title, state=state, source=source, priority=prio, kind=kind,
             requires=deps, related=links, stamp=stamp, flow_status=flow_status,
             requires_source=requires_source,
         )
@@ -573,7 +625,7 @@ def add(
     repo: str,
     issue: int,
     title: str = "",
-    priority: str = "normal",
+    priority: Optional[int | str] = None,
     requires: Iterable[int] = (),
     now: Optional[str] = None,
     related: Iterable[int] = (),
@@ -585,8 +637,9 @@ def add(
     Raises ValueError (one line) for a bad priority, a ``requires`` cycle (including requiring itself),
     an issue already recorded by Tower and not removed, or an issue whose flow is done. Re-adding a
     removed issue replaces it. A row flow3 or backfill recorded is adopted when its flow dir is live
-    (Tower's priority, requires and related are written onto it, its state and source are kept), and
-    replaced by a fresh queued row when no flow dir exists.
+    (Tower's requires and related, and its priority when given, are written onto it; its state and
+    source are kept), and replaced by a fresh queued row when no flow dir exists (that row keeps
+    the old priority when none is given).
     """
     return ensure(repo, issue, title, state="queued", source="tower", priority=priority,
                   requires=requires, related=related, kind=kind, now=now, requires_source=requires_source)
@@ -611,15 +664,14 @@ def _update_or_backfill(repo: str, issue: int, field: str, value: Any) -> Ticket
     return row
 
 
-def set_priority(repo: str, issue: int, priority: str) -> Ticket:
+def set_priority(repo: str, issue: int, priority: int | str) -> Ticket:
     """Change a ticket's priority and return its row.
 
     If no row exists but a flow dir for the issue does, records a ``backfill`` row (state from the
     flow) carrying this priority. ValueError for a bad priority, KeyError when neither a row nor a flow
     dir exists, RegistryCorrupt when tickets.json cannot be parsed.
     """
-    _check_priority(priority)
-    return _update_or_backfill(repo, issue, "priority", priority)
+    return _update_or_backfill(repo, issue, "priority", parse_priority(priority))
 
 
 def _iter_flows(repo: str, failed: Optional[list[str]] = None) -> Iterator[FlowInfo]:
@@ -665,6 +717,12 @@ def _flow_status(repo: str, issue: int) -> Optional[tuple[str, str]]:
         if info.issue == issue:
             return info.status, info.title
     return None
+
+
+def tracked(repo: str, issue: int) -> bool:
+    """Whether the issue already has a live registry row or a flow dir. Read-only."""
+    row = next((r for r in load(repo) if r.get("issue") == issue), None)
+    return (row is not None and row.get("state") != "removed") or _flow_status(repo, issue) is not None
 
 
 def set_state(repo: str, issue: int, state: str, **extra: Any) -> Ticket:
@@ -735,33 +793,36 @@ def remove(repo: str, issue: int) -> Ticket:
     return set_state(repo, issue, "removed")
 
 
-def priority_of(repo: str, issue: int) -> str:
-    """The ticket's priority: the stored one when it is a known priority, else ``normal``. ``normal`` is
-    also returned when the registry has no row for the issue, or cannot be read. A corrupt registry is
-    reported only through a log warning, which the caller does not see."""
+def priority_of(repo: str, issue: int) -> Priority:
+    """The ticket's priority: the stored one read with ``read_priority`` (an unreadable value gives
+    PRIORITY_DEFAULT). PRIORITY_DEFAULT is also returned when the registry has no row for the issue, or
+    cannot be read. A corrupt registry is reported only through a log warning, which the caller does not see."""
     for row in load(repo):
         if row["issue"] == issue:
-            prio = row.get("priority")
-            return prio if prio in PRIORITIES else "normal"
-    return "normal"
+            return read_priority(row.get("priority"))
+    return PRIORITY_DEFAULT
 
 
-def effective_priorities(rows: Iterable[Ticket]) -> dict[int, str]:
+def effective_priorities(rows: Iterable[Ticket]) -> dict[int, Priority]:
     """{issue: priority} where a ticket's priority is at least the highest priority of any live (not done,
     not removed) ticket that requires it, directly or through a chain of live tickets. Pure, never stored.
     """
     rows = list(rows)
-    rank = {p: i for i, p in enumerate(PRIORITIES)}
-    best = {r["issue"]: rank.get(r.get("priority", "normal"), rank["normal"]) for r in rows}
+    best = {r["issue"]: read_priority(r.get("priority")) for r in rows}
     live = {r["issue"]: requires_of(r) for r in rows if r.get("state") not in ("done", "removed")}
     todo = list(live)
     while todo:
         issue = todo.pop()
         for dep in live.get(issue, []):
-            if dep in best and best[issue] < best[dep]:
+            if dep in best and best[issue] > best[dep]:
                 best[dep] = best[issue]
                 todo.append(dep)
-    return {issue: PRIORITIES[i] for issue, i in best.items()}
+    return best
+
+
+def occupies_slot(row: dict[str, Any]) -> bool:
+    """Whether a flow row uses a ``max_running`` slot: ``running``, and its driver is not known dead."""
+    return row.get("status") == "running" and row.get("alive", True) is not False
 
 
 def next_to_launch(
@@ -770,6 +831,9 @@ def next_to_launch(
     max_running: int,
     now: Optional[datetime.datetime] = None,
     closed: Iterable[int] = frozenset(),
+    exclude: Iterable[int] = frozenset(),
+    restarts: Iterable[int] = (),
+    launch_new: bool = True,
 ) -> dict[str, list[Any]]:
     """Pick the queued Tower tickets to launch now, and report those blocked by a stopped requirement.
 
@@ -780,17 +844,26 @@ def next_to_launch(
     flow is stopped. A queued ticket that already has a flow which
     is not done is never launched again (flow3 already owns it). With ``now``, a ticket whose
     ``next_attempt_at`` is still in the future (launch backoff) is skipped. Launch order is
-    effective priority (``effective_priorities``), then ``added``, then input position, capped at ``max_running`` minus the flows that
-    are ``running``. Only Tower-sourced rows (source == "tower") are considered, and never an epic.
+    effective priority (``effective_priorities``, highest first), then ``added``, then input position, capped at ``max_running`` minus the flows that
+    occupy a slot (``occupies_slot``). Only Tower-sourced rows (source == "tower") are considered, and never an epic.
+    Issues in ``exclude`` (held ones) are never picked and take no slot; their rows still count for
+    requirements and effective priority.
+
+    ``restarts`` are issues whose flow is to be resumed. They share the one order and the free slots
+    with the new tickets, using their ticket row's effective priority, ``added`` and position. With no
+    ticket row they get PRIORITY_DEFAULT, an empty ``added`` and a position after every row. The
+    chosen ones are listed in order under ``resume``, a key present only when ``restarts`` is
+    non-empty. With ``launch_new`` False no new ticket is picked; restarts and ``blocked`` are
+    unaffected.
     """
     status = {f["issue"]: f.get("status") for f in flows}
     done = {f["issue"] for f in flows if f.get("status") == "done"} | set(closed)
     has_flow = {f["issue"] for f in flows if f.get("status") not in ("done", "unreadable")}
-    running = sum(1 for f in flows if f.get("status") == "running")
+    running = sum(1 for f in flows if occupies_slot(f))
     slots = max(0, max_running - running)
-    rank = {p: i for i, p in enumerate(PRIORITIES)}
     effective = effective_priorities(tickets)
-    ready: list[tuple[int, str, int, Ticket]] = []
+    # (-priority, added, position, ticket to launch or None, issue to resume or None)
+    ready: list[tuple[int, str, int, Optional[Ticket], Optional[int]]] = []
     blocked: list[dict[str, int]] = []
 
     for pos, tk in enumerate(tickets):
@@ -805,11 +878,23 @@ def next_to_launch(
         stopped = next((d for d in deps if status.get(d) == "stopped"), None)
         if stopped is not None:
             blocked.append({"issue": tk["issue"], "blocker": stopped})
-        elif not deps:
-            ready.append((rank[effective[tk["issue"]]], str(tk.get("added", "")), pos, tk))
+        elif launch_new and not deps and tk["issue"] not in exclude:
+            ready.append((-effective[tk["issue"]], str(tk.get("added", "")), pos, tk, None))
+
+    wanted = list(dict.fromkeys(restarts))
+    rows = {tk["issue"]: (pos, tk) for pos, tk in enumerate(tickets)}
+    for index, issue in enumerate(wanted):
+        if issue in exclude:
+            continue
+        pos, row = rows.get(issue, (len(tickets) + index, {}))
+        ready.append((-effective.get(issue, PRIORITY_DEFAULT), str(row.get("added", "")), pos, None, issue))
 
     ready.sort(key=lambda r: r[:3])
-    return {"launch": [r[3] for r in ready[:slots]], "blocked": blocked}
+    picked = ready[:slots]
+    result: dict[str, list[Any]] = {"launch": [r[3] for r in picked if r[3] is not None], "blocked": blocked}
+    if wanted:
+        result["resume"] = [r[4] for r in picked if r[4] is not None]
+    return result
 
 
 def requires_of(row: Ticket) -> list[int]:
@@ -885,9 +970,10 @@ def epic_labels(rows: Iterable[Ticket]) -> dict[int, str]:
 def _valid_legacy(row: Any) -> Optional[Ticket]:
     """A copy of a legacy Tower row with defaults filled, or None when its shape is invalid.
 
-    Valid means: a dict whose ``issue`` is a positive int (not a bool); ``state``, ``priority`` and
-    ``source`` (when present) are known values and the (state, source) pair is allowed; ``depends_on``
-    (when present) is a list of ints. The copy carries it as ``requires`` (with ``related`` empty).
+    Valid means: a dict whose ``issue`` is a positive int (not a bool); ``state`` and ``source`` (when
+    present) are known values and the (state, source) pair is allowed; ``depends_on`` (when present) is a
+    list of ints. The copy carries it as ``requires`` (with ``related`` empty). ``priority`` never makes a
+    row invalid: it is read with ``read_priority`` (an unreadable value gives PRIORITY_DEFAULT).
     """
     if not isinstance(row, dict):
         return None
@@ -896,7 +982,7 @@ def _valid_legacy(row: Any) -> Optional[Ticket]:
         return None
     out = dict(row)
     out.setdefault("title", "")
-    out.setdefault("priority", "normal")
+    out["priority"] = read_priority(out.get("priority"))
     out.setdefault("depends_on", [])
     out.setdefault("related", [])
     out.pop("epic", None)
@@ -907,8 +993,6 @@ def _valid_legacy(row: Any) -> Optional[Ticket]:
         return None
     out.setdefault("requires", deps)
     if not isinstance(out["requires"], list) or not isinstance(out["related"], list):
-        return None
-    if out["priority"] not in PRIORITIES:
         return None
     try:
         _check_state_source(out["state"], out["source"])
@@ -997,7 +1081,15 @@ __all__ = [
     "Priority",
     "State",
     "Source",
-    "PRIORITIES",
+    "Band",
+    "PRIORITY_MIN",
+    "PRIORITY_MAX",
+    "PRIORITY_DEFAULT",
+    "PRIORITY_URGENT",
+    "PRIORITY_WORDS",
+    "parse_priority",
+    "read_priority",
+    "band",
     "STATES",
     "SOURCES",
     "SOURCE_STATES",
@@ -1024,6 +1116,7 @@ __all__ = [
     "remove",
     "priority_of",
     "effective_priorities",
+    "occupies_slot",
     "next_to_launch",
     "requirement_status",
     "epic_labels",

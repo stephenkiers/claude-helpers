@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
 
-from scripts.flow3 import gate_checks, mergegate, repoconfig
+from scripts.flow3 import finding_summary, gate_checks, mergegate, mustdo, repoconfig
 from scripts.flow3.state import FlowDir
 
 _GIT_TIMEOUT = 20
@@ -95,7 +95,8 @@ def _record_sections(flow: FlowDir, repo: str) -> Tuple[List[Dict[str, Any]], Li
     parts = (("What changed", lambda: mergegate._plan_units(ctx)),
              ("Check", check),
              ("Conflicts settled when the base branch was merged in", lambda: mergegate._base_conflicts(ctx)),
-             ("Review findings", lambda: mergegate._findings(ctx)),
+             ("Must-do list", lambda: mustdo.lines(flow)),
+             ("Fixed by the review", lambda: _fixed(flow)),
              ("Deferred, with reasons", lambda: mergegate._deferred(ctx)),
              ("Measurements not run", lambda: mergegate._measurements(ctx)),
              ("Existing tests edited without asking you", lambda: mergegate._test_edits(ctx)),
@@ -112,6 +113,26 @@ def _record_sections(flow: FlowDir, repo: str) -> Tuple[List[Dict[str, Any]], Li
         if lines:
             sections.append({"title": title, "lines": [ln.strip() for ln in lines]})
     return sections, errors
+
+
+def _fixed(flow: FlowDir) -> List[str]:
+    """One line per finding a fix round fixed."""
+    titles = {str(f.get("id")): str(f.get("title") or "")
+              for r in flow.data("review").get("rounds") or [] for f in r.get("findings") or []}
+    lines = [titles.get(str(i)) or str(i) for r in flow.data("fix").get("rounds") or [] for i in r.get("fixed") or []]
+    auto = sorted({str(p) for r in flow.data("fix").get("rounds") or [] for p in r.get("spec_auto_edited") or []})
+    if auto:
+        lines.append("Spec test files a fixer edited under an automatic release: " + ", ".join(auto))
+    return lines
+
+
+def _unfixed(flow: FlowDir) -> Dict[str, Any]:
+    """The open findings, and their plain-words grouping when there is one for exactly this set."""
+    items = finding_summary.still_open(flow)
+    return {"problems": finding_summary.problems(flow, items),
+            "items": [{"id": i["id"], "title": i["title"] or i["id"], "copies": i["copies"], "asked": i["asked"],
+                       "tried": bool(i["why"]),
+                       "why": "" if i["why"] == finding_summary.GENERIC_REASON else i["why"]} for i in items]}
 
 
 def _verdict(facts: Dict[str, Any], base: str, issue: int, sections: List[Dict[str, Any]],
@@ -134,18 +155,12 @@ def _verdict(facts: Dict[str, Any], base: str, issue: int, sections: List[Dict[s
         warn.append("The branch moved since it was shipped (%s, now %s). Resume it in flow3 to re-ship and "
                     "ask again." % (shipped[:7], head[:7]))
     for section in sections:
-        if section["title"] == "Review findings":
-            lines = section["lines"]
-            for i, line in enumerate(lines):
-                if line.startswith("Open ("):  # the header, then one "- id (title): why" line per finding
-                    found = []
-                    for item in lines[i + 1:]:
-                        if not item.startswith("- "):
-                            break
-                        found.append(item[2:])
-                    warn.append("Review findings left unfixed: " + "; ".join(found) if found else line)
         if section["title"] == "Check":
             warn += [ln for ln in section["lines"] if "FAILED" in ln]
+        if section["title"] == "Must-do list":
+            still = [ln for ln in section["lines"] if ln.startswith("- OPEN:")]
+            if still:
+                warn.append("%d must-do item%s still open." % (len(still), "" if len(still) == 1 else "s"))
     return ("danger" if danger else "warn" if warn else "ok"), danger + warn
 
 
@@ -168,6 +183,13 @@ def build(flow: FlowDir, repo: str) -> Dict[str, Any]:
         "base_commits_naming_issue": [], "files": [], "fetched_at": None}
     sections, errors = _record_sections(flow, repo)
     level, warnings = _verdict(facts, base, issue, sections, head, shipped)
+    unfixed: Dict[str, Any] = {"problems": [], "items": []}
+    try:
+        unfixed = _unfixed(flow)
+    except Exception as exc:  # said out loud: an unread list must never look like an empty one
+        errors.append("Could not read the unfixed review findings: %s" % type(exc).__name__)
+    if unfixed["items"] and level == "ok":
+        level = "warn"
     if errors:
         level = "warn" if level == "ok" else level
         warnings += errors
@@ -177,4 +199,4 @@ def build(flow: FlowDir, repo: str) -> Dict[str, Any]:
         cost = None
     url = str(ship.get("url") or "")
     return {"level": level, "warnings": warnings, "base": base, "head": head, "facts": facts,
-            "sections": sections, "cost_usd": cost, "pr_url": url if url.startswith("https://") else None}
+            "sections": sections, "unfixed": unfixed, "cost_usd": cost, "pr_url": url if url.startswith("https://") else None}

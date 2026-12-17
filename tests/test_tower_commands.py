@@ -60,8 +60,8 @@ VALID = {
     "answer_option": {"issue": 1, "card": "c1", "option": "a"},
     "merge": {"issue": 1, "action": "merge", "notes": ""},
     "resume": {"issue": 1},
-    "add": {"issue": 2, "title": "T", "priority": "normal", "requires": [1], "epic": "e"},
-    "set_priority": {"issue": 1, "priority": "high"},
+    "add": {"issue": 2, "title": "T", "priority": 30, "requires": [1], "epic": "e"},
+    "set_priority": {"issue": 1, "priority": 65},
     "pause": {"paused": True},
     "retire_precedent": {"decision_key": "k1", "retired": True},
 }
@@ -149,13 +149,27 @@ for kind in ("explode", "", "Reply", "merge ", None):
     repo = fresh()
     h.test_result("unknown kind %r raises ValueError and writes nothing" % (kind,),
                   refused_and_clean(repo, kind, {"issue": 1}))  # type: ignore[arg-type]
-for bad in ("critical", "", "URGENT", None, 3):
+for bad in ("critical", "", "70.5", 70.5, -1, 101, True):
     repo = fresh()
     h.test_result("add with bad priority %r raises ValueError and writes nothing" % (bad,),
                   refused_and_clean(repo, "add", {"issue": 2, "title": "T", "priority": bad}))
     repo = fresh()
     h.test_result("set_priority with bad priority %r raises ValueError and writes nothing" % (bad,),
                   refused_and_clean(repo, "set_priority", {"issue": 1, "priority": bad}))
+repo = fresh()
+h.test_result("set_priority with priority None raises ValueError and writes nothing",
+              refused_and_clean(repo, "set_priority", {"issue": 1, "priority": None}))
+for given, want in (("URGENT", 100), ("high", 65), (3, 3), (0, 0), (" 70 ", 70), ("100", 100)):
+    repo = fresh()
+    commands.submit(repo, "set_priority", {"issue": 1, "priority": given})
+    commands.submit(repo, "add", {"issue": 2, "title": "T", "priority": given})
+    h.test_result("priority %r is queued as the number %d" % (given, want),
+                  [c["payload"]["priority"] for c in commands.pending(repo)] == [want, want],
+                  repr(commands.pending(repo)))
+repo = fresh()
+commands.submit(repo, "add", {"issue": 2, "title": "T", "priority": None})
+h.test_result("add with priority None is accepted as not given",
+              [c["payload"].get("priority") for c in commands.pending(repo)] == [None])
 for good in ("urgent", "high", "normal", "low"):
     repo = fresh()
     try:
@@ -264,7 +278,7 @@ st = commands.status(repo, c1) or {}
 h.test_result("status of a queued command is pending with the API shape",
               st.get("status") == "pending" and st.get("kind") == "resume" and bool(st.get("submitted_at"))
               and st.get("finished_at") is None and st.get("receipt_id") is None and
-              set(st) == {"id", "kind", "status", "detail", "submitted_at", "finished_at", "receipt_id"}, repr(st))
+              set(st) == {"id", "kind", "status", "detail", "submitted_at", "finished_at", "receipt_id", "issue", "action"}, repr(st))
 row = commands.claim_one(repo) or {}
 h.test_result("claim_one takes the oldest command and marks it running",
               row.get("id") == c1 and row.get("status") == "running" and

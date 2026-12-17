@@ -17,7 +17,8 @@ import re
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
-from scripts.flow3 import config, gitops, heal, plan_interfaces, prompts, questions, record, repoconfig, schemas, voice
+from scripts.flow3 import (config, gitops, heal, plan_interfaces, prompts, questions, record, repoconfig, schemas,
+                           spec_weaken, voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import work
 from scripts.flow3.types import Answer, CallResult, CallSpec, CheckRun, FlowStop, StageResult
@@ -55,6 +56,13 @@ def ordered_units(plan: Dict[str, Any]) -> List[Dict[str, Any]]:
 def is_protected(path: str, ctx: Ctx) -> bool:
     """True when an agent may never edit `path`: always protected, or under the repo's protected_paths."""
     return repoconfig.is_always_protected(path, ctx.cfg) or gitops.match_protected(path, list(ctx.cfg.protected_paths))
+
+
+def _wanted_for(wanted: List[Dict[str, Any]], path: str) -> List[Dict[str, Any]]:
+    """The plan's existing_test_edits entries that name `path` (exactly, as a directory, or by glob with
+    gitops.match_any's rules, #1117 F31); all of them when none does."""
+    mine = [e for e in wanted if gitops.match_any(path, [str(e.get("file") or "")])]
+    return mine or wanted
 
 
 def _slug(text: str) -> str:
@@ -101,6 +109,29 @@ def _question(qid: str, text: str, context: str, risk: str, options: List[Tuple[
             "risk": risk, "recommended": recommended,
             "options": [{"id": i, "label": label, "consequence": cons} for i, label, cons in options],
             "themes": ["tests"]}
+
+
+def _edit_question(p: Dict[str, Any]) -> Dict[str, Any]:
+    """The card for one reverted test edit: why the plan wanted it, what it did, what is lost, what each answer means."""
+    f = p["file"]
+    lost = p["no_longer_proven"].rstrip()
+    parts = []
+    parts.append("Why the plan wants %s changed: %s" % (f, p.get("plan_why") or "(the plan gave no reason)"))
+    if p.get("what_changed"):
+        parts.append("What the implementer's edit did: %s" % p["what_changed"])
+    parts.append("Why it was held back: %s" % p["reason"])
+    if p.get("ticket_view"):
+        parts.append("Does the ticket justify it: %s" % p["ticket_view"])
+    parts.append("The edit was reverted for now; nothing changes until you answer.")
+    return _question(
+        p["qid"], "%s Should the edit to %s be applied?" % (lost, f), "\n".join(parts), lost,
+        [("apply", "Apply the edit",
+          "Pick this if the ticket really changes this behaviour, so the old check is now wrong. The test is "
+          "rewritten as the implementer wrote it, and this is no longer checked: %s" % lost),
+         ("keep", "Keep the test as it is",
+          "Pick this if the old behaviour must still hold. The test stays untouched and the code has to pass it. "
+          "If the ticket does change that behaviour, the code cannot pass and the flow will stop on a red test.")],
+        p.get("recommend") or "keep")
 
 
 def _test_fix_key(row: Dict[str, Any]) -> Tuple[str, List[str]]:
@@ -336,11 +367,20 @@ class _Stage:
             d.pop("edit_scope", None)
             self.save()
             return False
-        verdicts = self._judge_edits(pre, post, wanted, scope)
         pending: List[Dict[str, Any]] = []
         changed = self._changed(pre, post, scope)
-        for f in changed:
+        # #1118: an edit that changed only comments and blank lines is applied with no judge and no card.
+        comments = [f for f in changed if self._comment_only(pre, post, f)]
+        for f in comments:
+            d["test_edits"].append({"file": f, "verdict": "comment_only",
+                                    "reason": "only comments or blank lines changed", "applied": True})
+        rest = [f for f in changed if f not in comments]
+        verdicts = self._judge_edits(pre, post, wanted, rest) if rest else {}
+        for f in rest:
             v = verdicts.get(f)
+            if v is None:
+                # #1118: a file the judge left unclassified is judged once more, alone; only a second miss is carded.
+                v = self._judge_edits(pre, post, _wanted_for(wanted, f), [f]).get(f)
             if v is not None and v.get("verdict") == "keeps_or_tightens":
                 d["test_edits"].append({"file": f, "verdict": "keeps_or_tightens",
                                         "reason": str(v.get("reason") or ""), "applied": True})
@@ -348,7 +388,12 @@ class _Stage:
             reason = str((v or {}).get("reason") or "the edit judge did not classify this edit")
             lost = str((v or {}).get("no_longer_proven") or "").strip() or (
                 "Nothing confirms that the edited %s still proves what it did before (%s)." % (f, reason))
+            plan_why = "; ".join(str(e.get("why") or "").strip() for e in _wanted_for(wanted, f)
+                                 if str(e.get("why") or "").strip())
             pending.append({"file": f, "reason": reason, "no_longer_proven": lost, "edit_commit": post,
+                            "plan_why": plan_why, "what_changed": str((v or {}).get("what_changed") or "").strip(),
+                            "ticket_view": str((v or {}).get("ticket_view") or "").strip(),
+                            "recommend": "apply" if (v or {}).get("recommend") == "apply" else "keep",
                             "qid": "edit-%d-%s" % (len(pending) + 1, _slug(f))})
         if pending:
             for p in pending:
@@ -361,13 +406,7 @@ class _Stage:
         self.save()
         if not pending:
             return False
-        qs = [_question(
-            p["qid"], "%s Should the edit to %s be applied?" % (p["no_longer_proven"].rstrip(), p["file"]),
-            "The plan said %s must change. The edit was made and then reverted because it may weaken the "
-            "test: %s" % (p["file"], p["reason"]), p["no_longer_proven"],
-            [("apply", "Apply the edit", "The test changes as the implementer wrote it; what it proved before is no longer checked."),
-             ("keep", "Keep the test as it is", "The test is untouched; the code must satisfy it as written.")],
-            "keep") for p in pending]
+        qs = [_edit_question(p) for p in pending]
         auto, cards = questions.resolve(ctx, STAGE, qs, repair=_local_repair(qs), propose=True)
         if cards:
             self.park("waiting_edits")
@@ -387,6 +426,14 @@ class _Stage:
             raise FlowStop("runner", "the test-edit judge returned no usable result",
                            evidence=(result.result_text or result.subtype or "")[:300] or None)
         return {str(e.get("file")): e for e in result.output.get("edits") or [] if isinstance(e, dict)}
+
+    def _comment_only(self, pre: str, post: str, path: str) -> bool:
+        """True when `path` exists at both commits and the edit changed only comments and blank lines."""
+        if not (gitops.git(["ls-tree", pre, "--", path], self.wt) and gitops.git(["ls-tree", post, "--", path], self.wt)):
+            return False
+        before = gitops.git(["show", "%s:%s" % (pre, path)], self.wt, check=False)
+        after = gitops.git(["show", "%s:%s" % (post, path)], self.wt, check=False)
+        return spec_weaken.comment_only(before, after, path)
 
     def _changed(self, ref: str, to: str, paths: List[str]) -> List[str]:
         """Files changed between two commits, limited to `paths`: a commit outside them is not this stage's."""

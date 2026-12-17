@@ -54,7 +54,7 @@ Assumed interface (the scope leaves these open; the implementation must conform 
       Extra keys are allowed.
 
   Command handling (payloads as validated by scripts.tower.commands):
-      add              -> tickets.add(repo, issue, title, priority (default "normal"), requires, kind)
+      add              -> tickets.add(repo, issue, title, priority (None when not given; 30 for a new row), requires, kind)
       set_priority     -> tickets.set_priority(repo, issue, priority)
       pause            -> control.json "paused" set to payload["paused"]
       retire_precedent -> precedents.set_retired(repo, decision_key, retired)
@@ -185,7 +185,7 @@ class FakeGateway:
         self.calls.append(("run_detached", str(repo_root), issue, title, priority, repo))
         return self._ret("run_detached")
 
-    def resume(self, repo: str, issue: int, priority: Optional[str] = None) -> Dict[str, Any]:
+    def resume(self, repo: str, issue: int, priority: Optional[str] = None, *, auto: bool = False) -> Dict[str, Any]:
         self.calls.append(("resume", repo, issue))
         self.prios.append(("resume", issue, priority))
         if issue == 99 and "resume99" in self.raise_on:
@@ -277,7 +277,7 @@ def alpha() -> None:
                   repr(control(repo)))
     h.test_result("add command creates a queued ticket with its fields",
                   ticket(repo, 10).get("state") == "queued" and ticket(repo, 10).get("title") == "Ten" and
-                  ticket(repo, 10).get("priority") == "normal" and ticket(repo, 11).get("priority") == "high"
+                  ticket(repo, 10).get("priority") == 30 and ticket(repo, 11).get("priority") == 65
                   and "epic" not in ticket(repo, 11), repr(tickets.load(repo)))
     h.test_result("completed commands carry ok True and error None",
                   all(result_of(repo, c).get("ok") is True and result_of(repo, c).get("error") is None
@@ -294,7 +294,7 @@ def alpha() -> None:
     c_prio = commands.submit(repo, "set_priority", {"issue": 10, "priority": "urgent"})
     c_add12 = commands.submit(repo, "add", {"issue": 12, "title": "Twelve", "priority": "low"})
     s_prio = orch.tick(NOW)
-    h.test_result("set_priority command updates the ticket", ticket(repo, 10).get("priority") == "urgent",
+    h.test_result("set_priority command updates the ticket", ticket(repo, 10).get("priority") == 100,
                   repr(ticket(repo, 10)))
     h.test_result("set_priority and add complete ok",
                   s_prio.get("consumed") == [c_prio, c_add12] and
@@ -312,7 +312,7 @@ def alpha() -> None:
     runs = gw.named("run_detached")
     h.test_result("launch goes through gateway.run_detached with repo root, issue, title and priority",
                   [(r[1], r[2], r[3], r[4]) for r in runs] ==
-                  [(root, 10, "Ten", "urgent"), (root, 11, "Eleven", "high")], repr(runs))
+                  [(root, 10, "Ten", 100), (root, 11, "Eleven", 65)], repr(runs))
     h.test_result("launch passes repo=<repo> to run_detached", bool(runs) and all(r[5] == repo for r in runs),
                   repr(runs))
     h.test_result("launched tickets are marked launched",
@@ -588,7 +588,7 @@ def zeta() -> None:
         h.test_result("a resume gets a receipt with kind, issue and status",
                       rec.get("kind") == "resume" and rec.get("issue") == 60 and rec.get("status") == "ok",
                       repr(rec))
-        h.test_result("driving calls carry the ticket's priority", ("resume", 60, "urgent") in gw.prios,
+        h.test_result("driving calls carry the ticket's priority", ("resume", 60, 100) in gw.prios,
                       repr(gw.prios))
         # A dry-run gateway result finishes as dry_run.
         gw.dry_on.add("answer_option")

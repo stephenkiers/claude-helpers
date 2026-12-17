@@ -65,23 +65,27 @@ class Gateway:
         return result
 
     @staticmethod
-    def _prio(priority: Optional[str]) -> Dict[str, str]:
-        return {"FLOW3_PRIORITY": str(priority)} if priority else {}
+    def _prio(priority: Optional[int]) -> Dict[str, str]:
+        # 0 is a real priority: only None (not given) passes no FLOW3_PRIORITY.
+        return {"FLOW3_PRIORITY": str(priority)} if priority is not None else {}
 
-    def run_detached(self, repo_root: str, issue: int, title: str, priority: str,
+    def run_detached(self, repo_root: str, issue: int, title: str, priority: int,
                      repo: Optional[str] = None) -> Dict[str, Any]:
         name = repo if repo is not None else Path(str(repo_root)).name
         return self._go(["run", str(issue), "--repo", name, "--repo-root", str(repo_root),
                          "--title=%s" % title, "--detach"], env_extra=self._prio(priority))
 
-    def resume(self, repo: str, issue: int, priority: Optional[str] = None) -> Dict[str, Any]:
-        return self._go(["resume", repo, str(issue), "--detach"], env_extra=self._prio(priority))
+    def resume(self, repo: str, issue: int, priority: Optional[int] = None, *, auto: bool = False) -> Dict[str, Any]:
+        """A detached `flow3 resume`. ``auto`` marks Tower's own heal resume (``--auto``), which is not recorded
+        as a human answer (#1130)."""
+        return self._go(["resume", repo, str(issue), "--detach"] + (["--auto"] if auto else []),
+                        env_extra=self._prio(priority))
 
-    def commit_resume(self, repo: str, issue: int, priority: Optional[str] = None) -> Dict[str, Any]:
+    def commit_resume(self, repo: str, issue: int, priority: Optional[int] = None) -> Dict[str, Any]:
         return self._go(["resume", repo, str(issue), "--commit", "--detach"],
                         env_extra=self._prio(priority))
 
-    def drive_answered(self, repo: str, issue: int, priority: Optional[str] = None) -> Dict[str, Any]:
+    def drive_answered(self, repo: str, issue: int, priority: Optional[int] = None) -> Dict[str, Any]:
         """Send on a parked flow whose questions are all answered (a detached `drive ... answered`)."""
         return self._go(["drive", repo, str(issue), "answered", "--detach"], env_extra=self._prio(priority))
 
@@ -93,28 +97,55 @@ class Gateway:
         """Add a stated rule to an epic group's ledger (the text goes on stdin, never as an option)."""
         return self._go(["epic", "rule", repo, str(epic)], stdin_bytes=text.encode("utf-8"))
 
+    @staticmethod
+    def _scope_args(scope: str, target: Optional[int]) -> List[str]:
+        """The flow3 scope words: an issue number, --epic N, or --whole-repo."""
+        if scope == "ticket":
+            return [str(target)]
+        if scope == "epic":
+            return ["--epic", str(target)]
+        if scope == "repo":
+            return ["--whole-repo"]
+        raise ValueError("unknown hold scope: %r" % (scope,))
 
-    def release_resume(self, repo: str, issue: int, priority: Optional[str] = None) -> Dict[str, Any]:
+    def hold(self, repo: str, scope: str, target: Optional[int], reason: str,
+             say: Optional[str] = None) -> Dict[str, Any]:
+        """Hold a ticket, an epic group or the whole repo (flow3 parks each flow at its next stage boundary)."""
+        # --opt=value keeps text that starts with "-" from being read as an option (see the module docstring).
+        args = ["hold"] + self._scope_args(scope, target) + ["--repo", repo, "--reason=%s" % reason, "--by", "tower"]
+        if say:
+            args.append("--say=%s" % say)
+        return self._go(args)
+
+    def release(self, repo: str, scope: str, target: Optional[int]) -> Dict[str, Any]:
+        """Lift a hold on a ticket, an epic group or the whole repo."""
+        # A release resumes every held flow in turn and may wait for each one to let go, so it gets the long limit:
+        # a kill part-way would leave flows lifted but not resumed.
+        return self._go(["release"] + self._scope_args(scope, target) + ["--repo", repo],
+                        timeout=self.answer_timeout)
+
+
+    def release_resume(self, repo: str, issue: int, priority: Optional[int] = None) -> Dict[str, Any]:
         return self._go(["resume", repo, str(issue), "--release", "--detach"],
                         env_extra=self._prio(priority))
 
-    def commit_release_resume(self, repo: str, issue: int, priority: Optional[str] = None) -> Dict[str, Any]:
+    def commit_release_resume(self, repo: str, issue: int, priority: Optional[int] = None) -> Dict[str, Any]:
         return self._go(["resume", repo, str(issue), "--commit", "--release", "--detach"],
                         env_extra=self._prio(priority))
 
-    def reply(self, repo: str, issue: int, text: str, priority: Optional[str] = None) -> Dict[str, Any]:
+    def reply(self, repo: str, issue: int, text: str, priority: Optional[int] = None) -> Dict[str, Any]:
         stdin = ("#%d:\n" % issue).encode() + text.encode("utf-8")
         return self._go(["reply", "--repo", repo], stdin_bytes=stdin, env_extra=self._prio(priority),
                         timeout=self.answer_timeout)
 
     def answer_option(self, repo: str, issue: int, card: str, option: str,
-                      priority: Optional[str] = None) -> Dict[str, Any]:
+                      priority: Optional[int] = None) -> Dict[str, Any]:
         return self._go(["answer", str(issue), "--repo", repo],
                         stdin_bytes=("%s: %s\n" % (card, option)).encode(), env_extra=self._prio(priority),
                         timeout=self.answer_timeout)
 
     def merge(self, repo: str, issue: int, action: str, notes: str,
-              priority: Optional[str] = None, expect_head: Optional[str] = None) -> Dict[str, Any]:
+              priority: Optional[int] = None, expect_head: Optional[str] = None) -> Dict[str, Any]:
         if action == "merge":
             decision = ["--merge"]
             if expect_head:
@@ -123,6 +154,10 @@ class Gateway:
             if not notes.strip():
                 raise ValueError("send_back needs notes")
             decision = ["--send-back=%s" % notes]
+        elif action == "finish_sonnet":
+            decision = ["--finish=sonnet"]
+        elif action == "finish_hand":
+            decision = ["--finish=hand"]
         elif action == "update":
             decision = ["--update"]
         elif action == "stop":

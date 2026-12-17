@@ -379,7 +379,10 @@ rc, out, err = call(["run", "4", "--repo-root", str(proj)])
 h.test_result("D: run reaches the gate", rc == 0 and status_of(REPO, 4) == "merge_gate", out[-600:] + err[-600:])
 before = len(invocations())
 SB_CALC = 'def add(a, b):\n    """Add two numbers."""\n    return a + b\n\n\ndef sub(a, b):\n    return a - b\n# ticket 4\n'
-script([{"role": "fixer", "write_files": {"src/calc.py": SB_CALC}, "output": DONE}],
+# The verifier rules the send-back point fixed, so it leaves the must-do list and the send-back is handled.
+script([{"role": "fixer", "write_files": {"src/calc.py": SB_CALC}, "output": DONE},
+        {"role": "fix_verify", "output": {"results": [
+            {"finding_id": "sb1-1", "addressed": True, "evidence": "sub is defined"}]}}],
        default={})
 rc, out, err = call(["merge", "4", "--repo", REPO, "--send-back", "also add a subtract function", "--wait"])
 roles_after = [r["role"] for r in invocations()]

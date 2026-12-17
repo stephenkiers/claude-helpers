@@ -105,4 +105,95 @@ repo_identity.config_home()
 h.test_result("config_home does not create anything under HOME", not (TMP / "never-home").exists())
 os.environ["HOME"] = str(TMP / "home")
 
+# ---- origin URL is read once per config state (#speed) -------------------------------------------------
+calls = []
+_real_read = repo_identity._read_origin_url
+repo_identity._read_origin_url = lambda r: (calls.append(1), _real_read(r))[1]
+try:
+    cached = TMP / "cached"
+    sh(["git", "init", "-q", str(cached)], TMP)
+    sh(["git", "remote", "add", "origin", "git@github.com:acme/one.git"], cached)
+    first = [repo_identity.repo_key(cached) for _ in range(3)]
+    h.test_result("repeat repo_key calls read origin once", len(calls) == 1 and set(first) == {"acme.one"},
+                  (len(calls), first))
+    sh(["git", "remote", "set-url", "origin", "git@github.com:acme/twin.git"], cached)
+    h.test_result("a remote edit is seen on the next call", repo_identity.repo_key(cached) == "acme.twin",
+                  repo_identity.repo_key(cached))
+    sh(["git", "remote", "remove", "origin"], cached)
+    h.test_result("a removed origin is seen on the next call", repo_identity._origin_url(cached) == "")
+    sh(["git", "-C", str(cached), "-c", "user.name=t", "-c", "user.email=t@x.invalid", "commit", "-q",
+        "--allow-empty", "-m", "i"], TMP)
+    sh(["git", "remote", "add", "origin", "git@github.com:acme/wt.git"], cached)
+    linked = TMP / "cached-linked"
+    sh(["git", "worktree", "add", "-q", "-b", "side", str(linked)], cached)
+    n = len(calls)
+    k1 = repo_identity.repo_key(linked)
+    sh(["git", "remote", "set-url", "origin", "git@github.com:acme/wt2.git"], cached)
+    h.test_result("a linked worktree sees an edit made from the main checkout",
+                  k1 == "acme.wt" and repo_identity.repo_key(linked) == "acme.wt2" and len(calls) > n,
+                  (k1, repo_identity.repo_key(linked)))
+finally:
+    repo_identity._read_origin_url = _real_read
+
+# common_dir_from_files answers without git and agrees with git; it declines what it cannot read.
+def _git_common(path):
+    out = subprocess.run(["git", "-C", str(path), "rev-parse", "--git-common-dir"], stdout=subprocess.PIPE,
+                         universal_newlines=True, check=True).stdout.strip()
+    p = Path(out)
+    return str((p if p.is_absolute() else Path(path) / p).resolve())
+
+
+h.test_result("common dir of a checkout matches git",
+              repo_identity.common_dir_from_files(cached) == _git_common(cached))
+h.test_result("common dir of a linked worktree is the main checkout's",
+              repo_identity.common_dir_from_files(linked) == _git_common(cached) == _git_common(linked))
+h.test_result("common dir of a plain folder is None", repo_identity.common_dir_from_files(TMP / "no-such-dir") is None)
+(cached / "sub").mkdir(exist_ok=True)
+h.test_result("common dir of a folder inside a repo is None (git decides)",
+              repo_identity.common_dir_from_files(cached / "sub") is None)
+
+# head_from_files and queue_key answer without git exactly what git would say.
+def _git_head(path):
+    return subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"], stdout=subprocess.PIPE,
+                          universal_newlines=True, check=True).stdout.strip()
+
+
+def _both_heads():
+    return [(repo_identity.head_from_files(p), _git_head(p)) for p in (cached, linked)]
+
+
+h.test_result("head of a branch matches git", all(a == b for a, b in _both_heads()), _both_heads())
+sh(["git", "-c", "user.name=t", "-c", "user.email=t@x.invalid", "commit", "-q", "--allow-empty", "-m", "n"], linked)
+sh(["git", "pack-refs", "--all"], cached)
+h.test_result("a new commit and packed refs are both seen", all(a == b for a, b in _both_heads()), _both_heads())
+sh(["git", "-c", "user.name=t", "-c", "user.email=t@x.invalid", "commit", "-q", "--allow-empty", "-m", "o"], linked)
+h.test_result("a loose ref wins over a stale packed one", all(a == b for a, b in _both_heads()), _both_heads())
+sh(["git", "checkout", "-q", "--detach"], linked)
+h.test_result("a detached head matches git", all(a == b for a, b in _both_heads()), _both_heads())
+sh(["git", "init", "-q", str(TMP / "unborn")], TMP)
+h.test_result("an unborn branch is left to git", repo_identity.head_from_files(TMP / "unborn") is None)
+
+(TMP / "alias").symlink_to(cached)
+_paths = [cached, linked, TMP / "alias"]
+_fast = [cq.queue_key(p) for p in _paths]
+_real_common = repo_identity.common_dir_from_files
+repo_identity.common_dir_from_files = lambda p: None
+try:
+    _slow = [cq.queue_key(p) for p in _paths]
+finally:
+    repo_identity.common_dir_from_files = _real_common
+h.test_result("queue_key is the same read from files as asked of git", _fast == _slow and len(set(_fast)) == 1,
+              (_fast, _slow))
+
+_miscased = cached.parent / cached.name.swapcase()
+if _miscased.is_dir():  # only a case-insensitive filesystem
+    h.test_result("queue_key ignores the letter case the caller typed", cq.queue_key(_miscased) == cq.queue_key(cached),
+                  (cq.queue_key(_miscased), cq.queue_key(cached)))
+
+(TMP / "garbled").mkdir()
+(TMP / "garbled" / ".git").write_bytes(b"gitdir: \xff\xfe\n")
+h.test_result("undecodable .git metadata is left to git",
+              repo_identity.common_dir_from_files(TMP / "garbled") is None
+              and repo_identity.head_from_files(TMP / "garbled") is None)
+
 h.summarize_and_exit()

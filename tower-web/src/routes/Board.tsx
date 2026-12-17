@@ -4,18 +4,14 @@ import { getSnapshot } from "../api";
 import { AddTicket } from "../components/AddTicket";
 import { CheckLineup } from "../components/CheckLineup";
 import { FlowDetail } from "../components/FlowDetail";
+import { HoldControl } from "../components/HoldControl";
 import { PrioritySelect } from "../components/PrioritySelect";
 import { SearchBox } from "../components/SearchBox";
-import { type BoardItem, TicketCard } from "../components/TicketCard";
+import { type BoardItem, isHeld, TicketCard } from "../components/TicketCard";
 import { Timeline } from "../components/Timeline";
-import { PRIORITIES, toPriority } from "../priority";
+import { BANDS, band, toPriority } from "../priority";
 import { matchesQuery, type SearchFields } from "../search";
-import {
-  isReadable,
-  type Priority,
-  type Snapshot,
-  type UnreadableFlowRow,
-} from "../types";
+import { isReadable, type Snapshot, type UnreadableFlowRow } from "../types";
 
 const COLUMNS = [
   "needs_action",
@@ -41,9 +37,18 @@ const NEEDS_ME = new Set([
   "ready_to_close",
 ]);
 
+/** A held ticket is not waiting on the human: it waits on the hold, so it is not pinned or counted. */
+const waitsOnHuman = (i: BoardItem) =>
+  i.status !== null && NEEDS_ME.has(i.status) && !isHeld(i);
+
 /** The pinned column: every ticket waiting on the human (question, merge gate or stop). */
-const columnOf = (i: BoardItem) =>
-  i.status !== null && NEEDS_ME.has(i.status) ? "needs_action" : i.stage;
+const columnOf = (i: BoardItem) => (waitsOnHuman(i) ? "needs_action" : i.stage);
+
+/** The epic issue an epic label names ("#100 Walls"), or null when it names none. */
+function epicNumber(label: string): number | null {
+  const m = /^#(\d+)\b/.exec(label);
+  return m ? Number(m[1]) : null;
+}
 
 function buildItems(snap: Snapshot): BoardItem[] {
   const items: BoardItem[] = [];
@@ -70,6 +75,8 @@ function buildItems(snap: Snapshot): BoardItem[] {
       if (!isReadable(r)) continue;
       const rrepo = r.repo || repo;
       running.add(`${rrepo}-${r.issue}`);
+      // A split flow is finished: its sub-tickets carry the work, so it is no card on the board.
+      if (r.split_into && r.split_into.length > 0) continue;
       items.push({
         // One issue can have several flow dirs (a redo, a relaunch): key on the flow name.
         key: `${rrepo}/${r.name}`,
@@ -84,6 +91,9 @@ function buildItems(snap: Snapshot): BoardItem[] {
         flow: r.name,
         stale: r.stale === true,
         baseSecs: r.in_state_secs ?? 0,
+        held: r.held_by ?? [],
+        shutdownSkip: r.shutdown_skip,
+        stopCls: (r as { stop_cls?: string }).stop_cls,
         ...links(rrepo, r.issue),
       });
     }
@@ -109,6 +119,8 @@ function buildItems(snap: Snapshot): BoardItem[] {
         baseSecs: null,
         requires: t.requires ?? [],
         requiredBy: t.required_by ?? [],
+        held: t.held_by ?? [],
+        shutdownSkip: t.shutdown_skip,
       });
     }
   }
@@ -126,10 +138,10 @@ function unreadableRows(snap: Snapshot): UnreadableFlowRow[] {
 }
 
 function sortItems(items: BoardItem[], order: string): BoardItem[] {
-  const rank = (p: Priority) => PRIORITIES.indexOf(p);
   return [...items].sort((a, b) => {
+    // Higher priority first.
     if (order === "priority" && a.priority !== b.priority) {
-      return rank(a.priority) - rank(b.priority);
+      return b.priority - a.priority;
     }
     return a.created < b.created ? -1 : a.created > b.created ? 1 : 0;
   });
@@ -140,7 +152,6 @@ function boardFields(i: BoardItem): SearchFields {
     issue: i.issue,
     title: i.title,
     stage: i.stage,
-    priority: i.priority,
     repo: i.repo,
     status: i.status,
     epic: i.epic,
@@ -195,11 +206,12 @@ export function Board() {
 
   const [query, setQuery] = useState("");
   const [epic, setEpic] = useState("");
+  // A band label from BANDS, or "" for all.
   const [priority, setPriority] = useState("");
   const [needsMe, setNeedsMe] = useState(false);
   const [order, setOrder] = useState("priority");
   const [selected, setSelected] = useState<string | null>(null);
-  const [chosen, setChosen] = useState<Record<string, Priority>>({});
+  const [chosen, setChosen] = useState<Record<string, number>>({});
   const forget = (key: string | null) => {
     if (key === null) return;
     setChosen((c) => {
@@ -238,9 +250,25 @@ export function Board() {
     (i) =>
       !hiddenRepo(i.repo) &&
       (epic === "" || i.epic === epic) &&
-      (priority === "" || i.priority === priority) &&
-      (!needsMe || (i.status !== null && NEEDS_ME.has(i.status))),
+      (priority === "" || band(i.priority) === priority) &&
+      (!needsMe || waitsOnHuman(i)),
   );
+
+  // One group per epic named on the board: its label and the epic's own issue number.
+  const epicGroups = (() => {
+    const found = new Map<
+      string,
+      { repo: string; epic: number; label: string }
+    >();
+    for (const i of preSearchVisible) {
+      if (i.epic === null) continue;
+      const n = epicNumber(i.epic);
+      if (n === null) continue;
+      const key = `${i.repo}#${n}`;
+      if (!found.has(key)) found.set(key, { repo: i.repo, epic: n, label: i.epic });
+    }
+    return [...found.values()];
+  })();
 
   // Apply search to the pre-search visible list
   const visible = preSearchVisible.filter((i) =>
@@ -285,7 +313,7 @@ export function Board() {
           label="Priority"
           value={priority}
           onChange={setPriority}
-          options={PRIORITIES}
+          options={[...BANDS]}
           all="All"
         />
         <label className="flex items-center gap-1 text-sm">
@@ -305,6 +333,30 @@ export function Board() {
       </div>
       <AddTicket repos={snap.repos} />
       <CheckLineup hidden={hiddenRepo} repos={snap.repos} />
+      {epicGroups.length > 0 ? (
+        <section
+          data-testid="epic-groups"
+          className="flex flex-wrap gap-3 text-sm"
+        >
+          {epicGroups.map((g) => (
+            <div
+              key={`${g.repo}#${g.epic}`}
+              data-testid={`epic-group-${g.repo}-${g.epic}`}
+              className="flex flex-wrap items-center gap-2 rounded border border-slate-300 px-2 py-1"
+            >
+              <span className="font-medium">{g.label}</span>
+              <HoldControl
+                repo={g.repo}
+                scope="epic"
+                target={g.epic}
+                held={snap.holds?.[g.repo]?.find(
+                  (h) => h.scope === "epic" && h.target === g.epic,
+                )}
+              />
+            </div>
+          ))}
+        </section>
+      ) : null}
       <div className="flex gap-3 overflow-x-auto">
         {COLUMNS.map((col) => (
           <section

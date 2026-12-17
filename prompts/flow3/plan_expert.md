@@ -76,7 +76,8 @@ If your advice follows a comment, name the comment by its number.
 Each question has `id` (short, unique, prefix it with your name in lowercase), `question` (the
 decision in one plain sentence), `context` (what you were looking at and why it matters, naming a
 file or behaviour), `options` (at least two, each with `id`, `label` and `consequence`: what changes
-in the code or app if chosen), `recommended` (one option id), `kind` (purpose, architecture,
+in the code or app if chosen; plus `risk`, optional, what can go wrong under it, one or two short
+sentences shown in a red box, so put risks there and not in `consequence`), `recommended` (one option id), `kind` (purpose, architecture,
 behaviour, risk, detail or fact), `reversible` (can it be undone later), and, when you can,
 `expert_views` (who favours what and why, with yourself as one entry) and `themes` (short tags).
 For `risk`, also say in `risk` what would no longer be protected or proven.

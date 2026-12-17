@@ -65,13 +65,39 @@ that Tower sees your flows correctly before you let it act.
 With `--live`, every command you give runs the real flow3 command, and queued tickets are launched
 as slots free up.
 
+## Restarting: `flow3 startup` and `tower up --live`
+
+Before restarting the machine or Tower, run `python3 -m scripts.flow3 shutdown` and wait for
+`Safe to restart.` Afterwards two separate things are needed:
+
+- `python3 -m scripts.flow3 startup` is your permission: it ends the shutdown and launches nothing.
+- `python3 -m scripts.tower up --live` is the engine that acts: it resumes the parked flows and launches queued
+  tickets.
+
+Starting Tower live before `startup` resumes no parked flow, and while the shutdown is draining it launches
+nothing. After `startup`, parked flows and new tickets share the free slots in one priority order. A paused repo
+has its parked flows resumed, but launches no new tickets. A flow that was not resumed shows the reason in
+Tower. Dry run resumes nothing.
+
+Tower never kills a step. For a stuck one, open Claude or kill the listed processes yourself; a killed step may
+leave uncommitted files. Then run `flow3 startup --recover`. See
+[Shutdown and startup](../v3/USING.md#shutdown-and-startup).
+
 ## Add a ticket
 
 ```sh
-python3 -m scripts.tower add 42 --repo alpha --title "Fix the parser" --priority high --requires 40,41 --related 50
+python3 -m scripts.tower add 42 --repo alpha --title "Fix the parser" --priority 70 --requires 40,41 --related 50
 ```
 
-`--priority` is `urgent`, `high`, `normal` (default) or `low`. The command is queued in
+`--priority` is a whole number 0-100 (default 30); higher runs first. `urgent`, `high`, `normal` and `low`
+are accepted in any case as 100, 65, 30 and 10; only numbers are stored, and rows or queued commands
+written with the old words are still read. Re-adding a ticket without a priority keeps its stored number
+(an adopted `/flow3 run` row, a ticket pulled in by a plan). The web **Add ticket** form sends no priority
+until you pick one, so the same rule applies there. A change of priority takes effect at the next step
+Tower starts for the ticket; a flow3 driver already running keeps the value it was launched with, except that
+its waiting checks and model calls re-read the priority every 5 s and reorder (#1131). From a
+terminal, `python3 -m scripts.flow3 priority <issue> <n>` sets the number without starting anything.
+The command is queued in
 `$TOWER_HOME/alpha/commands/`; the running orchestrator picks it up on its next tick.
 `python3 -m scripts.tower status` lists each repo's tickets (from `$FLOW3_HOME/<repo>/tickets.json`) and pending commands.
 `python3 -m scripts.tower --help` (or `<subcommand> --help`) prints the options.
@@ -90,7 +116,7 @@ all the way down. `tower add` asks once for the whole list; `y` or `yes` accepts
 input) declines, and `--yes` accepts without asking. The Board's **Add ticket** form shows the same list
 with **Confirm** and **Add without them**. Nothing is imported without one of these.
 
-- **Accept:** the listed tickets are queued (at `normal` priority, requirements first) and the imported
+- **Accept:** the listed tickets are queued (at priority 30, requirements first; one already stored keeps its number) and the imported
   links are recorded in `requires`, with `requires_source` (`github-link` or `body`).
 - **Decline:** only the ticket you asked for is queued. Requirements you typed with `--requires` stay,
   so it waits for them and shows `requires #N, not queued`; imported links are not applied.
@@ -106,7 +132,8 @@ caller sends one of the two lists, in order, to `POST /api/command`.
 
 A required ticket launches at no lower a priority than any unfinished ticket that requires it, directly
 or through a chain. This is worked out when launches are ordered and passed to the launched flow; the
-priority stored on its Tower row does not change.
+priority stored on its Tower row does not change. The check queue and the model-slot queue use the same
+inherited priority when they score the ticket's waiting checks and calls.
 
 ### Epics
 
@@ -171,7 +198,7 @@ Adding an issue Tower already recorded is refused.
 
 If a flow could not be recorded in the registry when it was created, it is missing from the registry
 until the running orchestrator's periodic backfill records it, within about one minute (live mode only).
-Until then it gets normal priority and does not appear in registry-based views.
+Until then it gets priority 30 and does not appear in registry-based views.
 
 A ticket whose launch fails, or that shows no flow within five minutes of launching, goes to
 `launch_failed` and is retried with a growing delay (30 s, then doubling, capped at ten minutes). After
@@ -355,38 +382,78 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   agent was stopped by the commit), **Commit and resume** refuses protected files and lists them; commit or
   revert them by hand in the worktree, then resume. Tower's Commit and resume shows that refusal in the
   receipt; it does not hide the button.
-- **Needs you.** One collapsible row per ticket, the top one expanded. The tag row shows repo pill, stage,
+- **Needs you.** One collapsible row per ticket. The first ticket you have not set aside is the active one: it is expanded and scrolled to the top. Collapsing a ticket sets it aside for this browser tab (it keeps its place as a one-line row tagged "set aside"), and the next ticket becomes active and scrolls into view; expand a set-aside row to bring it back. A set-aside ticket re-expands by itself when new work arrives on it (a new question, merge gate or stop). Sending a reply, or a ticket leaving the list, moves you to the next ticket the same way, and committing a pick scrolls the next open question (or the reply box) to the top. The tag row shows repo pill, stage,
   epic, tags, and a summary like "2 questions · waiting 5m". Each row expands to show option mini-cards
-  (label, Recommended badge, consequence, option impact, affects chips, supporters, opposers, others line,
-  Select this option) and similar decisions. Recommended is marked but never pre-selected; Select this option
-  only drafts your pick: the card folds to one green line that opens again to change it. The last box on every
+  (label, Recommended badge, consequence, a red **Risk** box when the option has one (never cut), option impact, affects chips, a vote tally such as "2 for, 1 against,
+  1 prefer another, 1 no view" (the last two are omitted when zero) that opens the reasons, Select this option) and similar
+  decisions. Recommended is marked but never pre-selected; Select this option only drafts your pick. Words you
+  type on a card count as that card's answer as you type; the card folds only when you press "Use ...", and a
+  folded card shows the question, your pick and "Hard to undo" where it applies. It opens again to change it. The last box on every
   card is **Write my own answer**. **Reject** hides an option from the card; it is listed at the end with
-  **Restore**. Rejecting is only a view filter in this browser and is never sent. A Re-sort button appears when the order changes. Re-sort orders by priority, then
-  merge gates first, then fewest open cards, then longest waiting. Nothing is sent until **Send reply**, which
+  **Restore**. Rejecting is only a view filter in this browser and is never sent. A row you send something from (reply, merge decision or resume) moves at once to an **In progress**
+  list at the bottom. It comes back where it was if the command fails, or if the ticket is still waiting 30
+  seconds after the command finished; a new question or gate brings it back at its ranked place. A row that
+  leaves for another reason is removed, unless you opened it, typed in it or picked an answer: then it stays,
+  greyed, until Re-sort. A Re-sort button appears when the order changes. Re-sort orders by score, highest first
+  (`scripts/flow3/score.py`): the ticket's effective priority (inherited from tickets that require it), plus an
+  age bonus `5*(2^days-1)` for days waiting, plus up to 30 for a card that arrived within 10 minutes of your last
+  answer to that ticket, plus 10 for a merge gate, plus 100 for a broken merge (a stop at the merge or merge
+  gate stage). Each part is a whole number, rounded half up. Ties go to merge gates, then questions before
+  stops, then fewest open cards, then longest waiting. An answer is a reply, an answer, a merge, a send back or a
+  resume you started; Tower's own automatic resumes (`resume --auto`) do not count. Nothing is sent until **Send reply**, which
   sends every pick and anything you typed or dictated as one reply. A card your words contradict stays open, and
   you can send with some cards unanswered. A reply shows its receipt (each card's state before and after, and the
   answer recorded)
-  when the orchestrator has run it. Merge gates offer merge, send back and stop; a conflicting one offers update from main instead of merge. The repo chips at
-  the top hide a repo's items, except urgent ones and stops; stops from hidden repos show and count in
-  the browser tab-title count, and a hidden repo with a stop still shows its orchestrator banner. Each tab has a search box to find a ticket by number, text or state.
+  when the orchestrator has run it. After sending, picks are cleared only for cards the receipt says were
+  answered; words on cards still open are kept, and the card says it was sent but left open. Merge gates offer
+  merge, send back and stop; a conflicting one offers update from main instead of merge. The repo chips at
+  the top hide a repo's items: a hidden repo is never shown, counted or notified, whatever its priority, stops
+  and orchestrator banner included. Each tab has a search box to find a ticket by number, text or state.
 - **Board.** One column per stage (queued, worktree, plan, spec tests, implement, review, fix, ship,
   merge gate, done, stopped), one card per ticket, with the time in its current state counting
-  live. Change a ticket's priority from its card; open a card to see its timeline of state changes.
-  Pause a repo from its chip: that stops new launches but leaves running flows alone. Search a ticket by number or text; old done tickets appear while searching.
+  live. Change a ticket's priority from its card (presets urgent 100, high 65, normal 30, low 10; any other number shows as is); the priority filter picks a band (100 urgent, 65-99 high, 30-64 normal, 0-29 low); open a card to see its timeline of state changes.
+  Pause a repo from its chip: it stops new launches only. Running flows and their self-heals carry on, and
+  unpausing the repo lifts it.
+  **Hold** is different. It parks running flows at their next step, blocks launches and heals of the tickets
+  it covers, and lasts until released. Hold a ticket, an epic's members, or the whole repo from its control
+  (the Board card's and epic's Hold button, the repo chip's Hold all flows button, or the ticket row). The
+  control asks first, lists the tickets it covers, and shows Held with a Release button while a hold is on.
+  Terminal equivalents:
+
+  ```sh
+  python3 -m scripts.tower hold 629 --repo claude-helpers --reason "waiting on API review"
+  python3 -m scripts.tower hold --epic 600 --repo claude-helpers
+  python3 -m scripts.tower hold --whole-repo --repo claude-helpers
+  python3 -m scripts.tower release 629 --repo claude-helpers
+  python3 -m scripts.tower release --epic 600 --repo claude-helpers
+  ```
+
+  A hold is a flow3 hold (`docs/v3/USING.md`, "Holds"), so Tower places and lifts it through the same store.
+  Tower queues the command and the repo's orchestrator runs it, so nothing is held until an orchestrator has
+  picked it up, and in dry run (the default) nothing is held at all. A release also resumes every held flow that
+  no hold covers any more, including ones an earlier release left stopped. To hold at once without an
+  orchestrator, use `flow3 hold`. The command's receipt shows the end of flow3's output, which names what was
+  resumed, what is still held and what failed.
+  A held flow still shows its questions, merge gate and other stops in Needs you, with a Release button. The
+  `held` stop itself is hidden while a hold covers the flow; if the hold is gone and the flow is still stopped,
+  it shows in Needs you and raises an alert. A whole-repo hold also covers queued tickets that have no flow yet.
+  Pause and hold stay separate: resuming a paused repo does not lift a hold, and releasing a hold does not
+  unpause a repo. Search a ticket by number or text; old done tickets appear while searching.
   A card with an unmet requirement has a red **B** in its corner; hover or focus it to list every
   requirement with number, title and stage. Met ones are struck through, and an unmet one Tower does not
   hold says "not queued". An epic whose requirements are all met says **ready to close**.
 
 **Search syntax (Needs you and Board):**
 - `#12` or `12` matches issue numbers by prefix (`#123` matches, `#112` does not); digits never match titles.
-- `status:`, `stage:`, `priority:`, `repo:`, `epic:` and `kind:` match inside that one field (substring, case-insensitive). The Board's "Needs action" column is found with `status:`, not by its label.
+- `status:`, `stage:`, `repo:`, `epic:` and `kind:` match inside that one field (substring, case-insensitive). The Board's "Needs action" column is found with `status:`, not by its label.
   Needs you `status:` values are `waiting_human` (questions), `merge_gate`, and `stopped` (stops). Board has no `kind` field.
 - `requires:N` finds tickets that require #N; `required-by:N` finds tickets that #N requires. The number
   is exact (`#N` also works). Board only.
-- Other words match title, stage, priority, repo and epic; Needs you also searches kind, status, and reason.
+- Priority is not searched (`priority:` has no field); filter the Board by band instead.
+- Other words match title, stage, repo and epic; Needs you also searches kind, status, and reason.
   Matching is case-insensitive and treats `_` as a space (`merge gate` matches `merge_gate`).
 - Every word must match (AND). A space works for `_`.
-- Search never shows a hidden repo, except that on Needs you urgent entries and stops from a hidden repo stay listed (as they do without a search) unless a word filters them out. The status line shows how many items match and how many urgent items are hidden.
+- Search never shows a hidden repo. The status line shows how many items match and how many urgent items are hidden.
 - Search does not persist.
 - **Flow detail.** Opening a Board card shows a side drawer (also a page at
   `/flow/<repo>/<flow>`, which survives a reload): header (priority, stage and status, time in
@@ -403,9 +470,12 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   link is derived from the PR URL, so a flow with no PR yet shows no link.
 - **Test lineup.** A strip above the Board columns showing the per-repo check queue: running checks
   first, then waiting checks in the order they will be granted (a merge-gate check, badged `gate`,
-  goes ahead of older normal ones). Each row gives the position, the flow it belongs to (`#issue title`,
-  linking to the flow page) or else the check label and worktree folder, and how long it has waited
-  or run. The flow drawer shows one line when its flow has a check queued: `Tests: running for 3m 0s`
+  goes ahead of older normal ones). Inside a class, moved checks come first, then the rest by score,
+  highest first (#1131): the ticket's priority, plus the boosts its last answered card carried, plus 35
+  points for every 120 s waited; a check with no ticket counts as 30 plus its wait. Each row gives the
+  position, the flow it belongs to (`#issue title`, linking to the flow page) or else the check label and
+  worktree folder, how long it has waited or run, and for a waiting check `score N`, its score now. The
+  position and `behind` text count only checks of the same repo's queue. The flow drawer shows one line when its flow has a check queued: `Tests: running for 3m 0s`
   or `Tests: waiting, 2nd in line (behind #670)`. It reads `GET /api/check-queue` every 5 seconds,
   which calls `check_queue.status` (the queue's own reader and ordering) and matches a ticket to a flow
   when the ticket's worktree and the flow's recorded worktree are the same path after `realpath`.
@@ -420,7 +490,11 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   ticket, then writes only the ticket's `band` and `order` fields (never `priority`, which is shown as
   `gate`). A check moved past a merge-gate check takes that gate band, so the page asks first, and also warns
   when the check has waited, or its typical run time is long enough, that moving it behind others could
-  run into the wait ceiling. A moved check shows a `moved` badge. The same edit is available from the
+  run into the wait ceiling. A moved check shows a `moved` badge. Only the moved check changes place: because
+  unmoved checks reorder by score as they wait, the move also pins the checks of its band ahead of it (they get
+  `band` and `order` and show the `moved` badge too), and later checks sort by score behind them. A move or pin
+  cannot be cleared: moving again only reorders (and can pin more). It ends when the ticket leaves the queue (its
+  check finishes, or its waiter gives up or dies), and a later run of the check is unpinned. The same edit is available from the
   terminal: `check-queue.py move <ticket-file> --to front|up|down` (`status` prints each ticket's file name).
   A dry-run Tower records the command and moves nothing. A waiter that vanished or started in the meantime
   is refused with a plain reason; nothing is ever removed.
@@ -450,7 +524,11 @@ Expanding a merge-gate card shows a recap above the buttons:
   could not be worked out. Green: none of these was found, which is not proof the branch is safe.
 - Commits behind and ahead of `origin/<base>`, conflicting files, the date the branch last had the base,
   the last commit date, cost and the pull request.
-- What changed, the check results, review findings, anything deferred or decided, and the files changed.
+- Unfixed review findings, in the verdict box, grouped into problems in plain words with a report count;
+  finding ids are under **Technical details**. flow3 writes the grouping with one model call at ship and keeps
+  it only if it lists every finding exactly once. Without one (an older flow, or a failed call) each finding is
+  its own bullet.
+- What changed, the check results, fixed findings, anything deferred or decided, and the files changed.
 
 **Conflicts.** A card whose branch conflicts with its base has no Merge button; Send back and Stop stay, and
 **Update from main** (the button names the base) takes Merge's place. It merges the base into the branch, runs the
@@ -546,6 +624,35 @@ recorded yet` instead of rows.
 | `$TOWER_HOME/<repo>/commands/`, `commands-running/`, `commands-done/`, `commands-rejected/` | queued, claimed, finished and refused commands |
 | `$TOWER_HOME/<repo>/receipts/` | what each reply, answer, resume and merge did |
 | `$TOWER_HOME/<repo>/control.json` | paused flag and repo root |
+| `$FLOW3_HOME/<repo>/holds/` | human holds, one file per scope (`ticket-<n>.json`, `epic-<n>.json`, `repo.json`), written atomically; see `docs/v3/USING.md`, "Holds" |
 | `$TOWER_HOME/<repo>/orchestrator.lock` | held while an orchestrator runs |
 | `$TOWER_HOME/<repo>/orchestrator.json` | the orchestrator's pid, running flag, last tick and last error, plus `last_tick_ms`, `last_read_ms` and `poll_secs` |
 | `$TOWER_HOME/<repo>/timings.jsonl` | tick and snapshot durations (bounded: trimmed to the newest 2000 records once it passes 2500) |
+
+## Rollout: priority numbers (#1129)
+
+Ticket priority became a number 0-100. After this change merges, restart Tower at once with `just tower`,
+which rebuilds the web app when its sources changed. If you start it with `tower up` directly, run
+`npm run build` in `tower-web/` first. An old Tower or flow3 driver silently reads a number as `normal`
+(so a priority-100 card in a hidden repo stops showing), and the same happens after a rollback. Let
+running flows finish, or resume them, so their drivers pick up the new reading.
+
+## Rollout: Needs you by score (#1130)
+
+Needs you and `flow3 inbox` order by score (priority, age, quick return, kind, broken merge) instead of
+priority first. Events written before this change carry no `human_answer`, so no older card gets the
+quick-return bonus, and long-waiting cards gain their full age bonus at once: expect the backlog to jump
+up the list. Look at the live top of the list after restarting Tower. A hidden repo no longer shows a
+priority-100 card or a stop.
+
+## Rollout: queues by score (#1131)
+
+The check queue (inside each class) and the flow3 model-slot queue order waiters by score instead of by band
+and arrival. Score ordering is on at once; there is no flag. Restart Tower with `just tower` so the lineup shows
+`score N`. During an upgrade, checks and model calls started by old code still order by band and new ones by
+score. Neither can stall the other: in the check queue any up-to-date waiter grants the head tickets, whoever
+wrote them, and old waiters already treat such a grant as their turn; in the model-slot queue a slot left free
+for 2 s goes to whichever waiter polls it. New waiter files keep the band word, so old runners still read them.
+Grants are logged (`granted` events in each check queue's `events.jsonl` and in `<flow home>/slots/events.jsonl`)
+so the wait rate can be checked later. Let running flows finish, or resume them, so their drivers pick up the
+new ordering.

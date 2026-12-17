@@ -356,6 +356,15 @@ def t_merge_action_merge() -> bool:
     return True
 
 
+def t_merge_action_finish() -> bool:
+    g, _fake = live()
+    a = g.merge("alpha", 12, "finish_sonnet", "")["argv"]
+    b = g.merge("alpha", 12, "finish_hand", "")["argv"]
+    assert a == PREFIX + ["merge", "12", "--repo", "alpha", "--finish=sonnet"], a
+    assert b == PREFIX + ["merge", "12", "--repo", "alpha", "--finish=hand"], b
+    return True
+
+
 def t_merge_action_update() -> bool:
     g, _fake = live()
     argv = g.merge("alpha", 12, "update", "")["argv"]
@@ -525,6 +534,7 @@ TESTS = [
     ("FLOW3_PRIORITY is not leaked into the parent environment", t_priority_does_not_leak_into_parent_environment),
     ("merge action merge maps to --merge", t_merge_action_merge),
     ("merge action update runs --update", t_merge_action_update),
+    ("merge actions finish_sonnet and finish_hand run --finish", t_merge_action_finish),
     ("merge action send_back passes the notes as one argv element", t_merge_action_send_back_carries_notes_verbatim),
     ("merge action stop adds notes only when non-empty", t_merge_action_stop_with_and_without_notes),
     ("merge with an unknown action raises ValueError and runs nothing", t_merge_unknown_action_raises_and_runs_nothing),

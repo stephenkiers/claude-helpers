@@ -7,6 +7,7 @@ as live only while its process group exists and the process still has the start 
 against a reused pid. Nothing here raises on I/O trouble, except where noted: problems are printed to stderr or
 reported in the return value.
 """
+import calendar
 import json
 import os
 import re
@@ -45,8 +46,8 @@ def _record_path(agents_dir: Path, pid: int) -> Path:
     return agents_dir / ("%d.json" % pid)
 
 
-def _lstart(pid: int) -> str:
-    """The process start time as ps reports it, or '' when ps fails.
+def _ps_lstart(pid: int) -> str:
+    """The process start time from `ps`, or '' when ps fails.
 
     LC_ALL and TZ are pinned so the text is the same whichever environment records or checks it. Records written
     before this pin hold local-time text and have no `started_fmt` marker. On a mismatch they are kept as
@@ -63,6 +64,50 @@ def _lstart(pid: int) -> str:
     if out.returncode != 0:
         return ""
     return out.stdout.strip()
+
+
+_PROC_PIDTBSDINFO = 3
+_BSDINFO_SIZE = 136
+_BSDINFO_START_OFFSET = 120  # pbi_start_tvsec, a uint64, in struct proc_bsdinfo
+_LIBPROC: Any = None  # the loaded libproc, False once it cannot be used
+
+
+def _libproc_lstart(pid: int) -> str:
+    """The start time read in-process through macOS libproc, in the text `ps -o lstart=` prints under TZ=UTC.
+
+    '' on any other platform or any failure, so the caller falls back to `ps`. The `ps` text is the one stored in
+    records, so this must match it exactly (`%a %b %e %H:%M:%S %Y`, day space-padded).
+    """
+    global _LIBPROC
+    if _LIBPROC is False or sys.platform != "darwin":
+        return ""
+    try:
+        if _LIBPROC is None:
+            import ctypes
+            import ctypes.util
+            name = ctypes.util.find_library("proc")
+            _LIBPROC = ctypes.CDLL(name, use_errno=True) if name else False
+            if _LIBPROC is False:
+                return ""
+        import ctypes
+        import struct
+        buf = ctypes.create_string_buffer(_BSDINFO_SIZE)
+        got = _LIBPROC.proc_pidinfo(ctypes.c_int(pid), ctypes.c_int(_PROC_PIDTBSDINFO), ctypes.c_uint64(0),
+                                    buf, ctypes.c_int(_BSDINFO_SIZE))
+        if got != _BSDINFO_SIZE:
+            return ""
+        (sec,) = struct.unpack_from("<Q", buf.raw, _BSDINFO_START_OFFSET)
+        if sec <= 0:
+            return ""
+        return time.strftime("%a %b %e %H:%M:%S %Y", time.gmtime(sec))
+    except Exception:  # noqa: BLE001
+        _LIBPROC = False
+        return ""
+
+
+def _lstart(pid: int) -> str:
+    """The process start time as ps reports it, or '' when it cannot be read (no `ps` subprocess on macOS)."""
+    return _libproc_lstart(pid) or _ps_lstart(pid)
 
 
 def _alive(pgid: int) -> bool:
@@ -116,7 +161,22 @@ def _leader_gone(pid: int) -> bool:
     return False
 
 
+_BOOT_CACHE: Optional[Tuple[str, str]] = None
+
+
 def _boot() -> Tuple[str, str]:
+    """The running boot's id, read once per process (a boot id cannot change while the process lives); only a
+    known id is kept, so an unknown result is looked up again next time."""
+    global _BOOT_CACHE
+    if _BOOT_CACHE is None:
+        found = _read_boot()
+        if not found[0]:
+            return found
+        _BOOT_CACHE = found
+    return _BOOT_CACHE
+
+
+def _read_boot() -> Tuple[str, str]:
     """(boot id, format name) of the running boot, or ('', '') when unknown. A group cannot survive a reboot, so a
     record from another boot is stale.
 
@@ -334,6 +394,36 @@ def live(agents_dir: Path) -> List[AgentRecord]:
     return verified + unverified
 
 
+def scan(agents_dir: Path) -> Tuple[List[AgentRecord], List[AgentRecord]]:
+    """The live records as (verified, unverified): only a verified group is known to be that agent's (see _scan)."""
+    return _scan(agents_dir)
+
+
+def unverified_note(agents_dir: Path, rec: AgentRecord) -> str:
+    """What to tell the human about a live group that cannot be confirmed to be the recorded agent."""
+    return ("could not verify agent %s (pid %d, group %d); its group is still running, so it was not signalled. "
+            "Check it with `ps -g %d`; if it is not a flow3 agent, delete %s"
+            % (rec.role, rec.pid, rec.pgid, rec.pgid, _record_path(agents_dir, rec.pid)))
+
+
+def leftover_note(agents_dir: Path) -> str:
+    """'' when no agent is live. Else each live process group, its record and how to stop it by hand. Signals
+    nothing."""
+    verified, unverified = _scan(agents_dir)
+    notes = ["agent %s (pid %d, group %d) is still running; stop it by hand with `kill -- -%d` (record %s)"
+             % (rec.role, rec.pid, rec.pgid, rec.pgid, _record_path(agents_dir, rec.pid)) for rec in verified]
+    notes += [unverified_note(agents_dir, rec) for rec in unverified]
+    return "; ".join(notes)
+
+
+def started_at(pid: int) -> Optional[float]:
+    """The process's start time as an epoch, or None when it cannot be read."""
+    try:
+        return float(calendar.timegm(time.strptime(_lstart(pid), "%a %b %d %H:%M:%S %Y")))
+    except ValueError:
+        return None
+
+
 def stop_all(agents_dir: Path, grace: float = 5.0, *,
              verify: Optional[Callable[[Path], Optional[str]]] = None) -> Tuple[List[AgentRecord], List[str]]:
     """Stop every live agent: SIGTERM its group, SIGKILL after the grace period if still alive.
@@ -347,11 +437,7 @@ def stop_all(agents_dir: Path, grace: float = 5.0, *,
     failures: List[str] = []
     verified, unverified = _scan(agents_dir)
     for rec in unverified:
-        failures.append(
-            "could not verify agent %s (pid %d, group %d); its group is still running, so it was not signalled. "
-            "Check it with `ps -g %d`; if it is not a flow3 agent, delete %s"
-            % (rec.role, rec.pid, rec.pgid, rec.pgid, _record_path(agents_dir, rec.pid))
-        )
+        failures.append(unverified_note(agents_dir, rec))
     for rec in verified:
         path = _record_path(agents_dir, rec.pid)
         if verify is not None:

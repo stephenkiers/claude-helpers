@@ -513,6 +513,9 @@ def cmd_launch(args: argparse.Namespace) -> int:
     pane_id = run_capture(tmux)
     if not pane_id:
         return not_launched("tmux could not open a window")
+    # A cowboy reports through its report file, not the terminal bell: keep its window out of the
+    # bell/@pending alerts that belong to interactive sessions. Best effort, never blocks the launch.
+    run_capture(["tmux", "set-option", "-w", "-t", pane_id, "monitor-bell", "off"])
 
     time.sleep(LAUNCH_WAIT_SECS)
     screen = run_capture(["tmux", "capture-pane", "-p", "-t", pane_id]) or ""

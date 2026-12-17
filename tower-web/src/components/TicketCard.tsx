@@ -1,8 +1,14 @@
 import { useState } from "react";
 import { formatDuration } from "../time";
-import type { Priority, RequirementLink } from "../types";
+import {
+  type Hold,
+  isPlacedHold,
+  type Priority,
+  type RequirementLink,
+} from "../types";
 import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
+import { HoldControl } from "./HoldControl";
 
 export interface BoardItem {
   key: string;
@@ -23,6 +29,27 @@ export interface BoardItem {
   requires?: RequirementLink[];
   /** Issues that require this one (search only). */
   requiredBy?: number[];
+  /** Holds covering this card's ticket (any scope); empty or absent when none. */
+  held?: Hold[];
+  /** Why this card's flow was not restarted after a shutdown. */
+  shutdownSkip?: string;
+  /** A stopped flow's stop class; "held" means it parked on a hold. */
+  stopCls?: string;
+}
+
+/**
+ * Whether a hold keeps this card from waiting on the human. A shutdown's hold does not take a
+ * question, merge gate or real stop away from them; only a placed hold does.
+ */
+export function isHeld(item: BoardItem): boolean {
+  const heldBy = item.held ?? [];
+  if (heldBy.some(isPlacedHold)) return true;
+  const onHuman =
+    item.status === "merge_gate" ||
+    item.status === "waiting_human" ||
+    item.status === "ready_to_close" ||
+    (item.status === "stopped" && item.stopCls !== "held");
+  return heldBy.length > 0 && !onHuman;
 }
 
 export function TicketCard({
@@ -40,10 +67,18 @@ export function TicketCard({
   const ready = item.status === "ready_to_close";
   const requires = item.requires ?? [];
   const blocked = requires.some((r) => !r.met);
+  const heldBy = item.held ?? [];
+  const held = heldBy.length > 0;
+  const placed = heldBy.find(isPlacedHold);
+  // An epic is held through its members, so its card's control is the epic hold.
+  const holdScope = item.isEpic ? "epic" : "ticket";
+  const holdOnCard = heldBy.find(
+    (h) => h.scope === holdScope && h.target === item.issue,
+  );
+  const done = item.stage === "done" || item.status === "done";
   const card = (
     <button
       type="button"
-      data-testid={ready || blocked ? undefined : `card-${id}`}
       onClick={onOpen}
       className="block w-full rounded border border-slate-200 bg-white p-2 text-left text-sm shadow-sm hover:border-slate-400"
     >
@@ -72,9 +107,30 @@ export function TicketCard({
             ready to close
           </span>
         ) : null}
-        {item.status === "stopped" ||
-        item.status === "merge_gate" ||
-        item.status === "waiting_human" ? (
+        {held ? (
+          <span
+            data-testid={`held-${id}`}
+            className="rounded bg-slate-200 px-1 text-slate-800"
+          >
+            {placed
+              ? `Held · ${placed.scope}`
+              : item.status === "running"
+                ? "Shutdown · will park"
+                : "Shutdown · waiting"}
+          </span>
+        ) : null}
+        {item.shutdownSkip ? (
+          <span
+            data-testid={`skipped-${id}`}
+            className="rounded bg-amber-100 px-1 text-amber-800"
+          >
+            Not restarted: {item.shutdownSkip}
+          </span>
+        ) : null}
+        {!isHeld(item) &&
+        (item.status === "stopped" ||
+          item.status === "merge_gate" ||
+          item.status === "waiting_human") ? (
           <span
             data-testid={`need-${id}`}
             className={`rounded px-1 ${item.status === "stopped" ? "bg-amber-100 text-amber-800" : "bg-blue-100 text-blue-800"}`}
@@ -125,14 +181,28 @@ export function TicketCard({
     </button>
   );
   const badge = blocked ? <BlockedBadge id={id} requires={requires} /> : null;
-  // A button cannot nest in the card's button (the badge takes focus itself, and
-  // Close is a button), so a card with either one is a wrapper around them.
-  if (!ready && !badge) return card;
+  // A button cannot nest in the card's button (the badge, Close and the hold control are
+  // buttons of their own), so the card is always a wrapper around them. A click on the
+  // wrapper itself opens the card, as a click on the card's button does.
   return (
-    <div data-testid={`card-${id}`} className="relative space-y-1">
+    <div
+      data-testid={`card-${id}`}
+      className="relative space-y-1"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onOpen();
+      }}
+    >
       {card}
       {badge}
       {ready ? <CloseEpic repo={item.repo} issue={item.issue} /> : null}
+      {done ? null : (
+        <HoldControl
+          repo={item.repo}
+          scope={holdScope}
+          target={item.issue}
+          held={holdOnCard}
+        />
+      )}
     </div>
   );
 }

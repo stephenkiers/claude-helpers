@@ -67,6 +67,9 @@ export const PHASE_TEXT: Record<CommandPhase, string> = {
   failed: "",
 };
 
+/** Every send carries this mutation key, so a page can see what is on its way (see inflight.ts). */
+export const SEND_KEY = ["command-send"];
+
 /** Poll interval for a command's status, in ms. */
 export const COMMAND_POLL_MS = 1000;
 
@@ -76,17 +79,29 @@ export const COMMAND_POLL_MS = 1000;
  */
 export function useCommand(
   repo: string,
-  opts: { onSettled?: (rec: CommandRecord) => void } = {},
+  opts: {
+    onSettled?: (rec: CommandRecord) => void;
+    /** A command in flight from an earlier mount, followed again from the first render. */
+    initialId?: string | null;
+    /** Called with the id once the POST is accepted. Runs even if the caller has unmounted. */
+    onAccepted?: (id: string) => void;
+  } = {},
 ) {
   const qc = useQueryClient();
   // The repo and id of the command being followed; the repo may differ per send (see `send`).
   const [target, setTarget] = useState<{ repo: string; id: string } | null>(
-    null,
+    () => (opts.initialId ? { repo, id: opts.initialId } : null),
   );
+  const onAccepted = useRef(opts.onAccepted);
+  onAccepted.current = opts.onAccepted;
   const send = useMutation({
+    mutationKey: SEND_KEY,
     mutationFn: (v: { repo: string; c: CommandInput }) =>
       postCommand(v.repo, v.c.kind, v.c.payload as never),
-    onSuccess: (r, v) => setTarget({ repo: v.repo, id: r.id }),
+    onSuccess: (r, v) => {
+      setTarget({ repo: v.repo, id: r.id });
+      onAccepted.current?.(r.id);
+    },
   });
   const status = useQuery({
     queryKey: ["command", target?.repo, target?.id],
@@ -132,6 +147,10 @@ export function useCommand(
     phase,
     record,
     error,
+    /** True when the status lookup for the followed command failed. */
+    statusError: target !== null && status.isError,
+    /** True when the status lookup completed and the server has no record of the command (404). */
+    statusMissing: target !== null && status.isSuccess && status.data === null,
     /** True while the command is on its way (sending, queued or running). */
     busy: phase === "sending" || phase === "queued" || phase === "running",
     /** True once the command was accepted and has not failed: do not offer it again. */

@@ -38,15 +38,18 @@ MODELS: Dict[str, str] = {
     "verifier": "sonnet",
     "triage": "opus",
     "fix_verify": "sonnet",
+    "fix_review": "sonnet",
     "resolver": "sonnet",
     "epic_matcher": "sonnet",
     "card_matcher": "sonnet",
+    "dup_judge": "haiku",
     "fact_scout": "haiku",
     # North Star Nick's three lens scouts (adrs, docs, in-flight): they sweep sources and quote, no judgement.
     "north_star_scout": "haiku",
     "proposer": "sonnet",
     "voice": "sonnet",
     "pr_text": "haiku",
+    "finding_summary": "sonnet",
 }
 
 # The model a role escalates to when the cheap one falls short (PLAN.md section 5).
@@ -80,15 +83,18 @@ LIMITS: Dict[str, Tuple[int, int]] = {
     "verifier": (30, 900),
     "triage": (15, 900),
     "fix_verify": (20, 600),
+    "fix_review": (20, 600),
     "resolver": (10, 300),
     "epic_matcher": (10, 300),
     "card_matcher": (10, 300),
+    "dup_judge": (6, 120),
     "fact_scout": (15, 300),
     # The adrs lens sweeps about 28 records, so it needs more turns than fact_scout's (15, 300).
     "north_star_scout": (30, 600),
     "proposer": (15, 300),
     "voice": (6, 300),
     "pr_text": (6, 180),
+    "finding_summary": (6, 180),
 }
 DEFAULT_LIMITS: Tuple[int, int] = (20, 600)
 # Same-model retries after a turn-cap stop that committed new in-bounds work; together with hard_usd it
@@ -108,8 +114,9 @@ LIMIT_WAIT_CEILING_SECS = 6 * 3600
 # Notional spend per ticket (USD): soft adds an inbox line, hard is a `budget` stop.
 SOFT_BUDGET_USD = 15.0
 HARD_BUDGET_USD = 40.0
-# Review rounds: the first, plus at most two more after fixes (PLAN.md section 7.6).
-MAX_REVIEW_ROUNDS = 3
+# Review rounds: the first, plus at most one more after fixes (PLAN.md section 7.6). The later round reads only
+# the fix delta (one fix_review call, #1117).
+MAX_REVIEW_ROUNDS = 2
 # A first review round reading this many changed lines or fewer takes the light path (#945).
 LIGHT_DIFF_LINES = 300
 # Attempts at the merge when base keeps moving (PLAN.md section 7.8).

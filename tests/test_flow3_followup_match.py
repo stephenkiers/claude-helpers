@@ -15,7 +15,7 @@ from _test_harness import Harness  # noqa: E402
 
 from scripts.flow3.followup_match import (  # noqa: E402
     Candidate, Marker, exact_match, finding_key, normal_file, normal_title, parse_marker, render_marker,
-    same_file_candidates,
+    same_file_candidates, LIKELY_THRESHOLD, likely_match, likely_score,
 )
 
 h = Harness("flow3 follow-up match")
@@ -189,5 +189,27 @@ SAME: List[Tuple[str, List[str], List[Candidate], List[int]]] = [
 for name, files, cands, want_nums in SAME:
     got_nums = [c.number for c in same_file_candidates(files, cands)]
     h.test_result("same_file_candidates: " + name, got_nums == want_nums, "got %r want %r" % (got_nums, want_nums))
+
+# --- likely match: any open issue, by title words (#1118) -----------------------------------------------------
+
+LIKELY: List[Tuple[str, str, str, List[Candidate], Optional[int]]] = [
+    ("an exact reword matches", "src/a.py", "Cache key ignores the locale",
+     [plain(9, "cache key ignores locale!")], 9),
+    ("an unrelated title does not match", "src/a.py", "Cache key ignores the locale",
+     [plain(9, "Retry loop never backs off")], None),
+    ("the basename bonus tips a borderline case", "scripts/flow3/inbox.py",
+     "status table drops alert rows sorting order", [plain(3, "inbox status table drops alert")], 3),
+    ("the same borderline case without the basename does not match", "src/a.py",
+     "status table drops alert rows sorting order", [plain(3, "inbox status table drops alert")], None),
+    ("an empty title never matches", "src/a.py", "a to", [plain(2, "a to")], None),
+    ("a tie goes to the lowest number", "src/a.py", "Cache key ignores the locale",
+     [plain(12, "cache key ignores locale"), plain(7, "Cache key ignores the locale")], 7),
+]
+for name, f, t, cands, want in LIKELY:
+    got = likely_match(f, t, cands)
+    h.test_result("likely_match: " + name, got == want, "got %r want %r" % (got, want))
+h.test_result("likely_score records the rounded score",
+              likely_score("src/a.py", "Cache key ignores the locale", plain(9, "cache key ignores locale")) == 1.0
+              and LIKELY_THRESHOLD == 0.6)
 
 h.summarize_and_exit()

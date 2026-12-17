@@ -10,6 +10,8 @@ import type {
   Decision,
   DiskRow,
   FlowDetail,
+  HoldPreview,
+  HoldScope,
   LineupTicket,
   MergeRecap,
   Priority,
@@ -68,17 +70,40 @@ function post<T>(url: string, body: unknown): Promise<T> {
   return request<T>(url, { method: "POST", body: JSON.stringify(body) });
 }
 
+export interface GitRef {
+  url: string;
+  open: boolean;
+  title: string;
+}
+
+/** Whether `<target>#<number>` on a card of `repo` is a real issue or PR. */
+export function getRef(
+  repo: string,
+  target: string,
+  number: number,
+): Promise<{ ref: GitRef | null }> {
+  const q = new URLSearchParams({ repo, target, number: String(number) });
+  return request<{ ref: GitRef | null }>(`/api/ref?${q}`);
+}
+
 export function getSnapshot(): Promise<Snapshot> {
   return request<Snapshot>("/api/snapshot");
 }
 
-/** POST /api/add-plan. Writes nothing; the caller then sends `accept` or `decline`. */
+/**
+ * POST /api/add-plan. Writes nothing; the caller then sends `accept` or `decline`.
+ * A null or missing priority leaves the `priority` key out, so the server keeps a stored one.
+ */
 export function postAddPlan(
   repo: string,
   issue: number,
-  priority: Priority,
+  priority?: Priority | null,
 ): Promise<AddPlan> {
-  return post<AddPlan>("/api/add-plan", { repo, issue, priority });
+  const body =
+    priority === null || priority === undefined
+      ? { repo, issue }
+      : { repo, issue, priority };
+  return post<AddPlan>("/api/add-plan", body);
 }
 
 /** POST /api/command. The payload type follows the kind (CommandPayloads). */
@@ -161,6 +186,17 @@ export function registerRepo(
     repo,
     repo_root: repoRoot,
   });
+}
+
+/** GET /api/hold-preview: the tickets a hold on `scope`/`target` would cover, and any hold in place. */
+export function holdPreview(
+  repo: string,
+  scope: HoldScope,
+  target: number | null,
+): Promise<HoldPreview> {
+  const q = new URLSearchParams({ repo, scope });
+  if (target !== null) q.set("target", String(target));
+  return request<HoldPreview>(`/api/hold-preview?${q.toString()}`);
 }
 
 export function getTimeline(

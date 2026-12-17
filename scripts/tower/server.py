@@ -22,6 +22,7 @@ import logging
 import secrets
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -30,9 +31,13 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 from urllib.parse import parse_qs, urlsplit
 
+from scripts.flow3 import hold as flow_hold
+from scripts.flow3 import inbox
+from scripts.flow3.paths import flow_home
+from scripts.flow3.state import FlowDir
 from scripts.workflow import check_queue
 
-from . import (addplan, colors, commands, disk, heals, issue_links, lineup, needs, orchestrator, precedents, reader,
+from . import (addplan, colors, commands, disk, heals, issue_links, lineup, needs, orchestrator, precedents, reader, refs,
                tickets, timeline, timings)
 from .paths import repo_dir, tower_home
 from .store import LockBusy, atomic_write_json, locked, read_json
@@ -123,6 +128,34 @@ def _with_links(repo: str, rows: List[Dict[str, Any]], flows: List[Dict[str, Any
         row["epic"] = epics.get(issue) if isinstance(issue, int) else None
         out.append(row)
     return out
+
+
+def _mark_held_tickets(repo: str, rows: List[Dict[str, Any]], flows: List[Dict[str, Any]],
+                       holds: List[Dict[str, Any]]) -> None:
+    """Give each ticket row the `held_by` its flow row would carry; a finished ticket has none. An epic ticket
+    also carries the hold placed on the epic itself."""
+    covering = reader.hold_cover(repo)
+    done = {f.get("issue") for f in flows if f.get("status") == "done"}
+    for row in rows:
+        issue = row.get("issue")
+        if row.get("state") in ("done", "removed") or (issue in done and row.get("state") != "queued"):
+            row["held_by"] = []
+            continue
+        skipped = inbox.not_restarted(repo, issue) if isinstance(issue, int) else None
+        if skipped is not None:
+            row["shutdown_skip"] = skipped
+        held = covering(issue)
+        if row.get("kind") == "epic":
+            held += [h for h in holds if h.get("scope") == "epic" and h.get("target") == issue and h not in held]
+        row["held_by"] = held
+
+
+def _flow_running(repo: str, row: Mapping[str, Any]) -> bool:
+    """Whether a flow row is executing, by the same rule `flow3 hold` uses. Writes nothing."""
+    name = str(row.get("name") or "")
+    if not name:
+        return False
+    return inbox.is_busy(FlowDir(flow_home() / repo / name), str(row.get("status") or "unreadable"))
 
 
 class ApiError(Exception):
@@ -343,7 +376,8 @@ class TowerApp:
             "/api/snapshot": self.snapshot, "/api/precedents": self._precedents, "/api/timeline": self._timeline,
             "/api/receipt": self._receipt, "/api/flow": self._flow, "/api/flow-log": self._flow_log, "/api/disk": self._disk,
             "/api/check-queue": self._check_queue, "/api/check-queue/limits": self._check_limits,
-            "/api/command": self._command_status, "/api/merge-gate": self._merge_gate}
+            "/api/command": self._command_status, "/api/merge-gate": self._merge_gate,
+            "/api/ref": self._ref, "/api/hold-preview": self._hold_preview}
         posts: Dict[str, Callable[[Dict[str, Any]], Any]] = {
             "/api/command": self._command, "/api/view": self._view, "/api/orchestrator": self._orchestrator,
             "/api/repo": self._register_repo, "/api/repo/remove": self._remove_repo, "/api/add-plan": self._add_plan,
@@ -410,11 +444,13 @@ class TowerApp:
                     row = dict(flow)
                     row["worktree"] = reader.worktree_path(row)
                     ticket = by_issue.get(row.get("issue")) or {}
-                    row["priority"] = ticket.get("priority") or "normal"
+                    prio = ticket.get("priority")
+                    row["priority"] = tickets.PRIORITY_DEFAULT if prio is None else prio
                     row["epic"] = epics.get(row.get("issue") or 0)
                     row["in_state_secs"] = round(timeline.in_state_secs(repo, row, now), 1)
                     row["stale"] = bool(timeline.is_stale(row, now, None))
                     out_rows.append(row)
+                _mark_held_tickets(repo, rows, out_rows, snap.get("holds") or [])
             except Exception as exc:
                 log.warning("tower: snapshot of %s failed: %s", repo, exc_line(exc))
                 repo_errors[repo] = exc_line(exc)
@@ -512,7 +548,8 @@ class TowerApp:
         result = {"repos": repos, "view": view_copy, "flows": flows, "needs": queue, "counts": counts,
                   "tickets": ticket_rows, "paused": paused, "dry_run": bool(self.dry_run),
                   "orchestrators": orchestrators, "commands": recent, "repo_errors": repo_errors,
-                  "repo_meta": repo_meta, "timings": timing_doc}
+                  "repo_meta": repo_meta, "timings": timing_doc,
+                  "holds": {repo: snaps[repo].get("holds", []) for repo in repos}}
         finished = timings.clock()
         with self._timing_lock:
             if self._last_snapshot is None or finished > self._last_snapshot[0]:
@@ -628,6 +665,53 @@ class TowerApp:
         """Queue a change of one repo's per-repo check limit as a command."""
         return self._submit(self._repo(data.get("repo")), "check_limit", {"value": data.get("value")})
 
+    def _ref(self, query: Dict[str, List[str]]) -> Any:
+        """Where ``<target>#<number>`` on a card of ``repo`` points, or ``{"ref": null}``. Read-only."""
+        repo = self._repo(self._param(query, "repo"))
+        number = self._param(query, "number")
+        if not re.fullmatch(r"[1-9][0-9]{0,6}", number):
+            raise ApiError(400, "invalid number")
+        target = (query.get("target") or [""])[0]
+        return {"ref": refs.lookup(repo, target, int(number), config_home())}
+
+    def _hold_preview(self, query: Dict[str, List[str]]) -> Any:
+        """What a hold at (scope, target) would park, and the hold already there. Read-only; writes nothing."""
+        repo = self._repo(self._param(query, "repo"))
+        scope = self._param(query, "scope")
+        if scope not in ("ticket", "epic", "repo"):
+            raise ApiError(400, "scope must be ticket, epic or repo")
+        raw = (query.get("target") or [""])[0]
+        target: Optional[int] = None
+        if scope == "repo":
+            if raw:
+                raise ApiError(400, "a repo hold takes no target")
+        else:
+            if not re.fullmatch(r"[1-9][0-9]{0,8}", raw):
+                raise ApiError(400, "target must be a positive issue number")
+            target = int(raw)
+        try:
+            issues = flow_hold.covered(repo, scope, target)
+        except ValueError as exc:
+            raise ApiError(400, _one_line(str(exc))) from None
+        by_issue: Dict[Any, Dict[str, Any]] = {}
+        newest = sorted(reader.snapshot(repo).get("flows") or [],
+                        key=lambda f: (str(f.get("created") or ""), str(f.get("name") or "")))
+        for f in newest:
+            if isinstance(f.get("issue"), int):
+                by_issue[f["issue"]] = f
+        titles = {t.get("issue"): t.get("title") for t in tickets.load(repo) if isinstance(t, dict)}
+        active = flow_hold.active(repo)
+        existing = next((h.to_dict() for h in active if h.scope == scope and h.target == target), None)
+        covering = reader.hold_cover(repo)  # includes the wait to be restarted, as the rows' `held_by` does
+        covers = []
+        for issue in issues:
+            row = by_issue.get(issue) or {}
+            covers.append({"issue": issue, "title": row.get("title") or titles.get(issue),
+                           "status": row.get("status"), "stage": row.get("stage"),
+                           "running": _flow_running(repo, row),
+                           "held_by": covering(issue)})
+        return {"scope": scope, "target": target, "covers": covers, "existing": existing}
+
     def _precedents(self, query: Dict[str, List[str]]) -> Any:
         return precedents.load(self._repo(self._param(query, "repo")))
 
@@ -653,7 +737,8 @@ class TowerApp:
             all_rows = _with_links(repo, all_rows, flows)
         rows = [t for t in all_rows if t.get("issue") == detail["issue"]]
         ticket = rows[0] if rows else {}
-        detail["priority"] = ticket.get("priority") or "normal"
+        prio = ticket.get("priority")
+        detail["priority"] = tickets.PRIORITY_DEFAULT if prio is None else prio
         detail["epic"] = epic
         try:  # the epic group the ticket shares rulings with (heals.group_of), for "make this a rule"
             group = heals.group_of(repo, detail["issue"])
@@ -739,7 +824,8 @@ class TowerApp:
         if provider is None:
             raise ApiError(400, "no issue provider for %s" % repo)
         try:
-            return addplan.build(repo, issue, provider, title=title, priority=data.get("priority") or "normal",
+            # No (or a null) priority means not given, so an untouched web add never overwrites (#1129 D6).
+            return addplan.build(repo, issue, provider, title=title, priority=data.get("priority"),
                                  requires=links["requires"], related=links["related"])
         except ValueError as exc:
             raise ApiError(400, _one_line(str(exc))) from None
@@ -889,6 +975,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     server: "TowerServer"
     protocol_version = "HTTP/1.1"
+    # Idle keep-alive sockets (a closed tab, a recycled browser connection) must not pin a thread forever.
+    # The stdlib treats a timeout in handle_one_request as "close this connection".
+    timeout = 60
 
     def _dispatch(self) -> None:
         body = b""
@@ -931,10 +1020,24 @@ class _Handler(BaseHTTPRequestHandler):
         return
 
 
+_CLIENT_GONE = (ConnectionResetError, BrokenPipeError, ConnectionAbortedError)
+
+
 class TowerServer(ThreadingHTTPServer):
     daemon_threads = True
     app: TowerApp
     _saved_home: Optional[Tuple[bool, Optional[str]]] = None
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        """A client that hangs up (reset, broken pipe) is not a server fault: say so in one line.
+        Every other exception keeps the stdlib's full traceback."""
+        exc = sys.exc_info()[1]
+        if isinstance(exc, _CLIENT_GONE):
+            host, port = client_address[0], client_address[1]
+            print("tower: client %s:%s disconnected (%s)" % (host, port, type(exc).__name__),
+                  file=sys.stderr, flush=True)
+            return
+        super().handle_error(request, client_address)
 
     def server_close(self) -> None:
         super().server_close()

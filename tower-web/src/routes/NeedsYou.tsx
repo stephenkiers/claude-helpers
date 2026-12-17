@@ -1,19 +1,36 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { OrchestratorNotice } from "../components/OrchestratorNotice";
 import { SearchBox } from "../components/SearchBox";
 import { TicketRow } from "../components/TicketRow";
+import { type Drafts, isPicked } from "../drafts";
 import { groupByEpic } from "../epicGroups";
+import {
+  keyOf,
+  pickActive,
+  ticketDomId,
+  useJump,
+  useJumpOnActiveChange,
+  useSetAside,
+} from "../focus";
+import { insertAtRank, useInFlight } from "../inflight";
+import { PRIORITY_URGENT } from "../priority";
 import { matchesQuery, type SearchFields } from "../search";
 import type { NeedsEntry, Snapshot } from "../types";
 
 function visible(snapshot: Snapshot, e: NeedsEntry): boolean {
-  const hidden = snapshot.view.repos[e.repo]?.shown === false;
-  // A stop is never hidden (scripts/tower/needs.py): a quietly failed ticket must reach the human.
-  return !hidden || e.priority === "urgent" || e.kind === "stop";
+  // A hidden repo is never shown, stops and priority 100 included (#1130).
+  return snapshot.view.repos[e.repo]?.shown !== false;
 }
 
-function keyOf(e: NeedsEntry): string {
-  return `${e.repo}#${e.issue}`;
+function hasDraft(key: string): boolean {
+  try {
+    const saved = localStorage.getItem(`tower:drafts:${key}`);
+    // Words already sent are kept on screen but are not unsent work.
+    const drafts: Drafts = JSON.parse(saved ?? "{}");
+    return Object.values(drafts).some(isPicked);
+  } catch {
+    return false;
+  }
 }
 
 function worktreeOf(snapshot: Snapshot, e: NeedsEntry): string | null {
@@ -33,7 +50,6 @@ function needsFields(e: NeedsEntry): SearchFields {
     issue: e.issue,
     title: e.title,
     stage: e.stage,
-    priority: e.priority,
     repo: e.repo,
     epic: e.epic ?? null,
     kind: e.kind,
@@ -59,80 +75,157 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   const serverShownKeys = serverShown.map(keyOf);
 
   // Sticky order: rows on screen keep their place; new rows append in server order. Re-sort adopts the server order.
-  // New keys are appended during render (adjust-state-while-rendering), not in an effect, so a refetch never
+  // A ticket you sent something for that left and came back is inserted at its server rank instead.
+  // New keys are added during render (adjust-state-while-rendering), not in an effect, so a refetch never
   // paints a frame with the stale order.
   const [storedOrder, setStoredOrder] = useState<string[]>(() => serverKeys);
+  const returning = useRef<Set<string>>(new Set());
   const fresh = serverKeys.filter((k) => !storedOrder.includes(k));
-  const order = fresh.length > 0 ? [...storedOrder, ...fresh] : storedOrder;
+  let order = storedOrder;
+  for (const k of fresh) {
+    order = returning.current.has(k)
+      ? insertAtRank(order, k, serverKeys)
+      : [...order, k];
+  }
   if (fresh.length > 0) setStoredOrder(order);
   // The last entry seen per key, so a row that left the snapshot stays in place (read-only) until Re-sort.
   // Written during render on purpose: each write stores the current props' entry under its own key, so it is
   // idempotent and a StrictMode double render writes the same values. Keep any write added here idempotent.
   const lastSeen = useRef<Map<string, NeedsEntry>>(new Map());
   for (const entry of serverList) lastSeen.current.set(keyOf(entry), entry);
-  // Keys that already got the expanded default; a key gets it once, the first time it is the listed top.
-  const defaulted = useRef<Set<string>>(new Set());
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  // Rows the reader opened by hand. The active ticket is open too (see focus.ts); a row collapsed by hand is
+  // set aside, so the next ticket becomes the active one.
+  const [openByHand, setOpenByHand] = useState<ReadonlySet<string>>(new Set());
+  const aside = useSetAside();
+  const jump = useJump();
+
+  // Tickets with a command on its way. Their rows stay mounted but hidden, so a failure brings back the
+  // typed text and the error.
+  const flights = useInFlight(snapshot, lastSeen.current);
+  // What the human has put into a row: a row they are using is kept, greyed, when it leaves the list.
+  const typed = useRef<Set<string>>(new Set());
+  const opened = useRef<Set<string>>(new Set());
+  const wasSent = useRef<Set<string>>(new Set());
+
+  useLayoutEffect(() => {
+    const drop: string[] = [];
+    const rerank: string[] = [];
+    for (const key of order) {
+      const flight = flights.get(key);
+      const live = serverSet.has(key);
+      if (live) returning.current.delete(key);
+      if (flight) wasSent.current.add(key);
+      const sent = wasSent.current.has(key);
+      if (!live) {
+        const using =
+          typed.current.has(key) ||
+          (opened.current.has(key) && openByHand.has(key)) ||
+          hasDraft(key);
+        if (sent || !using) drop.push(key);
+      } else if (sent && !flight) {
+        wasSent.current.delete(key);
+        if (flights.changed(key)) {
+          typed.current.delete(key);
+          rerank.push(key);
+        }
+      }
+    }
+    if (drop.length === 0 && rerank.length === 0) return;
+    for (const key of drop) {
+      if (wasSent.current.delete(key)) returning.current.add(key);
+      lastSeen.current.delete(key);
+      typed.current.delete(key);
+      opened.current.delete(key);
+    }
+    let next = order.filter((k) => !drop.includes(k));
+    for (const key of rerank) next = insertAtRank(next, key, serverKeys);
+    setStoredOrder(next);
+  });
 
   const listed = order.flatMap((key) => {
     const entry = lastSeen.current.get(key);
     if (!entry || !visible(snapshot, entry)) return [];
     return [{ key, entry, readOnly: !serverSet.has(key) }];
   });
+  const waiting = listed.filter((d) => !flights.has(d.key));
 
-  const shown = listed.filter(({ entry }) =>
+  const matching = listed.filter(({ entry }) =>
     matchesQuery(needsFields(entry), query),
   );
+  const shown = matching.filter((d) => !flights.has(d.key));
 
-  const top = listed[0]?.key;
-  useEffect(() => {
-    if (top === undefined || defaulted.current.has(top)) return;
-    defaulted.current.add(top);
-    setExpanded((prev) => new Set(prev).add(top));
-  }, [top]);
+  const activeRow = pickActive(waiting, aside.isAside);
+  const active = activeRow?.key;
+  const isExpanded = (key: string) => key === active || openByHand.has(key);
+  useJumpOnActiveChange(
+    activeRow
+      ? {
+          key: activeRow.key,
+          id: ticketDomId(activeRow.entry.repo, activeRow.entry.issue),
+        }
+      : undefined,
+    jump,
+  );
 
   // Changed rows: every listed row that left the snapshot, plus every listed live row whose index differs
   // from its index in the server's (filtered) order. The count is positional (the plan's "keys whose position
   // differs"), so one new ticket the server ranks first, which appends at the bottom, shifts and counts every row.
-  // Rows hidden by the repo filter are not counted.
-  const present = listed.filter((d) => !d.readOnly).map((d) => d.key);
-  const moved = present.filter((k, i) => serverShownKeys[i] !== k).length;
-  const vanished = listed.length - present.length;
+  // Rows hidden by the repo filter or in flight are not counted.
+  const present = waiting.filter((d) => !d.readOnly).map((d) => d.key);
+  const ranked = serverShownKeys.filter((k) => !flights.has(k));
+  const moved = present.filter((k, i) => ranked[i] !== k).length;
+  const vanished = waiting.length - present.length;
   const changed = moved + vanished;
   const hasChanges = changed > 0;
 
   // Count urgent entries that are hidden by the search
-  const urgentHidden = listed.filter(
+  const urgentHidden = waiting.filter(
     ({ entry }) =>
-      entry.priority === "urgent" && !matchesQuery(needsFields(entry), query),
+      entry.priority >= PRIORITY_URGENT &&
+      !matchesQuery(needsFields(entry), query),
   ).length;
 
   // Render OrchestratorNotice for each repo in serverShown
   const repoNotices = [...new Set(serverShown.map((e) => e.repo))];
 
   const isSearching = query.trim() !== "";
+  const matchingOrSent = listed.filter(
+    (d) => flights.has(d.key) || matching.includes(d),
+  );
 
-  const row = ({ key, entry, readOnly }: (typeof shown)[number]) => (
-    <TicketRow
+  const row = ({ key, entry, readOnly }: (typeof matching)[number]) => (
+    <div
       key={key}
-      entry={entry}
-      worktree={worktreeOf(snapshot, entry)}
-      expanded={expanded.has(key)}
-      onToggle={() => {
-        setExpanded((prev) => {
-          const next = new Set(prev);
-          if (next.has(key)) {
-            next.delete(key);
+      hidden={flights.has(key)}
+      onInputCapture={() => typed.current.add(key)}
+    >
+      <TicketRow
+        entry={entry}
+        held={entry.held_by}
+        worktree={worktreeOf(snapshot, entry)}
+        expanded={isExpanded(key)}
+        setAside={aside.isAside(entry) && !isExpanded(key)}
+        onToggle={() => {
+          opened.current.add(key);
+          const opening = !isExpanded(key);
+          setOpenByHand((prev) => {
+            const next = new Set(prev);
+            if (opening) next.add(key);
+            else next.delete(key);
+            return next;
+          });
+          if (opening) {
+            aside.release(key);
+            jump(ticketDomId(entry.repo, entry.issue));
           } else {
-            next.add(key);
+            aside.setAside(entry);
           }
-          return next;
-        });
-      }}
-      color={snapshot.repo_meta?.[entry.repo]?.color ?? null}
-      issueUrlBase={snapshot.repo_meta?.[entry.repo]?.issue_url_base ?? null}
-      readOnly={readOnly}
-    />
+        }}
+        color={snapshot.repo_meta?.[entry.repo]?.color ?? null}
+        issueUrlBase={snapshot.repo_meta?.[entry.repo]?.issue_url_base ?? null}
+        readOnly={readOnly}
+      />
+    </div>
   );
 
   return (
@@ -148,7 +241,7 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
         query={query}
         onChange={setQuery}
         shown={shown.length}
-        total={listed.length}
+        total={waiting.length}
         urgentHidden={urgentHidden > 0 ? urgentHidden : undefined}
       />
       <label className="flex items-center gap-1 text-sm">
@@ -159,7 +252,7 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
         />
         Group by epic
       </label>
-      {listed.length === 0 && !isSearching && (
+      {waiting.length === 0 && !isSearching && (
         <p className="text-slate-500">Nothing is waiting on you.</p>
       )}
       {hasChanges && (
@@ -177,17 +270,34 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
         </button>
       )}
       {byEpic
-        ? groupByEpic(shown, (d) => d.entry.epic).flatMap((g, groupIdx) => [
-            <h2
-              key={`epic-heading-${groupIdx}`}
-              className="text-xs font-semibold uppercase text-slate-500 mt-2"
-              data-testid="epic-heading"
-            >
-              {g.label}
-            </h2>,
-            ...g.items.map((item) => row(item)),
-          ])
-        : shown.map(row)}
+        ? groupByEpic(matchingOrSent, (d) => d.entry.epic).flatMap(
+            (g, groupIdx) => [
+              <h2
+                hidden={g.items.every((d) => flights.has(d.key))}
+                key={`epic-heading-${groupIdx}`}
+                className="text-xs font-semibold uppercase text-slate-500 mt-2"
+                data-testid="epic-heading"
+              >
+                {g.label}
+              </h2>,
+              ...g.items.map((item) => row(item)),
+            ],
+          )
+        : matchingOrSent.map(row)}
+      {flights.size > 0 && (
+        <section aria-label="In progress" className="text-sm text-slate-600">
+          <h2 className="text-xs font-semibold uppercase text-slate-500">
+            In progress
+          </h2>
+          <ul>
+            {[...flights.entries()].map(([key, f]) => (
+              <li key={key}>
+                {key} · {f.what} · {f.state}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </div>
   );
 }

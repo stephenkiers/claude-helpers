@@ -1,6 +1,7 @@
 """
 The inbox (PLAN.md section 10): every flow's state, cost and elapsed time, and everything that is
-waiting for the human, grouped as questions, merge gates and stops, oldest first.
+waiting for the human, grouped as questions, merge gates and stops. Each section is sorted by the Needs You
+score (`scripts/flow3/score.py`), highest first, with the shared tie-breakers.
 
 `collect` gathers plain data (what `inbox --json` prints); `render` turns it into text.
 
@@ -19,9 +20,11 @@ read-only liveness probe and tolerant event reader.
 
 import re
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
-from scripts.flow3 import dead_driver, mainsweep, questions, record, reply_state, state
+from scripts.flow3 import (agents, dead_driver, hold, mainsweep, paths, questions, record, reply_state, score, shutdown,
+                           state, tickets)
+from scripts.flow3.types import HUMAN_ANSWER
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
 
@@ -38,6 +41,15 @@ def is_running(flow: FlowDir) -> bool:
         return True
     except OSError:
         return False
+
+
+def is_busy(flow: FlowDir, status: Optional[str] = None) -> bool:
+    """True when the flow is executing: its status is running, or a live process holds its run lock.
+
+    Safe for read-only callers: it never creates the lock file.
+    """
+    status = status or flow.flow_state().status
+    return status == "running" or ((flow.path / ".run.lock").exists() and is_running(flow))
 
 
 parse_ts = record.parse_ts
@@ -77,6 +89,25 @@ def last_ts(events: List[Dict[str, Any]], kind: str) -> str:
     return ""
 
 
+def last_human_answer(events: Sequence[Mapping[str, Any]], at: str) -> str:
+    """The ts of the latest human_answer event at or before `at`; '' when there is none or `at` does not parse.
+    Times are compared parsed, not as strings."""
+    limit = score.parse_moment(at)
+    if limit is None:
+        return ""
+    best = ""
+    best_at = None
+    for row in events:
+        if row.get("kind") != HUMAN_ANSWER:
+            continue
+        when = score.parse_moment(row.get("ts"))
+        if when is None or when > limit:
+            continue
+        if best_at is None or when >= best_at:
+            best, best_at = str(row.get("ts")), when
+    return best
+
+
 def blocked_view(raw: Any, released: Any = None) -> Optional[Dict[str, Any]]:
     """The stop's blocked record with only the known string and list fields kept, or None when absent.
     `released` is the stop's released list: the view's `released` is true when every blocked file is already in
@@ -102,6 +133,15 @@ def last_refusal(tried: Any) -> Optional[str]:
     return refusals[-1] if refusals else None
 
 
+def split_into(doc: Dict[str, Any], st: Any) -> List[int]:
+    """The tickets a flow was split into (its `split` stop), in filing order; [] for any other flow."""
+    if st.status != "stopped" or st.stop is None or st.stop.cls != "split":
+        return []
+    plan = (doc.get("data") or {}).get("plan")
+    filed = ((plan or {}).get("split") or {}).get("filed") if isinstance(plan, dict) else None
+    return [int(r["number"]) for r in filed or [] if isinstance(r, dict) and isinstance(r.get("number"), int)]
+
+
 def build_row(flow: FlowDir, events: List[Dict[str, Any]],
               alive: Callable[[FlowDir, str], bool]) -> Dict[str, Any]:
     """One flow's summary row, built from an events list already read by the caller.
@@ -119,6 +159,7 @@ def build_row(flow: FlowDir, events: List[Dict[str, Any]],
         if row.get("kind") == "budget_soft":
             soft = row
     return {
+        "split_into": split_into(doc, st),
         "name": flow.name, "repo": str(doc.get("repo") or ""), "issue": int(doc.get("issue") or 0),
         "title": str(doc.get("title") or ""), "stage": st.stage, "status": st.status,
         "review_round": st.review_round, "sendbacks": st.sendbacks,
@@ -147,8 +188,9 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
         batch = questions.open_batch(flow)
         item: Dict[str, Any] = dict(base)
         if batch is None:
+            # No batch: the arrival is a guess, so no quick-return bonus (last_answer '').
             item.update(since=last_ts(events, "park") or row["last_activity"], cards=[], markdown="",
-                        note="parked, but no open question batch is recorded")
+                        note="parked, but no open question batch is recorded", last_answer="", answered_at="")
         else:
             cards = [c for c in batch.get("cards") or [] if isinstance(c, dict) and c.get("status") == "open"]
             if cards:  # a reply on file that did not release the flow says why (#984)
@@ -157,21 +199,29 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
                     reply_state.replies_on_file(flow.path)) or ""
             else:
                 note = "every question is answered; the flow continues when the answer is sent"
-            item.update(since=str(batch.get("created") or "") or row["last_activity"], cards=cards,
-                        markdown=questions.render_md(batch), note=note)
+            arrived = str(batch.get("created") or "")
+            item.update(since=arrived or row["last_activity"], cards=cards,
+                        markdown=questions.render_md(batch), note=note,
+                        last_answer=last_human_answer(events, arrived) if arrived else "",
+                        answered_at=str(batch.get("answered_at") or ""))
         return ("questions", item)
     if row["status"] == "merge_gate":
         item = dict(base)
         head = flow.data("ship").get("head")
-        item.update(since=last_ts(events, "merge_gate") or row["last_activity"],
+        gate_at = last_ts(events, "merge_gate")
+        item.update(since=gate_at or row["last_activity"],
+                    last_answer=last_human_answer(events, gate_at) if gate_at else "",
                     created=row["created"],
                     see="%s gate %d" % (DRIVER, row["issue"]),
                     head=head if isinstance(head, str) and _HEAD_RE.fullmatch(head) else None)
         return ("merge_gates", item)
     if row["status"] == "stopped":
         stop = record.read_stop(flow) or {}
+        if stop.get("cls") == "split":  # finished on purpose: its sub-tickets carry the work, nothing to show
+            return None
         item = dict(base)
-        stopped_at = last_ts(events, "stop") or row["last_activity"]
+        stop_event_at = last_ts(events, "stop")
+        stopped_at = stop_event_at or row["last_activity"]
         wt = stop.get("worktree")
         if not (isinstance(wt, str) and wt):
             wt = flow.get("worktree")
@@ -182,7 +232,8 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
                     git_in_progress=record.git_in_progress(flow), last_refusal=last_refusal(stop.get("tried")),
                     cls=str(stop.get("cls") or ""),
                     reason=str(stop.get("reason") or ""), evidence=stop.get("evidence"),
-                    resume_command=str(stop.get("resume_command") or ""))
+                    resume_command=str(stop.get("resume_command") or ""),
+                    last_answer=last_human_answer(events, stop_event_at) if stop_event_at else "")
         item["dirty_protected"] = record.protected_dirty(flow, item["dirty"])
         return ("stops", item)
     if row["status"] == "running":
@@ -207,7 +258,8 @@ def _dead_driver_item(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str,
     item.update(since=row["last_activity"] or row["created"], stale=False, blocked=None, worktree=wt,
                 dirty=record.uncommitted(wt or ""), git_in_progress=record.git_in_progress(flow),
                 last_refusal=None, cls="driver-died", reason=dead_driver.describe(last, tail),
-                evidence=str(log) if log.is_file() else None, resume_command=resume_command(flow), log_tail=tail)
+                evidence=str(log) if log.is_file() else None, resume_command=resume_command(flow), log_tail=tail,
+                last_answer="")
     item["dirty_protected"] = record.protected_dirty(flow, item["dirty"])
     return ("stops", item)
 
@@ -225,10 +277,67 @@ def flow_entry(flow: FlowDir, events: List[Dict[str, Any]], alive: Callable[[Flo
     return row, item_for(flow, row, events, now)
 
 
+def not_restarted(repo: str, issue: int) -> Optional[str]:
+    """Why a flow parked by a shutdown is not being resumed, else None.
+
+    The reason of a skipped entry; or, for a pending entry of a starting record whose flow has no live driver but
+    still has agent records live, how to clear them. Creates no files; an error while checking agents gives None.
+    """
+    skipped = shutdown.skip_reason(repo, issue)
+    if skipped is not None:
+        return skipped
+    try:
+        rec = shutdown.load()
+        if rec is None or rec.phase != "starting":
+            return None
+        entry = next((e for e in rec.entries if (e.repo, e.issue) == (repo, issue)), None)
+        if entry is None or entry.status != "pending":
+            return None
+        flow_path = paths.flow_home() / repo / entry.flow
+        adir = flow_path / "agents"
+        # Agents first: the run lock is probed only for a flow that has some.
+        if not agents.live(adir) or shutdown.driver_live(flow_path):
+            return None
+        return agents.leftover_note(adir) or None
+    except Exception:
+        return None
+
+
+def _held_by(row: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The holds that cover this row's issue, as dicts, plus the wait for Tower after a shutdown; [] for a finished
+    flow, and on any error (a hold must never break a status line). Also sets the row's `shutdown_skip` when the
+    flow was not restarted."""
+    if row.get("status") == "done":
+        return []
+    try:
+        repo, issue = str(row["repo"]), int(row["issue"])
+        skipped = not_restarted(repo, issue)
+        if skipped is not None:
+            row["shutdown_skip"] = skipped
+        out =[h.to_dict() for h in hold.holds_for(repo, issue) if h.scope != hold.SHUTDOWN_SCOPE]
+        cover = hold.shutdown_cover(repo, issue)  # a drain, or the wait to be restarted
+        if cover is not None:
+            out.append(cover[1])
+        return out
+    except Exception:
+        return []
+
+
+def _awaiting_restart(row: Mapping[str, Any]) -> bool:
+    """True when the flow's shutdown hold is the wait to be restarted, not a drain. False on any error."""
+    try:
+        cover = hold.shutdown_cover(str(row["repo"]), int(row["issue"]))
+    except Exception:
+        return False
+    return cover is not None and cover[0] == "waiting"
+
+
 def flow_row(flow: FlowDir, events: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
-    """One flow's summary: stage, status, cost, elapsed, and whether it is over its soft budget."""
+    """One flow's summary: stage, status, cost, elapsed, whether it is over its soft budget, and `held_by`."""
     rows = flow.events() if events is None else events
-    return build_row(flow, rows, lambda f, _status: is_running(f))
+    row = build_row(flow, rows, lambda f, _status: is_running(f))
+    row["held_by"] = _held_by(row)
+    return row
 
 
 def _failed_read(flow: FlowDir, events: List[Dict[str, Any]]) -> str:
@@ -240,18 +349,39 @@ def _failed_read(flow: FlowDir, events: List[Dict[str, Any]]) -> str:
     return "its question, stop or ship records"
 
 
-def collect(repo: Optional[str], now: Optional[datetime] = None) -> Dict[str, Any]:
-    """Everything the inbox shows, as plain data. `repo` None means every repo."""
+_SECTION_KIND = {"questions": "question", "merge_gates": "merge_gate", "stops": "stop"}
+
+
+def _waiting_secs(item: Mapping[str, Any], moment: datetime) -> float:
+    since = score.parse_moment(item.get("since"))
+    return (moment - since).total_seconds() if since is not None else 0.0
+
+
+def collect(repo: Optional[str], now: Optional[datetime] = None, *,
+            skip_repos: FrozenSet[str] = frozenset()) -> Dict[str, Any]:
+    """Everything the inbox shows, as plain data. `repo` None means every repo.
+
+    A flow whose repo is in `skip_repos` is left out of the flows, the sections and the day's cost; the result's
+    `hidden_repos` names the skipped repos that have flows. Each item carries `score` and `score_parts` (the
+    ticket's effective priority from the repo's ticket registry), and each section is sorted by `score.order_key`.
+    """
     moment = now or datetime.now(timezone.utc)
+    effective: Dict[str, Dict[int, int]] = {}
+    hidden: set = set()
     today = moment.astimezone(timezone.utc).date().isoformat()
     flows: List[Dict[str, Any]] = []
     waiting_q: List[Dict[str, Any]] = []
     gates: List[Dict[str, Any]] = []
     stops: List[Dict[str, Any]] = []
+    alerts: List[Dict[str, Any]] = []
     groups = {"questions": waiting_q, "merge_gates": gates, "stops": stops}
     today_cost = 0.0
     today_flows = 0
     for flow in FlowDir.all(repo):
+        repo_name = flow.path.parent.name
+        if repo_name in skip_repos:
+            hidden.add(repo_name)
+            continue
         events: Optional[List[Dict[str, Any]]] = None
         try:
             events = flow.events()
@@ -260,8 +390,25 @@ def collect(repo: Optional[str], now: Optional[datetime] = None) -> Dict[str, An
             source = "events.jsonl" if events is None else _failed_read(flow, events)
             flows.append(unreadable_row(flow.name, flow.path.parent.name, exc, source))
             continue
+        row["held_by"] = _held_by(row)
         flows.append(row)
-        if item is not None:
+        if row["status"] != "done":
+            for ev in record.followup_alerts(events):
+                alerts.append({"flow": row["name"], "repo": row["repo"], "issue": row["issue"],
+                               "finding": ev.get("finding"), "followup": ev.get("issue"),
+                               "severity": ev.get("severity"), "title": ev.get("title"), "how": ev.get("how"),
+                               "ts": ev.get("ts")})
+        # A stop parked by the shutdown, or waiting to be restarted, is not stranded: nothing for the human to do.
+        parked = (item is not None and item[0] == "stops" and item[1].get("cls") == "held"
+                  and "shutdown_skip" not in row and bool(row["held_by"])
+                  and all(h.get("scope") == "shutdown" for h in row["held_by"]))  # a placed hold still shows
+        if item is not None and not parked:
+            if repo_name not in effective:
+                effective[repo_name] = dict(tickets.effective_priorities(tickets.load(repo_name)))
+            priority = effective[repo_name].get(int(item[1].get("issue") or 0), tickets.PRIORITY_DEFAULT)
+            parts = score.score_item(item[1], _SECTION_KIND[item[0]], priority, moment)
+            item[1]["score"] = parts.total
+            item[1]["score_parts"] = parts.as_dict()
             groups[item[0]].append(item[1])
         spent = 0.0
         for ev in events:
@@ -273,11 +420,60 @@ def collect(repo: Optional[str], now: Optional[datetime] = None) -> Dict[str, An
         today_cost += spent
         if spent > 0:
             today_flows += 1
-    for group in (waiting_q, gates, stops):
-        group.sort(key=lambda r: str(r.get("since") or ""))
+    for section, group in groups.items():
+        kind = _SECTION_KIND[section]
+        group.sort(key=lambda r: score.order_key(
+            int(r["score"]), kind, len(r.get("cards") or []) if kind == "question" else 0, _waiting_secs(r, moment)))
     return {"generated": moment.isoformat(), "repo": repo, "flows": flows, "questions": waiting_q,
-            "merge_gates": gates, "stops": stops, "main_red": mainsweep.red_lines(repo),
+            "merge_gates": gates, "stops": stops, "alerts": alerts, "main_red": mainsweep.red_lines(repo),
+            "hidden_repos": sorted(hidden),
             "today": {"date": today, "cost_usd": round(today_cost, 4), "flows": today_flows}}
+
+
+def _held_label(held: Mapping[str, Any], waiting: bool) -> str:
+    scope = held.get("scope")
+    if scope == "repo":
+        return "held (repo)"
+    if scope == "shutdown":
+        return "waiting for Tower (restart)" if waiting else "held (shutdown)"
+    return "held (%s #%s)" % (scope, held.get("target"))
+
+
+def _parked_while_draining(row: Mapping[str, Any]) -> bool:
+    """True when the draining shutdown has recorded this flow to be resumed."""
+    try:
+        rec = shutdown.load()
+    except shutdown.ShutdownError:
+        return False
+    return rec is not None and rec.phase == "draining" and any(
+        (e.repo, e.issue) == (row.get("repo"), row.get("issue")) and e.status in ("pending", "sent")
+        for e in rec.entries)
+
+
+def shutdown_banner() -> List[str]:
+    """The inbox's shutdown lines: while draining, or starting with unresolved entries; [] otherwise. Each skipped
+    flow is listed with its reason."""
+    try:
+        rec = shutdown.load()
+    except shutdown.ShutdownError as exc:
+        return ["SHUTDOWN: %s. No flow can start." % exc]
+    if rec is None:
+        return []
+    unresolved = [e for e in rec.entries if e.status != "resumed"]
+    if rec.phase != "draining" and not unresolved:
+        return []
+    waiting = sum(1 for e in unresolved if e.status != "skipped")
+    if rec.phase == "draining":
+        lines = ["SHUTDOWN: draining since %s; nothing new starts. %d flow(s) parked. "
+                 "Nothing starts until `flow3 startup` (after the restart) or `flow3 shutdown --cancel`; "
+                 "starting Tower live alone does not end the shutdown." % (rec.created, waiting)]
+    elif not waiting:
+        lines = ["SHUTDOWN: finished; %d flow(s) not resumed. Dismiss with `flow3 shutdown --cancel`."
+                 % len(unresolved)]
+    else:
+        lines = ["SHUTDOWN: starting up; %d flow(s) waiting for Tower." % waiting]
+    lines += ["  %s #%d not restarted: %s" % (e.repo, e.issue, e.reason) for e in unresolved if e.status == "skipped"]
+    return lines
 
 
 def _flow_line(row: Dict[str, Any]) -> str:
@@ -285,10 +481,20 @@ def _flow_line(row: Dict[str, Any]) -> str:
         return "  %-40s UNREADABLE: %s (skipped; the other flows are shown normally)" % (
             "%s/%s" % (row["repo"], row["name"]), row["unreadable"])
     status = row["status"]
-    if status == "running" and not row["alive"]:
-        status = "running (no live process: resume it)"
+    held = (row.get("held_by") or [None])[0]
+    if status == "running":
+        if not row["alive"]:
+            status = "running (no live process: resume it)"
+        if held and not _awaiting_restart(row):  # a flow waiting to restart is not about to hold
+            status += " (will hold after this step)"
+    elif held:
+        status = _held_label(held, _awaiting_restart(row) and row.get("shutdown_skip") is None)
     line = "  %-40s %-10s %-26s $%.2f  %s" % ("%s/%s" % (row["repo"], row["name"]), row["stage"], status, row["cost_usd"],
                                              fmt_secs(row["elapsed_secs"]))
+    if row.get("shutdown_skip") is not None:
+        line += "\n    not restarted: %s" % row["shutdown_skip"]
+    elif status != "running" and _parked_while_draining(row):
+        line += "\n    parked for the restart: waiting for Tower once the shutdown ends"
     if row["over_soft_budget"]:
         soft = row.get("soft_usd")
         line += "\n    over its soft budget%s (the flow keeps going)" % (" of $%.2f" % float(soft) if soft else "")
@@ -296,8 +502,15 @@ def _flow_line(row: Dict[str, Any]) -> str:
 
 
 def status_table(data: Dict[str, Any]) -> str:
-    """The flow list and the day's total (what `status` prints)."""
-    lines = ["FLOWS"]
+    """The flow list and the day's total (what `status` prints), after any alerts for high or critical review
+    findings filed as follow-up issues (#1117), which come first."""
+    lines: List[str] = []
+    alerts = data.get("alerts") or []
+    if alerts:
+        lines.append("ALERTS: HIGH/CRITICAL FINDINGS FILED AS FOLLOW-UPS (%d)" % len(alerts))
+        lines += [record.alert_line(a["issue"], a["flow"], dict(a, issue=a.get("followup"))) for a in alerts]
+        lines.append("")
+    lines.append("FLOWS")
     lines += [_flow_line(r) for r in data["flows"]] or ["  (none)"]
     today = data["today"]
     lines.append("")
@@ -307,17 +520,23 @@ def status_table(data: Dict[str, Any]) -> str:
 
 def render(data: Dict[str, Any]) -> str:
     """The inbox as text."""
-    out: List[str] = [status_table(data), ""]
+    banner = shutdown_banner()  # `status` prints its own line, so the banner is not part of `status_table`
+    out: List[str] = (banner + [""] if banner else []) + [status_table(data), ""]
     red = data.get("main_red") or []
     if red:  # a red regression sweep of the default branch (#792): loud, above everything else
         out += ["DEFAULT BRANCH RED (%d)" % len(red)] + ["  " + line for line in red] + [""]
     qs, gates, stops = data["questions"], data["merge_gates"], data["stops"]
+    hidden = data.get("hidden_repos") or []
+    hidden_line = ("Hidden in Tower, not listed: %s. Use --repo NAME to see one." % ", ".join(hidden)) if hidden else ""
     if not (qs or gates or stops):
         out.append("Nothing is waiting for you.")
+        if hidden_line:
+            out += ["", hidden_line]
         return "\n".join(out) + "\n"
     out.append("QUESTIONS (%d)" % len(qs))
     for q in qs:
-        out += ["", "=== #%s %s (waiting since %s) ===" % (q["issue"], q["title"], q["since"][:19]), ""]
+        out += ["", "=== #%s %s (waiting since %s, score %s) ===" % (q["issue"], q["title"], q["since"][:19],
+                                                                   q.get("score", 0)), ""]
         if q["markdown"]:
             out.append(q["markdown"].rstrip())
         if q["note"]:
@@ -329,14 +548,15 @@ def render(data: Dict[str, Any]) -> str:
         out.append("  (none)")
     out += ["", "MERGE GATES (%d)" % len(gates)]
     for g in gates:
-        out.append("  #%s %s (waiting since %s)" % (g["issue"], g["title"], g["since"][:19]))
+        out.append("  #%s %s (waiting since %s, score %s)" % (g["issue"], g["title"], g["since"][:19],
+                                                              g.get("score", 0)))
         out.append("    see the gate screen: %s" % g["see"])
         out.append("    then: %s merge %d --merge | --send-back NOTES | --stop" % (DRIVER, g["issue"]))
     if not gates:
         out.append("  (none)")
     out += ["", "STOPS (%d)" % len(stops)]
     for s in stops:
-        out.append("  #%s %s (stopped %s)" % (s["issue"], s["title"], s["since"][:19]))
+        out.append("  #%s %s (stopped %s, score %s)" % (s["issue"], s["title"], s["since"][:19], s.get("score", 0)))
         out.append("    class: %s" % s["cls"])
         out.append("    why:   %s" % s["reason"])
         out.append("    evidence: %s" % (s["evidence"] or "none recorded"))
@@ -349,4 +569,6 @@ def render(data: Dict[str, Any]) -> str:
         out.append("    resume: %s" % s["resume_command"])
     if not stops:
         out.append("  (none)")
+    if hidden_line:
+        out += ["", hidden_line]
     return "\n".join(out) + "\n"

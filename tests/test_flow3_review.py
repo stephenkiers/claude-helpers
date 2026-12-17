@@ -31,11 +31,11 @@ os.environ["FLOW3_FAKE_LOG"] = str(LOG)
 from _test_harness import Harness  # noqa: E402
 from _template_repo import seeded_repo  # noqa: E402
 
-from scripts.flow3 import config, context, heal, mergegate, questions, repoconfig, runner  # noqa: E402
+from scripts.flow3 import config, context, heal, mergegate, questions, repoconfig, runner, stakes  # noqa: E402
 from scripts.flow3.provider import ProviderError  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3 import retry  # noqa: E402
-from scripts.flow3.steps import common, review  # noqa: E402
+from scripts.flow3.steps import common, review, review_route  # noqa: E402
 from scripts.flow3.steps import plan as plan_mod  # noqa: E402
 from scripts.flow3.types import FlowStop, StageResult  # noqa: E402
 
@@ -357,50 +357,209 @@ box.flow.set_data("sendback", {"notes": "n", "handled": False})
 res = review.run(box.ctx)
 h.test_result("empty diff with an unhandled sendback still needs a fix", res.info == {"fix_needed": True}, str(res))
 
-# ---- round 1 reviews only the fix diff --------------------------------------------------------
+# ---- round 1 reviews only the fix diff, with one fix review (#1117) --------------------------------
 
 box = Box()
 c0 = box.commit("src/a.py", "ROUND0_CONTENT = 1\n")
 box.flow.set_data("review", {"rounds": [{"round": 0, "from": box.base, "to": c0, "findings": [], "triage": {},
                                          "measurements": [], "gut_check": "", "answers": {}}]})
 box.commit("src/b.py", "ROUND1_CONTENT = 2\n" + BIG)
-script(nick_scouts())
+script([])
 res = review.run(box.ctx)
-sweeps = invocations("review_scout")
+fr = invocations("fix_review")
 rr = data(box)["rounds"]
 h.test_result("round 1 reviews rounds[0].to..HEAD only",
-              len(sweeps) == 6 and all("ROUND1_CONTENT" in r["prompt"] and "ROUND0_CONTENT" not in r["prompt"] for r in sweeps)
+              len(fr) == 1 and "ROUND1_CONTENT" in fr[0]["prompt"] and "ROUND0_CONTENT" not in fr[0]["prompt"]
               and len(rr) == 2 and rr[1]["round"] == 1 and rr[1]["from"] == c0, str(counts()))
+h.test_result("round 1 on the full path: exactly one fix_review call, no sweep, promote or Carl",
+              counts() == {"fix_review": 1} and rr[1]["mode"] == "fix_review" and rr[1]["promoted"] == [review.FIX_REVIEW],
+              str(counts()))
+done = [e for e in box.flow.events() if e.get("kind") == "review_round_done"]
+h.test_result("round 1 records what it found for ticket-costs",
+              [(e["round"], e["mode"], e["findings"], e["majors"]) for e in done] == [(1, "fix_review", 0, 0)], str(done))
+
+# ---- round 1: a fix the fix verifier ruled not landed is an open finding again -------------------
+
+box = Box()
+c0 = box.commit("src/a.py", "a = 1\n")
+orig = {"id": "r0-1", "lens": "Uncle Bob", "file": "src/a.py", "line": 1, "severity": "high", "title": "loop leaks",
+        "detail": "the loop leaks a handle", "suggestion": "close it", "bucket": "doing_it", "status": "confirmed"}
+box.flow.set_data("review", {"rounds": [{"round": 0, "from": box.base, "to": c0, "findings": [orig],
+                                         "triage": {"doing_it": [{"finding_id": "r0-1", "fix": "close it"}]},
+                                         "measurements": [], "gut_check": "", "answers": {}}]})
+box.flow.set_data("fix", {"rounds": [{"round": 0, "fixed": [], "not_landed": ["r0-1"],
+                                      "evidence": {"r0-1": "the handle is still open on line 1"}}]})
+box.commit("src/a.py", "a = 2\n" + BIG)
+script([verdicts({"r1-1": "confirmed"}), triage(doing=["r1-1"])])
+res = review.run(box.ctx)
+tri = invocations("triage")
+r1 = data(box)["rounds"][1]
+h.test_result("a not-landed fix comes back as a round-1 finding in triage's input",
+              len(tri) == 1 and "Not fixed yet: loop leaks" in tri[0]["prompt"]
+              and r1["findings"][0]["repeat_of"] == "r0-1" and r1["findings"][0]["severity"] == "high"
+              and "still open on line 1" in r1["findings"][0]["detail"], str(r1["findings"]))
+op = review.open_findings(box.flow)
+h.test_result("open_findings lists the carried finding, not its original", [f["id"] for f in op] == ["r1-1"], str(op))
+
+# ---- round 1: a finding round 0 already raised records repeat_of (#1118) ---------------------------
+
+box = Box()
+c0 = box.commit("src/a.py", "a = 1\n")
+seen = dict(finding("cache key ignores the locale"), id="r0-1", status="confirmed")
+box.flow.set_data("review", {"rounds": [{"round": 0, "from": box.base, "to": c0, "findings": [seen], "triage": {},
+                                         "measurements": [], "gut_check": "", "answers": {}}]})
+box.commit("src/a.py", "a = 2\n" + BIG)
+script([{"role": "fix_review", "output": {"findings": [finding("Cache key ignores the locale."),
+                                                        finding("brand new thing", file="src/z.py")]}},
+        verdicts({"r1-1": "confirmed", "r1-2": "confirmed"}), triage(doing=["r1-1", "r1-2"])])
+review.run(box.ctx)
+r1 = data(box)["rounds"][1]
+h.test_result("round 1: the repeat names its round-0 twin, the new finding does not",
+              [(f["id"], f.get("repeat_of")) for f in r1["findings"]] == [("r1-1", "r0-1"), ("r1-2", None)]
+              and r1["prior_dedupe"] == {"r1-1": "r0-1"}, str(r1["findings"]))
+
+# ---- Security Sage joins a fix review only when a fix touched security ---------------------------
+
+sec = {"id": "r0-1", "lens": "Security Sage", "file": "src/auth.py", "severity": "high", "title": "t"}
+plain = {"id": "r0-2", "lens": "Uncle Bob", "file": "src/a.py", "severity": "low", "title": "t"}
+rounds0 = [{"round": 0, "findings": [sec, plain]}]
+h.test_result("sage_wanted: a fixed security finding, or a delta in a security finding's file",
+              review.sage_wanted(rounds0, {"fixed": ["r0-1"]}, ["src/a.py"])
+              and review.sage_wanted(rounds0, {"fixed": ["r0-2"]}, ["src/auth.py"])
+              and not review.sage_wanted(rounds0, {"fixed": ["r0-2"]}, ["src/a.py"]))
+flagged = {"id": "r0-3", "lens": "Uncle Bob", "file": "./src/keys.py", "severity": "medium", "title": "t",
+           "security": True}
+rounds_flag = [{"round": 0, "findings": [flagged, plain]}]
+h.test_result("sage_wanted: a security flag with a plain lens counts (#1117)",
+              review.sage_wanted(rounds_flag, {"fixed": ["r0-3"]}, ["src/a.py"]))
+h.test_result("sage_wanted: paths are normalised on both sides (./src/keys.py against src/keys.py)",
+              review.sage_wanted(rounds_flag, {"fixed": ["r0-2"]}, ["src/keys.py"])
+              and review.sage_wanted(rounds0, {"fixed": ["r0-2"]}, ["./src/auth.py"]))
+
+# ---- a later-round fix_review finding keeps its security flag (#1117) ----------------------------
+
+box = Box()
+c0 = box.commit("src/a.py", "a = 1\n")
+box.flow.set_data("review", {"rounds": [{"round": 0, "from": box.base, "to": c0, "findings": [], "triage": {},
+                                         "measurements": [], "gut_check": "", "answers": {}}]})
+box.commit("src/a.py", "a = 2\n" + BIG)
+script([{"role": "fix_review", "output": {"findings": [dict(finding("token logged", "low"), security=True)]}},
+        verdicts({"r1-1": "confirmed"}), triage(doing=["r1-1"])])
+review.run(box.ctx)
+kept = data(box)["rounds"][1]["findings"][0]
+h.test_result("a fix_review finding flagged security keeps the flag, is never low stakes, and is major",
+              kept.get("security") is True and kept["lens"] == review.FIX_REVIEW
+              and stakes.low_stakes({"kind": "detail", "findings": [kept]}, box.ctx, ["src/a.py"]) is None
+              and review_route.major(kept), str(kept))
+
+# ---- #1117 F12: Security Sage runs in a later round when a fix touched security ----------------------
+
+box = Box()
+c0 = box.commit("src/auth.py", "a = 1\n")
+sec0 = {"id": "r0-1", "lens": review.SAGE, "file": "src/auth.py", "line": 1, "severity": "high", "title": "token leak",
+        "detail": "d", "bucket": "doing_it", "status": "confirmed"}
+box.flow.set_data("review", {"rounds": [{"round": 0, "from": box.base, "to": c0, "findings": [sec0],
+                                         "triage": {"doing_it": [{"finding_id": "r0-1", "fix": "x"}]},
+                                         "measurements": [], "gut_check": "", "answers": {}}]})
+box.flow.set_data("fix", {"rounds": [{"review_round": 0, "fixed": ["r0-1"], "open": []}]})
+box.commit("src/auth.py", "a = 2\n" + BIG)
+script([{"role": "fix_review", "output": {"findings": []}},
+        reviewer(review.SAGE, [finding("token still in the error text", "medium", file="src/auth.py")]),
+        verdicts({"r1-1": "confirmed"}), triage(doing=["r1-1"])])
+review.run(box.ctx)
+r1 = data(box)["rounds"][1]
+h.test_result("F12: a later round after a security fix calls Security Sage beside the fix review, and keeps its finding",
+              counts().get("fix_review") == 1 and reviewer_labels() == [review.SAGE]
+              and r1["promoted"] == [review.FIX_REVIEW, review.SAGE]
+              and [(f["id"], f["lens"]) for f in r1["findings"]] == [("r1-1", review.SAGE)], str((counts(), r1)))
+
+# ---- #1117 F13, F37: model and not-landed findings get unique ids; refuted findings count for nothing --------
+
+box = Box()
+c0 = box.commit("src/a.py", "a = 1\n")
+orig = {"id": "r0-1", "lens": "Uncle Bob", "file": "src/a.py", "line": 1, "severity": "medium", "title": "loop leaks",
+        "detail": "the loop leaks a handle", "bucket": "doing_it", "status": "confirmed"}
+box.flow.set_data("review", {"rounds": [{"round": 0, "from": box.base, "to": c0, "findings": [orig],
+                                         "triage": {"doing_it": [{"finding_id": "r0-1", "fix": "close it"}]},
+                                         "measurements": [], "gut_check": "", "answers": {}}]})
+box.flow.set_data("fix", {"rounds": [{"review_round": 0, "fixed": [], "not_landed": ["r0-1"], "evidence": {}}]})
+box.commit("src/a.py", "a = 2\n" + BIG)
+script([{"role": "fix_review", "output": {"findings": [finding("brand new crash", "high", file="src/z.py")]}},
+        verdicts({"r1-1": "refuted", "r1-2": "confirmed"}), triage(doing=["r1-2"])])
+review.run(box.ctx)
+r1 = data(box)["rounds"][1]
+h.test_result("F13: a model finding and a not-landed finding in one round get distinct ids",
+              [(f["id"], f.get("source")) for f in r1["findings"]] == [("r1-1", None), ("r1-2", "not_landed")],
+              str(r1["findings"]))
+done = [e for e in box.flow.events() if e.get("kind") == "review_round_done"]
+h.test_result("F37: review_round_done counts neither the refuted finding nor its high severity",
+              [(e["findings"], e["majors"]) for e in done] == [(1, 0)], str(done))
+
+# ---- #1117 F17: a fix round that committed nothing still raises its not-landed fixes -----------------------
+
+box = Box()
+c0 = box.commit("src/a.py", "a = 1\n" + BIG)
+box.flow.set_data("review", {"rounds": [{"round": 0, "from": box.base, "to": c0, "findings": [orig],
+                                         "triage": {"doing_it": [{"finding_id": "r0-1", "fix": "close it"}]},
+                                         "measurements": [], "gut_check": "", "answers": {}}]})
+box.flow.set_data("fix", {"rounds": [{"review_round": 0, "fixed": [], "not_landed": ["r0-1"], "evidence": {}}]})
+script([verdicts({"r1-1": "confirmed"}), triage(doing=["r1-1"])])
+res = review.run(box.ctx)
+r1 = data(box)["rounds"][1]
+h.test_result("F17: no new commit, a not-landed fix: the finding is raised again with no fix_review call",
+              "fix_review" not in counts() and [(f["id"], f.get("repeat_of")) for f in r1["findings"]] == [("r1-1", "r0-1")]
+              and res.info.get("fix_needed") is True, str((counts(), r1["findings"], res.info)))
+
+# ---- #1117 F40: a re-entered round writes its review_round event once ---------------------------------------
+
+rounds_seen = [e.get("round") for e in box.flow.events() if e.get("kind") == "review_round"]
+review._round_event(box.flow, 1)
+review._round_event(box.flow, 2)
+again = [e.get("round") for e in box.flow.events() if e.get("kind") == "review_round"]
+h.test_result("F40: a second call for a round already recorded writes nothing; a new round is recorded",
+              rounds_seen == [1] and again == [1, 2], str((rounds_seen, again)))
+
+# ---- #1117 F2: an open regression is an open finding, also after a send-back fix round ----------------------
+
+box = Box()
+box.flow.set_data("review", {"rounds": [{"round": 0, "from": "a", "to": "b", "findings": [
+    {"id": "r0-1", "status": "confirmed", "bucket": "doing_it", "title": "fixed one"}]}]})
+regr = {"id": "g0-1", "title": "Caller now passes None", "severity": "high", "file": "src/a.py", "lens": "Fix check",
+        "source": "fix_check"}
+box.flow.set_data("fix", {"rounds": [{"review_round": 0, "fixed": ["r0-1"], "open": [], "regressions": [regr]},
+                                     {"fixed": [], "open": [], "regressions": []}]})
+op = review.open_findings(box.flow)
+h.test_result("F2: open_findings lists the regression after a send-back fix round, with why",
+              [f["id"] for f in op] == ["g0-1"] and "fix round 0" in op[0].get("reason", ""), str(op))
+box.flow.set_data("fix", {"rounds": [{"review_round": 0, "fixed": ["r0-1"], "open": [], "regressions": [regr]},
+                                     {"fixed": ["g0-1"], "open": [], "regressions": []}]})
+h.test_result("F2: a regression a later fix round fixed is not open", review.open_findings(box.flow) == [])
 
 # ---- last allowed round: doing_it is sent to one more fix round --------------------------------
 
 box = Box()
 c0 = box.commit("src/a.py", "a = 1\n")
-c1 = box.commit("src/a.py", "a = 2\n")
 stub = {"findings": [], "triage": {}, "measurements": [], "answers": {}, "gut_check": ""}
-box.flow.set_data("review", {"rounds": [dict(stub, round=0, **{"from": box.base, "to": c0}),
-                                        dict(stub, round=1, **{"from": c0, "to": c1})]})
+box.flow.set_data("review", {"rounds": [dict(stub, round=0, **{"from": box.base, "to": c0})]})
 box.commit("src/a.py", "a = 3\n" + BIG)
-assert config.MAX_REVIEW_ROUNDS - 1 == 2
-script(scouts({"Uncle Bob": [{"note": "n"}]}) + [reviewer("Uncle Bob", [finding("late high", "high")]),
-        verdicts({"r2-1": "confirmed"}), triage(doing=["r2-1"])])
+assert config.MAX_REVIEW_ROUNDS - 1 == 1
+fix_out = {"role": "fix_review", "output": {"findings": [finding("late high", "high")]}}
+script([fix_out, verdicts({"r1-1": "confirmed"}), triage(doing=["r1-1"])])
 res = review.run(box.ctx)
-last = data(box)["rounds"][2]
+last = data(box)["rounds"][1]
 op = review.open_findings(box.flow)
 h.test_result("last allowed round: fix_needed true, no human_fix, doing_it open until fixed",
               res.info == {"fix_needed": True, "last_round": True} and last["last_round"] is True
-              and [i["finding_id"] for i in last["triage"]["doing_it"]] == ["r2-1"]
-              and [f["id"] for f in op] == ["r2-1"] and op[0]["reason"] == "not fixed", str(res) + str(op))
+              and [i["finding_id"] for i in last["triage"]["doing_it"]] == ["r1-1"]
+              and [f["id"] for f in op] == ["r1-1"] and op[0]["reason"] == "not fixed", str(res) + str(op))
 box = Box()
 c0 = box.commit("src/a.py", "a = 1\n")
-c1 = box.commit("src/a.py", "a = 2\n")
-box.flow.set_data("review", {"rounds": [dict(stub, round=0, **{"from": box.base, "to": c0}),
-                                        dict(stub, round=1, **{"from": c0, "to": c1})]})
+box.flow.set_data("review", {"rounds": [dict(stub, round=0, **{"from": box.base, "to": c0})]})
 box.commit("src/a.py", "a = 3\n" + BIG)
-script(scouts({"Uncle Bob": [{"note": "n"}]}) + [reviewer("Uncle Bob", [finding("late ask", "medium")]),
-        verdicts({"r2-1": "confirmed"}), triage(needs_you=[question("r2-1")])])
+script([{"role": "fix_review", "output": {"findings": [finding("late ask", "medium")]}},
+        verdicts({"r1-1": "confirmed"}), triage(needs_you=[question("r1-1")])])
 res = review.run(box.ctx)
-questions.apply_reply(box.ctx, "r2-1: fix")
+questions.apply_reply(box.ctx, "r1-1: fix")
 res = review.run(box.ctx)
 h.test_result("last allowed round: a human `fix` answer is fixed like any doing-it item, with no human_fix",
               res.kind == "done" and res.info == {"fix_needed": True, "last_round": True}, str(res))
@@ -619,13 +778,15 @@ h.test_result("light: a later round reads round 0's recorded decision and record
 
 box = Box()
 c0 = box.commit("src/a.py", "ROUND0 = 1\n")
-box.flow.set_data("review", {"rounds": [dict(stub, round=0, **{"from": box.base, "to": c0})]})
+# A later round on the full path is a fix review (#1117); the small follow-up panel is left to the light path.
+box.flow.set_data("review", {"rounds": [dict(stub, round=0, size={"lines": 1, "small": True, "light": True},
+                                             **{"from": box.base, "to": c0})]})
 box.commit("src/a.py", "ROUND0 = 1\n# a comment-only fix\n")
 script(nick_scouts())
 res = review.run(box.ctx)
 called = reviewer_labels()
 text = "".join(p.read_text() for p in (box.flow.path / "steps").glob("*review*.md"))
-h.test_result("small follow-up round: no scout sweep, only the follow-up reviewers, and Carl after them",
+h.test_result("small follow-up round (light path): no scout sweep, only the follow-up reviewers, and Carl after them",
               counts().get("review_scout", 0) == 0 and called == sorted(review.FOLLOW_UP_ALWAYS)
               and counts().get("review_carl") == 1
               and data(box)["rounds"][1]["sweep"] == {} and "no scout sweep" in text, str(counts()))
@@ -677,11 +838,14 @@ h.test_result("a finding Carl disputes carries his reason to the checker, the Tr
 # ---- no silent deferral: every deferred finding is a card -------------------------------------------
 
 
-def deferral_round(defer: List[Dict[str, Any]], n_findings: int = 1) -> Box:
+def deferral_round(defer: List[Dict[str, Any]], n_findings: int = 1, file: str = "") -> Box:
+    """A round whose Triage Chief defers `defer`. Its findings name no file by default, so the driver cannot infer a
+    scope for them (#1118) and each deferral stays a card."""
     b = Box()
     b.commit("src/a.py", "x = 1\n")
     script(scouts({"Uncle Bob": [{"note": "n"}]})
-           + [reviewer("Uncle Bob", [finding("thing %d" % i, "low" if i else "high") for i in range(n_findings)]),
+           + [reviewer("Uncle Bob", [finding("thing %d" % i, "low" if i else "high", file=file)
+                                     for i in range(n_findings)]),
               verdicts({"r0-%d" % (i + 1): "confirmed" for i in range(n_findings)}),
               {"role": "triage", "output": {"doing_it": [], "needs_you": [], "needs_measurement": [],
                                             "deferred": defer, "gut_check": ""}}])
@@ -694,9 +858,9 @@ box = deferral_round([{"finding_id": "r0-1", "reason": "REASON-WIDER", "kind": "
 res = review.run(box.ctx)
 card = ((questions.open_batch(box.flow) or {}).get("cards") or [{}])[0]
 blob = json.dumps(card)
-h.test_result("a deferred finding becomes a card the human answers: fix it here, file it, or leave it",
+h.test_result("a deferred finding becomes a card the human answers: fix it here, start a ticket, or file one",
               res.kind == "needs_human" and card.get("id") == "r0-1"
-              and [o["id"] for o in card.get("options", [])] == ["fix", "file_it", "leave"]
+              and [o["id"] for o in card.get("options", [])] == ["fix", "file_start", "file_it"]
               and card.get("recommended") == "file_it" and "REASON-WIDER" in blob and "COST-TWO-FILES" in blob
               and "RISK-STAYS-BROKEN" in blob and "WHY-FILE" in blob and "Triage Chief" in blob, blob[:600])
 filed_calls: List[Tuple[str, str]] = []
@@ -742,13 +906,20 @@ h.test_result("`fix` on a deferral card sends the finding to the fixers",
               res.info == {"fix_needed": True, "last_round": True} and [i["finding_id"] for i in t["doing_it"]] == ["r0-1"]
               and t["deferred"] == [], str(t))
 
-box = deferral_round([{"finding_id": "r0-1", "reason": "later", "kind": "beyond_ticket"}])
+box = deferral_round([{"finding_id": "r0-1", "reason": "later", "kind": "beyond_ticket", "issue_title": "START-TITLE"}])
+box.ctx.provider.create_issue = lambda title, body: 78  # type: ignore[method-assign]
+started: List[List[str]] = []
+real_launch = review.detach.launch_detached
+review.detach.launch_detached = lambda args, log: started.append(args) or 1  # type: ignore[assignment]
 review.run(box.ctx)
-questions.apply_reply(box.ctx, "r0-1: leave")
+questions.apply_reply(box.ctx, "r0-1: file_start")
 res = review.run(box.ctx)
 t = data(box)["rounds"][0]["triage"]
-h.test_result("`leave` keeps it deferred with the human's answer as the reason",
-              res.info == {"fix_needed": False, "last_round": True} and t["deferred"][0]["reason"].startswith("you answered"), str(t))
+review.detach.launch_detached = real_launch
+h.test_result("`file_start` files the issue, keeps the finding deferred and starts it",
+              res.info == {"fix_needed": False, "last_round": True} and "filed as #78" in t["deferred"][0]["reason"]
+              and "#78 is starting now" in t["deferred"][0]["reason"]
+              and [a[:2] for a in started] == [["run", "78"]], str(t))
 
 many = review.MAX_DEFER_CARDS + 2
 box = deferral_round([{"finding_id": "r0-%d" % (i + 1), "reason": "later", "kind": "not_worth_it"} for i in range(many)],
@@ -773,7 +944,7 @@ q0 = review._build_question({"question": dict(question("x")["question"], must_as
                             {"id": "x", "lens": "L", "file": "f", "title": "t", "detail": "d"})
 h.test_result("a model-written review question cannot mark itself must-ask", "must_ask" not in q0, str(q0))
 
-# ---- #981: findings the triage scopes are routed; medium beyond is filed without a card ----------------------
+# ---- #981: findings the triage scopes are routed; high beyond is filed without a card (#1118) ----------------------
 from scripts.flow3.followup_match import Marker, finding_key, parse_marker, render_marker  # noqa: E402
 from scripts.flow3.steps import review_route  # noqa: E402
 
@@ -796,7 +967,7 @@ def issue_files(b: Box) -> List[Path]:
 
 BEYOND = {"finding_id": "r0-1", "reason": "another module's problem", "kind": "beyond_ticket", "scope": "beyond",
           "issue_title": "Tidy the b module"}
-box = route_round([finding("b is untidy", "medium", file="src/b.py")], deferred=[dict(BEYOND)])
+box = route_round([finding("b is untidy", "high", file="src/b.py")], deferred=[dict(BEYOND)])
 before = issue_files(box)
 res = review.run(box.ctx)
 rnd = data(box)["rounds"][0]
@@ -804,7 +975,7 @@ d0 = rnd["triage"]["deferred"][0]
 new = [p for p in issue_files(box) if p not in before]
 body = new[0].read_text() if new else ""
 mk = parse_marker(body)
-h.test_result("#981: a medium `beyond` finding is filed with a marker, and no card is asked",
+h.test_result("#981: a high `beyond` finding is filed with a marker, and no card is asked (#1118: high, not medium)",
               res.kind == "done" and res.info.get("fix_needed") is False and questions.open_batch(box.flow) is None
               and len(new) == 1 and "# Tidy the b module" in body and mk is not None
               and mk.key == finding_key("src/b.py", "b is untidy") and d0.get("auto_filed") is True
@@ -831,7 +1002,7 @@ for state, want in (({"intent": "file", "title": "t", "key": "k"}, "may or may n
     h.test_result("#981: a resume with a filing already recorded (%s) files nothing again" % sorted(state)[0],
                   calls == [] and want in why, why)
 
-box = route_round([finding("c is odd", "medium", file="src/c.py")], deferred=[dict(BEYOND)])
+box = route_round([finding("c is odd", "high", file="src/c.py")], deferred=[dict(BEYOND)])
 key = finding_key("src/c.py", "c is odd")
 box.ctx.provider.create_issue("Reworded elsewhere", "Body.\n\n" + render_marker(Marker(key, "another-flow", 7, "medium",
                                                                                          ("src/c.py",))))
@@ -842,7 +1013,7 @@ h.test_result("#981: an open marker issue from another flow is matched: nothing 
               res.kind == "done" and issue_files(box) == before and questions.open_batch(box.flow) is None
               and "already tracked as #" in d0["reason"], str(d0))
 
-box = route_round([finding("d is odd", "medium", file="src/d.py")], deferred=[dict(BEYOND)])
+box = route_round([finding("d is odd", "high", file="src/d.py")], deferred=[dict(BEYOND)])
 box.ctx.provider.create_issue = cannot_file  # type: ignore[method-assign]
 res = review.run(box.ctx)
 d0 = data(box)["rounds"][0]["triage"]["deferred"][0]
@@ -930,22 +1101,43 @@ jr = (box.flow.path / "journal.md").read_text()
 h.test_result("#981: when the tracker cannot be updated the low stays a card, the flow goes on, and it is journalled",
               res.kind == "needs_human" and [c["id"] for c in cards] == ["r0-1"]
               and "Could not update the low-severity tracker" in jr, str(res) + jr[-400:])
+_ny_fail = data(box)["current"]["triage"]["needs_you"]
+h.test_result("#1117 F16: a low the tracker could not take is marked never to be settled on stakes",
+              [(n["deferral"].get("no_low_stakes"), n["question"].get("no_low_stakes")) for n in _ny_fail]
+              == [(True, True)], str(_ny_fail))
 
 box = route_round([finding("e is odd", "medium", file="src/e.py")],
                   deferred=[{"finding_id": "r0-1", "reason": "later", "kind": "beyond_ticket"}])
+res = review.run(box.ctx)
+d0 = data(box)["rounds"][0]["triage"]["deferred"][0]
+h.test_result("#1118: a deferred item without `scope` whose file the PR does not change is beyond: tracker, no card",
+              res.kind == "done" and questions.open_batch(box.flow) is None and d0.get("scope") == "beyond"
+              and d0.get("scope_inferred") is True and d0.get("on_tracker") is True
+              and "low-severity tracker #" in d0["reason"] and len(tracker_issues(box)) == 1, str(d0))
+
+box = route_round([finding("a is odd", "medium", file="src/a.py")],
+                  deferred=[{"finding_id": "r0-1", "reason": "later", "kind": "not_worth_it"}])
+res = review.run(box.ctx)
+t = data(box)["rounds"][0]["triage"]
+h.test_result("#1118: a deferred item without `scope` in a file the PR changes is its own change: fixed, no card",
+              res.kind == "done" and res.info.get("fix_needed") is True and questions.open_batch(box.flow) is None
+              and [i["finding_id"] for i in t["doing_it"]] == ["r0-1"] and t["doing_it"][0].get("scope") == "own_change",
+              str(t))
+
+box = route_round([finding("m is odd", "medium", file="src/m.py")], deferred=[dict(BEYOND)])
 before = issue_files(box)
 res = review.run(box.ctx)
-cards = (questions.open_batch(box.flow) or {}).get("cards") or []
-cur = data(box)["current"]
-h.test_result("#981: a deferred item without `scope` is carded exactly as before, nothing filed or routed",
-              res.kind == "needs_human" and [c["id"] for c in cards] == ["r0-1"] and issue_files(box) == before
-              and "filed" not in cur and '"route"' not in json.dumps(cur["triage"]), str(cur.get("triage")))
+d0 = data(box)["rounds"][0]["triage"]["deferred"][0]
+h.test_result("#1118: a medium `beyond` finding goes on the low-severity tracker: no follow-up issue, no card",
+              res.kind == "done" and questions.open_batch(box.flow) is None and d0.get("on_tracker") is True
+              and "auto_filed" not in d0 and [p for p in issue_files(box) if p not in before] == tracker_issues(box),
+              str(d0))
 
-box = route_round([finding("f is odd", "medium", file="src/f.py")],
+box = route_round([finding("f is odd", "high", file="src/f.py")],
                   doing=[{"finding_id": "r0-1", "fix": "tidy f", "files": ["src/f.py"], "scope": "beyond"}])
 res = review.run(box.ctx)
 t = data(box)["rounds"][0]["triage"]
-h.test_result("#981: a medium `beyond` the triage put in doing_it is moved out and filed, not fixed here",
+h.test_result("#981: a high `beyond` the triage put in doing_it is moved out and filed, not fixed here (#1118)",
               res.info.get("fix_needed") is False and t["doing_it"] == [] and questions.open_batch(box.flow) is None
               and "filed as #" in t["deferred"][0]["reason"], str(t))
 
@@ -981,11 +1173,11 @@ new = [p for p in issue_files(box) if p not in before]
 body = new[0].read_text() if new else ""
 mk = parse_marker(body)
 h.test_result("#780: a human-filed record stores its key, the body carries the marker, an unfiled id says so",
-              len(new) == 1 and rec.get("key") == finding_key("src/a.py", "thing 0") and mk is not None
+              len(new) == 1 and rec.get("key") == finding_key("", "thing 0") and mk is not None
               and mk.key == rec["key"] and "r0-7 (not filed)" in body and "r0-7 (not filed) (not filed)" not in body,
               str(rec) + body)
 
-box = route_round([finding("g is odd", "medium", file="src/g.py")], deferred=[dict(BEYOND)])
+box = route_round([finding("g is odd", "high", file="src/g.py")], deferred=[dict(BEYOND)])
 review.run(box.ctx)
 auto = data(box)["rounds"][0]["filed"]["r0-1"]["issue"]
 calls: List[str] = []
@@ -1009,6 +1201,18 @@ why = review_route.file_deferral(box.ctx, cur, {"deferral": {"reason": "later", 
 h.test_result("#780: a filed body has each filed id replaced by its number",
               len(calls) == 1 and why == "you chose to file it: filed as #999" and "Like #31, see r1-9 (not filed)" in bodies[0]
               and "r0-1" not in bodies[0], why + str(bodies))
+# F36: the end-to-end case above names no file (a finding with one is routed, not carded, since #1118), so check
+# the key of a human-filed finding with a real path here: it is keyed by that path, and the body's marker agrees.
+cur = {}
+f4 = dict(f1, id="r1-4", title="the cache never drops stale entries", file="src/cache/store.py")
+why = review_route.file_deferral(box.ctx, cur, {"deferral": {"reason": "later"}}, f4, lambda phase: None)
+rec4 = cur.get("filed", {}).get("r1-4") or {}
+mk4 = parse_marker(bodies[-1]) if len(bodies) == 2 else None
+h.test_result("F36: a human-filed finding with a file is keyed by its file and title, and its marker carries that key",
+              len(calls) == 2 and why == "you chose to file it: filed as #999"
+              and rec4.get("key") == finding_key("src/cache/store.py", "the cache never drops stale entries")
+              and rec4.get("key") != finding_key("", "the cache never drops stale entries")
+              and mk4 is not None and mk4.key == rec4.get("key"), why + str(rec4) + str(bodies[-1:]))
 
 # ---- F35: Severity-order deferral with out-of-order input -----------
 # Test that deferrals are ordered by severity regardless of input order
@@ -1502,5 +1706,277 @@ h.test_result("round diff: round 0 after a merge from main reads only the ticket
 _d1, _f1 = review.round_change(_mb.ctx, {"round": 1, "from": _mb_first, "to": _mb_fix})
 h.test_result("round diff: a later round after a merge from main reads only the ticket's new work",
               _f1 == ["src/a.py"] and "return 2" in _d1 and "SOMEONE_ELSE" not in _d1, repr(_f1))
+
+# Low stakes (#1118, #1117): _ask marks each question whose findings are all low stakes and whose every member cites a
+# basis the driver checked (stakes.verify_basis); merged cards by all members.
+import dataclasses  # noqa: E402
+from scripts.flow3 import principles as _pr  # noqa: E402
+from scripts.flow3 import record as _rec  # noqa: E402
+from scripts.flow3.principles import Principle  # noqa: E402
+from scripts.flow3.types import Answer  # noqa: E402
+
+_ls = Box()
+_seen_pr: List[int] = []
+_real_pr_files = review_route.pr_files
+review_route.pr_files = lambda c, rf: (_seen_pr.append(1), ["src/a.py"])[1]
+_RULE = {"type": "project_rule", "ref": "P-4"}
+_rules_seen: List[int] = []
+_real_load_for = _pr.load_for
+_pr.load_for = lambda c: (_rules_seen.append(1), ("", [Principle("P-4", "t", "Keep one helper.", "", "", "project"),
+                                                        Principle("SEED-1", "t", "A seed rule.", "", "", "seed")]))[1]
+
+
+def _lines(path: Path) -> str:
+    return path.read_text() if path.exists() else ""
+
+
+try:
+    _by = {"f1": {"severity": "low", "file": "src/a.py"}, "f2": {"severity": "high", "file": "src/a.py"},
+           "f3": {"severity": "nit", "file": "src/a.py"}, "f4": {"severity": "low", "file": "src/z.py"}}
+    _items = {k: {"finding_id": k, "basis": dict(_RULE)} for k in _by}
+    _qs = [{"id": "f1", "kind": "detail"}, {"id": "g", "kind": "detail"}, {"id": "f3", "kind": "risk"},
+           {"id": "f4", "kind": "detail"}]
+    review._mark_low_stakes(_ls.ctx, _qs, {"g": ["f1", "f2"]}, _by, _items)
+    h.test_result("low stakes: a low own-file finding with a verified basis is marked; a merged card with a high "
+                  "member, a risk card and a file outside the change are not",
+                  [bool(x.get("low_stakes")) for x in _qs] == [True, False, False, False]
+                  and "src/a.py" in _qs[0]["low_stakes"] and _qs[0]["basis_verified"] == ['project rule P-4: "Keep one helper."']
+                  and len(_seen_pr) == 1 and len(_rules_seen) == 1, repr(_qs))
+    _qs_off = [{"id": "f1", "kind": "detail"}]
+    _off_ctx = dataclasses.replace(_ls.ctx, cfg=dataclasses.replace(_ls.ctx.cfg, questions_stakes="off"))
+    review._mark_low_stakes(_off_ctx, _qs_off, {}, _by, _items)
+    h.test_result("low stakes: questions.stakes off marks nothing and lists no files",
+                  "low_stakes" not in _qs_off[0] and len(_seen_pr) == 1)
+
+    _jr = _ls.flow.path / "journal.md"
+    for _label, _basis in (("no basis", None), ("an empty basis", {}),
+                           ("a seed rule", {"type": "project_rule", "ref": "SEED-1"}),
+                           ("an unknown basis type", {"type": "vibes", "ref": "P-4"})):
+        _q = [{"id": "f1", "kind": "detail"}]
+        _before = _lines(_jr)
+        review._mark_low_stakes(_ls.ctx, _q, {}, _by, {"f1": {"finding_id": "f1", "basis": _basis}})
+        _new = _lines(_jr)[len(_before):]
+        h.test_result("#1117: an eligible question with %s is asked, and the journal says why" % _label,
+                      "low_stakes" not in _q[0] and "basis_verified" not in _q[0]
+                      and "Review question f1 is low stakes (" in _new and "no cited basis the driver could check" in _new,
+                      repr(_q) + _new)
+
+    _q = [{"id": "g", "kind": "detail"}]
+    review._mark_low_stakes(_ls.ctx, _q, {"g": ["f1", "f3"]}, _by, {"f1": _items["f1"], "f3": {"finding_id": "f3"}})
+    h.test_result("#1117: a merged card is settled only when every member cites a verified basis",
+                  "low_stakes" not in _q[0], repr(_q))
+    _q = [{"id": "g", "kind": "detail"}]
+    review._mark_low_stakes(_ls.ctx, _q, {"g": ["f1", "f3"]}, _by, _items)
+    h.test_result("#1117: a merged all-low card whose members share one verified basis lists it once",
+                  _q[0].get("basis_verified") == ['project rule P-4: "Keep one helper."'] and bool(_q[0].get("low_stakes")),
+                  repr(_q))
+    _q = [{"id": "g", "kind": "detail"}]
+    review._mark_low_stakes(_ls.ctx, _q, {"g": ["f1", "gone"]}, _by, _items)
+    h.test_result("#1117 F25: a merged card with a member missing from the findings is not low stakes",
+                  "low_stakes" not in _q[0], repr(_q))
+    _q = [{"id": "f1", "kind": "detail"}]
+    review._mark_low_stakes(_ls.ctx, _q, {}, _by, {"f1": {**_items["f1"], "no_low_stakes": True}})
+    _q2 = [{"id": "f1", "kind": "detail"}]
+    review._mark_low_stakes(_ls.ctx, _q2, {}, _by, {"f1": {"finding_id": "f1", "deferral": {**_items["f1"], "no_low_stakes": True}}})
+    _q3 = [{"id": "f1", "kind": "detail", "no_low_stakes": True}]
+    review._mark_low_stakes(_ls.ctx, _q3, {}, _by, _items)
+    h.test_result("#1117 F16: an item (or its deferral, or the question) marked no_low_stakes is never settled",
+                  all("low_stakes" not in x[0] for x in (_q, _q2, _q3)), repr((_q, _q2, _q3)))
+
+    # stakes.verify_basis: each basis type, with a twin that does not check out.
+    _rules = [Principle("P-4", "t", "Keep one helper.", "", "", "project"),
+              Principle("SEED-1", "t", "Seeded.", "", "", "seed")]
+    _card = {"id": "q-h", "kind": "detail", "question": "Keep it?", "options": [{"id": "a", "label": "A"}],
+             "severity": "low"}
+    _rec.write_decision(_ls.flow, dict(_card), Answer("q-h", "a", "Keep the helper", "human"), "review")
+    _rec.write_decision(_ls.flow, dict(_card, id="q-d"), Answer("q-d", "a", "Driver picked", "driver"), "review")
+    h.test_result("verify_basis: a human answer in this flow checks out, quoting it",
+                  stakes.verify_basis({"type": "human_answer", "ref": "q-h"}, _ls.ctx, _rules)
+                  == 'your answer to q-h: "Keep the helper"')
+    h.test_result("verify_basis: an answer the driver gave, or no answer, does not",
+                  stakes.verify_basis({"type": "human_answer", "ref": "q-d"}, _ls.ctx, _rules) is None
+                  and stakes.verify_basis({"type": "human_answer", "ref": "q-none"}, _ls.ctx, _rules) is None)
+    h.test_result("#1117: triage is shown the human's own answers in this flow, never the driver's",
+                  review._answers_text(_ls.ctx) == "- q-h: Keep it? -> Keep the helper"
+                  and review._answers_text(Box().ctx) == "(none)", review._answers_text(_ls.ctx))
+    _pr.append_decision(_ls.ctx.repo, {"flow": "old-flow", "id": "q7", "source": "human", "answer_text": "Use the cache"})
+    _pr.append_decision(_ls.ctx.repo, {"flow": "old-flow", "id": "q8", "source": "driver", "answer_text": "Guessed"})
+    h.test_result("verify_basis: a human answer in the decision log checks out",
+                  stakes.verify_basis({"type": "human_answer", "ref": "decision:old-flow/q7"}, _ls.ctx, _rules)
+                  == 'your answer to old-flow/q7: "Use the cache"')
+    h.test_result("verify_basis: a driver row in the decision log, or a malformed ref, does not",
+                  stakes.verify_basis({"type": "human_answer", "ref": "decision:old-flow/q8"}, _ls.ctx, _rules) is None
+                  and stakes.verify_basis({"type": "human_answer", "ref": "decision:q7"}, _ls.ctx, _rules) is None)
+    h.test_result("verify_basis: a project rule checks out; a seed rule or an unknown id does not",
+                  stakes.verify_basis(dict(_RULE), _ls.ctx, _rules) == 'project rule P-4: "Keep one helper."'
+                  and stakes.verify_basis({"type": "project_rule", "ref": "SEED-1"}, _ls.ctx, _rules) is None
+                  and stakes.verify_basis({"type": "project_rule", "ref": "P-9"}, _ls.ctx, _rules) is None)
+    _ls.commit("README.md", "Nick keeps the change consistent\nA LINE ADDED BY THIS TICKET\n")
+    _cp = {"type": "code_pattern", "files": ["README.md:1"], "quote": "Nick keeps the change consistent"}
+    h.test_result("verify_basis: a quote found in the cited file at the merge base checks out",
+                  stakes.verify_basis(_cp, _ls.ctx, _rules)
+                  == 'the existing pattern in README.md:1: "Nick keeps the change consistent"')
+    h.test_result("verify_basis: a quote this ticket added, a quote with one line not at the base, or an unsafe path "
+                  "does not",
+                  stakes.verify_basis(dict(_cp, quote="A LINE ADDED BY THIS TICKET"), _ls.ctx, _rules) is None
+                  and stakes.verify_basis(dict(_cp, quote="Nick keeps the change consistent\nA LINE ADDED BY THIS "
+                                                          "TICKET"), _ls.ctx, _rules) is None
+                  and stakes.verify_basis(dict(_cp, files=["../x"]), _ls.ctx, _rules) is None
+                  and stakes.verify_basis(dict(_cp, files=["/etc/hosts"]), _ls.ctx, _rules) is None
+                  and stakes.verify_basis(dict(_cp, files=[".git/config"]), _ls.ctx, _rules) is None)
+
+    # _ask: the first build and a repaired question are marked; the re-ask after a split (mark=False) is not.
+    _captured: Dict[str, Any] = {}
+    _real_resolve = questions.resolve
+
+    def _fake_resolve(ctx: Any, stage: str, qs: List[Dict[str, Any]], repair: Any = None, **kw: Any) -> Any:
+        _captured["qs"] = [dict(q) for q in qs]
+        _captured["fixed"] = repair(qs) if repair else []
+        return {}, []
+
+    questions.resolve = _fake_resolve  # type: ignore[assignment]
+    try:
+        _nf = dict(finding("a nit", "low"), id="r0-1")
+        _tri = {"needs_you": [dict(question("r0-1"), basis=dict(_RULE))]}
+        review._ask(_ls.ctx, 0, _tri, {"r0-1": _nf}, merge=False)
+        h.test_result("#1117: _ask marks the first build of a low question with a verified basis",
+                      bool(_captured["qs"][0].get("low_stakes")) and bool(_captured["qs"][0].get("basis_verified")),
+                      repr(_captured["qs"]))
+        h.test_result("#1117 F18: a repaired question is marked like the first build",
+                      bool(_captured["fixed"]) and bool(_captured["fixed"][0].get("low_stakes"))
+                      and bool(_captured["fixed"][0].get("basis_verified")), repr(_captured["fixed"]))
+        review._ask(_ls.ctx, 0, _tri, {"r0-1": _nf}, merge=False, mark=False)
+        h.test_result("#1117 F4: the re-ask after a split (mark false) settles nothing on low stakes, first build or repair",
+                      not any(q.get("low_stakes") for q in _captured["qs"] + _captured["fixed"]),
+                      repr(_captured))
+    finally:
+        questions.resolve = _real_resolve  # type: ignore[assignment]
+finally:
+    review_route.pr_files = _real_pr_files
+    _pr.load_for = _real_load_for
+
+# ---- #1117: likely duplicates, alerts for filed high findings, security findings held on a non-private repo ---------
+from scripts.flow3 import record as record_mod  # noqa: E402
+from scripts.flow3.steps import ship as ship_mod  # noqa: E402
+
+
+def alerts(b: Box) -> List[Dict[str, Any]]:
+    return record_mod.followup_alerts(b.flow.events())
+
+
+box = route_round([finding("Cache key ignores the locale", "high", file="src/k.py")], deferred=[dict(BEYOND)])
+pre = box.ctx.provider.create_issue("cache key ignores locale!", "Written by a person, no marker.")
+before = issue_files(box)
+res = review.run(box.ctx)
+rnd = data(box)["rounds"][0]
+d0 = rnd["triage"]["deferred"][0]
+h.test_result("#1117: a high `beyond` finding whose title likely names an open issue files nothing and records it",
+              res.kind == "done" and issue_files(box) == before and rnd["filed"]["r0-1"].get("matched") == "likely"
+              and rnd["filed"]["r0-1"].get("issue") == pre
+              and ("likely already tracked as #%d (title match)" % pre) in d0["reason"]
+              and "looks already tracked as #%d" % pre in (box.flow.path / "journal.md").read_text(), str(rnd["filed"]))
+h.test_result("#1117: a likely match on a high finding still raises one alert, saying how it was handled",
+              [(a.get("issue"), a.get("how")) for a in alerts(box)] == [(pre, "likely")], str(alerts(box)))
+
+
+def cannot_list(limit: int) -> List[Any]:
+    raise ProviderError("listing is down")
+
+
+box = route_round([finding("Cache key ignores the locale", "high", file="src/k.py")], deferred=[dict(BEYOND)])
+box.ctx.provider.create_issue("cache key ignores locale!", "Written by a person, no marker.")
+box.ctx.provider.list_open = cannot_list  # type: ignore[method-assign]
+before = issue_files(box)
+res = review.run(box.ctx)
+d0 = data(box)["rounds"][0]["triage"]["deferred"][0]
+h.test_result("#1117: when open issues cannot be listed the finding is still filed and the failure journalled",
+              res.kind == "done" and len(issue_files(box)) == len(before) + 1 and "filed as #" in d0["reason"]
+              and "Could not list open issues (listing is down)" in (box.flow.path / "journal.md").read_text(),
+              str(d0))
+
+box = route_round([finding("b is untidy", "high", file="src/b.py")], deferred=[dict(BEYOND)])
+res = review.run(box.ctx)
+first = alerts(box)
+cur = data(box)["rounds"][0]
+f1 = {"id": "r0-1", "file": "src/b.py", "title": "b is untidy", "severity": "high", "lens": "Uncle Bob", "detail": "d"}
+review_route.file_followup(box.ctx, cur, {"route": {"reason": "R"}}, f1, [], lambda phase: None)
+h.test_result("#1117: a high filing writes exactly one followup_alert, and a resume writes no second one",
+              len(first) == 1 and first[0].get("how") == "filed" and first[0].get("severity") == "high"
+              and len(alerts(box)) == 1 and cur["filed"]["r0-1"].get("alerted") is True, str(alerts(box)))
+
+box = route_round([finding("m is odd", "medium", file="src/m.py")], deferred=[dict(BEYOND)])
+res = review.run(box.ctx)
+h.test_result("#1117: a medium `beyond` finding raises no alert", res.kind == "done" and alerts(box) == [],
+              str(alerts(box)))
+fm = {"id": "r0-9", "file": "src/m.py", "title": "m is odd too", "severity": "medium", "lens": "Uncle Bob",
+      "detail": "d"}
+got_m = review_route.file_followup(box.ctx, data(box)["rounds"][0], {"route": {"reason": "R"}}, fm, [],
+                                   lambda phase: None)
+h.test_result("#1117: filing a medium finding as a follow-up issue raises no alert",
+              "filed as #" in got_m and alerts(box) == [], got_m + str(alerts(box)))
+
+
+def sec_round(severity: str = "high") -> Box:
+    b = Box()
+    b.commit("src/a.py", "x = 1\n")
+    script(scouts({"Uncle Bob": [{"note": "n"}], review.SAGE: [{"note": "n"}]})
+           + [reviewer("Uncle Bob", []), reviewer(review.SAGE, [finding("token is logged", severity, file="src/s.py")]),
+              verdicts({"r0-1": "confirmed"}),
+              {"role": "triage", "output": {"doing_it": [], "needs_you": [], "needs_measurement": [],
+                                            "deferred": [dict(BEYOND)], "gut_check": ""}}])
+    return b
+
+
+_real_visibility = review_route.repo_visibility
+try:
+    for state in ("public", "unknown", None):
+        if state is None:
+            review_route.repo_visibility = _real_visibility
+        else:
+            review_route.repo_visibility = lambda c, s=state: s  # type: ignore[misc]
+        box = sec_round()
+        before = issue_files(box)
+        res = review.run(box.ctx)
+        card = ((questions.open_batch(box.flow) or {}).get("cards") or [{}])[0]
+        d0 = (data(box).get("current") or (data(box).get("rounds") or [{}])[-1]).get("triage")
+        label = state or "a local origin (real lookup)"
+        h.test_result("#1117: a security finding on a %s repository files nothing and asks a private-handling card"
+                      % label,
+                      res.kind == "needs_human" and issue_files(box) == before and card.get("id") == "r0-1"
+                      and [o["id"] for o in card.get("options", [])] == ["fix", "file_private", "leave"]
+                      and card.get("recommended") == "fix" and card.get("kind") == "risk"
+                      and card.get("must_ask") is True and alerts(box) == [], json.dumps(card)[:500] + str(d0))
+    questions.apply_reply(box.ctx, "r0-1: file_private")
+    res = review.run(box.ctx)
+    d0 = data(box)["rounds"][0]["triage"]["deferred"][0]
+    left = "\n".join(ship_mod._left(box.ctx))
+    h.test_result("#1117: `file_private` keeps the finding deferred as private_security and files nothing",
+                  res.kind == "done" and issue_files(box) == before and d0.get("kind") == "private_security"
+                  and d0.get("private_security") is True, str(d0))
+    h.test_result("#1117: the PR text names a held security finding by id only",
+                  "held for private handling (r0-1)" in left and "token is logged" not in left, left)
+
+    review_route.repo_visibility = lambda c: "private"
+    box = sec_round()
+    before = issue_files(box)
+    res = review.run(box.ctx)
+    h.test_result("#1117: a security finding on a private repository is filed like any other, with no card",
+                  res.kind == "done" and len(issue_files(box)) == len(before) + 1
+                  and questions.open_batch(box.flow) is None, str(res))
+finally:
+    review_route.repo_visibility = _real_visibility
+
+box = route_round([finding("e is odd", "medium", file="src/e.py")], deferred=[{"finding_id": "r0-1", "reason": "later",
+                                                                              "kind": "beyond_ticket"}])
+_real_mb = review_route.merge_base_known
+review_route.merge_base_known = lambda c: False
+try:
+    res = review.run(box.ctx)
+finally:
+    review_route.merge_base_known = _real_mb
+d0 = (data(box).get("current") or (data(box).get("rounds") or [{}])[-1]).get("triage") or {}
+h.test_result("#1117 F8: with no merge base a scope-less deferral is own_change (fixed or asked here), never filed",
+              all(i.get("scope") == "own_change" for i in d0.get("deferred", []) + d0.get("needs_you", []))
+              and "merge base is missing" in (box.flow.path / "journal.md").read_text(), str(d0))
 
 h.summarize_and_exit()

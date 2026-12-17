@@ -70,8 +70,10 @@ check("the fix after the cap ships without another review", S("fix", review_roun
       "ship", "running", "run_stage", review_round=MAX_REVIEW_ROUNDS)
 check("a send-back fix after the cap is still reviewed", S("fix", review_round=MAX_REVIEW_ROUNDS, sendbacks=1), done("fix"),
       "review", "running", "run_stage")
-check("a review after a send-back ships even with fixes to make", S("review", review_round=MAX_REVIEW_ROUNDS, sendbacks=1),
-      done("review", fix_needed=True), "ship", "running", "run_stage")
+check("a review after a send-back with fixes to make goes to fix (#1176)", S("review", review_round=MAX_REVIEW_ROUNDS, sendbacks=1),
+      done("review", fix_needed=True), "fix", "running", "run_stage", review_round=MAX_REVIEW_ROUNDS + 1)
+check("the fix after a post-send-back last review ships", S("fix", review_round=MAX_REVIEW_ROUNDS + 1, sendbacks=1),
+      done("fix", after_last_review=True), "ship", "running", "run_stage", review_round=MAX_REVIEW_ROUNDS + 1, sendbacks=1)
 # The light path (#945): the fix after a last review round says so, and ships at any review_round.
 check("light: the fix after the one review round ships", S("fix", review_round=1), done("fix", after_last_review=True),
       "ship", "running", "run_stage", review_round=1)
@@ -79,18 +81,20 @@ check("full path: the fix after round 0 is reviewed again", S("fix", review_roun
       "review", "running", "run_stage", review_round=1)
 check("a fix with no after_last_review is reviewed again", S("fix", review_round=1), done("fix"),
       "review", "running", "run_stage", review_round=1)
-check("light: a send-back fix is still reviewed", S("fix", review_round=1, sendbacks=1), done("fix", after_last_review=True),
-      "review", "running", "run_stage", sendbacks=1)
+check("a send-back's own fix (after_last_review false) is reviewed", S("fix", review_round=1, sendbacks=1),
+      done("fix", after_last_review=False), "review", "running", "run_stage", sendbacks=1)
 check("light: review round 0 with fixes goes to fix", S("review"), done("review", fix_needed=True, last_round=True),
       "fix", "running", "run_stage", review_round=1)
 check("light: review round 0 with nothing to fix ships", S("review"), done("review", fix_needed=False, last_round=True),
       "ship", "running", "run_stage", review_round=1)
-check("sendbacks>0 review ships", S("review", sendbacks=1), done("review", fix_needed=True), "ship", "running", "run_stage")
+check("sendbacks>0 review with fixes goes to fix", S("review", sendbacks=1), done("review", fix_needed=True), "fix", "running", "run_stage", review_round=1, sendbacks=1)
+check("sendbacks>0 clean review ships", S("review", sendbacks=1), done("review", fix_needed=False), "ship", "running", "run_stage", review_round=1, sendbacks=1)
 check("ship done -> merge_gate", S("ship"), done("ship"), "merge_gate", "merge_gate", "merge_gate")
 gate = S("merge_gate", "merge_gate", review_round=2)
 check("gate merge", gate, Event("merge_decision", decision="merge"), "merge", "running", "run_stage")
 check("gate send_back", gate, Event("merge_decision", decision="send_back"), "fix", "running", "run_stage", sendbacks=1, review_round=2)
 check("gate send_back again", replace(gate, sendbacks=1), Event("merge_decision", decision="send_back"), "fix", "running", "run_stage", sendbacks=2)
+check("gate finish runs one fix round, no send-back counted", gate, Event("merge_decision", decision="finish"), "fix", "running", "run_stage")
 check("gate update ships again", gate, Event("merge_decision", decision="update"), "ship", "running", "run_stage")
 new, act = driver.step(gate, Event("merge_decision", decision="stop", notes="not now"), RC)
 h.test_result("gate stop with notes", new.status == "stopped" and act.kind == "stop" and act.stop is not None
@@ -141,7 +145,7 @@ raises("unknown merge decision", gate, Event("merge_decision", decision="maybe")
 raises("failed with unknown class", S("plan"), Event("stage_failed", stage="plan", stop_cls="nope", reason="x"))
 raises("failed with empty reason", S("plan"), Event("stage_failed", stage="plan", stop_cls="check", reason="  "))
 
-# Walk the loop: three reviews with fixes needed end on a fix round, then ship without another review.
+# Walk the loop: two reviews (the cap, #1117) with fixes needed end on a fix round, then ship without another review.
 st = S("review")
 seq = []
 for _ in range(6):
@@ -153,6 +157,14 @@ for _ in range(6):
     seq.append(act.stage)
     if act.stage == "ship":
         break
-h.test_result("review/fix order with cap", seq == ["fix", "review", "fix", "review", "fix", "ship"], str(seq))
+h.test_result("review/fix order with cap", seq == ["fix", "review", "fix", "ship"], str(seq))
+
+# A fix stage that never reports after_last_review is stopped for the human, not looped (#1187).
+_looping = S("fix", review_round=MAX_REVIEW_ROUNDS + driver.LOOP_EXTRA_ROUNDS + 1, sendbacks=1)
+check("fix that never finishes stops past the extra rounds", _looping, done("fix"), "fix", "stopped", "stop")
+check("fix just under the extra rounds still reviews again",
+      S("fix", review_round=MAX_REVIEW_ROUNDS + driver.LOOP_EXTRA_ROUNDS, sendbacks=1), done("fix"), "review", "running", "run_stage")
+check("a third send-back's fix is reviewed, not stopped as a loop (#1187)",
+      S("fix", review_round=MAX_REVIEW_ROUNDS + 2, sendbacks=3), done("fix", after_last_review=False), "review", "running", "run_stage")
 
 h.summarize_and_exit()

@@ -25,7 +25,7 @@ for light, want in ((True, 1), (False, FULL)):
     h.test_result("round_cap(%s) is %d" % (light, want), got == want, str(got))
 
 for n, light, want in ((0, True, True), (1, True, True), (2, True, True), (3, True, True),
-                       (0, False, False), (1, False, False), (2, False, True), (3, False, True)):
+                       (0, False, False), (1, False, True), (2, False, True), (3, False, True)):
     got = light_path.is_last_round(n, light)
     h.test_result("is_last_round(%d, light=%s) is %s" % (n, light, want), got is want, str(got))
 

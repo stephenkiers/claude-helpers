@@ -71,6 +71,8 @@ QUESTION: Schema = _obj(
                     # impact: what the human gets or risks under this option, in business terms; optional, so
                     # older cards validate
                     "impact": _STR,
+                    # risk: what can go wrong if this option is picked; shown apart from the consequence, never cut
+                    "risk": _STR,
                     # affects: other tickets this option changes, {issue, how}; optional; the driver keeps only issues in the flow's sibling set (questions.filter_affects)
                     "affects": _arr(_obj({"issue": _INT, "how": _TEXT})),
                 },
@@ -366,6 +368,9 @@ EDIT_JUDGE: Schema = _obj(
                     "verdict": {"type": "string", "enum": ["keeps_or_tightens", "weakens"]},
                     "reason": _TEXT,
                     "no_longer_proven": _STR,
+                    "what_changed": _STR,
+                    "ticket_view": _STR,
+                    "recommend": {"type": "string", "enum": ["apply", "keep"]},
                 },
                 required=["file", "verdict", "reason"],
             )
@@ -394,7 +399,7 @@ REVIEW_CARL: Schema = _obj(
 )
 
 DEFER_KINDS = ("beyond_ticket", "non_goal", "not_worth_it")
-DEFER_OPTIONS = ("fix", "file_it", "leave")
+DEFER_OPTIONS = ("fix", "file_start", "file_it")
 
 VERIFIER: Schema = _obj(
     {
@@ -418,11 +423,19 @@ VERIFIER: Schema = _obj(
 TRIAGE_SCOPES = ("own_change", "required", "beyond")
 _ROUTE_FIELDS: Dict[str, Schema] = {"scope": {"type": "string", "enum": list(TRIAGE_SCOPES)}, "widens": _BOOL}
 
+# Optional on needs_you and deferred items (#1117): the basis for the recommended option of a low/nit question, cited
+# only when it follows from a human's earlier answer, a project rule or a pattern already in the code. The driver
+# verifies it (stakes.verify_basis) before settling the question without the human; a basis that does not check
+# out, or none, means the question is asked. Shapes: docs/v3/INTERFACES.md "Low-stakes basis".
+BASIS_TYPES = ("human_answer", "project_rule", "code_pattern")
+BASIS: Schema = _obj({"type": {"type": "string", "enum": list(BASIS_TYPES)}, "ref": _STR, "quote": _STR,
+                      "files": _arr(_STR)}, required=["type"])
+
 TRIAGE: Schema = _obj(
     {
         "doing_it": _arr(_obj({"finding_id": _TEXT, "fix": _TEXT, "files": _arr(_STR), **_ROUTE_FIELDS},
                               required=["finding_id", "fix"])),
-        "needs_you": _arr(_obj({"finding_id": _TEXT, "question": QUESTION, **_ROUTE_FIELDS},
+        "needs_you": _arr(_obj({"finding_id": _TEXT, "question": QUESTION, "basis": BASIS, **_ROUTE_FIELDS},
                                required=["finding_id", "question"])),
         "needs_measurement": _arr(
             _obj(
@@ -435,16 +448,31 @@ TRIAGE: Schema = _obj(
             "kind": {"type": "string", "enum": list(DEFER_KINDS)}, "non_goal": _STR,
             "recommended": {"type": "string", "enum": list(DEFER_OPTIONS)},
             "recommended_why": _STR, "fix_cost": _STR, "leave_risk": _STR,
-            "issue_title": _STR, "issue_body": _STR, **_ROUTE_FIELDS,
+            "issue_title": _STR, "issue_body": _STR, "basis": BASIS, **_ROUTE_FIELDS,
         }, required=["finding_id", "reason"])),
         "gut_check": _STR,
     },
     required=["doing_it", "needs_you", "needs_measurement", "deferred"],
 )
 
+# `regressions` is asked for only after the last review round (no review reads that fix): defects the fix
+# itself introduced. Optional, so a verifier that was not asked may leave it out.
 FIX_VERIFY: Schema = _obj(
-    {"results": _arr(_obj({"finding_id": _TEXT, "addressed": _BOOL, "evidence": _TEXT}))}
+    {"results": _arr(_obj({"finding_id": _TEXT, "addressed": _BOOL, "evidence": _TEXT})),
+     "regressions": _arr(_FINDING)},
+    required=["results"],
 )
+
+# A later review round's one reviewer (#1117): it reads only the fix delta and returns new findings in the
+# reviewers' shape, so dedupe, the verifier and triage read them unchanged. Whether each fix landed is the
+# fix verifier's ruling, stored in data.fix (the owner chose not to show the reviewer the targeted findings).
+# A fix-review finding also says whether it is a security defect, so a later round keeps the security signal (#1117).
+# Optional like `line` and `suggestion` (the finding schema lists its required keys); the prompt asks for it always.
+_FIX_REVIEW_FINDING: Schema = _obj(
+    dict(_FINDING["properties"], security=_BOOL),
+    required=list(_FINDING["required"]),
+)
+FIX_REVIEW: Schema = _obj({"findings": _arr(_FIX_REVIEW_FINDING)})
 
 FACT_SCOUT: Schema = _obj(
     {
@@ -539,6 +567,10 @@ CARD_MATCHER: Schema = _obj(
     required=["groups"],
 )
 
+# Which open issue, if any, already tracks a review finding (review_route.judge_borderline, #1210). `issue` is one of
+# the numbers offered, or 0 when none is the same problem.
+DUP_JUDGE: Schema = _obj({"issue": _INT, "reason": _STR}, required=["issue"])
+
 PRINCIPLE_RESOLVER: Schema = _obj(
     {
         "results": _arr(
@@ -580,6 +612,9 @@ VOICE: Schema = _obj(
     required=["answers", "directions"],
 )
 
+FINDING_SUMMARY = _obj({"problems": _arr(_obj({"headline": _TEXT, "points": _arr(_TEXT, 1),
+                                               "finding_ids": _arr(_TEXT, 1)}), 1)})
+
 PR_TEXT: Schema = _obj({"title": _TEXT, "body": _TEXT})
 
 # Proposed principles from the decision log.
@@ -619,14 +654,17 @@ BY_ROLE: Dict[str, Schema] = {
     "verifier": VERIFIER,
     "triage": TRIAGE,
     "fix_verify": FIX_VERIFY,
+    "fix_review": FIX_REVIEW,
     "fact_scout": FACT_SCOUT,
     "north_star_scout": NORTH_STAR_SCOUT,
     "proposer": PROPOSER,
     "resolver": PRINCIPLE_RESOLVER,
     "epic_matcher": EPIC_MATCHER,
     "card_matcher": CARD_MATCHER,
+    "dup_judge": DUP_JUDGE,
     "voice": VOICE,
     "pr_text": PR_TEXT,
+    "finding_summary": FINDING_SUMMARY,
 }
 
 

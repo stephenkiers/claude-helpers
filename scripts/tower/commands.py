@@ -14,7 +14,7 @@ replaying it. A pending command older than its ``ttl_secs`` (default 600 s, None
 as ``expired`` when claimed, and reported as expired by ``status``/``recent`` before that.
 
 Public API:
-  KINDS, PRIORITIES, MERGE_ACTIONS, STATUSES, DEFAULT_TTL_SECS
+  KINDS, MERGE_ACTIONS, STATUSES, DEFAULT_TTL_SECS
   validate(kind, payload)                 raise ValueError for an unknown kind or a bad payload
   submit(repo, kind, payload, ttl_secs=DEFAULT_TTL_SECS) -> id
   pending(repo) -> list[dict]             readable queued commands, in submit order
@@ -35,14 +35,14 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, TypeGuard
 
+from . import tickets
 from .paths import repo_dir
 from .store import atomic_write_json, read_json
 from .util import iso_from_ns, one_line
 
-PRIORITIES = ("urgent", "high", "normal", "low")
-MERGE_ACTIONS = ("merge", "send_back", "update", "stop")
+MERGE_ACTIONS = ("merge", "send_back", "finish_sonnet", "finish_hand", "update", "stop")
 STATUSES = ("pending", "running", "ok", "error", "dry_run", "expired", "rejected")
 DEFAULT_TTL_SECS = 600
 
@@ -68,6 +68,8 @@ KINDS: dict[str, tuple[str, ...]] = {
     "check_move": ("key", "ticket", "enqueued", "to"),
     "check_limit": ("value",),
     "make_rule": ("issue", "epic", "text"),
+    "hold": ("scope",),
+    "release": ("scope",),
 }
 
 REQUIRE_SOURCES = ("github-link", "body", "sub-issue", "task-list")
@@ -84,6 +86,9 @@ _NAME_RE = re.compile(r"^(\d{1,20})-([0-9a-f]{1,32})\.json$")
 _FRAME_RE = re.compile(r"^#\d+:")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _RULE_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")  # a rule may span lines
+_HOLD_SCOPES = ("ticket", "epic", "repo")
+_HOLD_CONTROL_RE = re.compile(r"[\x00-\x09\x0b-\x1f\x7f]")  # a hold reason or say line may span lines
+HOLD_TEXT_MAX = 2000
 _HEAD_RE = re.compile(r"^[0-9a-f]{7,64}$")
 _last_ts = [0]
 _ts_lock = threading.Lock()
@@ -91,7 +96,7 @@ _ts_lock = threading.Lock()
 PENDING, RUNNING, DONE, REJECTED = "commands", "commands-running", "commands-done", "commands-rejected"
 
 
-def _is_int(v: Any) -> bool:
+def _is_int(v: Any) -> TypeGuard[int]:
     return isinstance(v, int) and not isinstance(v, bool)
 
 
@@ -140,8 +145,13 @@ def validate(kind: Any, payload: Any) -> None:
     if kind == "add":
         if not isinstance(payload["title"], str) or not payload["title"]:
             raise ValueError("add: title must be a non-empty string")
-        if "priority" in payload and payload["priority"] not in PRIORITIES:
-            raise ValueError("add: priority must be one of %s" % ", ".join(PRIORITIES))
+        # A missing or null priority means "not given". A word from a payload queued before #1129 is
+        # read as its number, and the payload carries the int from here on.
+        if payload.get("priority") is not None:
+            try:
+                payload["priority"] = tickets.parse_priority(payload["priority"])
+            except ValueError as exc:
+                raise ValueError("add: %s" % exc) from None
         # A pending payload written before #783 carries depends_on, read as requires.
         for key in ("requires", "related", "depends_on"):
             links = payload.get(key, [])
@@ -159,8 +169,11 @@ def validate(kind: Any, payload: Any) -> None:
         epic = payload.get("epic")
         if epic is not None and not isinstance(epic, str):
             raise ValueError("add: epic must be a string")
-    if kind == "set_priority" and payload["priority"] not in PRIORITIES:
-        raise ValueError("set_priority: priority must be one of %s" % ", ".join(PRIORITIES))
+    if kind == "set_priority":
+        try:
+            payload["priority"] = tickets.parse_priority(payload["priority"])
+        except ValueError as exc:
+            raise ValueError("set_priority: %s" % exc) from None
     if kind == "check_move":
         if not isinstance(payload["key"], str) or not _QUEUE_KEY_RE.fullmatch(payload["key"]):
             raise ValueError("check_move: key must be a queue key")
@@ -184,6 +197,16 @@ def validate(kind: Any, payload: Any) -> None:
         if len(text) > RULE_TEXT_MAX or _RULE_CONTROL_RE.search(text):
             raise ValueError("make_rule: text must be at most %d characters with no control characters"
                              % RULE_TEXT_MAX)
+    if kind in ("hold", "release"):
+        _validate_scope(kind, payload)
+    if kind == "hold":
+        for key in ("reason", "say"):
+            text = payload.get(key)
+            if text is None:
+                continue
+            if not isinstance(text, str) or len(text) > HOLD_TEXT_MAX or _HOLD_CONTROL_RE.search(text):
+                raise ValueError("hold: %s must be at most %d characters with no control characters other "
+                                 "than newline" % (key, HOLD_TEXT_MAX))
     if kind == "pause" and not isinstance(payload["paused"], bool):
         raise ValueError("pause: paused must be a boolean")
     if kind == "retire_precedent":
@@ -191,6 +214,21 @@ def validate(kind: Any, payload: Any) -> None:
             raise ValueError("retire_precedent: decision_key must be a non-empty string")
         if not isinstance(payload["retired"], bool):
             raise ValueError("retire_precedent: retired must be a boolean")
+
+
+def _validate_scope(kind: str, payload: dict[str, Any]) -> None:
+    """hold/release: scope is ticket, epic or repo; target is an issue for ticket and epic, absent for repo."""
+    scope = payload["scope"]
+    if scope not in _HOLD_SCOPES:
+        raise ValueError("%s: scope must be one of %s" % (kind, ", ".join(_HOLD_SCOPES)))
+    target = payload.get("target")
+    if scope == "repo":
+        if target is not None:
+            raise ValueError("%s: a repo scope takes no target" % kind)
+        return
+    if not _is_int(target) or not MIN_ISSUE <= target <= MAX_ISSUE:
+        raise ValueError("%s: target must be an issue number from %d to %d for scope %s"
+                         % (kind, MIN_ISSUE, MAX_ISSUE, scope))
 
 
 def _next_ts() -> int:
@@ -386,7 +424,10 @@ def recover_running(repo: str) -> list[str]:
 
 
 def record(row: dict[str, Any], where: str, now_ns: Optional[int] = None) -> dict[str, Any]:
-    """The API shape of one command: id, kind, status, detail, submitted_at, finished_at, receipt_id."""
+    """The API shape of one command: id, kind, status, detail, submitted_at, finished_at, receipt_id, issue, action.
+
+    ``issue`` and ``action`` (merge only) come from the payload, so the page can tell which ticket is in flight.
+    """
     now = time.time_ns() if now_ns is None else now_ns
     detail = row.get("detail")
     status = row.get("status")
@@ -403,7 +444,12 @@ def record(row: dict[str, Any], where: str, now_ns: Optional[int] = None) -> dic
         status = "ok" if res.get("ok") else "error"
         detail = None if res.get("ok") else res.get("error")
         receipt = res.get("receipt")
+    body = row.get("payload")
+    payload: dict[str, Any] = body if isinstance(body, dict) else {}
+    issue, action = payload.get("issue"), payload.get("action")
     return {
+        "issue": issue if _is_int(issue) else None,
+        "action": action if row.get("kind") == "merge" and action in MERGE_ACTIONS else None,
         "id": str(row.get("id") or ""),
         "kind": str(row.get("kind") or "unknown"),
         "status": status,

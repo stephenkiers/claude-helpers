@@ -93,7 +93,7 @@ class FakeGateway:
     def run_detached(self, repo_root, issue, title, priority, repo=None):
         return self._result("run_detached", issue)
 
-    def resume(self, repo, issue, priority=None):
+    def resume(self, repo, issue, priority=None, *, auto=False):
         return self._result("resume", repo, issue)
 
     def drive_answered(self, repo, issue, priority=None):

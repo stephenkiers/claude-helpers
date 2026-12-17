@@ -19,7 +19,7 @@ os.environ["HOME"] = str(TMP / "userhome")
 (TMP / "userhome").mkdir()
 
 from scripts.flow3 import inbox, questions  # noqa: E402
-from scripts.tower import reader  # noqa: E402
+from scripts.tower import needs, reader  # noqa: E402
 
 REPO = "proj"
 NOW = datetime(2026, 3, 10, 15, 0, 0, tzinfo=timezone.utc)
@@ -99,10 +99,10 @@ make_flow(REPO, "7-done", 7, "merge", "done", [])
 
 
 def row(name, issue, stage, status, cost, elapsed, last, alive=False, over=False, soft=None, rr=0, sb=0):
-    return {"name": name, "repo": REPO, "issue": issue, "title": "Ticket %d" % issue, "stage": stage,
+    return {"split_into": [], "name": name, "repo": REPO, "issue": issue, "title": "Ticket %d" % issue, "stage": stage,
             "status": status, "review_round": rr, "sendbacks": sb, "cost_usd": cost, "elapsed_secs": elapsed,
             "created": CREATED, "last_activity": last, "alive": alive, "over_soft_budget": over,
-            "soft_usd": soft}
+            "soft_usd": soft, "held_by": []}
 
 
 def item(name, issue, stage, since, **extra):
@@ -110,6 +110,16 @@ def item(name, issue, stage, since, **extra):
            "since": since}
     out.update(extra)
     return out
+
+
+def parts(age, kind=0):
+    """The score parts (#1130) of a priority-30 item with no quick return and no broken merge."""
+    return {"priority": 30, "age": age, "quick_return": 0, "kind": kind, "broken_merge": 0}
+
+
+def scored(it, age, kind=0):
+    """`it` with the score keys `inbox.collect` adds (#1130)."""
+    return dict(it, score=sum(parts(age, kind).values()), score_parts=parts(age, kind))
 
 
 def days(day, hour=0):
@@ -125,20 +135,23 @@ EXPECTED_FLOWS = [
     row("6-stopped", 6, "implement", "stopped", 0.0, days(8), ts(8)),
     row("7-done", 7, "merge", "done", 0.0, 0.0, ""),
 ]
+# NOW is 2026-03-10T15:00Z, so an item since day 2, 3, 4 or 5 has waited 8.625, 7.625, 6.625 or 5.625 days:
+# age 5*(2^days-1) rounded half up is 1969, 982, 489 or 242. No human_answer events, so every last_answer is "".
 EXPECTED_QUESTIONS = [
-    item("4-all-answered", 4, "plan", ts(2), cards=[], markdown=questions.render_md(answered_batch),
-         note="every question is answered; the flow continues when the answer is sent"),
-    item("3-no-batch", 3, "plan", ts(3), cards=[], markdown="",
-         note="parked, but no open question batch is recorded"),
-    item("2-open-batch", 2, "plan", ts(4), cards=[card("q-open", "open")],
-         markdown=questions.render_md(open_batch), note=""),
+    scored(item("4-all-answered", 4, "plan", ts(2), cards=[], markdown=questions.render_md(answered_batch),
+                note="every question is answered; the flow continues when the answer is sent",
+                last_answer="", answered_at=""), 1969),
+    scored(item("3-no-batch", 3, "plan", ts(3), cards=[], markdown="",
+                note="parked, but no open question batch is recorded", last_answer="", answered_at=""), 982),
+    scored(item("2-open-batch", 2, "plan", ts(4), cards=[card("q-open", "open")],
+                markdown=questions.render_md(open_batch), note="", last_answer="", answered_at=""), 489),
 ]
-EXPECTED_GATES = [item("5-merge-gate", 5, "merge", ts(4), see="python3 -m scripts.flow3 gate 5",
-                       created=CREATED, head=None)]
-EXPECTED_STOPS = [item("6-stopped", 6, "implement", ts(5), cls="runner", reason="the call failed",
-                       evidence="exit 1", resume_command="python3 -m scripts.flow3 resume proj 6",
-                       stale=False, blocked=None, worktree=None, dirty=[], dirty_protected=[],
-                       git_in_progress="", last_refusal=None)]
+EXPECTED_GATES = [scored(item("5-merge-gate", 5, "merge", ts(4), see="python3 -m scripts.flow3 gate 5",
+                              created=CREATED, head=None, last_answer=""), 489, kind=10)]
+EXPECTED_STOPS = [scored(item("6-stopped", 6, "implement", ts(5), cls="runner", reason="the call failed",
+                              evidence="exit 1", resume_command="python3 -m scripts.flow3 resume proj 6",
+                              stale=False, blocked=None, worktree=None, dirty=[], dirty_protected=[],
+                              git_in_progress="", last_refusal=None, last_answer=""), 242)]
 
 h = Harness("Flow v3 and Tower parity")
 
@@ -155,10 +168,24 @@ finally:
 
 snap_rows = {r["name"]: r for r in snap["flows"]}
 data_rows = {r["name"]: r for r in data["flows"]}
+# Tower adds stop_cls to a stopped flow's row for the Board (#1241); everything else matches the inbox
+stop_classes = {n: r.pop("stop_cls") for n, r in snap_rows.items() if "stop_cls" in r}
+h.test_result("T1 Tower names the stopped flow's stop class", stop_classes == {"6-stopped": "runner"},
+              repr(stop_classes))
 h.test_result("T1 flows are equal by name", snap_rows == data_rows, "%r != %r" % (snap_rows, data_rows))
+SCORE_KEYS = ("score", "score_parts")  # added by inbox.collect; Tower scores in needs.queue (#1130)
 for key in ("questions", "merge_gates", "stops"):
-    h.test_result("T1 %s are equal and non-empty" % key, bool(data[key]) and snap[key] == data[key],
-                  "%r != %r" % (snap[key], data[key]))
+    unscored = [{k: v for k, v in i.items() if k not in SCORE_KEYS} for i in data[key]]
+    h.test_result("T1 %s are equal and non-empty" % key, bool(data[key]) and snap[key] == unscored,
+                  "%r != %r" % (snap[key], unscored))
+    h.test_result("T1 every inbox %s item has score and score_parts" % key,
+                  all(set(SCORE_KEYS) <= set(i) for i in data[key]), repr(data[key]))
+tower_scores = {e["issue"]: (e["score"], e["score_parts"])
+                for e in needs.queue({REPO: snap}, {}, {}, NOW, top=0, with_entries=True)["entries"]}
+inbox_scores = {i["issue"]: (i["score"], i["score_parts"])
+                for key in ("questions", "merge_gates", "stops") for i in data[key]}
+h.test_result("T1 Tower's needs.queue and the inbox give every item the same score and parts",
+              bool(inbox_scores) and tower_scores == inbox_scores, "%r != %r" % (tower_scores, inbox_scores))
 h.test_result("T1 the running flow is alive on both sides",
               snap_rows.get("1-running", {}).get("alive") is True
               and data_rows.get("1-running", {}).get("alive") is True)
@@ -172,12 +199,13 @@ def same(label, got, want):
 
 same("T2 top-level keys", sorted(data),
      sorted(["generated", "repo", "flows", "questions", "merge_gates", "stops", "today",
-             "main_red"]))
+             "main_red", "alerts", "hidden_repos"]))
+same("T2 hidden_repos", data["hidden_repos"], [])
 same("T2 generated", data["generated"], NOW.isoformat())
 same("T2 repo", data["repo"], REPO)
 same("T2 flow rows", data["flows"], EXPECTED_FLOWS)
 same("T2 row key order", [list(r) for r in data["flows"]], [list(r) for r in EXPECTED_FLOWS])
-same("T2 questions, sorted by since", data["questions"], EXPECTED_QUESTIONS)
+same("T2 questions, sorted by score (here the same as oldest first)", data["questions"], EXPECTED_QUESTIONS)
 same("T2 merge gates", data["merge_gates"], EXPECTED_GATES)
 same("T2 stops", data["stops"], EXPECTED_STOPS)
 same("T2 today", data["today"], {"date": "2026-03-10", "cost_usd": 1.1235, "flows": 2})

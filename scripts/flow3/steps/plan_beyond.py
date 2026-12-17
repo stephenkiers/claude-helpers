@@ -67,15 +67,18 @@ def _question(bid: str, b: Doc) -> Doc:
     finding = str(b.get("finding") or "").strip()
     raised = _names(b.get("raised_by")) or "the panel"
     title = _title(b)
-    leave = str(b.get("leave_risk") or "").strip() or "The finding stays as it is."
+    risk = str(b.get("leave_risk") or "").strip()
+    leave = risk or "The finding stays as it is."
     cost = str(b.get("fix_cost") or "").strip() or "This ticket grows to include the fix, and the change is larger to review."
     options = [
         {"id": common.FIX_OPTION, "label": "Fix it in this ticket", "consequence": cost},
         {"id": common.FILE_OPTION, "label": "File it as its own issue",
          "consequence": "This ticket stays as scoped. The driver will try to file a new issue titled \"%s\"; if "
-                        "filing fails, the draft is kept and you can file it by hand. Until that issue is done: %s" % (title, leave)},
+                        "filing fails, the draft is kept and you can file it by hand." % title,
+         **({"risk": "Until that issue is done: %s" % risk} if risk else {})},
         {"id": common.LEAVE_OPTION, "label": "Leave it",
-         "consequence": "Nothing is changed and nothing is filed. %s" % leave},
+         "consequence": "Nothing is changed and nothing is filed.%s" % ("" if risk else " " + leave),
+         **({"risk": risk} if risk else {})},
     ]
     return common.decision_card(
         "beyond-%s" % bid,
@@ -174,6 +177,25 @@ def apply_answers(ctx: Ctx, d: Doc, answers: Dict[str, Answer], save: Save) -> N
             file_followup(ctx, d, bid, b, save, "Filed because the human chose to track it separately.")
         outcomes[bid] = {"choice": a.option_id, "text": a.text, "reason": a.reason}
         save(d)
+
+
+def chosen_consequence(d: Doc, qid: str, option_id: str, label: str = "") -> str:
+    """
+    What the chosen option of a beyond-the-ticket card said it would do (its `consequence`), or "" when `qid` is
+    not such a card or the option cannot be found. The label alone ("Fix it in this ticket") does not say what the
+    fix is; the consequence does (for example "One sentence in the docs; no code"), so the auditor is shown it.
+    The option is matched by id, or by label when the answer recorded no option id.
+    """
+    if not qid.startswith("beyond-"):
+        return ""
+    bid = qid[len("beyond-"):]
+    b = (d.get("beyond") or {}).get(bid)
+    if not isinstance(b, dict):
+        return ""
+    for o in _question(bid, b).get("options") or []:
+        if (option_id and str(o.get("id")) == option_id) or (not option_id and label and o.get("label") == label):
+            return str(o.get("consequence") or "").strip()
+    return ""
 
 
 def outcome_text(d: Doc, bid: str) -> str:

@@ -88,9 +88,27 @@ def test_unknown_flow_is_404() -> None:
         raise AssertionError("expected FlowDetailError")
 
 
+def test_must_do_list_shows_each_item_and_warns_while_one_is_open() -> None:
+    name = make_flow(9, "b.txt", "unrelated (#90)")
+    flow = FlowDir.find("demo", 9)
+    assert flow is not None
+    row = {"severity": "", "reason": "", "disposition": "", "issue": None}
+    flow.set_data("mustdo", {"items": [
+        dict(row, id="r0-1", source="answer", text="Close the file", status="fixed"),
+        dict(row, id="sb1-1", source="sendback", text="Rename the helper", status="open"),
+        dict(row, id="r1-2", source="cap", text="Guard the input", status="dispositioned", disposition="left",
+             reason="internal only")]})
+    recap = reader.merge_recap("demo", name)
+    lines = [s["lines"] for s in recap["sections"] if s["title"] == "Must-do list"]
+    assert lines and len(lines[0]) == 3, recap["sections"]
+    assert lines[0][0].startswith("- OPEN: Rename the helper"), lines
+    assert "left as-is (internal only)" in lines[0][1] and lines[0][2].startswith("- FIXED: Close the file"), lines
+    assert recap["level"] == "warn" and "1 must-do item still open." in recap["warnings"], recap
+
+
 if __name__ == "__main__":
     for test in (test_clean_branch_behind_base_is_ok, test_conflict_and_base_commit_naming_the_issue_are_danger,
-                 test_unknown_flow_is_404):
+                 test_unknown_flow_is_404, test_must_do_list_shows_each_item_and_warns_while_one_is_open):
         try:
             test()
             h.test_result(test.__name__, True)

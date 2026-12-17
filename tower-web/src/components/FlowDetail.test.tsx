@@ -23,7 +23,7 @@ function detail(over: Partial<Detail> = {}): Detail {
     total_secs: 6900,
     in_state_secs: 300,
     alive: true,
-    priority: "high",
+    priority: 65,
     epic: null,
     worktree: "/work/alpha-7",
     branch: "flow3/7-alpha-seven",
@@ -162,7 +162,7 @@ test("a running flow shows header, stage strip, journal newest first, collapsed 
   current = detail();
   show();
   await screen.findByTestId("flow-detail");
-  expect(screen.getByTestId("detail-priority")).toHaveTextContent("high");
+  expect(screen.getByTestId("detail-priority")).toHaveTextContent("65");
   expect(screen.getByTestId("detail-state")).toHaveTextContent(
     "implement / running",
   );
@@ -369,7 +369,7 @@ function ticket(over: Record<string, unknown>) {
     worktree: "/work/alpha-7",
     state: "running",
     position: null,
-    priority: "normal",
+    priority: 30,
     limit: 1,
     waiting_secs: null,
     running_secs: 180,

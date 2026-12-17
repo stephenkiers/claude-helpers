@@ -39,13 +39,19 @@ Heals: each tick ``heals.run`` resumes ``limit`` and ``merge-contended`` stops a
 on answered-but-parked flows, and starts epic sweeps (see ``scripts.tower.heals``). A heal takes a launch
 slot. A heal failure is logged and never fails the tick.
 
+Shutdown: the flow3 shutdown record (``scripts.flow3.shutdown``) is read every tick. While it is draining or
+unreadable, nothing is launched, healed or resumed. While it is ``starting``, this repo's entries are settled
+against their flows and the parked ones are resumed (``--auto``), sharing the free slots with new tickets in one
+priority order. A pause holds back new tickets only, not these restarts. A resume that does not start within
+``LAUNCH_GRACE_SECS`` is marked skipped. A dry run marks nothing.
+
 Public API:
   Orchestrator(repo, repo_root, gateway, cfg, issue_states, close_issue)
     acquire() / release()            acquire raises store.LockBusy (one-line message) when held
     tick(now) -> {"consumed", "errors", "expired", "rejected", "launched", "dry_run_launches",
                   "done", "launch_errors"}
     run_forever(poll_secs=5, max_ticks=None)
-  liveness(repo) -> {"alive", "last_tick", "last_error"}
+  liveness(repo) -> {"alive", "last_tick", "last_error"}, plus "dry_run": True for a running dry run
   saved_issue_states(repo) -> {issue: "open" | "closed"}
 """
 from __future__ import annotations
@@ -57,10 +63,13 @@ import os
 import subprocess
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
 
+from scripts.flow3 import agents, hold, shutdown
+from scripts.flow3.state import FlowDir
+from scripts.flow3.tickets import occupies_slot
 from scripts.workflow import check_queue
 
 from . import commands, heals, precedents, reader, tickets, timeline, timings
@@ -147,7 +156,8 @@ def _pid_alive(pid: Any) -> bool:
 
 
 def liveness(repo: str) -> dict[str, Any]:
-    """{"alive", "last_tick", "last_error"} for ``repo``'s orchestrator, from orchestrator.json.
+    """{"alive", "last_tick", "last_error"} for ``repo``'s orchestrator, from orchestrator.json, plus
+    ``"dry_run": True`` when the running orchestrator is a dry run.
 
     Alive means the file says running and its pid still exists. Never raises for a missing or
     corrupt file (that reads as not alive).
@@ -160,9 +170,13 @@ def liveness(repo: str) -> dict[str, Any]:
         data = {}
     last_tick = data.get("last_tick")
     last_error = data.get("last_error")
-    return {"alive": bool(data.get("running")) and _pid_alive(data.get("pid")),
-            "last_tick": last_tick if isinstance(last_tick, str) else None,
-            "last_error": last_error if isinstance(last_error, str) else None}
+    alive = bool(data.get("running")) and _pid_alive(data.get("pid"))
+    out: dict[str, Any] = {"alive": alive,
+                           "last_tick": last_tick if isinstance(last_tick, str) else None,
+                           "last_error": last_error if isinstance(last_error, str) else None}
+    if alive and data.get("dry_run") is True:
+        out["dry_run"] = True
+    return out
 
 
 def _issue_states_path(repo: str) -> Path:
@@ -210,6 +224,38 @@ def _default_close_issue(repo_root: str) -> Callable[[int], None]:
     return close
 
 
+def _launch_held(repo: str, issue: int) -> bool:
+    """True when a hold covers the ticket, or the hold store cannot be read (fail closed)."""
+    try:
+        return bool(hold.holds_for(repo, issue))
+    except Exception:
+        return True
+
+
+def _agents_left(repo: str, issue: int) -> bool:
+    """True when the flow still has agents running (or that cannot be told): resuming it would run beside them."""
+    try:
+        flow = FlowDir.find(repo, issue)
+        return flow is not None and bool(agents.live(flow.path / "agents"))
+    except Exception:
+        return True
+
+
+def _ran_since(flow: FlowDir, at: datetime) -> bool:
+    """True when the flow's engine has moved it since ``at``. A driver start alone does not count: a refused
+    resume records one too."""
+    try:
+        events = flow.events()
+    except (OSError, ValueError):  # a torn last line: the next tick reads it again
+        return False
+    for event in events:
+        if event.get("kind") in ("transition", "stage_start", "held"):
+            when = parse_iso(event.get("ts"))
+            if when is not None and when >= at:
+                return True
+    return False
+
+
 def _git_head(worktree: Optional[str]) -> Optional[str]:
     if not worktree:
         return None
@@ -239,6 +285,9 @@ class Orchestrator:
         self.last_read_ms: Optional[float] = None
         self.last_flow_count: Optional[int] = None
         self._ticks_run = 0  # ticks run by run_forever on this instance (drives BACKFILL_EVERY_TICKS)
+        # issue -> (failed restart attempts, when to try again); in memory, so a restarted Tower tries afresh
+        # issue -> (shutdown record id, failed attempts, retry not before); a count of another record is ignored
+        self._restart_failures: dict[int, tuple[str, int, datetime]] = {}
 
     # ---- the one-per-repo lock ----------------------------------------------------------------------
     def acquire(self) -> None:
@@ -268,7 +317,8 @@ class Orchestrator:
         self.last_read_ms = None
         self.last_flow_count = None
         self._write_status(running=True, pid=os.getpid(), last_error=None, last_tick_ms=None,
-                           last_read_ms=None, poll_secs=None)
+                           last_read_ms=None, poll_secs=None, dry_run=self._dry(),
+                           last_tick=datetime.now(timezone.utc).isoformat())  # live from the start, before a tick
 
     def _migrate_registry(self) -> None:
         """Import the pre-#675 ``$TOWER_HOME/<repo>/tickets.json`` and any unrecorded flows.
@@ -382,17 +432,18 @@ class Orchestrator:
         return {"ok": err is None, "error": err, "gateway": _jsonable(res)}
 
     def _receipt(self, cid: str, kind: str, issue: int, out: dict[str, Any],
-                 cards: Optional[list[dict[str, Any]]] = None) -> None:
+                 cards: Optional[list[dict[str, Any]]] = None, output: str = "") -> None:
         raw = out.get("gateway")
         gw: dict[str, Any] = raw if isinstance(raw, dict) else {}
         status, detail = commands.status_of_result(out)
         atomic_write_json(self.dir / "receipts" / ("%s.json" % cid),
                           {"command": cid, "kind": kind, "issue": issue, "status": status,
                            "ok": bool(out.get("ok")), "error": detail if status == "error" else None,
-                           "dry_run": bool(gw.get("dry_run")), "cards": cards or []})
+                           "dry_run": bool(gw.get("dry_run")), "cards": cards or [],
+                           **({"output": output} if output else {})})
         out["receipt"] = cid
 
-    def _reply(self, cid: str, issue: int, text: str, priority: str) -> dict[str, Any]:
+    def _reply(self, cid: str, issue: int, text: str, priority: int) -> dict[str, Any]:
         before = [c for c in self._questions(issue) if c.get("status") == "open"]
         try:
             out = self._gw(self.gateway.reply, self.repo, issue, text, priority=priority)
@@ -535,13 +586,30 @@ class Orchestrator:
         self._receipt(cid, "make_rule", issue, out)
         return out
 
+    def _hold_command(self, cid: str, kind: str, p: dict[str, Any]) -> dict[str, Any]:
+        """Place or lift a hold through the gateway, with a receipt. A failure is recorded, never raised."""
+        scope, target = p["scope"], p.get("target")
+        try:
+            if kind == "hold":
+                out = self._gw(self.gateway.hold, self.repo, scope, target, p.get("reason") or "",
+                               say=p.get("say"))
+            else:
+                out = self._gw(self.gateway.release, self.repo, scope, target)
+        except Exception as exc:  # the receipt is still written, so the human sees what happened
+            out = {"ok": False, "error": _one_line(exc)}
+        gw = out.get("gateway")
+        printed = str(gw.get("stdout") or "") if isinstance(gw, dict) else ""
+        # The end of what the CLI printed says what resumed, what is still held and which messages failed.
+        self._receipt(cid, kind, target or 0, out, output="\n".join(printed.strip().splitlines()[-10:])[-1000:])
+        return out
+
     def _handle(self, cmd: dict[str, Any]) -> dict[str, Any]:
         kind, p, cid = cmd.get("kind"), cmd.get("payload") or {}, str(cmd.get("id"))
         commands.validate(kind, p)
         repo = self.repo
         if kind == "add":
             requires = p["requires"] if "requires" in p else p.get("depends_on")  # a pre-#783 payload
-            tickets.add(repo, p["issue"], p["title"], p.get("priority") or "normal",
+            tickets.add(repo, p["issue"], p["title"], p.get("priority"),
                         requires or [], related=p.get("related") or [],
                         requires_source=p.get("requires_source"), kind=p.get("kind"))
         elif kind == "set_priority":
@@ -560,6 +628,8 @@ class Orchestrator:
             return self._check_limit(p)
         elif kind == "make_rule":
             return self._make_rule(cid, p)
+        elif kind in ("hold", "release"):
+            return self._hold_command(cid, kind, p)
         elif kind in GATEWAY_KINDS:
             issue = p["issue"]
             prio = tickets.priority_of(repo, issue)
@@ -669,6 +739,132 @@ class Orchestrator:
                 log.warning("tower: %s: could not save issue states: %s", self.repo, _one_line(exc))
         return states
 
+    # ---- restarts after a shutdown ------------------------------------------------------------------
+    def _with_driver(self, row: dict[str, Any]) -> dict[str, Any]:
+        """The flow row, marked alive when it is running and a just-launched driver has no run lock yet."""
+        name = str(row.get("name") or "")
+        if row.get("status") != "running" or row.get("alive", True) is not False:
+            return row
+        if not name or "/" in name or name in (".", ".."):
+            return row
+        return dict(row, alive=True) if shutdown.driver_live(reader._home() / self.repo / name) else row
+
+    def _settle_entry(self, entry: shutdown.Entry, now: datetime) -> tuple[str, str, bool]:
+        """What one recorded flow is now: (entry status, skip reason, driver live)."""
+        flow = FlowDir.find(self.repo, entry.issue)
+        if flow is None:
+            if entry.status == "skipped":
+                return entry.status, entry.reason, False
+            return "skipped", "its flow no longer exists", False
+        state = flow.flow_state()
+        if state.status == "done":
+            return "resumed", "", False
+        held = state.status == "stopped" and state.stop is not None and state.stop.cls == "held"
+        live = shutdown.driver_live(flow.path)
+        if live and not held:
+            return "resumed", "", True
+        moved_on = not held and state.status != "running"  # it has reached another stop or wait
+        if entry.status == "sent":
+            if live:
+                return "sent", "", True
+            if moved_on:
+                return "resumed", "", False
+            at = parse_iso(entry.sent_at)
+            ran = at is not None and _ran_since(flow, at)
+            if _launch_held(self.repo, entry.issue) or (held and ran):
+                return "pending", "", False  # parked again: no slot, and sent again once uncovered
+            if ran:
+                return "resumed", "", False
+            if at is not None and (now - at).total_seconds() <= LAUNCH_GRACE_SECS:
+                return "sent", "", False
+            return "skipped", "resume did not start", False
+        if entry.status == "pending" and not live and moved_on:
+            what = state.status
+            if state.status == "stopped" and state.stop is not None:
+                what = "stopped (%s)" % state.stop.cls
+            return "skipped", "it has moved on and is now %s" % what, False
+        return entry.status, entry.reason, live
+
+    def _restart_failure(self, issue: int, record_id: str) -> Optional[tuple[int, datetime]]:
+        """(failed attempts, retry not before) of this issue under this shutdown record, or None."""
+        failed = self._restart_failures.get(issue)
+        return None if failed is None or failed[0] != record_id else (failed[1], failed[2])
+
+    def _settle_shutdown(self, record: shutdown.Record, now: datetime) -> tuple[list[int], int]:
+        """Bring this repo's recorded flows up to date (phase ``starting``). A dry run writes nothing.
+
+        Returns the issues that may be resumed now (pending, no live driver, not held) and the number of
+        sent resumes still waiting for their driver.
+        """
+        restarts: list[int] = []
+        waiting = 0
+        for entry in record.entries:
+            if entry.repo != self.repo:
+                continue
+            if entry.status == "resumed":
+                self._restart_failures.pop(entry.issue, None)  # resumed by hand, say: its failures are over
+                continue
+            try:
+                if not self._dry() and FlowDir.find(self.repo, entry.issue) is None:
+                    shutdown.forget(self.repo, entry.issue)  # there is no flow left to report on
+                    self._restart_failures.pop(entry.issue, None)
+                    continue
+                status, reason, live = self._settle_entry(entry, now)
+                if status != entry.status and not self._dry():
+                    shutdown.mark(self.repo, entry.issue, status, reason, now=now)
+            except Exception as exc:  # one broken flow must not stop the others; its entry is left as it is
+                log.warning("tower: %s: could not check parked flow #%d: %s", self.repo, entry.issue,
+                            _one_line(exc))
+                if entry.status == "sent":
+                    waiting += 1
+                continue
+            if status != "pending":
+                self._restart_failures.pop(entry.issue, None)
+            if status == "sent":
+                waiting += 1
+            elif status == "pending" and not live and not _launch_held(self.repo, entry.issue):
+                failed = self._restart_failure(entry.issue, record.id)
+                if failed is not None and now < failed[1]:
+                    continue  # backing off: it takes no slot
+                if _agents_left(self.repo, entry.issue):
+                    log.warning("tower: %s: #%d is not resumed while its old agents run; see `flow3 startup`",
+                                self.repo, entry.issue)
+                    continue
+                restarts.append(entry.issue)
+        return restarts, waiting
+
+    def _restart(self, issue: int, priority: int, now: datetime, record_id: str) -> None:
+        """Resume one parked flow and record the outcome on its entry. A dry run records nothing."""
+        if _launch_held(self.repo, issue) or _agents_left(self.repo, issue):
+            return  # held, a shutdown began, or old agents showed up since the pick: it stays pending
+        res: Any = None
+        err: Optional[str]
+        try:
+            res = self.gateway.resume(self.repo, issue, priority=priority, auto=True)  # not a human answer
+            err = _gateway_error(res)
+        except Exception as exc:
+            err = _one_line(exc)
+        if self._dry() or (isinstance(res, dict) and res.get("dry_run")):
+            return
+        if err is not None:
+            log.warning("tower: %s: restart of #%d failed: %s", self.repo, issue, err)
+            if _launch_held(self.repo, issue):
+                return  # refused because it is held now: it stays pending, and this counts as no attempt
+            if "resume refused" not in err:  # anything but the flow's own refusal (a busy flow, say) may pass
+                attempts = (self._restart_failure(issue, record_id) or (0, now))[0] + 1
+                if attempts < tickets.MAX_LAUNCH_ATTEMPTS:
+                    delay = min(tickets.BACKOFF_BASE_SECS * 2 ** (attempts - 1), tickets.BACKOFF_MAX_SECS)
+                    self._restart_failures[issue] = (record_id, attempts, now + timedelta(seconds=delay))
+                    return
+        self._restart_failures.pop(issue, None)
+        try:
+            if err is None:
+                shutdown.mark(self.repo, issue, "sent", now=now)
+            else:
+                shutdown.mark(self.repo, issue, "skipped", err, now=now)
+        except Exception as exc:  # the next tick settles the entry from the flow itself
+            log.warning("tower: %s: could not record the restart of #%d: %s", self.repo, issue, _one_line(exc))
+
     def tick(self, now: datetime) -> dict[str, Any]:
         """One pass: timeline, commands, done tickets, launches. See the module docstring."""
         self.last_read_ms = None
@@ -727,21 +923,54 @@ class Orchestrator:
         # Exclude epics from unseen: they're never launched like normal tickets, only moved to ready/done by _update_epics
         unseen = sum(1 for tk in rows if tk.get("state") == "launched" and tickets.source_of(tk) == "tower"
                      and tk["issue"] not in by_issue and tk.get("kind") != "epic")
+        # A shutdown that is draining, or whose record cannot be read, stops everything (fail closed).
+        record: Optional[shutdown.Record] = None
+        stopping = False
+        try:
+            record = shutdown.load()
+        except shutdown.ShutdownError as exc:
+            log.warning("tower: %s: %s", self.repo, _one_line(exc))
+            stopping = True
+        else:
+            # A cancelled shutdown begun again keeps its record id, so draining or no record drops the counts.
+            if record is None or record.phase == "draining":
+                self._restart_failures.clear()
+        if record is not None and record.phase == "draining":
+            stopping = True
+        restarts: list[int] = []
+        waiting = 0  # resumes already sent whose driver has not taken over: each holds a slot
+        if record is not None and record.phase == "starting":
+            restarts, waiting = self._settle_shutdown(record, now)
+            # Settling may have seen drivers take over since the last read: count slots from what is true now.
+            flows = [f for f in reader.snapshot(self.repo).get("flows") or []
+                     if isinstance(f, dict) and f.get("status") != "unreadable"]
+        flows = [self._with_driver(f) for f in flows]
         healed = 0
         try:  # runs while paused too: it then sends nothing but still writes heals.json
-            running = sum(1 for f in flows if f.get("status") == "running")
-            healed = heals.run(self.repo, fresh, rows, self.gateway, now, paused,
-                               self._max_running() - running - unseen)
+            running = sum(1 for f in flows if occupies_slot(f))
+            healed = heals.run(self.repo, fresh, rows, self.gateway, now, paused or stopping,
+                               self._max_running() - running - unseen - waiting)
         except Exception as exc:  # a heal failure never fails the tick
             log.warning("tower: %s: heal pass failed: %s", self.repo, _one_line(exc))
-        if not paused:
+        # A pause holds new tickets back, not the flows a shutdown parked.
+        if not stopping and (not paused or restarts):
             closed = frozenset(n for n, st in states.items() if st == "closed")
-            pick = tickets.next_to_launch(rows, flows, max(0, self._max_running() - unseen - healed), now=now,
-                                          closed=closed)
+            # Held tickets are left out before the slot cap, so they cannot starve the ones behind them.
+            held = frozenset(tk["issue"] for tk in rows
+                             if tk.get("state") == "queued" and _launch_held(self.repo, tk["issue"]))
+            pick = tickets.next_to_launch(rows, flows,
+                                          max(0, self._max_running() - unseen - healed - waiting), now=now,
+                                          closed=closed, exclude=held, restarts=restarts,
+                                          launch_new=not paused)
             effective = tickets.effective_priorities(rows)
+            for issue in pick.get("resume", []):  # only ever non-empty with a starting record
+                assert record is not None
+                self._restart(issue, effective.get(issue, tickets.PRIORITY_DEFAULT), now, record.id)
             for tk in pick["launch"]:
                 res: Any = None
                 err: Optional[str]
+                if _launch_held(self.repo, tk["issue"]):
+                    continue  # a held ticket is never launched; it stays queued, not launched or failed
                 try:
                     res = self.gateway.run_detached(self.repo_root, tk["issue"], tk.get("title") or "",
                                                     effective[tk["issue"]], repo=self.repo)

@@ -51,13 +51,19 @@ class FlowDir:
 
 `state.json` top-level fields: `version` (1), `repo`, `issue`, `title`, `slug`, `repo_root`,
 `worktree`, `branch`, `base`, `pr` (null or `{number, url}`), `flow` (the `FlowState`, with `stop`
-as a dict or null), `data` (stage name to dict), `directions` (list of `{text, source, ts}`),
-`protected` (list of paths), `created`.
+as a dict or null), `data` (stage name to dict), `directions` (list of `{text, source, ts, verbatim}`,
+plus `fanout_id` on an entry sent by a fan-out), `protected` (list of paths), `created`.
 
 ## tickets.py
 
 ```python
-Priority = Literal["urgent", "high", "normal", "low"]
+Priority = NewType("Priority", int)           # 0-100, higher first
+Band = Literal["urgent", "high", "normal", "low"]
+PRIORITY_MIN, PRIORITY_MAX = 0, 100; PRIORITY_DEFAULT = 30; PRIORITY_URGENT = 100
+PRIORITY_WORDS = {"urgent": 100, "high": 65, "normal": 30, "low": 10}   # input aliases, any case
+def parse_priority(value: object) -> Priority   # strict: int 0-100 (not bool), digit string, or a word; else ValueError
+def read_priority(value: object) -> Priority    # total: parse_priority, else 30 (stored rows, env)
+def band(p: int) -> Band                         # 100 urgent, 65-99 high, 30-64 normal, 0-29 low
 State = Literal["queued", "launched", "launch_failed", "done", "removed"]
 Source = Literal["tower", "flow3", "backfill"]
 SOURCE_STATES: dict[str, tuple[str, ...]]   # states each source may write; ensure rejects other pairs
@@ -66,17 +72,22 @@ class FlowInfo: issue: int; status: str; title: str; created: Optional[str]
 def home_dir() -> Path
 def registry_path(repo: str) -> Path
 def load(repo: str) -> List[Ticket]
-def ensure(repo: str, issue: int, title: str, *, state: str, source: str, priority: Optional[str] = None, requires: Optional[Iterable[int]] = None, now: Optional[str] = None, lock_retries: Optional[int] = None) -> Ticket
-def add(repo: str, issue: int, title: str = "", priority: str = "normal", requires: Iterable[int] = (), now: Optional[str] = None) -> Ticket
-def set_priority(repo: str, issue: int, priority: str) -> Ticket
+def ensure(repo: str, issue: int, title: str, *, state: str, source: str, priority: Optional[int | str] = None, requires: Optional[Iterable[int]] = None, now: Optional[str] = None, lock_retries: Optional[int] = None) -> Ticket
+def add(repo: str, issue: int, title: str = "", priority: Optional[int | str] = None, requires: Iterable[int] = (), now: Optional[str] = None) -> Ticket
+def set_priority(repo: str, issue: int, priority: int | str) -> Ticket   # parse_priority; ValueError on bad input
 def set_requires(repo: str, issue: int, requires: Optional[Iterable[int]]) -> Ticket
 def set_state(repo: str, issue: int, state: str, **extra) -> Ticket
 def mark_launched(repo: str, issue: int, now: datetime) -> Ticket
 def launch_failed(repo: str, issue: int, error: str, now: datetime) -> Ticket
 def requeue(repo: str, issue: int) -> Ticket
 def remove(repo: str, issue: int) -> Ticket
-def priority_of(repo: str, issue: int) -> str
-def next_to_launch(tickets: List[Ticket], flows: List[dict], max_running: int, now: Optional[datetime] = None) -> dict
+def priority_of(repo: str, issue: int) -> Priority   # 30 when no row
+# ensure/add: priority None means not given: a new row gets 30, an existing row keeps its number (0 is kept).
+# Rows store ints only; old word rows are read through read_priority.
+def effective_priorities(rows: Iterable[Ticket]) -> dict[int, Priority]   # max over live requiring tickets
+def occupies_slot(row: dict) -> bool    # status 'running' and row.get('alive', True) is not False
+def next_to_launch(tickets: List[Ticket], flows: List[dict], max_running: int, now: Optional[datetime] = None, closed: Iterable[int] = frozenset(), exclude: Iterable[int] = frozenset(), restarts: Iterable[int] = (), launch_new: bool = True) -> dict
+    # {'launch': [ticket], 'blocked': [...], 'resume': [issue]}; 'resume' only when restarts (issue numbers) is non-empty
 def backfill(repo: str, legacy_rows: Iterable[Any] = (), flows: Optional[Iterable[FlowInfo]] = None) -> dict[str, List[Any]]  # keys: imported, skipped, merged, invalid, backfilled, failed
 def source_of(row: Ticket) -> Source
 class RegistryBusy(Exception)
@@ -84,6 +95,74 @@ class RegistryCorrupt(ValueError)
 ```
 
 The per-repo ticket registry at `$FLOW3_HOME/<repo>/tickets.json` (default `~/.claude/flow3/<repo>/tickets.json`), owned by flow3; Tower writes it only through this module. Reads never create directories.
+
+## hold.py
+
+```python
+Scope = Literal["ticket", "epic", "repo", "shutdown"]
+SCOPES: Tuple[str, ...]                                # ("ticket", "epic", "repo"): the scopes a hold file can have
+SHUTDOWN_SCOPE = "shutdown"                            # no file; see shutdown.py
+@dataclass(frozen=True)
+class Hold:
+    id: str; repo: str; scope: Scope; target: Optional[int]; reason: str; placed_at: str; placed_by: str
+    def to_dict(self) -> dict
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> "Hold"  # ValueError on a missing or ill-typed field
+def holds_dir(repo: str) -> Path                       # $FLOW3_HOME/<repo>/holds, not created
+def place(repo: str, scope: str, target: Optional[int], reason: str = "", placed_by: str = "human") -> Tuple[Hold, bool]
+def lift(repo: str, scope: str, target: Optional[int]) -> Optional[Hold]   # None when there was no file
+def active(repo: str) -> List[Hold]
+def holds_for(repo: str, issue: int) -> List[Hold]
+def epic_members(repo: str, epic: int) -> List[int]    # the epic row's `requires`, sorted; [] with no such epic row
+def covered(repo: str, scope: str, target: Optional[int]) -> List[int]     # ValueError "not an epic" with no epic row
+def reason_text(holds: Sequence[Hold]) -> str          # one line naming each hold and its release command
+```
+
+A hold is a human's instruction to park flows; nothing in the driver creates one. There is one JSON file
+per scope and target in `holds_dir`: `ticket-<n>.json`, `epic-<n>.json` or `repo.json`, holding
+`Hold.to_dict()`. A `repo` hold has a null `target`; the others need a positive issue number.
+
+- `place` returns `(hold, True)` when new, or `(existing, False)` when a readable hold is already there.
+  It replaces an unreadable file.
+- A hold file that cannot be read, or whose contents do not match its name and repo, still counts as a
+  hold (fail closed). `lift` removes it and reports it as a hold.
+- Epic membership is resolved on each call. When the registry cannot be read cleanly, `holds_for` counts an
+  epic hold as covering, while `epic_members` and `covered` raise `tickets.RegistryCorrupt`.
+- `covered` with `repo` scope is the queued non-epic tickets plus the flows that are not done; an
+  unreadable flow counts as covered.
+- While the shutdown record is draining or unreadable, `holds_for` also returns a `shutdown` hold for every
+  issue. `release` does not lift it; `flow3 shutdown --cancel` does.
+
+## shutdown.py
+
+```python
+@dataclass(frozen=True)
+class Entry: repo: str; issue: int; flow: str; status: str = "pending"; reason: str = ""; sent_at: Optional[str] = None
+    # status: 'pending' | 'sent' | 'resumed' | 'skipped'
+@dataclass(frozen=True)
+class Record: id: str; phase: str; created: str; paused_repos: Tuple[str, ...] = (); entries: Tuple[Entry, ...] = ()
+    # phase: 'draining' | 'starting'
+class ShutdownError(Exception)                          # the record exists but cannot be read
+def begin(paused_repos: Sequence[str]) -> Record        # a draining record is returned unchanged
+def load() -> Optional[Record]                          # None with no file; raises ShutdownError
+def add_pending(repo: str, issue: int, flow: str) -> None          # only while draining
+def mark(repo: str, issue: int, status: str, reason: str = "", now=None) -> None   # removes a starting record once all are resumed
+def set_phase(phase: str) -> None
+def clear() -> None
+def waiting_entry(repo: str, issue: int) -> Optional[dict]         # hold-shaped; starting phase, pending or sent only
+def skip_reason(repo: str, issue: int) -> Optional[str]
+def driver_live(flow_path: Path, now=None) -> bool      # run lock held, or a fresh launch marker with a live pid
+```
+
+The record is `$FLOW3_HOME/_shutdown.json`, changed under a flock on `_shutdown.lock`. See
+[ADR-0030](../adr/0030-flow3-shutdown.md).
+
+CLI: `shutdown [--cancel] [--dry-run]` and `startup [--recover] [--dry-run]`. `resume <issue> --auto` on a held
+stop passes `engine.held_release(flow)` as the release and records no human answer.
+`orchestrator.liveness(repo)` adds `dry_run: True` for a running dry run.
+
+Row fields for the UI: a `held_by` entry `{id, repo, scope: "shutdown", target, reason, placed_at, placed_by}`,
+and an optional `shutdown_skip` string.
 
 ## driver.py
 
@@ -167,6 +246,13 @@ Feeds `event` to `driver.step`, saves the state, performs the action, and loops 
 saved under the flow directory as evidence. `stop` writes `stop.json` (`record.write_stop`), a journal
 entry, and a `stop` event. Every stage start and end is an event.
 
+Before a stage starts, `run_flow` reads `hold.holds_for`; a check that cannot run counts as a hold. A held flow
+does not call the stage: it stops with class `held` (in `stop.json`), and its resume command is the release
+command (`shutdown --cancel` for a shutdown hold). A flow parked while a shutdown drains is added to the
+shutdown record. Once it holds the run lock, the driver writes `<flow dir>/.driver.json` = `{pid, ts}`; the file
+outlives the run, so it means nothing unless the lock is held. Hold events in `events.jsonl`: `held` (`stage`, `holds`), written by the engine; `hold_placed` (`hold`) and
+`hold_released` (`hold`), written by `flow3 hold` and `flow3 release`.
+
 ## record.py
 
 ```python
@@ -206,20 +292,41 @@ with `schemas.validate`, writes `calls/<nnn>-<role>/` (`prompt.md`, `argv.json`,
 `call_dir`). The child gets `FLOW3_ROLE` and `FLOW3_LABEL` in its environment.
 
 **Slot order (every model call, every flow3 process on the machine).** Who tries a free slot next is
-ordered across processes:
+ordered across processes by score (#1131), the same score the check queue uses:
 
-- `$FLOW3_PRIORITY` is read at call time: `urgent`, `high`, `normal` or `low`. Unset, empty or unknown
-  means `normal`, so with nobody setting it the order is arrival order. Tower sets it from a ticket's
-  priority; a terminal-launched run can set it too.
-- While a call waits for a slot, its process is listed in `flow_home()/slots/waiters/<pid>.json`
-  (`{"priority", "arrival", "slots"}`; `slots` is that process's `$FLOW3_SLOTS`). Threads of one process
+- At entry, `_take_slot(flow)` builds the call's `score.QueueScore` with `queue_score.inputs_for(flow)`: the
+  ticket's effective priority read fresh from the registry (`tickets.effective_priorities`), plus the boosts its
+  last answered card carried (`score.carried_parts`, frozen at the answer). A call with no flow, or a flow with no
+  repo or issue, is unscored and uses `$FLOW3_PRIORITY` (`tickets.read_priority`, so the old words still work;
+  unset, empty or unknown means 30). Tower sets `FLOW3_PRIORITY` from a ticket's priority; a terminal-launched run
+  can set it too.
+- While a call waits for a slot, its process is listed in `flow_home()/slots/waiters/<pid>.json`:
+  `{"priority", "arrival", "slots", "score"}`. `priority` is the legacy band word of the record's priority
+  (`tickets.band`: 100 urgent, 65-99 high, 30-64 normal, 0-29 low), kept so older runners still order by band;
+  `arrival` is the earliest waiting thread's arrival; `slots` is that process's `$FLOW3_SLOTS`; `score` is the
+  `QueueScore.as_record()` of the waiting thread with the highest base (ties to the earliest arrival), shape
+  `{"v": 1, "repo", "issue", "priority", "age", "quick_return", "kind", "broken_merge"}`. Threads of one process
   share one record and are not ordered among themselves; they still respect the slot cap.
-- A waiter tries only the slots that no live waiter outranking it could use: it is outranked by a more
-  urgent waiter, or an equally urgent one that arrived earlier. An outranking waiter reserves slots
+- Order key `(-total, arrival, pid)`, with one `now` per pass: `total = score.queue_total(record, now - arrival)`,
+  the record's base plus `score.queue_wait_bonus` (35 points per 120 s, `score.QUEUE_WAIT_INTERVAL_SECS`, linear,
+  no cap). A file with no valid `score` maps its word: urgent 100, high 65, normal 30, low 10. `runner._AGING_SECS`
+  equals `score.QUEUE_WAIT_INTERVAL_SECS`.
+- A waiter tries only the slots that no live waiter ahead of it could use. A waiter ahead reserves slots
   `0..slots-1` (all of them if its record has no `slots`), so a process limited to one slot does not hold
   back other processes from the slots it cannot use.
-- Aging: a waiter's rank improves by one for every 120 s it has waited (`runner._AGING_SECS`), never past
-  `urgent`, so lower priorities are delayed, never starved.
+- Priority refresh: every 5 s (`runner._SCORE_REFRESH_SECS`) a waiter re-reads its priority with
+  `queue_score.fresh_priority`, outside the waiting lock, and rewrites its file when it changed. Any error keeps
+  the old record.
+- Free-slot guard: a reserved slot seen free on every poll for 2 s (`runner._FREE_SLOT_GRACE_SECS`) is taken
+  whatever the ranks say, so old and new waiters that disagree cannot stall each other. The slot cap stays
+  enforced by `flock` alone.
+- Grant log: each slot taken appends one line to `flow_home()/slots/events.jsonl` (rotated to `events.jsonl.1`
+  above 256 KB; never raises):
+  `{"event": "granted", "at", "pid", "arrival", "waited_secs", "slot", "repo", "issue", "scored", "priority",
+  "score": {"priority", "age", "quick_return", "kind", "broken_merge", "queue_wait", "total"}, "waiters",
+  "runner_up", "forced"}`. `waited_secs` is `round(at - arrival, 1)`; `repo` and `issue` are null when unscored;
+  `waiters` counts the other live waiter files seen on the last pass (null on the unordered path); `runner_up` is
+  `{"pid", "total"}` of the best other live waiter, or null; `forced` is true when the free-slot guard took the slot.
 - Stale rule: a waiter refreshes its record's mtime on every poll. A record untouched for 30 s
   (`runner._WAITER_STALE_SECS`), or whose pid is not alive, is ignored and removed. An unreadable record
   blocks no one.
@@ -317,13 +424,46 @@ def doctor_passed(repo_root: Path) -> bool         # a recorded pass for the cur
 
 ```python
 def run(command: str, cwd: Path, mode: str, timeout_secs: int, out_path: Path,
-        env: Optional[Mapping[str, str]] = None) -> CheckRun
+        env: Optional[Mapping[str, str]] = None,
+        on_wait: Optional[check_queue.OnWait] = None,
+        priority: int = check_queue.PRIORITY_NORMAL,
+        on_start: Optional[Callable[[], None]] = None,
+        agents_dir: Optional[Path] = None,
+        flow: Optional[object] = None) -> CheckRun
 def strip_ansi(text: str) -> str
 FAILED_TEST: Pattern                               # regex: a failed-test line from a known runner
 def trim(output: str, max_chars: int = 12000) -> str
 def passed_before(repo: str, tree: str, command: str) -> bool
 def record_pass(repo: str, tree: str, command: str) -> None
 ```
+
+**Check queue score (#1131).** When the run is queued and `flow` is given (`heal._run_check` and
+`mergegate._run_command` pass `ctx.flow`), `run` builds `queue_score.inputs_for(flow)` and calls
+`check_queue.slot(..., score=rec.as_record(), refresh_priority=queue_score.refresher(rec))`. With no flow it passes
+neither, and the check counts as priority 30 plus its wait. The ticket file (`<queue dir>/<key>/<nnnnnnnnnn>.json`)
+then carries an optional `score` field, shape `{"v": 1, "repo", "issue", "priority", "age", "quick_return", "kind",
+"broken_merge"}` (`score.QueueScore.as_record()`; `score.parse_queue_score` reads it and gives None for anything
+malformed, which orders as unscored). The waiter rewrites only `score.priority`, at most every 5 s
+(`check_queue.SCORE_REFRESH_SECS`); `band`, `order` and `priority` are never touched by the refresh.
+
+Grant order (`check_queue.grant_order`, shared by grants, `status`, `move` and the Tower lineup): band (the class,
+gate 1, normal 0, low -1, or the band a move wrote) high first; within a band, moved and pinned tickets (an int
+`band` field, `check_queue.is_moved`) first by `order`; then the rest by `check_queue.ticket_total` (record base, or
+30, plus `score.queue_wait_bonus(now - enqueued)`) highest first, then `enqueued`, then file name.
+
+Check-queue events in `<queue dir>/<key>/events.jsonl`, each with `lane` added:
+
+- `granted`: `{"event": "granted", "ticket", "label", "pid", "at", "enqueued", "waited_secs", "class", "band",
+  "moved", "scored", "repo", "issue", "priority", "score": {"priority", "age", "quick_return", "kind",
+  "broken_merge", "queue_wait", "total"}, "queue_len", "runner_up", "granted_by", "granter_pid"}`. `pid` is the
+  granted ticket's; `at` is its `granted` time; `waited_secs` is `round(at - enqueued, 1)`; `class` is `gate`,
+  `normal` or `low`; `repo` and `issue` are null and `priority` is 30 when unscored; `queue_len` counts the waiting
+  tickets before this grant; `runner_up` is `{"ticket", "total"}` of the next in grant order, or null;
+  `granted_by` is `self` when the granter owns the ticket, else `head`.
+- `moved`: `{"event": "moved", "ticket", "label", "to", "from_position", "position", "crossed_band", "pinned",
+  "at"}`. `pinned` lists the ticket files newly given `band` and `order` by this move, not the target; empty when
+  none. A move whose swap-in failed part way adds `"partial": true` (`move` then returns reason `error`).
+- `done`: `{"event": "done", "ticket", "ran_secs", "at"}`.
 
 ## gitops.py
 
@@ -412,9 +552,13 @@ its own working data and returns `StageResult("needs_human")`. When the stage is
 
 ```python
 def interpret(ctx: Ctx, text: str, cards: List[Dict[str, Any]]) -> Dict[str, Any]   # schemas.VOICE output
-def say(flow: FlowDir, text: str, source: str = "say") -> None                      # save verbatim, add a direction
+def say(flow: FlowDir, text: str, source: str = "say", fanout_id: str = "") -> None  # save verbatim, add a direction
+def has_fanout(flow: FlowDir, fanout_id: str) -> bool                               # False for an empty id
 def directions_text(flow: FlowDir) -> str                                           # for prompts; "" when none
 ```
+
+A non-empty `fanout_id` is stored on the direction entry. `has_fanout` is true only when the flow's latest
+direction carries that id, so a re-run of the same fan-out (`flow3 say --epic`) skips the flow.
 
 ## prompts.py
 
@@ -470,11 +614,43 @@ Stage data (state.json `data.<stage>`), the cross-stage contract:
 | `data.spec_tests` | spec_tests | `{"files": [paths], "commit": sha or null, "skipped": reason or "", "done": {<file>: {"confirmed": bool, "summary": str (optional)}}}`. One test_author call per spec test file. A spec row with no test_file goes to the first per-file author call only, so it is written once. `done[f].confirmed` is true when neither the author call nor the confirm call ended at the turn cap; false when the confirm call itself hit the turn cap, even if the file is present (a self-reported `partial` skips the confirm call and is recorded true). The record gets an `Unconfirmed` row, and a `spec-tests-unconfirmed` event is emitted. While in progress the stage also keeps `start_head`, `rounds`, `phase`, `file` and `session` (the parked question round). Old-format parked state (`phase: waiting` with no `file`) is migrated to the first file not yet done. |
 | `data.implement` | implement | `{"done_units": [ids], "test_edits": [{"file","verdict","reason","applied": bool, "kept"?: true}] (a kept file is protected from then on), "judgements": [...], "phase": ...}` |
 | `data.fixer_test_edits` | implement, fix | `{"edits": [{"file","verdict":"keeps_or_tightens","reason","applied": true,"by"}]}`: existing tests a check fixer edited and the edit judge passed; listed at the merge gate. A weakening edit is reverted and the flow stops |
-| `data.review` | review | `{"rounds": [{"round": n, "from": sha, "to": sha, "findings": [finding + "status"], "triage": <schemas.TRIAGE object>, "measurements": [{"finding_id","command","exit_code","output","ran": bool}], "gut_check": str}], "phase": ...}`; a finding's `status` is one of `confirmed`, `refuted`, `needs_measurement` |
-| `data.fix` | fix | `{"rounds": [{"review_round": n, "fixed": [finding ids], "open": [finding ids], "head": sha}]}` |
+| `data.review` | review | `{"rounds": [{"round": n, "from": sha, "to": sha, "findings": [finding + "status"], "triage": <schemas.TRIAGE object>, "measurements": [{"finding_id","command","exit_code","output","ran": bool}], "gut_check": str}], "phase": ...}`; a finding's `status` is one of `confirmed`, `refuted`, `needs_measurement`. Since #1053, #1117 and #1118 a round also keeps `dedupe` (the same-round collapse record; a keeper has `merged` and `merged_from`), `prior_dedupe` ({id: earlier id}; the finding carries `repeat_of`), `filed` (see below), `visibility` (the repo's, read once when a security finding would be filed), `size` and `last_round` (round 0's light decision). There is no `defer_group` on a finding or card any more (#1117): same-defect findings are one finding before the verifier, and a card names the copies it absorbed in its context |
+| `data.fix` | fix | `{"rounds": [{"review_round": n, "fixed": [finding ids], "open": [finding ids], "head": sha, "reasons": {id: why reverted}, "spec_auto_edited": [paths], "evidence": {id: the fix check's evidence}, "not_landed": [finding ids], "regressions": [finding]}]}`. `not_landed` lists the fixes the fix check ruled not addressed; the next review round raises each again as a finding of its own (`source: "not_landed"`, `repeat_of`: the original id). `regressions` is on every round entry: the defects the fix check found the fix introduced, each a finding with id `g<round>-<k>` and lens "Fix check". It is filled only when no review round will read that fix (the last round, and not a send-back), and is empty otherwise. No review reads them, so `gate_open.open_regressions` lists them open unless a later fix round fixed them (#1117) |
 | `data.sendback` | cli (merge gate) | `{"notes": str, "handled": bool}`; fix turns unhandled notes into one fix unit |
 | `data.ship` | ship | `{"pr": number, "url": str, "title": str, "head": sha}`; top-level `pr` too |
 | `data.merge` | mergegate | `{"attempts": n, "merged": bool, "merged_sha": str, "warnings": [str]}` |
+
+Review routing, low stakes and the open list (#981, #1117, #1118):
+
+- **Triage items.** `doing_it`, `needs_you` and `deferred` items carry `scope` (`own_change`, `required`, `beyond`)
+  and `widens`. A deferred item with no scope that names files gets one from `review_route.settle`, with
+  `scope_inferred: true`; with no merge base every such item is `own_change`. The merge gate lists them under
+  "Scope inferred by the driver". A `needs_you` or `deferred` item may carry `basis`
+  (`schemas.BASIS`: `{"type": "human_answer" | "project_rule" | "code_pattern", "ref", "quote", "files"}`).
+- **`filed[<finding id>]`** on a review round: `{"issue": n, "title", "key", "matched": false | true | "likely",
+  "score"?: float, "alerted"?: true}`, or `{"error": str, "draft": path, ...}` when filing failed (the draft is kept and listed as
+  not filed). `matched: true` is an exact match on the follow-up key; `"likely"` is a likely title match against an
+  open issue (`followup_match.likely_match`, with its `score`). A match files nothing and writes nothing to the
+  matched issue.
+- **`private_security`.** A security finding (`stakes.is_security`: the lens names security, the `security` flag is
+  set, or `category` is `security`) routed to file on a repo whose visibility is not `private` is not filed. Its
+  deferred item gets `private_security: true` and `visibility`, and it becomes a `must_ask`, `no_merge` card of kind
+  `risk` with options `fix` (recommended), `file_private` and `leave`. The answer is recorded as a deferred item
+  with `private_security: true` and `kind: "private_security"` (for `file_private`) or `"beyond_ticket"` (for
+  `leave`); the merge gate and the PR text list it without publishing it.
+- **`followup_alert` event.** `{"finding", "issue": n or null, "severity", "title", "how": "filed" | "matched" |
+  "likely" | "failed"}`, once per high or critical finding that was filed, matched or could not be filed. Status,
+  the inbox and the merge gate show it at the top as an ALERT.
+- **Question fields.** The review step sets `low_stakes` (the eligibility reason) and `basis_verified` (the basis
+  lines `stakes.verify_basis` passed, one per covered finding) on a question it judged low stakes with a verified
+  basis; a question whose item carries `no_low_stakes` is never settled that way.
+- **`Answer`** (`types.py`) adds `settled` (`""` or `"low_stakes"`) and `basis` (a tuple of lines). A `low_stakes`
+  answer must have source `driver` and at least one basis line, or construction raises `ValueError`. Source
+  `reused` is an earlier human answer in this flow taken again; its `ruling_id` names the earlier question.
+- **`gate_open`** (`scripts/flow3/gate_open.py`, no model, no git) is what the merge gate, the PR text
+  (`steps/review.open_findings`) and `ticket_metrics` all count as open: `fixed_ids(fix_rounds)`,
+  `carried_ids(review_rounds)` (originals a not-landed finding raised again), `open_regressions(fix_rounds)` and
+  `regression_reason`.
 
 Review round n = `len(data.review.rounds)` before the round starts. Round 0 reviews
 `data.worktree.base_sha..HEAD`; later rounds review `rounds[-1].to..HEAD` (the fix diff only). The

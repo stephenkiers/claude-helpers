@@ -47,7 +47,8 @@ class _Parser(argparse.ArgumentParser):
 
 def _build_parser() -> argparse.ArgumentParser:
     p = _Parser(prog="tower", description="Tower: a local control surface over flow3 orchestrators.")
-    sub = p.add_subparsers(dest="cmd", parser_class=_Parser, metavar="{up,add,status,timings,token}")
+    sub = p.add_subparsers(dest="cmd", parser_class=_Parser,
+                           metavar="{up,add,hold,release,status,timings,token}")
     up = sub.add_parser("up", help="serve the web UI and run one orchestrator per repo (dry run unless --live)")
     up.add_argument("--port", type=int, default=DEFAULT_PORT, help="port on 127.0.0.1 (default %(default)s)")
     up.add_argument("--live", action="store_true", help="really run flow3 commands")
@@ -58,7 +59,8 @@ def _build_parser() -> argparse.ArgumentParser:
     add = sub.add_parser("add", help="queue an issue for a repo (picked up by its orchestrator)")
     add.add_argument("issue", type=int)
     add.add_argument("--repo", default=None, help="repo name (required)")
-    add.add_argument("--priority", default=None, help="urgent, high, normal or low")
+    add.add_argument("--priority", default=None,
+                     help="a whole number 0-100 (or urgent/high/normal/low); default 30 for a new ticket")
     add.add_argument("--requires", default=None,
                      help="comma-separated issue numbers this one waits for (each merged or closed)")
     add.add_argument("--related", default=None,
@@ -68,6 +70,16 @@ def _build_parser() -> argparse.ArgumentParser:
     add.add_argument("--title", default=None)
     add.add_argument("--yes", action="store_true",
                      help="queue the open requirements and apply the GitHub links without asking")
+    for verb, text in (("hold", "queue a hold: flows in scope park at their next stage boundary"),
+                       ("release", "queue the release of a hold")):
+        cmd = sub.add_parser(verb, help=text)
+        cmd.add_argument("issue", type=int, nargs="?", help="a ticket's issue number")
+        cmd.add_argument("--epic", type=int, default=None, help="every ticket in this epic's group")
+        cmd.add_argument("--whole-repo", dest="whole_repo", action="store_true",
+                         help="every ticket in the repo")
+        cmd.add_argument("--repo", default=None, help="repo name (required)")
+        if verb == "hold":
+            cmd.add_argument("--reason", default=None, help="why (shown on the hold)")
     sub.add_parser("status", help="list each repo's pending commands and tickets")
     sub.add_parser("timings", help="print the recent median and max duration per repo")
     sub.add_parser("token", help="print the API token")
@@ -233,7 +245,10 @@ def _cmd_add(args: argparse.Namespace, out: IO[str]) -> int:
         raise _UsageError("add needs --repo")
     payload: dict[str, Any] = {"issue": args.issue, "title": args.title or "Issue %d" % args.issue}
     if args.priority is not None:
-        payload["priority"] = args.priority
+        try:
+            payload["priority"] = tickets.parse_priority(args.priority)
+        except ValueError as exc:
+            raise _UsageError(str(exc)) from None
     payload["requires"] = _issue_list(args.requires, "--requires")
     payload["related"] = _issue_list(args.related, "--related")
     commands.validate("add", payload)  # refuse bad input before asking the provider anything
@@ -243,6 +258,29 @@ def _cmd_add(args: argparse.Namespace, out: IO[str]) -> int:
     # No TTL: a CLI add is meant to wait until the repo's orchestrator next runs.
     for p in payloads:
         out.write("%s\n" % commands.submit(args.repo, "add", p, ttl_secs=None))
+    return 0
+
+
+def _cmd_hold_release(args: argparse.Namespace, kind: str, out: IO[str]) -> int:
+    """Queue a hold or release for one scope (a ticket, an epic group or the whole repo)."""
+    if not args.repo:
+        raise _UsageError("%s needs --repo" % kind)
+    chosen = [args.issue is not None, args.epic is not None, bool(args.whole_repo)]
+    if sum(chosen) != 1:
+        raise _UsageError("give exactly one of ISSUE, --epic N or --whole-repo")
+    if args.issue is not None:
+        payload: dict[str, Any] = {"scope": "ticket", "target": args.issue}
+    elif args.epic is not None:
+        payload = {"scope": "epic", "target": args.epic}
+    else:
+        payload = {"scope": "repo"}
+    if kind == "hold" and args.reason is not None:
+        payload["reason"] = args.reason
+    commands.validate(kind, payload)  # refuse bad input before anything is queued
+    # A hold has no TTL, as for add: it waits until the repo's orchestrator next runs. A release
+    # expires: it lifts by scope and target, so a stale one could lift a hold placed after it.
+    ttl = None if kind == "hold" else commands.DEFAULT_TTL_SECS
+    out.write("%s\n" % commands.submit(args.repo, kind, payload, ttl_secs=ttl))
     return 0
 
 
@@ -257,7 +295,7 @@ def _planned(args: argparse.Namespace, payload: dict[str, Any], out: IO[str]) ->
             raise ValueError("--epic needs an issue provider to find sub-issues, or --requires")
         return [dict(payload, kind="epic")]
     plan = addplan.build(args.repo, args.issue, provider, title=args.title,
-                         priority=payload.get("priority") or "normal",
+                         priority=payload.get("priority"),
                          requires=payload["requires"], related=payload["related"], epic=args.epic)
     for warning in plan["warnings"]:
         out.write("warning: %s\n" % one_line(warning))
@@ -406,11 +444,13 @@ def main(argv: Optional[Sequence[str]] = None, *, make_server: Optional[Callable
                 return 0
             raise
         if args.cmd is None:
-            raise _UsageError("usage: tower up|add|status|timings|token")
+            raise _UsageError("usage: tower up|add|hold|release|status|timings|token")
         if args.cmd == "up":
             return _cmd_up(args, out, make_server, gateway_factory)
         if args.cmd == "add":
             return _cmd_add(args, out)
+        if args.cmd in ("hold", "release"):
+            return _cmd_hold_release(args, args.cmd, out)
         if args.cmd == "status":
             return _cmd_status(out)
         if args.cmd == "timings":

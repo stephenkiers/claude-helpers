@@ -1,18 +1,48 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { getReceipt } from "../api";
-import { composeReply, draftKey, useDrafts, useRejected } from "../drafts";
-import type { MergeAction, NeedsEntry, Similar } from "../types";
+import {
+  composeReply,
+  draftKey,
+  isPicked,
+  loadSendId,
+  saveSendId,
+  useDrafts,
+  useRejected,
+} from "../drafts";
+import { sanitizeId, ticketDomId, useJump } from "../focus";
+import {
+  type Hold,
+  isPlacedHold,
+  type MergeAction,
+  type NeedsEntry,
+  type Receipt as ReceiptData,
+  type Similar,
+} from "../types";
 import { COMMAND_POLL_MS, isTerminal, useCommand } from "../useCommand";
 import { Card } from "./Card";
 import { CommandState } from "./CommandState";
+import { HoldControl } from "./HoldControl";
 import { MergeRecapPanel, useMergeRecap } from "./MergeRecapPanel";
 import { Receipt } from "./Receipt";
+import { RefRepo } from "./RefLink";
 import { flowHref, StopActions, StopSummary } from "./StopDetail";
 import { TicketHeader } from "./TicketHeader";
 
+/** A receipt the server sent for a reply that did not go through (not ok, or a dry run). */
+function refusedText(r: ReceiptData): string {
+  if (r.error) return r.error;
+  return r.dry_run
+    ? "Recorded only (dry run), nothing was sent."
+    : "The reply was not sent.";
+}
+
 function useReplyFlow(entry: NeedsEntry) {
-  const cmd = useCommand(entry.repo);
+  const qc = useQueryClient();
+  const cmd = useCommand(entry.repo, {
+    initialId: loadSendId(entry.repo, entry.issue),
+    onAccepted: (id) => saveSendId(entry.repo, entry.issue, id),
+  });
   const receiptId = cmd.id === null ? null : (cmd.record?.receipt_id ?? cmd.id);
   const receipt = useQuery({
     queryKey: ["receipt", entry.repo, receiptId],
@@ -21,26 +51,53 @@ function useReplyFlow(entry: NeedsEntry) {
     retry: false,
     refetchInterval: (q) => (q.state.data ? false : COMMAND_POLL_MS),
   });
-  const hasReceipt = receiptId !== null && receipt.data !== undefined;
-  const done = hasReceipt || isTerminal(cmd.record) || cmd.phase === "failed";
+  const arrived: ReceiptData | undefined = receipt.data;
+  // Success is a receipt that is not refused (ok not false) and not a dry run. The server always sends
+  // `ok`; a receipt without it is read as not refused, which keeps the receipts the older tests send.
+  // Anything refused unlocks Send and keeps the picks.
+  const ok =
+    arrived !== undefined && arrived.ok !== false && arrived.dry_run !== true;
+  const refused = arrived !== undefined && !ok;
+  // Locked until the receipt or a failure arrives, not merely until the status is terminal.
+  const settled = arrived !== undefined || cmd.phase === "failed";
+  // "sending" has no id yet, and must lock Send too.
+  const inFlight = cmd.phase === "sending" || (cmd.id !== null && !settled);
+  const stoppable =
+    cmd.id !== null &&
+    !settled &&
+    (isTerminal(cmd.record) || cmd.statusError || cmd.statusMissing);
+  useEffect(() => {
+    // The reply is no longer in flight once it settled: forget its id.
+    if (settled) saveSendId(entry.repo, entry.issue, null);
+  }, [settled, entry.repo, entry.issue]);
   return {
-    busy: !done && (cmd.phase === "sending" || cmd.id !== null),
-    done,
-    receipt: hasReceipt ? receipt.data : undefined,
+    inFlight,
+    ok,
+    refused,
+    failed: cmd.phase === "failed" || refused,
+    stoppable,
+    receipt: arrived,
     phase: cmd.phase,
     error: cmd.error,
     submit(text: string) {
       cmd.send({ kind: "reply", payload: { issue: entry.issue, text } });
     },
     reset: cmd.reset,
+    /** The way out when no receipt comes: unlock Send and forget the id. The picks stay. */
+    stopWaiting() {
+      cmd.reset();
+      saveSendId(entry.repo, entry.issue, null);
+      // A command may have succeeded after the wait: refresh the snapshot so its picks are pruned.
+      void qc.invalidateQueries({ queryKey: ["snapshot"] });
+    },
   };
 }
 
 function ReplyBox(props: {
   entry: NeedsEntry;
   busy: boolean;
+  /** True once a successful receipt arrived: the typed text is then cleared. */
   done: boolean;
-  failed: boolean;
   disabled?: boolean;
   /** Questions with an unsent pick, out of those on screen. */
   picked: number;
@@ -53,8 +110,8 @@ function ReplyBox(props: {
 
   useEffect(() => {
     // A refused send keeps what was dictated.
-    if (done && !props.failed) setText("");
-  }, [done, props.failed]);
+    if (done) setText("");
+  }, [done]);
 
   const isDisabled = disabled || busy;
 
@@ -63,10 +120,12 @@ function ReplyBox(props: {
       <label htmlFor={fieldId} className="block text-sm font-medium">
         Reply
       </label>
-      {picked > 0 && (
+      {picked > 0 && !busy && (
         <p className="text-sm">
-          {picked} of {total} answered. Nothing is sent until you press Send
-          reply.
+          <span>
+            {picked} of {total} picked, not sent
+          </span>
+          . Nothing is sent until you press Send reply.
         </p>
       )}
       <textarea
@@ -245,6 +304,24 @@ function MergeGate(props: {
         </button>
         <button
           type="button"
+          className="rounded border border-slate-400 px-3 py-1 disabled:opacity-50"
+          disabled={locked}
+          title="One more fix round on Sonnet over every open fix item, then ship. Not reviewed again."
+          onClick={() => act("finish_sonnet")}
+        >
+          Finish with Sonnet
+        </button>
+        <button
+          type="button"
+          className="rounded border border-slate-400 px-3 py-1 disabled:opacity-50"
+          disabled={locked}
+          title="Finish the open fix items yourself in the ticket's worktree."
+          onClick={() => act("finish_hand")}
+        >
+          Finish by hand
+        </button>
+        <button
+          type="button"
           className="rounded border border-red-500 px-3 py-1 text-red-700 disabled:opacity-50"
           disabled={locked}
           onClick={() => act("stop")}
@@ -304,10 +381,6 @@ function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
   );
 }
 
-function sanitizeId(text: string): string {
-  return text.replace(/[^A-Za-z0-9_-]/g, "_");
-}
-
 export function TicketRow(props: {
   entry: NeedsEntry;
   worktree: string | null;
@@ -316,24 +389,44 @@ export function TicketRow(props: {
   color?: string | null;
   issueUrlBase?: string | null;
   readOnly?: boolean;
+  /** Collapsed by hand: tag the row "set aside". */
+  setAside?: boolean;
+  /** Holds covering this row's ticket (any scope); empty or absent when none. */
+  held?: Hold[];
 }) {
-  const { entry, worktree, expanded, onToggle, color, issueUrlBase, readOnly } =
-    props;
+  const {
+    entry,
+    worktree,
+    expanded,
+    onToggle,
+    color,
+    issueUrlBase,
+    readOnly,
+    setAside,
+    held,
+  } = props;
   const reply = useReplyFlow(entry);
-  const { drafts, update } = useDrafts(entry.repo, entry.issue);
-  const { rejected, update: updateRejected } = useRejected(
+  const { drafts, setDraft, discardFor, markSent, keepOnly } = useDrafts(
     entry.repo,
     entry.issue,
   );
+  const { rejected, setRejected } = useRejected(entry.repo, entry.issue);
 
   const seen = useRef<Set<string>>(new Set());
   // R3: the last non-empty similar list per card id from an enriched entry, so precedents in an open row
   // do not vanish when the ticket leaves the server's top 3 (an unenriched entry sends `similar: []`).
   const similarRef = useRef<Map<string, Similar[]>>(new Map());
 
+  // The ticket's own hold first; otherwise the epic or repo hold covering it, so it can be released.
+  // A shutdown hold is never releasable, so it is only shown as text.
+  const placed = held?.filter(isPlacedHold) ?? [];
+  const covering = placed.find((h) => h.scope === "ticket") ?? placed[0];
+  const stopping = held?.find((h) => h.scope === "shutdown");
+
   // A card id never seen before means a new batch: forget the old receipt.
   const ids = entry.cards.map((c) => c.id);
   const idsKey = ids.join("\n");
+  const inFlight = reply.inFlight;
   const resetReply = reply.reset;
   useEffect(() => {
     const fresh = idsKey
@@ -343,49 +436,57 @@ export function TicketRow(props: {
     const firstBatch = seen.current.size === 0;
     for (const id of fresh) seen.current.add(id);
     if (firstBatch) return;
-    resetReply();
-  }, [idsKey, resetReply]);
+    // A reply still waiting for its receipt is not forgotten because new cards arrived.
+    if (!inFlight) resetReply();
+  }, [idsKey, resetReply, inFlight]);
 
-  // Hide only the cards the receipt reports as settled; cards still open stay answerable.
+  // Hide only the cards a successful receipt reports as settled; cards still open stay answerable.
+  const okReceipt = reply.ok ? reply.receipt : undefined;
   const settled = new Set(
-    (reply.receipt?.cards ?? [])
+    (okReceipt?.cards ?? [])
       .filter((c) => c.after !== "open")
       .map((c) => c.card),
   );
   const cards = entry.cards.filter((c) => !settled.has(c.id));
-  const picked = cards.filter((c) => drafts[draftKey(c)]).length;
+  const picked = cards.filter((c) => isPicked(drafts[draftKey(c)])).length;
 
   const rowId = `${sanitizeId(entry.repo)}-${entry.issue}`;
   const cardDomId = (id: string) => `card-${rowId}-${sanitizeId(id)}`;
   const replyDomId = `replybox-${rowId}`;
 
-  // Folding a picked card moves the page under the reader, so bring the next open question to the top
-  // (the reply box once none is left). It runs after the fold has rendered.
-  const [jumpTo, setJumpTo] = useState<string | null>(null);
-  useEffect(() => {
-    if (jumpTo === null) return;
-    document.getElementById(jumpTo)?.scrollIntoView?.({ block: "start" });
-    setJumpTo(null);
-  }, [jumpTo]);
+  // An explicit commit moves the page under the reader, so bring the next open question to the top
+  // (the reply box once none is left). The shared jump runs after the fold has rendered.
+  const jump = useJump();
 
+  // The next card after `id` with no pick; if none follows, the first such card; then the reply box.
   function nextAfter(id: string): string {
     const at = cards.findIndex((c) => c.id === id);
-    const next = cards.slice(at + 1).find((c) => !drafts[draftKey(c)]);
+    const open = (c: (typeof cards)[number]) => !isPicked(drafts[draftKey(c)]);
+    const next =
+      cards.slice(at + 1).find(open) ??
+      cards.find((c) => c.id !== id && open(c));
     return next ? cardDomId(next.id) : replyDomId;
   }
 
-  // A receipt says what flow3 recorded, so its cards' picks are spent: one still open shows as open.
+  // A successful receipt says what flow3 recorded: settled picks are spent, and a card still open
+  // keeps its words. A refused receipt changes nothing, so the picks and text stay.
   const receipt = reply.receipt;
   const applied = useRef<typeof receipt>(undefined);
   useEffect(() => {
     if (!receipt || applied.current === receipt) return;
     applied.current = receipt;
-    const ids = new Set((receipt.cards ?? []).map((c) => c.card));
-    update((next) => {
-      for (const key of Object.keys(next)) {
-        if (ids.has(key.split("\n")[0] ?? "")) delete next[key];
-      }
-    });
+    if (!reply.ok) return;
+    const cardsReceipt = receipt.cards ?? [];
+    discardFor(
+      new Set(
+        cardsReceipt.filter((c) => c.after !== "open").map((c) => c.card),
+      ),
+    );
+    markSent(
+      new Set(
+        cardsReceipt.filter((c) => c.after === "open").map((c) => c.card),
+      ),
+    );
   });
 
   // Only an enriched entry's list is current, and an empty one there means "nothing found": clear it.
@@ -399,13 +500,20 @@ export function TicketRow(props: {
     }
   }, [enriched, cardsSeen]);
 
+  // Drop stored drafts for cards this current, live entry no longer has.
+  useEffect(() => {
+    if (enriched && !readOnly) keepOnly(cardsSeen);
+  }, [enriched, readOnly, cardsSeen, keepOnly]);
+
   const bodyId = `ticket-body-${sanitizeId(entry.repo)}-${entry.issue}`;
   const titleId = `ticket-title-${sanitizeId(entry.repo)}-${entry.issue}`;
 
   return (
     <article
+      id={ticketDomId(entry.repo, entry.issue)}
+      tabIndex={-1}
       data-testid={`ticket-${entry.repo}-${entry.issue}`}
-      className={`space-y-3 rounded-lg border border-slate-300 p-4 ${readOnly ? "opacity-60" : ""}`}
+      className={`scroll-mt-4 space-y-3 rounded-lg border border-slate-300 p-4 ${readOnly ? "opacity-60" : ""}`}
     >
       <TicketHeader
         entry={entry}
@@ -417,7 +525,23 @@ export function TicketRow(props: {
         worktree={worktree}
         onToggle={onToggle}
         readOnly={readOnly}
+        unsent={inFlight ? 0 : picked}
+        setAside={setAside}
       />
+      <HoldControl
+        repo={entry.repo}
+        scope={covering?.scope ?? "ticket"}
+        target={covering ? covering.target : entry.issue}
+        held={covering}
+      />
+      {stopping ? (
+        <p className="text-sm text-slate-600">{stopping.reason}</p>
+      ) : null}
+      {entry.shutdown_skip ? (
+        <p className="text-sm text-amber-800">
+          Not restarted after shutdown: {entry.shutdown_skip}
+        </p>
+      ) : null}
       <section
         id={bodyId}
         aria-labelledby={titleId}
@@ -430,48 +554,47 @@ export function TicketRow(props: {
           </p>
         )}
         {entry.kind === "question" && (
-          <>
+          <RefRepo.Provider value={entry.repo}>
             {cards.map((c) => {
               // The retained list stands in only while the entry is unenriched.
               const similar = enriched
                 ? c.similar
                 : (similarRef.current.get(c.id) ?? c.similar);
+              // A card a send left open shows its words, not a pick.
+              const stored = drafts[draftKey(c)];
+              const sentWords =
+                stored && !isPicked(stored) ? stored : undefined;
               return (
-                <div key={c.id} id={cardDomId(c.id)} className="scroll-mt-4">
+                <div
+                  key={draftKey(c)}
+                  id={cardDomId(c.id)}
+                  tabIndex={-1}
+                  className="scroll-mt-4"
+                >
                   <Card
                     card={{
                       ...c,
                       similar,
                     }}
-                    disabled={readOnly || reply.busy}
-                    draft={drafts[draftKey(c)]}
-                    onDraft={(draft) => {
-                      update((next) => {
-                        if (draft) next[draftKey(c)] = draft;
-                        else delete next[draftKey(c)];
-                      });
-                      if (draft) setJumpTo(nextAfter(c.id));
-                    }}
+                    disabled={readOnly || inFlight}
+                    draft={sentWords ? undefined : stored}
+                    sentOpen={sentWords ? { text: sentWords.text } : undefined}
+                    onDraft={(draft) => setDraft(c, draft)}
+                    onDone={() => jump(nextAfter(c.id))}
                     rejected={rejected[draftKey(c)]}
-                    onRejected={(ids) =>
-                      updateRejected((next) => {
-                        if (ids.length > 0) next[draftKey(c)] = ids;
-                        else delete next[draftKey(c)];
-                      })
-                    }
+                    onRejected={(ids) => setRejected(c, ids)}
                     enriched={entry.enriched}
                     issueUrlBase={issueUrlBase}
                   />
                 </div>
               );
             })}
-            {reply.receipt && <Receipt receipt={reply.receipt} />}
-            <div id={replyDomId} className="scroll-mt-4">
+            {okReceipt && <Receipt receipt={okReceipt} />}
+            <div id={replyDomId} tabIndex={-1} className="scroll-mt-4">
               <ReplyBox
                 entry={entry}
-                busy={reply.busy}
-                done={reply.done}
-                failed={reply.phase === "failed"}
+                busy={inFlight}
+                done={reply.ok}
                 disabled={readOnly}
                 picked={picked}
                 total={cards.length}
@@ -481,10 +604,23 @@ export function TicketRow(props: {
               />
             </div>
             <CommandState
-              phase={reply.receipt ? "idle" : reply.phase}
-              error={reply.error}
+              phase={reply.refused ? "failed" : reply.ok ? "idle" : reply.phase}
+              error={
+                reply.refused && reply.receipt
+                  ? refusedText(reply.receipt)
+                  : reply.error
+              }
             />
-          </>
+            {reply.stoppable && (
+              <button
+                type="button"
+                className="rounded border border-slate-400 px-3 py-1"
+                onClick={reply.stopWaiting}
+              >
+                Stop waiting
+              </button>
+            )}
+          </RefRepo.Provider>
         )}
         {entry.kind === "merge_gate" && (
           <>

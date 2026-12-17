@@ -6,9 +6,9 @@ the fallback, so shipping never fails for want of prose. A re-ship after a send-
 already exists and reuses it.
 """
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
-from scripts.flow3 import gitops, heal, prompts, questions, record, schemas, ticket_metrics
+from scripts.flow3 import finding_summary, gitops, heal, prompts, questions, record, schemas, ticket_metrics
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import PullRequest
 from scripts.flow3.steps import implement, review
@@ -54,7 +54,11 @@ def _left(ctx: Ctx) -> List[str]:
     Every model-written field goes through _clean, so the list cannot ping people or inject markup.
     """
     lines: List[str] = []
+    private = _private_ids(ctx)
     for f in review.open_findings(ctx.flow):
+        if str(f.get("id")) in private:
+            lines.append(_held_line(f.get("id")))
+            continue
         lines.append("- %s (%s, %s): %s" % (_clean(f.get("title")), _clean(f.get("id"), 80),
                                              _clean(f.get("severity"), 40), _clean(f.get("reason"))))
     for rnd in ctx.flow.data("review").get("rounds") or []:
@@ -65,9 +69,34 @@ def _left(ctx: Ctx) -> List[str]:
         for d in (triage.get("deferred") or []) if isinstance(triage, dict) else []:
             if isinstance(d, dict):
                 fid = str(d.get("finding_id"))
+                if fid in private:
+                    lines.append(_held_line(fid))
+                    continue
                 lines.append("- %s (%s): deferred, %s" % (_clean(titles.get(fid, fid)), _clean(fid, 80),
                                                           _clean(d.get("reason"))))
     return lines
+
+
+def _held_line(fid: Any) -> str:
+    return "- a security finding held for private handling (%s)" % _clean(fid, 80)
+
+
+def _private_ids(ctx: Ctx) -> Set[str]:
+    """The ids of security findings held for private handling (#1117): the PR text names them by id only, since the
+    repository is not private and the finding is not fixed. The merge gate (local) shows the full text."""
+    out: Set[str] = set()
+    for rnd in ctx.flow.data("review").get("rounds") or []:
+        triage = rnd.get("triage") if isinstance(rnd, dict) else None
+        if not isinstance(triage, dict):
+            continue
+        for bucket in ("deferred", "needs_you", "doing_it"):
+            for d in triage.get(bucket) or []:
+                if not isinstance(d, dict):
+                    continue
+                if d.get("private_security") or d.get("kind") == "private_security" \
+                        or (d.get("deferral") or {}).get("private_security"):
+                    out.add(str(d.get("finding_id")))
+    return out
 
 
 def _review_summary(ctx: Ctx) -> str:
@@ -87,7 +116,14 @@ def _with_left(ctx: Ctx, body: str) -> str:
     left = _left(ctx)
     if not left:
         return body
-    return body.rstrip() + "\n\n## Review findings not fixed in this change\n\n" + "\n".join(left) + "\n"
+    listed = "\n".join(left)
+    short: List[str] = []
+    for n, p in enumerate(finding_summary.problems(ctx.flow), 1):
+        short.append("%d. **%s**" % (n, _clean(p["headline"])))
+        short += ["   - " + _clean(point) for point in p["points"]]
+    if short:
+        listed = "\n".join(short) + "\n\n<details><summary>Every finding</summary>\n\n" + listed + "\n\n</details>"
+    return body.rstrip() + "\n\n## Review findings not fixed in this change\n\n" + listed + "\n"
 
 
 def _diff_stat(ctx: Ctx) -> str:
@@ -184,6 +220,7 @@ def run(ctx: Ctx) -> StageResult:
     check = heal.check(ctx, "fast")
     gitops.push(wt, branch)
     head = gitops.head_sha(wt)
+    finding_summary.ensure(ctx)  # for the PR text and the merge card; a failure never stops the ship
 
     pr: Optional[PullRequest] = ctx.provider.find_pr(branch)
     reused = pr is not None

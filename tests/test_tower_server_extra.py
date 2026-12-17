@@ -55,7 +55,7 @@ def add_open_batch(flow: FlowDir, card_ids: List[str]) -> None:
     cards = [{"id": cid, "status": "open", "kind": "choice", "themes": ["auth"], "question": "Which %s?" % cid,
               "options": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}]} for cid in card_ids]
     (flow.path / "questions.json").write_text(json.dumps(
-        {"stage": "plan", "created": "2026-01-01T00:00:00+00:00", "status": "open", "cards": cards}))
+        {"stage": "plan", "created": NOW.isoformat(), "status": "open", "cards": cards}))
 
 
 WT = TMP / "wt" / "alpha-1"
@@ -265,7 +265,7 @@ s, _, d = call("GET", "/api/command?repo=alpha&id=%s" % cid)
 rec = js(d) or {}
 h.test_result("GET /api/command returns the pending record in the contract shape",
               s == 200 and rec.get("id") == cid and rec.get("kind") == "set_priority" and rec.get("status") == "pending"
-              and set(rec) == {"id", "kind", "status", "detail", "submitted_at", "finished_at", "receipt_id"},
+              and set(rec) == {"id", "kind", "status", "detail", "submitted_at", "finished_at", "receipt_id", "issue", "action"},
               "%s %r" % (s, d))
 s, hd, d = call("GET", "/api/command?repo=alpha&id=deadbeef")
 h.test_result("GET /api/command for an unknown id -> 404", s == 404 and is_err(hd, d), str(s))
@@ -281,10 +281,10 @@ h.test_result("snapshot 200 JSON with all keys", s == 200 and all(k in snap for 
 h.test_result("snapshot repos are alpha, beta, gamma", snap.get("repos") == ["alpha", "beta", "gamma"], repr(snap.get("repos")))
 h.test_result("snapshot view defaults to {'repos': {}}", snap.get("view") == {"repos": {}})
 af = {r["issue"]: r for r in snap.get("flows", {}).get("alpha", [])}
-h.test_result("alpha row 1 has priority high and epic #900 E1", af.get(1, {}).get("priority") == "high"
+h.test_result("alpha row 1 has priority high and epic #900 E1", af.get(1, {}).get("priority") == 65
               and af.get(1, {}).get("epic") == "#900 E1")
 h.test_result("alpha row 2 defaults priority normal, epic None",
-              af.get(2, {}).get("priority") == "normal" and "epic" in af.get(2, {}) and af[2]["epic"] is None)
+              af.get(2, {}).get("priority") == 30 and "epic" in af.get(2, {}) and af[2]["epic"] is None)
 ins = af.get(1, {}).get("in_state_secs")
 h.test_result("in_state_secs about 5 minutes", isinstance(ins, (int, float)) and 240 <= ins <= 3600, repr(ins))
 h.test_result("stale is a bool on every row", all(isinstance(r.get("stale"), bool)
@@ -670,7 +670,7 @@ h.test_result("top and the first 3 entries agree", top == entries[:3])
 h.test_result("needs.top is capped at ENRICH_LIMIT", len(top) == tower_server.ENRICH_LIMIT, str(len(top)))
 card_tsx = (ROOT / "tower-web" / "src" / "components" / "Card.tsx").read_text()
 h.test_result("Card.tsx's muted line names the same cap as ENRICH_LIMIT",
-              "Similar past decisions load for the %d highest-priority tickets." % tower_server.ENRICH_LIMIT
+              "Similar past decisions load for the first %d tickets in Needs you order." % tower_server.ENRICH_LIMIT
               in card_tsx)
 h.test_result("precedents.similar runs only for cards of the first 3 entries",
               sorted(similar_calls) == ["d1", "d2", "d3"], str(similar_calls))

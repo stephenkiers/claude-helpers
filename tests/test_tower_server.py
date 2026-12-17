@@ -37,7 +37,7 @@ Endpoints (all JSON, 200 on success)
          "repos":  list of known repo names (includes every name from reader.repos()),
          "view":   the contents of $TOWER_HOME/view.json, or {"repos": {}} when absent,
          "flows":  {repo: [flow row, ...]} where a row is a reader.snapshot(repo)["flows"] row plus
-                   "priority" (tickets priority, "normal" when the tower never added the issue),
+                   "priority" (tickets priority, 30 when the tower never added the issue),
                    "in_state_secs" (number >= 0), "stale" (bool), "epic" (epics requiring the ticket, or None),
          "needs":  needs.queue(...) for all repos with the current view: {"top": [...], "rest": {...}};
                    every card in a top entry's "cards" carries "similar": precedents.similar(repo, card)
@@ -114,7 +114,7 @@ def add_open_batch(flow: FlowDir, stage: str, card_ids: List[str]) -> None:
               "question": "Which way for %s?" % cid,
               "options": [{"id": "a", "label": "Option A"}, {"id": "b", "label": "Option B"}]}
              for cid in card_ids]
-    batch = {"stage": stage, "created": "2026-01-01T00:00:00+00:00", "status": "open", "cards": cards}
+    batch = {"stage": stage, "created": NOW.isoformat(), "status": "open", "cards": cards}
     (flow.path / "questions.json").write_text(json.dumps(batch))
 
 
@@ -386,8 +386,8 @@ try:
     r2 = af.get(2) or {}
     h.test_result("flow row keeps reader fields", r1.get("name") == A_WAIT_NAME and r1.get("status") == "waiting_human",
                   repr(r1)[:200])
-    h.test_result("flow row priority comes from tickets", r1.get("priority") == "high", repr(r1.get("priority")))
-    h.test_result("flow row priority defaults to normal", r2.get("priority") == "normal", repr(r2.get("priority")))
+    h.test_result("flow row priority comes from tickets", r1.get("priority") == 65, repr(r1.get("priority")))
+    h.test_result("flow row priority defaults to 30", r2.get("priority") == 30, repr(r2.get("priority")))
     h.test_result("flow row epic comes from tickets", r1.get("epic") == "#900 E1", repr(r1.get("epic")))
     h.test_result("flow row epic is None without a ticket", "epic" in r2 and r2.get("epic") is None,
                   repr(r2.get("epic")))
@@ -460,7 +460,7 @@ try:
     mine = [p for p in files if cid and p.name.endswith("-%s.json" % cid)]
     row = json.loads(mine[0].read_text()) if mine else {}
     h.test_result("the command file holds kind and payload",
-                  row.get("kind") == "set_priority" and row.get("payload") == {"issue": 2, "priority": "urgent"},
+                  row.get("kind") == "set_priority" and row.get("payload") == {"issue": 2, "priority": 100},
                   repr(row))
     for label, body in (
         ("a bad priority", {"repo": "alpha", "kind": "set_priority", "payload": {"issue": 2, "priority": "sky"}}),

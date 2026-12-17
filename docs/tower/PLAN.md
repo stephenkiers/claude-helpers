@@ -33,7 +33,8 @@ browser ──HTTP──> API server ──writes──> <repo>/commands/*.json
    ^                  │                          │ consumed by
    └── snapshot <─────┘                  per-repo orchestrator ──CLI──> flow3 (run, resume, reply, merge)
                       reads                      │ writes
-                 flow3 state (read-only, except tickets.json)   <repo>/events.jsonl, receipts/, $FLOW3_HOME/<repo>/tickets.json (via scripts.flow3.tickets)
+                 flow3 state (read-only, except tickets.json    <repo>/events.jsonl, receipts/, $FLOW3_HOME/<repo>/tickets.json (via scripts.flow3.tickets),
+                 and _shutdown.json)                            $FLOW3_HOME/_shutdown.json (own repo's entries, via scripts.flow3.shutdown)
 ```
 
 | Part | Module | Job |
@@ -79,7 +80,7 @@ tickets.json                    written by flow3 (FlowDir.create) and by Tower o
 tickets.lock                    write lock for the registry
 ```
 
-Flow3's own state under `$FLOW3_HOME` is never written by Tower, except the ticket registry, which Tower writes only through `scripts.flow3.tickets`. The exception is recorded in [ADR-0027](../adr/0027-shared-ticket-registry.md). Everything else there changes only through flow3 commands.
+Flow3's own state under `$FLOW3_HOME` is never written by Tower, with two exceptions: the ticket registry, which Tower writes only through `scripts.flow3.tickets` ([ADR-0027](../adr/0027-shared-ticket-registry.md)), and its own repo's entries in the shutdown record `_shutdown.json`, which Tower updates only through `scripts.flow3.shutdown` ([ADR-0030](../adr/0030-flow3-shutdown.md)). Everything else there changes only through flow3 commands.
 
 ## Ticket registry structure
 
@@ -87,15 +88,17 @@ Rows in `$FLOW3_HOME/<repo>/tickets.json` carry a `source` field (`tower`, `flow
 
 Tower `add` on a row flow3 started is decided by the flow directory: a live flow is adopted, a done flow is refused, and no flow directory (an abandoned start) means the row is replaced by a fresh Tower queued row. Rows are never pruned; once a repo passes about 1,000 rows, old done and removed rows should be compacted.
 
-If flow3 could not write a registry row when a flow was created (the registry lock was busy or the write failed; flow creation only warns), the flow is missing from the registry until the running orchestrator's periodic backfill records it, within about one minute (every 12 ticks at a 5 s poll, live mode only). Until then the flow gets normal priority and does not appear in registry-based views. Its status still comes from its flow directory `state.json`.
+If flow3 could not write a registry row when a flow was created (the registry lock was busy or the write failed; flow creation only warns), the flow is missing from the registry until the running orchestrator's periodic backfill records it, within about one minute (every 12 ticks at a 5 s poll, live mode only). Until then the flow gets priority 30 and does not appear in registry-based views. Its status still comes from its flow directory `state.json`.
 
 ## Rules that hold everywhere
 
 - **Repos are sandboxed.** An orchestrator touches one repo's directory. Nothing reads another repo's
   decisions. The app shows all repos, but each request names its repo.
 - **One writer per file under `$TOWER_HOME`.** The API writes commands. The orchestrator writes everything
-  else. The one shared file is the ticket registry under `$FLOW3_HOME`: Tower and flow3 both write it, always
-  through `scripts.flow3.tickets` under its flock.
+  else. Two files under `$FLOW3_HOME` are shared, and Tower and flow3 both write them, always under a flock:
+  the ticket registry, through `scripts.flow3.tickets`, and the shutdown record, through
+  `scripts.flow3.shutdown`. The shutdown record covers every repo; an orchestrator changes only its own
+  repo's entries.
 - **No model in Tower.** Similar-decision lookup is by kind, themes and recency, not a model call.
 - **Nothing merges without a human click.** A merge is a command the human sent; the orchestrator never
   creates one.
@@ -105,11 +108,18 @@ If flow3 could not write a registry row when a flow was created (the registry lo
 
 ## Priority
 
-A ticket has one of `urgent`, `high`, `normal` (default), `low`. It decides, in order: which queued ticket the
+A ticket's priority is a whole number 0-100, default 30; higher goes first (#1129). The words `urgent`,
+`high`, `normal` and `low` are accepted as input for 100, 65, 30 and 10; only numbers are stored. Inside
+flow3 the number is turned into a band where `FLOW3_PRIORITY` is read (100 urgent, 65-99 high, 30-64
+normal, 0-29 low). A change applies at the next step Tower starts. It decides, in order: which queued ticket the
 orchestrator launches next, which parked ticket it resumes next, the server order of `needs.entries` (which
-the needs-you view adopts on first load and on Re-sort; between those, new arrivals, urgent ones included, are
-appended to the sticky order), and (ticket T12) who gets the next free model slot inside flow3. An `urgent`
-ticket notifies even when its repo is hidden.
+the needs-you view adopts on first load and on Re-sort; between those, new arrivals, priority-100 ones included, are
+appended to the sticky order), who gets the next free model slot inside flow3, and which waiting check of a repo
+runs next. `needs.entries` and `flow3 inbox` order by score, not priority alone (#1130): effective priority plus age,
+quick return, kind and broken-merge bonuses, defined in `scripts/flow3/score.py`. Both queues order by the same score
+(#1131): the ticket's effective priority, re-read every 5 s while it waits, plus the boosts its last answered card
+carried, plus 35 points for every 120 s waited. The check queue keeps its classes (merge-gate checks first, low
+background checks last) and manual moves above the score. A hidden repo is never shown, counted or notified.
 
 ## Timers
 
@@ -149,28 +159,31 @@ the opposers of an option) and `Expert.stance`, from lane A's `questions.py`; ca
   handled, not that the merged commit equals it, since the merge stage may still merge base into the branch before
   merging. Send back and Stop are not blocked by a moved branch. The `/api/flow` drawer still reads the live head
   and logs a warning when it cannot. Each row shows a tag row (repo pill, stage, epic, tags, summary like "2 questions · waiting 5m"),
-  then option mini-cards (label, Recommended badge, consequence, option impact, affects chips, supporters ✓, opposers ✗,
-  others line, Select this option), then similar decisions. Card order: context, "Why it matters" impact line (impact,
+  then option mini-cards (described in USING.md, "Needs you": a vote tally that opens the reasons, Select this option),
+  then similar decisions. Card order: context, "Why it matters" impact line (impact,
   else risk, else outcome), "Hard to undo" when reversible is false, the decision, the option mini-cards, similar decisions.
   One dictation box per ticket sends free text for that ticket only. After a reply the receipt shows how each card was taken.
   Merge gates and stops get their own actions inside their rows. There is no per-repo count block any more. A search box
   finds tickets by number, text or state.
 - **Board.** Columns are stages. A card shows the issue, title, priority, time in state and a stale mark.
-  Click to set priority. Filter by repo, epic, priority and search. Order by priority or by arrival.
+  Click to set priority (presets 100/65/30/10, other numbers shown as is). Filter by repo, epic, priority band
+  and search (search does not match priority). Order by priority or by arrival.
 - **Precedents.** One repo at a time: every decision with its question, answer, kind, themes and date. A
   decision can be retired from suggestion.
 - **Repos.** A chip per repo: show or hide (view only) and pause (the orchestrator starts nothing new).
 - **Disk.** Worktree sizes beside ticket state, with a suggested action. Nothing is deleted.
 - **Copy command.** Each ticket has the shell line that opens Claude in its worktree.
-- **Notifications.** A browser notification when a shown repo, or an urgent ticket anywhere, gains an item.
+- **Notifications.** A browser notification when a shown repo, or a priority-100 ticket anywhere, gains an item.
 
 ## Building it safely
 
 The machine this is built on has real flows in flight.
 
-- Tower reads the live `$FLOW3_HOME` only through `reader.py` and `scripts.flow3.tickets`, and reads create
-  nothing there. Tower writes `$FLOW3_HOME` only to the ticket registry, through `scripts.flow3.tickets`
-  under its lock; the start-up migration runs only with `--live`.
+- Tower reads the live `$FLOW3_HOME` only through `reader.py`, `scripts.flow3.tickets` and
+  `scripts.flow3.shutdown`, and reads create nothing there. Tower writes `$FLOW3_HOME` only to the ticket
+  registry, through `scripts.flow3.tickets`, and to its own repo's entries in the shutdown record, through
+  `scripts.flow3.shutdown`, each under its lock. A dry run does not write the shutdown record; the start-up
+  migration runs only with `--live`.
 - Every test sets `TOWER_HOME` and `FLOW3_HOME` to temporary directories and uses fake flow data.
 - While building: no `git push`, no merge, no GitHub issue or comment, no flow3 `run`, `resume`, `reply`,
   `answer` or `merge` against the live home. The gateway takes a `dry_run` flag, on by default until the

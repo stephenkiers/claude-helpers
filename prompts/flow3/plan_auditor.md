@@ -60,7 +60,10 @@ Check that the plan took account of them: a comment from a project member that c
 ## What to check
 
 1. Does the plan do what the ticket asked, and only that?
-2. Does it honour every answer and every direction?
+2. Does it honour every answer and every direction? Where an answer says what the chosen option means,
+   that is what the human chose: judge the plan against it, not against the option's label alone. For
+   example, "Fix it in this ticket" whose option means "one sentence in the docs; no code" is honoured by
+   that sentence, and a plan that changes no code is right.
 3. Is anything in it a decision nobody made: a choice of behaviour, architecture, or scope that a
    human should have decided and nobody did?
 4. Does it respect the principles, or knowingly depart from one?
@@ -83,7 +86,7 @@ Check that the plan took account of them: a comment from a project member that c
   can simply be fixed, `unasked_question` when the fix needs a human decision nobody was asked.
 - `questions`: one complete question per `unasked_question` gap, with `id`, `question` (one plain
   question of at most 20 words, no brackets, one thing only), `context` (what the plan does now and why it matters, naming the file or behaviour),
-  `options` (at least two, each with `id`, `label`, `consequence`), `recommended`, `kind` (purpose,
+  `options` (at least two, each with `id`, `label`, `consequence`, and `risk` when picking it can go wrong), `recommended`, `kind` (purpose,
   architecture, behaviour, risk, detail or fact), `reversible`, `expert_views` (you may list
   yourself), `themes`, `impact` (one sentence, in business terms, on what the human gains or risks depending on the answer, not what the code does), and `risk` for kind risk. If a fact can be checked by reading the code, check
   it yourself instead of asking.

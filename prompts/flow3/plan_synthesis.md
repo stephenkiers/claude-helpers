@@ -119,6 +119,9 @@ alone. Each question has:
 - `options`: at least two, each with `id`, `label` and `consequence` (what changes in the app or code
   if chosen, what it costs, and whether it can be undone). The label is at most 8 words. The
   consequence is at most three short sentences, the first saying what you get.
+- `risk` (optional, per option): what can go wrong if the human picks it, in one or two short sentences.
+  Put it here, not in `consequence`: the human sees it in a red box, in full. Leave it out when there is
+  no real risk.
 - `affects` (optional, per option): the other tickets this option would change, as `{issue, how}`.
   `issue` is a number taken only from the list under "Other tickets this work may touch", never this
   ticket; `how` is one short line on what changes for that ticket. At most 5 entries. Leave it out when

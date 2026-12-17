@@ -1,6 +1,10 @@
 import { useState } from "react";
+import { LinkedText } from "./RefLink";
 
-/** Text with `backticked` spans shown as code. Everything is rendered as text, never as HTML. */
+/**
+ * Text with `backticked` spans shown as code, and URLs and issue or PR numbers shown as links.
+ * Everything is rendered as text, never as HTML.
+ */
 export function RichText(props: { text: string }) {
   const parts = props.text.split(/`([^`\n]+)`/);
   return (
@@ -11,10 +15,10 @@ export function RichText(props: { text: string }) {
             key={i}
             className="rounded bg-slate-500/15 px-1 font-mono text-[0.9em]"
           >
-            {part}
+            <LinkedText text={part} code />
           </code>
         ) : (
-          part
+          <LinkedText key={i} text={part} />
         ),
       )}
     </>
@@ -36,7 +40,7 @@ export function sentences(text: string): string[] {
 }
 
 /** The first sentence, with the rest behind "more". */
-export function Brief(props: { text: string }) {
+export function Brief(props: { text: string; label?: string }) {
   const [open, setOpen] = useState(false);
   const [first, ...rest] = sentences(props.text);
   if (!first) return null;
@@ -47,6 +51,11 @@ export function Brief(props: { text: string }) {
         <button
           type="button"
           aria-expanded={open}
+          aria-label={
+            props.label === undefined
+              ? undefined
+              : `${open ? "less" : "more"}: ${props.label}`
+          }
           onClick={() => setOpen(!open)}
           className="ml-2 cursor-pointer text-sm text-blue-700 underline"
         >
