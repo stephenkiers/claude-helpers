@@ -46,4 +46,33 @@ for label, flows, max_running, kwargs, want in CASES:
     except Exception as exc:  # keep going: a missing argument must not hide the other cases
         h.test_result(label, False, repr(exc))
 
+
+def restart(issue: int, priority: str = "normal") -> Dict[str, Any]:
+    """The ticket row of an already launched issue whose flow is to be restarted."""
+    return dict(q(issue), priority=priority, state="launched")
+
+
+# (label, ticket rows, restart issues, max_running, launch_new, issues expected in launch, in resume)
+# q(n) is added at second n, so the lower issue number is the older ticket. Restarted flows have dead drivers.
+RESTART_CASES = [
+    ("a higher priority restart beats an older new ticket", [q(1), restart(2, "high")], [2], 1, True, [], [2]),
+    ("a higher priority new ticket beats an older restart",
+     [restart(1), dict(q(2), priority="high")], [1], 1, True, [2], []),
+    ("equal priority: an older restart goes first", [restart(1), q(2)], [1], 1, True, [], [1]),
+    ("equal priority: an older new ticket goes first", [q(1), restart(2)], [2], 1, True, [1], []),
+    ("restarts and new tickets share the free slots", [restart(1), q(2), restart(3)], [1, 3], 2, True, [2], [1]),
+    ("resume is listed in priority order", [restart(1), restart(2, "high")], [1, 2], 5, True, [], [2, 1]),
+    ("launch_new=False still resumes restarts", [q(1), restart(2)], [2], 1, False, [], [2]),
+    ("no free slot resumes nothing", [restart(1), q(2)], [1], 0, True, [], []),
+]
+
+for label, rows, restarts, max_running, launch_new, want_launch, want_resume in RESTART_CASES:
+    try:
+        flows = [running(n, alive=False) for n in restarts]
+        res = tickets.next_to_launch(rows, flows, max_running, restarts=restarts, launch_new=launch_new)
+        got = ([tk["issue"] for tk in res["launch"]], res["resume"])
+        h.test_result(label, got == (want_launch, want_resume) and res["blocked"] == [], repr(res))
+    except Exception as exc:
+        h.test_result(label, False, repr(exc))
+
 h.summarize_and_exit()
