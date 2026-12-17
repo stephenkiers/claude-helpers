@@ -426,13 +426,15 @@ def file_and_stop(ctx: Ctx, d: Dict[str, Any], save: Save) -> NoReturn:
     File the split tickets in order, link each as a sub-issue of the original, save the split record, and stop the
     flow with a human stop naming them. Re-entrant: a ticket with a number is never filed again, and a ticket whose
     intent was saved but whose number was not is first looked for among the open issues by its exact title. The
-    bodies filed are the saved ones (legacy state without them is composed without the carried answers). A filing
-    failure stops the flow as `environment`, so a resume continues from the first unfiled ticket; a link failure is
-    recorded once and named in the stop reason; a failed record write is named too and tried again on resume.
+    bodies filed are the saved ones; when none are saved yet they are composed, with the carried answers, and saved
+    before the first filing. A filing failure stops the flow as `environment`, so a resume continues from the first
+    unfiled ticket; a link failure is recorded once and named in the stop reason; a failed record write is named too
+    and tried again on resume.
     """
     st = _state(d)
-    tickets = st["bodies"] if isinstance(st.get("bodies"), list) else \
-        plan_split.ticket_bodies(ctx.issue, _plan(d), st.get("proposal") or {})
+    if not st.get("done") and not isinstance(st.get("bodies"), list):
+        _store_bodies(ctx, d, save)
+    tickets = st.get("bodies") or []
     ready = st.get("ready") if isinstance(st.get("ready"), dict) else {}
     checked = ready.get("checked") is not False
     filed: List[Dict[str, Any]] = st.setdefault("filed", [])
