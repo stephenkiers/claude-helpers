@@ -1610,6 +1610,7 @@ def _apply_answers(ctx: Ctx, cur: Doc, triage: Doc, answers: Dict[str, Answer], 
                 # raises a card and leaves the finding open in needs_you (nothing is filed here).
                 card = questions.build_card(ctx, STAGE, dict(item.get("question") or {}, id=fid))
                 reading = questions.read_free_text(ctx, STAGE, card, a)
+                questions.save_reading_directions(ctx.flow, cid, reading)
                 if (item.get("deferral") or {}).get("private_security"):
                     reading = {**reading, "clear": False}  # a held security finding is always checked with the person
                 if not reading["clear"] or reading["option_id"] not in FREE_TEXT_ROUTES:

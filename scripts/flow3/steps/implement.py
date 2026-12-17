@@ -140,6 +140,7 @@ def _words_followup(ctx: Ctx, card: Dict[str, Any], a: Answer) -> Dict[str, Any]
     card = dict(card, id=a.question_id, decision=str(card.get("decision") or card.get("question") or ""),
                 why=str(card.get("why") or card.get("context") or ""))
     reading = questions.read_free_text(ctx, STAGE, card, a)
+    questions.save_reading_directions(ctx.flow, a.question_id, reading)
     follow = questions.followup_card(card, a, reading)
     questions.raise_card(ctx, STAGE, follow)
     record.journal(ctx.flow, "Question %s: your words were not applied; they went back to you as %s."

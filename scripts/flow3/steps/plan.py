@@ -508,6 +508,8 @@ def _typed_turns(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], answers:
         card = dict(by_id[base], id=key)
         key = base
         reading = questions.read_free_text(ctx, "synthesis", card, a)
+        if key in discrete:  # a synthesis question was read with the reply, which saved its directions
+            questions.save_reading_directions(ctx.flow, a.question_id, reading)
         follow = questions.followup_card(card, a, reading)
         if key in discrete and not reading["clear"]:
             follow.update(

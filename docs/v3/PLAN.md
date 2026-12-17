@@ -376,6 +376,9 @@ call" for words the person typed or dictated.
    which returns `{option_id, instruction, clear, heard, plan_instead, pivot, directions}`. The agent
    goes with a decision and a path it can read clearly from the words. When it is not clear, the card is
    sent back with a simple "is this what you meant?" check, and it stays open with an `open_reason`.
+   The reading happens when the reply is taken, except where the asking step reads its own cards (review
+   findings, the fix and implement gates, the plan's split and beyond-the-ticket cards). On an ordinary card a
+   clear instruction outside the options is an answer; a fact card or a gated card needs an option.
 5. **Routing per card type.** The read answer decides the next step for that card:
    - a clear option read from words is recorded as `read_as` (the person's words kept as the reason);
    - a clear instruction or pivot raises a follow-up card (`followup_card`, or `clarify_card` where the

@@ -671,6 +671,7 @@ def _gate_words(ctx: Ctx, p: Doc, a: Any, ids: List[str]) -> StageResult:
     card = gate_question(a.question_id, rows, bool(p.get("retry")), "")
     card = dict(card, decision=str(card.get("question") or ""), why=str(card.get("context") or ""))
     reading = questions.read_free_text(ctx, STAGE, card, a)
+    questions.save_reading_directions(ctx.flow, a.question_id, reading)
     follow = questions.followup_card(card, a, reading)
     g.update({"card": str(follow["id"]), "ids": ids, "words": a.text,
               "plan_instead": reading["plan_instead"], "read_as": reading["option_id"] if reading["clear"] else ""})

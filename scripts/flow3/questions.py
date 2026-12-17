@@ -2589,6 +2589,61 @@ def _fast_path(text: str, cards: Dict[str, Dict[str, Any]]) -> Optional[FastRepl
                      empty_except=empty_except, notes=notes)
 
 
+def _plain_picks(lines: List[str], cards: Dict[str, Dict[str, Any]]
+                 ) -> Tuple[Dict[str, Tuple[str, str]], List[str]]:
+    """
+    The lines that are only a card id and an option id, taken out one by one from a reply that also holds other words:
+    card id -> (option id, note), and the lines left for the agent. A card picked two different ways keeps its lines.
+    """
+    parsed: List[Tuple[str, str, str, str]] = []  # (line, card id or "", option id, note)
+    options: Dict[str, Set[str]] = {}
+    for line in lines:
+        one = _fast_path(line, cards) if line.strip() else None
+        if one is None or one.group or len(one.picks) != 1:
+            parsed.append((line, "", "", ""))
+            continue
+        cid, oid = next(iter(one.picks.items()))
+        parsed.append((line, cid, oid, one.notes.get(cid, "")))
+        options.setdefault(cid, set()).add(oid)
+    picks: Dict[str, Tuple[str, str]] = {}
+    left: List[str] = []
+    for line, cid, oid, note in parsed:
+        if cid and len(options[cid]) == 1:
+            picks[cid] = (oid, note)
+        else:
+            left.append(line)
+    return picks, left
+
+
+def _read_by_step(stage: str, card_id: str) -> bool:
+    """Whether the asking step itself takes this card's typed words (and reads them), so a reply does not."""
+    if stage == "review":
+        return True
+    if stage == "fix":
+        return card_id.startswith("mustdo-")
+    if stage == "implement":
+        return card_id.startswith(("edit-", "judge-", "blocked-spec-files", "blocked-other-files"))
+    if stage in ("plan", "synthesis"):
+        return card_id == "plan-confirm" or card_id.startswith(("plan-split", "beyond-"))
+    return False
+
+
+def save_reading_directions(flow: Any, card_id: str, reading: Mapping[str, Any]) -> List[str]:
+    """
+    The instructions a reading found beside the answer become directions tagged with the card. Saved once per
+    (text, card). Returns every instruction the reading named.
+    """
+    found: List[str] = []
+    for d in reading.get("directions") or []:
+        text = str((d.get("text") if isinstance(d, dict) else d) or "").strip()
+        if not text:
+            continue
+        found.append(text)
+        if voice.say(flow, text, source="reply", card=card_id):
+            record.journal(flow, "Direction from you: %s" % text)
+    return found
+
+
 def _verbatim_words(item: Mapping[str, Any]) -> str:
     """The words a voice item says the human wrote: `text_verbatim`, or `answer` when the item has no such key."""
     return str(item.get("text_verbatim") or item.get("answer") or "")
@@ -2719,9 +2774,14 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
             interp["unknown_excluded"] = list(fast.unknown_excluded)
     else:
         # A correctly written group line is a command, not words, so only that whole line is kept from the
-        # interpreter. Everything else reaches it exactly as written, with the general note, as one unit.
+        # interpreter. A line that is only a card id and an option id is recorded without it, unless the reply speaks
+        # of the group. Everything else reaches it exactly as written, with the general note, as one unit.
         interp = {"fast_path": False, "marked": dict(own)}
-        unit = "\n\n".join(p for p in ("\n".join(ln for ln in rest_lines if not _group_line(ln, cards)), general_text)
+        plain: Dict[str, Tuple[str, str]] = {}
+        left = rest_lines
+        if not _GROUP_MENTION.search(text):
+            plain, left = _plain_picks(rest_lines, cards)
+        unit = "\n\n".join(p for p in ("\n".join(ln for ln in left if not _group_line(ln, cards)), general_text)
                            if p.strip())
     out: Dict[str, Any] = (voice.interpret(ctx, unit, list(cards.values())) if unit.strip()
                            else {"answers": [], "directions": [], "unplaced": []})
@@ -2731,6 +2791,10 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
         unplaced += [str(u) for u in out.get("unplaced") or []]
     else:
         placed, unplaced, heard = _interpret_items(out, cards, text)
+        for cid, (oid, note) in plain.items():
+            heard.pop(cid, None)
+            placed[cid] = {"option_id": oid, "text": _pick_label(cards[cid], oid), "reason": note,
+                           "in_group": False, "entry": "option"}
         _add_marked(placed, own, unplaced)
         if _GROUP_MENTION.search(text):
             _hold_back_panel_picks(text, cards, placed, unplaced)
@@ -2744,22 +2808,35 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     record.save_interpretation(flow, rel, dict(interp, unplaced=list(out.get("unplaced") or []),
                                               directions=[{"text": t, "question_id": q} for t, q in directions]))
 
-    # A typed or dictated answer to a fact card is read before it is applied: the words are already saved (rel).
+    # A typed or dictated answer is read before it is applied: the words are already saved (rel). Cards whose own
+    # step reads the words are left to it, so one answer never raises two follow-ups.
     stage = str(batch.get("stage") or "")
     typed = {cid: Answer(cid, "", p["text"], "human", free_text=True, entry=p.get("entry", "option"))
-             for cid, p in placed.items() if cards[cid].get("from_fact") and p.get("free_text")}
-    readings = {cid: read_free_text(ctx, stage, cards[cid], a) for cid, a in typed.items()}
+             for cid, p in placed.items()
+             if p.get("free_text") and (cards[cid].get("from_fact") or not _read_by_step(stage, cid))}
+    readings: Dict[str, FreeTextReading] = {}
+    for cid, a in typed.items():
+        try:
+            readings[cid] = read_free_text(ctx, stage, cards[cid], a)
+        except FlowStop as exc:
+            if cards[cid].get("from_fact"):
+                raise
+            # The words are the answer either way; only the check of them is lost.
+            record.journal(flow, "Question %s: your words could not be checked now, so they are recorded as you "
+                                 "wrote them. %s" % (cid, exc))
     _settle_fact_choices(cards, placed, unplaced, readings)
+    unsure: Dict[str, str] = {}
     for cid, reading in readings.items():
+        for found in save_reading_directions(flow, cid, reading):
+            directions.append((found, cid))
         if reading["clear"]:
             continue
-        # Unclear: nothing is amended or dropped. The card stays open and a check card asks what was meant.
-        heard[cid] = reading["heard"] or typed[cid].text
-        check = clarify_card(cards[cid], typed[cid], reading)
-        if check["id"] not in {str(c.get("id")) for c in batch["cards"]}:
-            batch["cards"].append(check)
-            record.journal(flow, "Question %s: your words were not clear, so it was sent back to you as %s."
-                           % (cid, check["id"]))
+        # Unclear: nothing is recorded, amended or dropped. The card itself stays open and asks what was meant.
+        placed.pop(cid, None)
+        unsure[cid] = ("Is this what you meant? I read: %s. Answer again to confirm or correct it."
+                       % " ".join((reading["heard"] or typed[cid].text).split()).rstrip("."))
+        if cards[cid].get("open_reason") != unsure[cid]:
+            record.journal(flow, "Question %s: your words were not clear, so it was sent back to you." % cid)
     answered: List[str] = []
     amend: List[Tuple[Dict[str, Any], Answer]] = []
     batch_id = _batch_id(batch)
@@ -2808,7 +2885,9 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     if placed and not any(c.get("status") == "open" for c in batch["cards"]):
         batch["answered_at"] = _now()  # the batch's last open card was just closed
     for cid, c in cards.items():  # a card still open shows what the person wrote for it when it could not be bound
-        if c.get("status") == "open" and cid in heard:
+        if c.get("status") == "open" and cid in unsure:
+            c["open_reason"] = unsure[cid]
+        elif c.get("status") == "open" and cid in heard:
             c["open_reason"] = _heard(heard[cid])
         elif c.get("status") == "open":
             c.pop("open_reason", None)
@@ -3045,7 +3124,8 @@ def read_free_text(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer) -
     """
     Read a typed or dictated answer against the card's options (one model call). The words were saved before this
     runs (record.note_free_text); the reading and its outcome are recorded after it. A reading is `clear` only when
-    it names one of the card's options and says what to do under it.
+    the decision and the path are clear. A fact card, and a card whose step acts on the option, also needs one of the
+    card's options named; on any other card a clear instruction outside the options is an answer too.
     """
     cid = str(card.get("id") or "")
     shown = {"id": cid, "decision": str(card.get("decision") or ""), "why": str(card.get("why") or ""),
@@ -3061,9 +3141,11 @@ def read_free_text(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer) -
     option = str(out.get("option_id") or "").strip()
     if option not in ids:
         option = ""
-    clear = out.get("clear") is True and bool(option)
+    instruction = str(out.get("instruction") or "").strip()
+    needs_option = bool(card.get("from_fact")) or _read_by_step(stage, cid)
+    clear = out.get("clear") is True and (bool(option) or (not needs_option and bool(instruction)))
     reading: FreeTextReading = {
-        "option_id": option, "instruction": str(out.get("instruction") or "").strip(), "clear": clear,
+        "option_id": option, "instruction": instruction, "clear": clear,
         "heard": str(out.get("heard") or "").strip(), "plan_instead": str(out.get("plan_instead") or "").strip(),
         "pivot": str(out.get("pivot") or "").strip(),
         "directions": [str(d).strip() for d in out.get("directions") or [] if str(d).strip()],

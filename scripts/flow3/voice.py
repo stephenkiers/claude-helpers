@@ -66,6 +66,8 @@ def say(flow: FlowDir, text: str, source: str = "say", card: Optional[str] = Non
     rel = record.save_human(flow, text, kind="direction")
     entry = {"text": text, "source": source, "ts": datetime.now(timezone.utc).isoformat(), "verbatim": rel,
              "card": card or "general", "key": key}
+    if card:
+        entry["question_id"] = card
     wrote: List[bool] = []
 
     def apply(doc: Dict[str, Any]) -> None:
