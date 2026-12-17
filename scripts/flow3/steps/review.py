@@ -15,15 +15,17 @@ a stop or a crash) never redoes a finished phase:
 """
 
 import json
+import os
 import re
 import shlex
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple, TypedDict, cast
 
-from scripts.flow3 import (config, detach, finding_dedupe, finding_route, flow_rulings, gate_open, gitops, heal, light_path,
-                           mustdo, north_star, plan_interfaces, principles, prompts, questions, record, schemas, stakes,
-                           tickets, voice)
+from scripts.flow3 import (config, detach, finding_dedupe, finding_route, flow_rulings, gate_open, gitops, heal, hold,
+                           light_path, mustdo, north_star, plan_interfaces, principles, prompts, questions, record,
+                           schemas, stakes, tickets, voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3.state import FlowDir
 from scripts.flow3.steps import common, review_merge, review_route
@@ -31,6 +33,7 @@ from scripts.flow3.retry import MAX_RESUMABLE_ATTEMPTS, counts_as_attempt
 from scripts.flow3.types import (ABSENT_CALL, ABSENT_NO_OUTPUT, ABSENT_NO_POSITIONS, ABSENT_PROMPT, ABSENT_ROSTER,
                                  ABSENT_SKIPS, ABSENT_WITHDRAWN, AbsentCode, Answer, CallSpec, FlowStop, StageResult,
                                  absent_code)
+from scripts.workflow.fsutil import atomic_write_text
 
 STAGE = "review"
 READ_TOOLS = ("Read", "Grep", "Glob")
@@ -799,9 +802,26 @@ def _start_ticket(ctx: Ctx, number: int, title: str, now: bool) -> str:
             return "#%d is queued in Tower, blocked by this ticket" % number
         if tickets.tracked(ctx.repo, number):
             return "#%d was not started: it is already in Tower or has a flow" % number
+        stopping = [h for h in hold.holds_for(ctx.repo, number) if h.scope == hold.SHUTDOWN_SCOPE]
+        if stopping:
+            return "#%d was not started: %s; start it yourself once the shutdown is over" % (
+                number, hold.reason_text(stopping))
         log = ctx.flow.path / ("start-%d.log" % number)
-        detach.launch_detached(["run", str(number), "--repo", ctx.repo, "--repo-root", str(ctx.repo_root),
-                                "--title=%s" % title], log)
+        # The new flow has no directory until `run` creates it, so the pending launch is marked here, under this
+        # process's pid until the child has one.
+        marker = ctx.flow.path / ("launch-%d.json" % number)
+        doc = {"repo": ctx.repo, "issue": number, "pid": os.getpid(), "ts": time.time()}
+        atomic_write_text(marker, json.dumps(doc))
+        try:
+            pid = detach.launch_detached(["run", str(number), "--repo", ctx.repo, "--repo-root", str(ctx.repo_root),
+                                          "--title=%s" % title], log)
+        except OSError:
+            marker.unlink(missing_ok=True)
+            raise
+        try:
+            atomic_write_text(marker, json.dumps(dict(doc, pid=pid)))
+        except OSError:
+            pass  # the child is already running; it must not be reported as not started
         return "#%d is starting now (log: %s)" % (number, log)
     except (ValueError, OSError, tickets.RegistryBusy) as exc:
         return "#%d was not %s (%s)" % (number, "started" if now else "queued in Tower", exc)
