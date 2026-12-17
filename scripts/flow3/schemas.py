@@ -579,23 +579,24 @@ PRINCIPLE_RESOLVER: Schema = _obj(
     }
 )
 
-# Interpret a free-text or dictated reply against the open cards (PLAN.md section 6).
+# Split a whole reply by open card (PLAN.md section 6). A written answer is never an option: `text_verbatim` is the
+# exact span of the person's words for that card (the driver checks it against the saved reply). Directions are
+# tagged with the card they came from (`question_id`), or left without one when general.
 VOICE: Schema = _obj(
     {
         "answers": _arr(
             _obj(
                 {
                     "question_id": _TEXT,
-                    "option_id": _STR,
-                    "answer": _TEXT,
-                    "reason_quote": _STR,  # the human's own words
+                    "text_verbatim": _TEXT,  # the exact words the person wrote for this card
+                    "reason_quote": _STR,  # the human's own words giving the reason
                     "confidence": {"type": "string", "enum": ["high", "low"]},
                 },
-                required=["question_id", "answer", "confidence"],
+                required=["question_id", "text_verbatim", "confidence"],
             )
         ),
-        "directions": _arr(_obj({"text": _TEXT, "quote": _STR}, required=["text"])),
-        "unplaced": _arr(_STR),  # things said that could not be placed, or contradictions
+        "directions": _arr(_obj({"text": _TEXT, "quote": _STR, "question_id": _STR}, required=["text"])),
+        "unplaced": _arr(_STR),  # words that could not be placed on a card, or contradictions
     },
     required=["answers", "directions"],
 )

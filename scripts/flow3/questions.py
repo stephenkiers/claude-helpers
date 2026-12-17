@@ -2561,38 +2561,49 @@ def _verbatim_words(item: Mapping[str, Any]) -> str:
     return str(item.get("text_verbatim") or item.get("answer") or "")
 
 
+def _heard(quote: str) -> str:
+    """The reason a card shows when the driver could not bind what the person wrote for it."""
+    return "This is what I heard: %s" % " ".join(str(quote or "").split())
+
+
 def _interpret_items(out: Dict[str, Any], cards: Dict[str, Dict[str, Any]],
-                     saved: Optional[str] = None) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
+                     saved: Optional[str] = None) -> Tuple[Dict[str, Dict[str, Any]], List[str], Dict[str, str]]:
     """
-    Confident placements from a voice result, and what was left unplaced. A voice answer is always written words:
-    it never sets an option, and its `text_verbatim` must be the exact span of the saved reply (`saved`), so a
-    paraphrase is not recorded. Without `saved` the span is not checked.
+    Confident placements from a voice result, what was left unplaced, and the words each unbound card heard (`heard`,
+    shown on the card as its open reason). A voice answer is always written words: it never sets an option, and its
+    `text_verbatim` must be the exact span of the saved reply (`saved`) after whitespace is collapsed, so a paraphrase
+    is not recorded. Without `saved` the span is not checked. An answer that is not bound keeps its card open.
     """
     unplaced = [str(u) for u in out.get("unplaced") or []]
     seen: Dict[str, List[Dict[str, Any]]] = {}
     for item in out.get("answers") or []:
         seen.setdefault(str(item.get("question_id")), []).append(item)
     placed: Dict[str, Dict[str, Any]] = {}
+    heard: Dict[str, str] = {}
     for cid, items in seen.items():
         card = cards.get(cid)
         if card is None:
             unplaced.append("an answer for an unknown question %s" % cid)
             continue
-        keys = {_verbatim_words(i) for i in items}
+        item = items[0]
+        quote = str(item.get("reason_quote") or "") or _verbatim_words(item)
+        keys = {voice.norm(_verbatim_words(i)) for i in items}
         if len(keys) > 1:
             unplaced.append("%s: the reply gives conflicting answers" % cid)
+            heard[cid] = quote
             continue
-        item = items[0]
         if item.get("confidence") != "high":
             unplaced.append("%s: not sure which answer was meant" % cid)
+            heard[cid] = quote
             continue
         text = _verbatim_words(item)
-        if not text.strip() or (saved is not None and text not in saved):
+        if not voice.norm(text) or (saved is not None and voice.norm(text) not in voice.norm(saved)):
             unplaced.append("%s: could not find the words in the reply" % cid)
+            heard[cid] = quote
             continue
         placed[cid] = {"option_id": "", "text": text, "reason": str(item.get("reason_quote") or ""),
                        "free_text": True, "entry": "split"}
-    return placed, unplaced
+    return placed, unplaced, heard
 
 
 def _add_marked(placed: Dict[str, Dict[str, Any]], own: Dict[str, str], unplaced: List[str]) -> None:
@@ -2621,9 +2632,12 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
         raise RuntimeError("there is no open question batch to answer")
     cards = {str(c["id"]): c for c in batch["cards"] if c.get("status") == "open"}
     if not cards:
-        voice.say(flow, text, source="reply")
-        return {"answered": [], "still_open": [], "directions": [text],
-                "summary": "No questions were open; your words were kept as a direction.", "complete": True}
+        # Nothing to answer: the agent reads the reply whole, and only the directions it returns are kept.
+        saved = voice.read_remainder(ctx, flow, text, source="reply")
+        return {"answered": [], "still_open": [], "directions": saved,
+                "summary": ("No questions were open; the directions in your words were kept." if saved else
+                            "No questions were open, and nothing in your words was a direction."),
+                "complete": True}
     agreed = panel_group(cards.values())  # before any answer is applied
     # Cards the panel agreed on whose overrules could not be read: shown, but never grouped. A held-out card is
     # not one of them: naming its pick in the reply would break the hold-out.
@@ -2633,7 +2647,7 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
 
     own, general, rest_lines = _split_marked(text, cards)
     rest_text = "\n".join(rest_lines)
-    directions: List[str] = [g for g in general if g.strip()]  # a general note is a direction, never a card's answer
+    general_text = "\n\n".join(g for g in general if g.strip())
     unplaced: List[str] = []
     notes: List[str] = []
     grouped: Set[str] = set()
@@ -2641,6 +2655,8 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     fast = _fast_path(rest_text, cards)
     placed: Dict[str, Dict[str, Any]]
     if fast is not None:
+        # Plain picks bind without a model; the general note and any other words are read as one unit below.
+        unit = general_text
         picks = dict(fast.picks)
         if fast.group and fast.empty_except:
             notes.append("approve-panel except needs at least one card id; nothing was approved through the group.")
@@ -2661,30 +2677,39 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
                   for cid, oid in picks.items()}
         _add_marked(placed, own, unplaced)
         interp: Dict[str, Any] = {
-            "fast_path": True, "directions": list(directions), "unplaced": [], "marked": dict(own),
+            "fast_path": True, "marked": dict(own),
             "answers": [{"question_id": cid, "option_id": p["option_id"], "answer": p["text"],
                          "reason_quote": "", "confidence": "high"} for cid, p in placed.items()]}
         if fast.group:
             interp["group_approved"] = list(group_approved)
             interp["excluded"] = list(fast.excluded)
             interp["unknown_excluded"] = list(fast.unknown_excluded)
-        record.save_interpretation(flow, rel, interp)
     else:
         # A correctly written group line is a command, not words, so only that whole line is kept from the
-        # interpreter. Everything else reaches it exactly as written; what it may answer is limited below.
-        interp_text = "\n".join(ln for ln in rest_lines if not _group_line(ln, cards))
-        if interp_text.strip():
-            out = voice.interpret(ctx, interp_text, list(cards.values()))
-        else:
-            out = {"fast_path": False, "directions": [], "unplaced": [], "answers": []}
-        out = dict(out, marked=dict(own))
-        record.save_interpretation(flow, rel, out)
-        placed, unplaced = _interpret_items(out, cards, text)
-        directions += [str(d.get("text")) for d in out.get("directions") or [] if isinstance(d, dict) and d.get("text")]
+        # interpreter. Everything else reaches it exactly as written, with the general note, as one unit.
+        interp = {"fast_path": False, "marked": dict(own)}
+        unit = "\n\n".join(p for p in ("\n".join(ln for ln in rest_lines if not _group_line(ln, cards)), general_text)
+                           if p.strip())
+    out: Dict[str, Any] = (voice.interpret(ctx, unit, list(cards.values())) if unit.strip()
+                           else {"answers": [], "directions": [], "unplaced": []})
+    heard: Dict[str, str] = {}
+    if fast is not None:
+        # The agent's words here are directions and unplaced words only: the picks above are the answers.
+        unplaced += [str(u) for u in out.get("unplaced") or []]
+    else:
+        placed, unplaced, heard = _interpret_items(out, cards, text)
         _add_marked(placed, own, unplaced)
         if _GROUP_MENTION.search(text):
             _hold_back_panel_picks(text, cards, placed, unplaced)
             notes.append(_group_not_applied_note(text, cards))
+    # A general note and words the agent could not tie to a card are directions only when the agent returned them.
+    directions: List[Tuple[str, str]] = []  # (text, the card it came from; "" for a general direction)
+    for d in out.get("directions") or []:
+        if isinstance(d, dict) and str(d.get("text") or "").strip():
+            qid = str(d.get("question_id") or "")
+            directions.append((str(d["text"]).strip(), qid if qid in cards else ""))
+    record.save_interpretation(flow, rel, dict(interp, unplaced=list(out.get("unplaced") or []),
+                                              directions=[{"text": t, "question_id": q} for t, q in directions]))
 
     _settle_fact_choices(cards, placed, unplaced)
     answered: List[str] = []
@@ -2697,7 +2722,8 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
                         shape=p.get("shape", ""), in_group=bool(p.get("in_group")),
                         free_text=bool(p.get("free_text")), entry=p.get("entry", "option"))
         card["status"] = "answered"
-        card["answer"] = dataclasses.asdict(answer)
+        card["answer"] = dict(dataclasses.asdict(answer), key=voice.binding_key(batch_id, cid, answer.text))
+        card.pop("open_reason", None)
         _record(ctx, stage, card, answer, batch_id)
         if cid in grouped:
             record.journal(flow, "Question %s answered by you (approved with the panel group): %s" % (cid, answer.text))
@@ -2712,9 +2738,10 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
             _epic().note_answer(ctx, card, answer, batch_id)
         except Exception as exc:  # the answer itself is recorded; only its reuse by other tickets is lost (F16)
             record.journal(flow, "Could not add the answer to %s to the epic's rulings: %s" % (cid, exc))
-    for d in directions:
-        voice.say(flow, d, source="reply")
-        record.journal(flow, "Direction from you: %s" % d)
+    for d, card_id in directions:
+        # Saved once per (text, card): a resend of the same reply writes nothing new.
+        if voice.say(flow, d, source="reply", card=card_id or None):
+            record.journal(flow, "Direction from you: %s" % d)
     # The plan is written before the batch. Amends are keyed and idempotent, so a repeat writes the same
     # addendum. Drops are worked out again from the scout on a re-run, so a crash between the plan write
     # and the batch save converges on the next run. On re-entry each fact card's addendum is replaced by
@@ -2730,6 +2757,11 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
         amend_plan_interfaces(ctx, stage, card, answer)
     if placed and not any(c.get("status") == "open" for c in batch["cards"]):
         batch["answered_at"] = _now()  # the batch's last open card was just closed
+    for cid, c in cards.items():  # a card still open shows what the person wrote for it when it could not be bound
+        if c.get("status") == "open" and cid in heard:
+            c["open_reason"] = _heard(heard[cid])
+        elif c.get("status") == "open":
+            c.pop("open_reason", None)
     _save_batch(flow, batch)
     for card, answer in amend:
         ctx.flow.event("proposal_answered", stage=stage, question=answer.question_id, option=answer.option_id)
@@ -2743,10 +2775,10 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
             continue
         quote = ' (you said: "%s")' % ans["reason"] if ans.get("reason") else ""
         lines.append("Recorded %s: %s%s" % (cid, ans["text"], quote))
-    for d in directions:
+    for d, _ in directions:
         lines.append("Direction noted, binding on later steps: %s" % d)
     for u in unplaced:
-        lines.append("Could not place: %s" % u)
+        lines.append("Could not place; this is what I heard: %s" % " ".join(u.split()))
     lines.extend(notes)
     group_nothing = (fast is not None and fast.group and not fast.empty_except and not fast.unknown_excluded
                      and not grouped)
@@ -2761,10 +2793,11 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
         lines.append("approve-panel: every card the panel agreed on was excluded or answered on its own line; "
                      "nothing else to approve.")
     for cid in still_open:
-        lines.append("Still open: %s" % cid)
+        reason = str(cards[cid].get("open_reason") or "")
+        lines.append("Still open: %s%s" % (cid, " (%s)" % reason if reason else ""))
     if not lines:
         lines.append("Nothing in the reply could be placed.")
-    return {"answered": answered, "still_open": still_open, "directions": directions,
+    return {"answered": answered, "still_open": still_open, "directions": [d for d, _ in directions],
             "summary": "\n".join(lines), "complete": not still_open}
 
 

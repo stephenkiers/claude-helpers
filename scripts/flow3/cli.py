@@ -1070,9 +1070,20 @@ def _open_cards(flow: FlowDir) -> List[Dict[str, Any]]:
 def _apply(flow: FlowDir, text: str, build_ctx: BuildCtx) -> Tuple[str, bool]:
     """Give one flow the human's words. Returns (what to tell them, whether to send `answered`)."""
     if not _open_cards(flow):
-        voice.say(flow, text, source="answer")
-        return ("%s: nothing was waiting on a question, so your words were kept as a direction that binds "
-                "every later step." % flow.name, False)
+        # Nothing is waiting: the words are saved first, read whole by the voice agent, and only the directions it
+        # returns are kept (each tagged with its card, or general). A resend saves no direction twice.
+        record.save_human(flow, text)
+        try:
+            saved = voice.read_remainder(build_ctx(flow), flow, text, source="answer")
+        except FlowStop as exc:
+            record.journal(flow, "Reply saved but not read: %s" % exc.reason)
+            return ("%s: your reply was saved but not read (%s). Send it again with `%s answer %s`."
+                    % (flow.name, exc.reason, DRIVER, flow.get("issue")), False)
+        if saved:
+            return ("%s: nothing was waiting on a question, so these directions bind every later step: %s"
+                    % (flow.name, "; ".join(saved)), False)
+        return ("%s: nothing was waiting on a question, and nothing in your words was a direction; the words are "
+                "saved." % flow.name, False)
     try:
         result = questions.apply_reply(build_ctx(flow), text)
     except FlowStop as exc:  # the reply is on file but was not read (#984): say so, release nothing
