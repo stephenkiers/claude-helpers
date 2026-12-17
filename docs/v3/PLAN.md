@@ -348,9 +348,11 @@ several questions, argues with the framing, and adds instructions nobody asked a
 
 - a clicked button, including Tower's `<card id>: <option> — <note>`, where the note is kept verbatim as
   the reason; or
-- a line that is only `<card id>: <option id>`.
+- a line that is only `<card id>: <option id>`. A line with any words after the option id is not a plain
+  pick; it goes to an agent.
 
-Each is parsed by `scripts/flow3/questions.py` and recorded as an `option` answer.
+Each is parsed by `scripts/flow3/questions.py` and recorded as an `option` answer, with no model call. The
+note on a Tower button pick is kept verbatim and is never rewritten.
 
 **Everything else that has written words goes to an agent.** That includes an own-words block, a general
 note, and any free text that is not a plain pick. This replaces the earlier rule of "recorded with no model
