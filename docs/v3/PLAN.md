@@ -127,7 +127,8 @@ State lives in `~/.claude/flow3/<repo>/<issue>-<slug>/`:
 
 A flow stops for exactly four things: a question that needs the human, the merge gate, a failure
 that survived its heal budget, or a human hold that covers the flow (`held`, ADR-0029). Finishing a step
-is never a reason to stop.
+is never a reason to stop. A `flow3 shutdown` parks flows with the same `held` class, and Tower resumes those
+without a release (ADR-0030).
 
 Every failure is classified by `heal.py` before anything else happens:
 
@@ -147,7 +148,7 @@ Every failure is classified by `heal.py` before anything else happens:
 | `denied` | a step needed a tool outside its allowlist | no retry | stop `permission`, naming the command |
 | `cleanup` | worktree removal or local update fails after the provider confirms the merge | retry once | finish the flow as merged, with a warning |
 | `protected` | a step changed spec-test files or files outside its unit | revert those paths, retry once with the rule restated | stop `protected` |
-| `held` | a human hold covers the flow | parks before the next stage; never auto-resumed | stop `held`; resume with `flow3 release`, which also resumes any uncovered held flow an earlier release left stopped and exits 1 if one fails |
+| `held` | a human hold, or a shutdown, covers the flow | parks before the next stage; a human hold is never auto-resumed; after `flow3 startup`, Tower resumes shutdown-parked flows with `resume --auto` (ADR-0030) | stop `held`; for a human hold, resume with `flow3 release`, which also resumes any uncovered held flow an earlier release left stopped and exits 1 if one fails |
 
 These routes release a spec-test file to a fixer. Each applies to that one attempt only, and neither ever
 covers a path in `protected_paths`, which stays protected:

@@ -99,7 +99,7 @@ to North Star Nick).
   extends ADR-0013 and supersedes ADR-0023 for the loop, state write protocol and resume cascade, keeping its relay, receipt, ledger
   and five-exception contracts; a closed verb set with a disk-only boundary, single-writer state under a non-blocking flock, and
   driver-side ship and merge checks; v2 flows under `flows-v2` and v1 never adopted; lands with the #477 Layer 0 under parent #456
-- [ADR-0027: Shared ticket registry](0027-shared-ticket-registry.md) — Status Proposed; one `tickets.json` per repo owned by `scripts/flow3/tickets.py`, written under flock with a bounded wait (`RegistryBusy` when it runs out); Tower writes only through it.
+- [ADR-0027: Shared ticket registry](0027-shared-ticket-registry.md) — Status Proposed; one `tickets.json` per repo owned by `scripts/flow3/tickets.py`, written under flock with a bounded wait (`RegistryBusy` when it runs out); Tower writes only through it; amended by ADR-0030 (Tower also updates its own repo's entries in the shutdown record).
 - [ADR-0028: Profile repo — a private, per-user principles store](0028-profile-repo.md) — a private
   git repo holding personal and per-project principles, linked into `~/.claude` and the config home;
   one write gate with `include` / `principles-only` / `exclude` modes; commit and push are separate, and
@@ -107,10 +107,12 @@ to North Star Nick).
 - [ADR-0029: flow3 hold — a human pause on in-flight flows](0029-flow3-hold.md) — Status Proposed; a `held`
   stop class (the fourth stop reason in PLAN section 5), one atomic file per scope under `$FLOW3_HOME/<repo>/holds`,
   epic membership resolved when read, the engine stage-boundary check as the sole guard, human-only placement,
-  overlapping-scope release, and pause kept separate
+  overlapping-scope release, and pause kept separate; amended by ADR-0030 (Tower resumes shutdown-parked `held` stops
+  without a release; human holds unchanged)
 - [ADR-0030: flow3 shutdown — park at a stage boundary, resume through Tower](0030-flow3-shutdown.md) — Status
   Proposed; a shutdown record separate from holds, parking only between stages, a manual `flow3 startup`, resume by
-  a live Tower, and no process is ever killed; tracks parking within a stage as a follow-up
+  a live Tower, and no process is ever killed; tracks parking within a stage as a follow-up; amends ADR-0027 (Tower
+  writes the shutdown record) and ADR-0029 (shutdown-parked `held` stops resume without a release)
 
 ## Format
 

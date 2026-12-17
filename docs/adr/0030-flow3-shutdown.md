@@ -64,3 +64,27 @@ questions:
 - implement: `waiting_edits`, `waiting_unit`, `waiting_judge`, `waiting_blocked`
 - fix: `waiting_unit`
 - review: `waiting_answers`
+
+## Amendment — Tower also writes the shutdown record (ADR-0027)
+
+ADR-0027 decision 1 made `tickets.json` the only file under `$FLOW3_HOME` that Tower writes. A second exception
+now applies: Tower may also update **its own repo's entries** in `$FLOW3_HOME/_shutdown.json`, so that it can
+record what became of each flow it resumes.
+
+- Every such write goes through `scripts.flow3.shutdown`, under that module's lock. Tower never opens the file
+  directly.
+- Tower sets an entry's status, or drops the entry of a flow that no longer exists. The module removes the record
+  once the phase is `starting` and nothing is left to resume. Tower never changes the phase.
+- The file is shared by every repo. An orchestrator leaves other repos' entries as they are, so repos stay
+  sandboxed.
+- A dry run writes nothing.
+
+## Amendment — Tower resumes shutdown-parked `held` stops without a release (ADR-0029)
+
+ADR-0029 says a `held` flow is never auto-resumed and that a release continues it. That stays true for a human
+hold. A flow parked by a shutdown stops with the same `held` class, but once the record is `starting`, Tower
+resumes it with `resume --auto` and no `flow3 release`.
+
+- This applies only to flows the shutdown record lists.
+- A recorded flow that a human hold also covers is not resumed while that hold stands.
+- Human holds, who may place them, and how they are released are unchanged.
