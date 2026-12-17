@@ -69,7 +69,7 @@ def make_child(section_in_body):
     split_record.write(ctx.repo, {
         "parent": PARENT, "parent_flow": "flow-%d" % PARENT, "group_id": "epic-%d" % PARENT,
         "children": [{"number": issue, "title": "Plan ticket", "depends_on": []}],
-        "decided_text": {str(issue): SECTION.strip()}, "rulings": [ruling], "directions": []})
+        "decided_text": {str(issue): "- Use the cache? -> " + ANSWER}, "rulings": [ruling], "directions": []})
     return ctx
 
 
