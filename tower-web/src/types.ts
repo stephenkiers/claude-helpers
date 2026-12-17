@@ -143,6 +143,8 @@ export interface NeedsEntry {
   enriched?: boolean;
   /** On merge gates: flow3's recorded ship head, or null when none is recorded. */
   head?: string | null;
+  /** The holds covering this entry's flow; empty when none. */
+  held_by?: Hold[];
 }
 
 /** GET /api/merge-gate, from scripts/tower/mergecard.py `build`. */
@@ -325,8 +327,8 @@ export interface HoldPreview {
   target: number | null;
   covers: {
     issue: number;
-    title: string;
-    status: string;
+    title: string | null;
+    status: string | null;
     stage: string | null;
     running: boolean;
     held_by: Hold[];
@@ -377,8 +379,8 @@ export interface Snapshot {
   dry_run?: boolean;
   /** Optional: repos whose orchestrator is paused. */
   paused?: Record<string, boolean>;
-  /** Optional: holds in place for the repo. */
-  holds?: Hold[];
+  /** Holds in place, by repo. The server always sends it; optional so older fixtures still type. */
+  holds?: Record<string, Hold[]>;
   /** Optional: queued and tracked tickets per repo. */
   tickets?: Record<string, TicketRow[]>;
   /** Per repo: whether an orchestrator holds the repo lock, and its last tick error. */
@@ -462,6 +464,8 @@ export interface TicketRow {
   state: string;
   attempts?: number;
   last_error?: string;
+  /** The holds covering this ticket; empty when none or when it is finished. */
+  held_by?: Hold[];
 }
 
 export interface TimelineRow {
@@ -481,6 +485,8 @@ export interface Receipt {
   error?: string | null;
   dry_run?: boolean;
   kind?: string;
+  /** Hold and release only: the end of what flow3 printed. */
+  output?: string;
   cards: {
     card: string;
     question: string;

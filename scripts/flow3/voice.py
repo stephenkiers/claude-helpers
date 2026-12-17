@@ -58,7 +58,8 @@ def has_fanout(flow: FlowDir, fanout_id: str) -> bool:
     """True when the flow's directions already carry an entry with this fan-out id."""
     if not fanout_id:
         return False
-    return any(isinstance(d, dict) and d.get("fanout_id") == fanout_id for d in (flow.get("directions") or []))
+    directions = [d for d in (flow.get("directions") or []) if isinstance(d, dict)]
+    return bool(directions) and directions[-1].get("fanout_id") == fanout_id
 
 
 def directions_text(flow: FlowDir) -> str:

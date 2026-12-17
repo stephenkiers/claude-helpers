@@ -1,8 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
-import { holdPreview } from "../api";
+import { getReceipt, holdPreview } from "../api";
 import { useCommand, errorText } from "../useCommand";
-import type { CommandInput, Hold, HoldScope } from "../types";
+import type { CommandInput, Hold, HoldPreview, HoldScope } from "../types";
+import { CommandState } from "./CommandState";
 
 interface Props {
   repo: string;
@@ -19,11 +20,38 @@ export function scopeLabel(scope: HoldScope, target: number | null): string {
   return `#${target}`;
 }
 
+const BUTTON = "rounded border border-slate-400 px-3 py-1 disabled:opacity-50";
+const PRIMARY = "rounded bg-blue-600 px-3 py-1 text-white disabled:opacity-50";
+const PANEL = "mt-2 space-y-2 rounded border border-slate-400 p-3";
+const INPUT = "block w-full rounded border border-slate-400 px-2 py-1";
+
+function TicketList(props: {
+  heading: string;
+  tickets: HoldPreview["covers"];
+}) {
+  if (props.tickets.length === 0) return null;
+  return (
+    <section>
+      <h3 className="font-semibold">{props.heading}</h3>
+      <ul>
+        {props.tickets.map((c) => (
+          <li key={c.issue}>
+            #{c.issue} {c.title}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 /** Hold or release one scope from the Board. Holding asks first and lists what it covers. */
 export function HoldControl({ repo, scope, target, held }: Props) {
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("");
   const [say, setSay] = useState("");
+  // What was last sent, so an accepted hold does not also disable the Release that replaces it.
+  const [sentKey, setSentKey] = useState("");
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const cmd = useCommand(repo);
@@ -35,18 +63,53 @@ export function HoldControl({ repo, scope, target, held }: Props) {
     retry: false,
   });
 
+  const receiptId = cmd.record?.receipt_id ?? null;
+  const receipt = useQuery({
+    queryKey: ["receipt", repo, receiptId],
+    queryFn: () => getReceipt(repo, receiptId ?? ""),
+    enabled: receiptId !== null,
+    retry: false,
+  });
+
+  const view = !open
+    ? "closed"
+    : preview.isFetching
+      ? "loading"
+      : preview.isError
+        ? "error"
+        : preview.data
+          ? "confirm"
+          : "loading";
+
   // Cancel is the default button, so a stray Enter does not place a hold.
   useEffect(() => {
-    if (open && preview.data) cancelRef.current?.focus();
-  }, [open, preview.data]);
+    if (view !== "closed") cancelRef.current?.focus();
+  }, [view]);
+
+  // The typed reason and message are kept until the hold is accepted, so a failed send loses nothing.
+  const holdAccepted = cmd.sent && sentKey.startsWith("hold:");
+  useEffect(() => {
+    if (holdAccepted) {
+      setReason("");
+      setSay("");
+    }
+  }, [holdAccepted]);
 
   const label = scopeLabel(scope, target);
   const targetPart = target !== null ? { target } : {};
+  const keyOf = (kind: "hold" | "release") => `${kind}:${scope}:${target}`;
+  const unavailable = (kind: "hold" | "release") =>
+    cmd.busy || (cmd.sent && sentKey === keyOf(kind));
 
   function close() {
     setOpen(false);
+    triggerRef.current?.focus();
+  }
+
+  function cancel() {
     setReason("");
     setSay("");
+    close();
   }
 
   function confirmHold() {
@@ -56,19 +119,24 @@ export function HoldControl({ repo, scope, target, held }: Props) {
       ...(reason.trim() ? { reason: reason.trim() } : {}),
       ...(say.trim() ? { say: say.trim() } : {}),
     };
+    setSentKey(keyOf("hold"));
     cmd.send({ kind: "hold", payload });
     close();
   }
 
   function release() {
+    setSentKey(keyOf("release"));
     cmd.send({ kind: "release", payload: { scope, ...targetPart } });
   }
 
-  const feedback = cmd.error ? (
-    <p role="alert" className="hold-error">
-      {cmd.error}
-    </p>
-  ) : null;
+  const feedback = (
+    <>
+      <CommandState phase={cmd.phase} error={cmd.error} />
+      {receipt.data?.output ? (
+        <pre className="whitespace-pre-wrap text-xs">{receipt.data.output}</pre>
+      ) : null}
+    </>
+  );
 
   if (held) {
     return (
@@ -80,7 +148,12 @@ export function HoldControl({ repo, scope, target, held }: Props) {
           {scope} hold by {held.placed_by} at {held.placed_at}
           {held.reason ? `: ${held.reason}` : ""}
         </span>{" "}
-        <button type="button" onClick={release} disabled={cmd.busy}>
+        <button
+          type="button"
+          className={BUTTON}
+          onClick={release}
+          disabled={unavailable("release")}
+        >
           Release
         </button>
         {feedback}
@@ -90,88 +163,105 @@ export function HoldControl({ repo, scope, target, held }: Props) {
 
   const covers = preview.data?.covers ?? [];
   const running = covers.filter((c) => c.running);
-  const notRunning = covers.filter((c) => !c.running);
-  const alreadyHeld = covers.filter((c) => c.held_by.length > 0);
+  const alreadyHeld = covers.filter((c) => !c.running && c.held_by.length > 0);
+  const notRunning = covers.filter(
+    (c) => !c.running && c.held_by.length === 0,
+  );
+
+  const cancelButton = (
+    <button
+      ref={cancelRef}
+      type="button"
+      className={BUTTON}
+      onClick={cancel}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") cancel();
+      }}
+    >
+      Cancel
+    </button>
+  );
 
   return (
     <div className="hold-control">
-      <button type="button" onClick={() => setOpen(true)} disabled={cmd.busy}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className={BUTTON}
+        onClick={() => setOpen(true)}
+        disabled={unavailable("hold")}
+      >
         Hold
       </button>
       {feedback}
-      {open && preview.isError ? (
-        <div role="dialog" aria-labelledby={titleId}>
+      {view === "loading" ? (
+        <section className={PANEL} aria-labelledby={titleId}>
           <h2 id={titleId}>Hold {label}?</h2>
-          <p role="alert">Could not load the preview: {errorText(preview.error)}</p>
-          <button type="button" onClick={close}>
-            Cancel
-          </button>
+          <p>Loading preview...</p>
+          {cancelButton}
+        </section>
+      ) : null}
+      {view === "error" ? (
+        <div role="dialog" aria-labelledby={titleId} className={PANEL}>
+          <h2 id={titleId}>Hold {label}?</h2>
+          <p role="alert" className="text-red-600">
+            Could not load the preview: {errorText(preview.error)}
+          </p>
+          {cancelButton}
         </div>
       ) : null}
-      {open && preview.data ? (
+      {view === "confirm" ? (
         <div
           role="dialog"
-          aria-modal="true"
           aria-labelledby={titleId}
+          className={PANEL}
           onKeyDown={(e) => {
-            if (e.key === "Escape") close();
+            if (e.key === "Escape") cancel();
           }}
         >
-          <h2 id={titleId}>Hold {label}?</h2>
+          <h2 id={titleId} className="font-semibold">
+            Hold {label}?
+          </h2>
           <p>
             {covers.length} {covers.length === 1 ? "ticket" : "tickets"} covered
           </p>
-          <section>
-            <h3>Running now (will stop after the current step)</h3>
-            <ul>
-              {running.map((c) => (
-                <li key={c.issue}>
-                  #{c.issue} {c.title}
-                </li>
-              ))}
-            </ul>
-          </section>
-          <section>
-            <h3>Not running (will not start until released)</h3>
-            <ul>
-              {notRunning.map((c) => (
-                <li key={c.issue}>
-                  #{c.issue} {c.title}
-                </li>
-              ))}
-            </ul>
-          </section>
-          <section>
-            <h3>Already held</h3>
-            <ul>
-              {alreadyHeld.map((c) => (
-                <li key={c.issue}>
-                  #{c.issue} {c.title}
-                </li>
-              ))}
-            </ul>
-          </section>
-          <label>
+          <TicketList
+            heading="Running now (will stop after the current step)"
+            tickets={running}
+          />
+          <TicketList
+            heading="Not running (will not start until released)"
+            tickets={notRunning}
+          />
+          <TicketList heading="Already held" tickets={alreadyHeld} />
+          <label className="block">
             Reason (optional)
             <input
               type="text"
+              className={INPUT}
               value={reason}
               onChange={(e) => setReason(e.target.value)}
             />
           </label>
-          <label>
-            Message to every ticket (optional)
+          <label className="block">
+            Message to every ticket that already has a flow (optional)
             <input
               type="text"
+              className={INPUT}
               value={say}
               onChange={(e) => setSay(e.target.value)}
             />
           </label>
           <div>
-            <button ref={cancelRef} type="button" onClick={close}>
+            <button
+              ref={cancelRef}
+              type="button"
+              className={BUTTON}
+              onClick={cancel}
+            >
               Cancel
             </button>{" "}
-            <button type="button" onClick={confirmHold}>
+            <button type="button" className={PRIMARY} onClick={confirmHold}>
               Confirm
             </button>
           </div>

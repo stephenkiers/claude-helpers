@@ -41,6 +41,7 @@ BuildCtx = Callable[[FlowDir], Any]
 MERGED_ELSEWHERE_LEFT = 3
 LOCK_TRIES = 3
 LOCK_RETRY_SECS = 0.5
+RELEASE_WAIT_TRIES = 20  # about 10s for a driver that is just parking a held flow
 
 
 class CliError(Exception):
@@ -238,7 +239,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("issue", nargs="?", default=None, help="the ticket's issue number")
     p.add_argument("text", nargs="*", help="the direction (default: read stdin)")
     p.add_argument("--epic", type=int, default=None, metavar="N",
-                   help="give the direction to every sub-ticket of epic N (skips finished flows; safe to re-run)")
+                   help="give the direction to every sub-ticket of epic N (skips finished flows, and flows whose latest "
+                        "direction is this one from this epic, so a re-run is safe)")
     _common(p)
     p = sub.add_parser("hold", help="park in-flight flows at a scope: they stop after their current step")
     _scope_args(p)
@@ -1205,26 +1207,37 @@ def _scope_release_cmd(scope: str, target: Optional[int]) -> str:
     return "flow3 release --epic %d" % target if scope == "epic" else "flow3 release %d" % target
 
 
-def _classify(repo: str, issue: int) -> Tuple[str, Optional[FlowDir]]:
-    """One ticket's hold group: running, not_running, already_held or no_flow; with its flow when there is one."""
-    flow = FlowDir.find(repo, issue)
-    if flow is None:
-        return "no_flow", None
+def _is_held_stop(flow: FlowDir) -> bool:
     st = flow.flow_state()
-    if st.status == "stopped" and st.stop is not None and st.stop.cls == "held":
-        return "already_held", flow
-    if st.status == "running" or inbox.is_running(flow):
-        return "running", flow
-    return "not_running", flow
+    return st.status == "stopped" and st.stop is not None and st.stop.cls == "held"
 
 
-def _fan_out_say(repo: str, issues: List[int], text: str) -> List[Tuple[int, str, str]]:
+def _classify(repo: str, issue: int) -> Tuple[str, Optional[FlowDir]]:
+    """One ticket's hold group: running, not_running, already_held, no_flow or unreadable; with its flow when
+    there is a readable one."""
+    try:
+        flow = FlowDir.find(repo, issue)
+        if flow is None:
+            return "no_flow", None
+        if _is_held_stop(flow):
+            return "already_held", flow
+        if inbox.is_busy(flow):
+            return "running", flow
+        return "not_running", flow
+    except Exception as exc:  # one broken flow must not stop a hold
+        print("#%d: its flow could not be read: %s: %s" % (issue, type(exc).__name__, exc), file=sys.stderr)
+        return "unreadable", None
+
+
+def _fan_out_say(repo: str, scope: str, target: Optional[int], issues: List[int],
+                 text: str) -> List[Tuple[int, str, str]]:
     """Give one direction to each issue's flow: (issue, outcome, detail), outcome delivered / skipped / failed.
 
-    The fan-out id is a digest of the repo, the issues and the text, so a re-run of the same say is skipped
-    for every flow that already has it. One failing flow does not stop the others.
+    The fan-out id is a digest of the repo, the scope, its target and the text. A flow whose latest direction
+    carries that id is skipped, so a re-run of the same say only reaches the flows that missed it, even when
+    the scope's members changed in between. One failing flow does not stop the others.
     """
-    fanout_id = hashlib.sha1(("%s:%s:%s" % (repo, sorted(issues), text)).encode("utf-8")).hexdigest()[:12]
+    fanout_id = hashlib.sha1(("%s:%s:%s:%s" % (repo, scope, target, text)).encode("utf-8")).hexdigest()[:12]
     out: List[Tuple[int, str, str]] = []
     for issue in issues:
         try:
@@ -1258,7 +1271,7 @@ def cmd_say(args: Any) -> int:
         if not issues:
             raise CliError("epic #%d has no sub-tickets in %s" % (args.epic, repo))
         text = _read_direction(args)
-        results = _fan_out_say(repo, issues, text)
+        results = _fan_out_say(repo, "epic", int(args.epic), issues, text)
         for issue, outcome, detail in results:
             print("#%d: %s%s" % (issue, outcome, " (%s)" % detail if detail else ""))
         counts = {k: sum(1 for _, o, _ in results if o == k) for k in ("delivered", "skipped", "failed")}
@@ -1282,7 +1295,8 @@ def _hold_text(groups: Dict[str, List[int]]) -> List[str]:
     """The grouped list a hold shows: running, not running, already held, no flow."""
     lines = []
     labels = (("running", "running (will stop after their current step)"), ("not_running", "not running"),
-              ("already_held", "already held"), ("no_flow", "no flow"))
+              ("already_held", "already held"), ("no_flow", "no flow"),
+              ("unreadable", "unreadable flow (counted as covered)"))
     for key, label in labels:
         if groups[key]:
             lines.append("  %s: %s" % (label, ", ".join("#%d" % i for i in groups[key])))
@@ -1292,8 +1306,14 @@ def _hold_text(groups: Dict[str, List[int]]) -> List[str]:
 def cmd_hold(args: Any) -> int:
     scope, target = _scope_of(args)
     repo = _repo_of(args)
+    if scope == "epic":
+        hold.covered(repo, scope, target)  # a bad epic places nothing
+    # The hold goes down first, so no flow can start a new step while the covered tickets are being listed.
+    placed, created = (None, False) if args.dry_run else hold.place(
+        repo, scope, target, reason=args.reason or "", placed_by=args.by or "human")
     issues = hold.covered(repo, scope, target)
-    groups: Dict[str, List[int]] = {"running": [], "not_running": [], "already_held": [], "no_flow": []}
+    groups: Dict[str, List[int]] = {"running": [], "not_running": [], "already_held": [], "no_flow": [],
+                                    "unreadable": []}
     flows: Dict[int, FlowDir] = {}
     for issue in issues:
         kind, flow = _classify(repo, issue)
@@ -1305,11 +1325,13 @@ def cmd_hold(args: Any) -> int:
         for line in _hold_text(groups):
             print(line)
         return 0
-    placed, created = hold.place(repo, scope, target, reason=args.reason or "", placed_by=args.by or "human")
     if created:
         for issue in issues:
             if issue in flows:
-                flows[issue].event("hold_placed", hold=placed.to_dict())
+                try:
+                    flows[issue].event("hold_placed", hold=placed.to_dict())
+                except Exception as exc:
+                    print("#%d: the hold could not be logged: %s" % (issue, exc), file=sys.stderr)
         running = len(groups["running"])
         print("Held %s: %d tickets (%d running, will stop after their current step; %d not running). "
               "Release with: %s" % (_scope_label(scope, target), len(issues), running, len(issues) - running,
@@ -1318,65 +1340,140 @@ def cmd_hold(args: Any) -> int:
         print("%s is already held (id %s). Release with: %s"
               % (_scope_label(scope, target), placed.id, _scope_release_cmd(scope, target)))
     if args.say is not None:
-        results = _fan_out_say(repo, issues, args.say)
+        results = _fan_out_say(repo, scope, target, issues, args.say)
         for issue, outcome, detail in results:
             print("#%d: %s%s" % (issue, outcome, " (%s)" % detail if detail else ""))
+        failed = sum(1 for _, outcome, _detail in results if outcome == "failed")
+        if failed:
+            print("The hold is in place, but %d message deliveries failed." % failed)
+            return 1
     return 0
+
+
+def _resume_just_launched(flow: FlowDir) -> bool:
+    """True when a driver was launched for this flow after its stop was written and may still be starting."""
+    try:
+        ts = float(json.loads((flow.path / watch.LAUNCH_FILE).read_text(encoding="utf-8"))["ts"])
+        stopped_at = (flow.path / "stop.json").stat().st_mtime
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return ts > stopped_at and time.time() - ts <= watch.LAUNCH_GRACE_SECS
+
+
+def _wait_unlocked(flow: FlowDir) -> bool:
+    """Wait, bounded, for the driver that wrote the held stop to let go of the flow. False when it does not."""
+    for attempt in range(RELEASE_WAIT_TRIES):
+        if attempt:
+            time.sleep(LOCK_RETRY_SECS)
+        if not inbox.is_running(flow):
+            return True
+    return False
+
+
+def _resume_held(flow: FlowDir, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx) -> Tuple[str, str]:
+    """Resume one flow stopped as held: (outcome, reason), outcome resumed / starting / moved / failed."""
+    if _resume_just_launched(flow):
+        return "starting", ""
+    if not _wait_unlocked(flow):
+        return "failed", "another process is still running it"
+    if not _is_held_stop(flow):
+        return "moved", ""  # the driver saw the release and carried on by itself
+    granted = engine.held_release(flow)
+    event = Event("resume", release=bool(granted), release_paths=granted)
+    refusal, _ = engine.resume_refusal(flow, event, build_ctx)
+    if refusal is not None:
+        return "failed", refusal
+    if _drive(flow, event, True, stages, build_ctx) != 0:
+        return "failed", "the background driver did not start"
+    return "resumed", ""
 
 
 def cmd_release(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx) -> int:
     scope, target = _scope_of(args)
     repo = _repo_of(args)
     label = _scope_label(scope, target)
-    covered = hold.covered(repo, scope, target)  # before anything is lifted: a bad epic changes nothing
     mine = [h for h in hold.active(repo) if h.scope == scope and h.target == target]
-    if not mine:
-        print("nothing is held at %s" % label)
-        return 0
-    flows = {issue: FlowDir.find(repo, issue) for issue in covered}
+    try:
+        covered = hold.covered(repo, scope, target)  # before anything is lifted: a bad epic changes nothing
+    except ValueError as exc:
+        if not mine:
+            raise
+        covered = []  # the hold exists, so it can always be lifted
+        print("warning: the tickets under %s could not be worked out (%s); any flow stopped as held that no "
+              "other hold covers will still be resumed." % (label, exc), file=sys.stderr)
+    # Every held flow of the repo is a candidate: one that left the epic, or that an earlier release could not
+    # resume, would otherwise stay stopped with nothing holding it.
+    held_flows: Dict[int, FlowDir] = {}
+    for flow in FlowDir.all(repo):
+        try:
+            if _is_held_stop(flow):
+                held_flows[int(flow.get("issue"))] = flow
+        except Exception as exc:
+            print("warning: flow %s could not be read: %s" % (flow.name, exc), file=sys.stderr)
+    issues = sorted(set(covered) | set(held_flows))
     if args.dry_run:
-        print("Would release %s (%s)." % (label, hold.reason_text(mine)))
-        for issue in covered:
-            flow = flows[issue]
+        if mine:
+            print("Would release %s (%s)." % (label, hold.reason_text(mine)))
+        else:
+            print("nothing is held at %s" % label)
+        for issue in issues:
+            try:
+                remaining = [h for h in hold.holds_for(repo, issue) if h not in mine]
+                if remaining:
+                    if mine and issue in covered:
+                        print("  #%d stays held: %s" % (issue, hold.reason_text(remaining)))
+                elif issue in held_flows:
+                    print("  #%d would resume (detached)" % issue)
+            except Exception as exc:
+                print("  #%d could not be read: %s" % (issue, exc))
+        return 0
+    lifted = hold.lift(repo, scope, target) if mine else None
+    if lifted is None:
+        stranded = [i for i in sorted(held_flows) if not hold.holds_for(repo, i)]
+        if not stranded:
+            print("nothing is held at %s" % label)
+            return 0
+        print("nothing is held at %s; resuming flows left stopped by an earlier release" % label)
+        covered, issues = [], stranded
+    resumed: List[int] = []
+    starting: List[int] = []
+    still: List[Tuple[int, str]] = []
+    failed = False
+    for issue in issues:
+        try:
+            flow = held_flows.get(issue) or FlowDir.find(repo, issue)
             if flow is None:
                 continue
-            remaining = [h for h in hold.holds_for(repo, issue) if h not in mine]
-            st = flow.flow_state()
+            if lifted is not None and issue in covered:
+                flow.event("hold_released", hold=lifted.to_dict())
+            remaining = hold.holds_for(repo, issue)
             if remaining:
-                print("  #%d stays held: %s" % (issue, hold.reason_text(remaining)))
-            elif st.status == "stopped" and st.stop is not None and st.stop.cls == "held":
-                print("  #%d would resume (detached)" % issue)
-        return 0
-    lifted = hold.lift(repo, scope, target)
-    if lifted is None:
-        print("nothing is held at %s" % label)
-        return 0
-    resumed: List[int] = []
-    still: List[Tuple[int, str]] = []
-    for issue in covered:
-        flow = flows[issue]
-        if flow is None:
-            continue
-        flow.event("hold_released", hold=lifted.to_dict())
-        remaining = hold.holds_for(repo, issue)
-        if remaining:
-            still.append((issue, hold.reason_text(remaining)))
-            continue
-        st = flow.flow_state()
-        if st.status == "stopped" and st.stop is not None and st.stop.cls == "held":
-            event = Event("resume")
-            refusal, _ = engine.resume_refusal(flow, event, build_ctx)
-            if refusal is not None:
-                still.append((issue, "not resumed: %s" % refusal))
+                if issue in covered:
+                    still.append((issue, hold.reason_text(remaining)))
                 continue
-            _drive(flow, event, True, stages, build_ctx)
+            if issue not in held_flows and not _is_held_stop(flow):
+                continue
+            outcome, why = _resume_held(flow, stages, build_ctx)
+        except Exception as exc:  # one bad flow must not leave the rest stopped
+            outcome, why = "failed", "%s: %s" % (type(exc).__name__, exc)
+        if outcome == "resumed":
             resumed.append(issue)
-    print("Released %s." % label)
+        elif outcome == "starting":
+            starting.append(issue)
+        elif outcome == "failed":
+            failed = True
+            still.append((issue, "not resumed: %s. Resume with: python3 -m scripts.flow3 resume %s %d"
+                          % (why, repo, issue)))
+    if lifted is not None:
+        print("Released %s." % label)
     if resumed:
         print("Resumed (detached): %s" % ", ".join("#%d" % i for i in resumed))
+    for issue in starting:
+        print("#%d: a resume was started moments ago. If it does not run: python3 -m scripts.flow3 resume %s %d"
+              % (issue, repo, issue))
     for issue, text in still:
         print("Still held: #%d: %s" % (issue, text))
-    return 0
+    return 1 if failed else 0
 
 
 def cmd_gate(args: Any, build_ctx: BuildCtx) -> int:

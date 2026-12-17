@@ -40,6 +40,15 @@ def is_running(flow: FlowDir) -> bool:
         return False
 
 
+def is_busy(flow: FlowDir, status: Optional[str] = None) -> bool:
+    """True when the flow is executing: its status is running, or a live process holds its run lock.
+
+    Safe for read-only callers: it never creates the lock file.
+    """
+    status = status or flow.flow_state().status
+    return status == "running" or ((flow.path / ".run.lock").exists() and is_running(flow))
+
+
 parse_ts = record.parse_ts
 
 
@@ -238,7 +247,10 @@ def flow_entry(flow: FlowDir, events: List[Dict[str, Any]], alive: Callable[[Flo
 
 
 def _held_by(row: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The holds that cover this row's issue, as dicts; [] on any error (a hold must never break a status line)."""
+    """The holds that cover this row's issue, as dicts; [] for a finished flow, and on any error (a hold must never
+    break a status line)."""
+    if row.get("status") == "done":
+        return []
     try:
         return [h.to_dict() for h in hold.holds_for(str(row["repo"]), int(row["issue"]))]
     except Exception:
@@ -315,10 +327,13 @@ def _flow_line(row: Dict[str, Any]) -> str:
         return "  %-40s UNREADABLE: %s (skipped; the other flows are shown normally)" % (
             "%s/%s" % (row["repo"], row["name"]), row["unreadable"])
     status = row["status"]
-    if status == "running" and not row["alive"]:
-        status = "running (no live process: resume it)"
-    if row.get("held_by"):
-        held = row["held_by"][0]
+    held = (row.get("held_by") or [None])[0]
+    if status == "running":
+        if not row["alive"]:
+            status = "running (no live process: resume it)"
+        if held:
+            status += " (will hold after this step)"
+    elif held:
         status = "held (repo)" if held.get("scope") == "repo" else "held (%s #%s)" % (held.get("scope"), held.get("target"))
     line = "  %-40s %-10s %-26s $%.2f  %s" % ("%s/%s" % (row["repo"], row["name"]), row["stage"], status, row["cost_usd"],
                                              fmt_secs(row["elapsed_secs"]))

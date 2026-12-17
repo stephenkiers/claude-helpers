@@ -32,6 +32,9 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 from urllib.parse import parse_qs, urlsplit
 
 from scripts.flow3 import hold as flow_hold
+from scripts.flow3 import inbox
+from scripts.flow3.paths import flow_home
+from scripts.flow3.state import FlowDir
 from scripts.workflow import check_queue
 
 from . import (addplan, colors, commands, disk, heals, issue_links, lineup, needs, orchestrator, precedents, reader, refs,
@@ -125,6 +128,31 @@ def _with_links(repo: str, rows: List[Dict[str, Any]], flows: List[Dict[str, Any
         row["epic"] = epics.get(issue) if isinstance(issue, int) else None
         out.append(row)
     return out
+
+
+def _mark_held_tickets(repo: str, rows: List[Dict[str, Any]], flows: List[Dict[str, Any]],
+                       holds: List[Dict[str, Any]]) -> None:
+    """Give each ticket row the `held_by` its flow row would carry; a finished ticket has none. An epic ticket
+    also carries the hold placed on the epic itself."""
+    covering = reader.hold_cover(repo)
+    done = {f.get("issue") for f in flows if f.get("status") == "done"}
+    for row in rows:
+        issue = row.get("issue")
+        if row.get("state") in ("done", "removed") or (issue in done and row.get("state") != "queued"):
+            row["held_by"] = []
+            continue
+        held = covering(issue)
+        if row.get("kind") == "epic":
+            held += [h for h in holds if h.get("scope") == "epic" and h.get("target") == issue and h not in held]
+        row["held_by"] = held
+
+
+def _flow_running(repo: str, row: Mapping[str, Any]) -> bool:
+    """Whether a flow row is executing, by the same rule `flow3 hold` uses. Writes nothing."""
+    name = str(row.get("name") or "")
+    if not name:
+        return False
+    return inbox.is_busy(FlowDir(flow_home() / repo / name), str(row.get("status") or "unreadable"))
 
 
 class ApiError(Exception):
@@ -418,6 +446,7 @@ class TowerApp:
                     row["in_state_secs"] = round(timeline.in_state_secs(repo, row, now), 1)
                     row["stale"] = bool(timeline.is_stale(row, now, None))
                     out_rows.append(row)
+                _mark_held_tickets(repo, rows, out_rows, snap.get("holds") or [])
             except Exception as exc:
                 log.warning("tower: snapshot of %s failed: %s", repo, exc_line(exc))
                 repo_errors[repo] = exc_line(exc)
@@ -515,7 +544,8 @@ class TowerApp:
         result = {"repos": repos, "view": view_copy, "flows": flows, "needs": queue, "counts": counts,
                   "tickets": ticket_rows, "paused": paused, "dry_run": bool(self.dry_run),
                   "orchestrators": orchestrators, "commands": recent, "repo_errors": repo_errors,
-                  "repo_meta": repo_meta, "timings": timing_doc}
+                  "repo_meta": repo_meta, "timings": timing_doc,
+                  "holds": {repo: snaps[repo].get("holds", []) for repo in repos}}
         finished = timings.clock()
         with self._timing_lock:
             if self._last_snapshot is None or finished > self._last_snapshot[0]:
@@ -660,16 +690,20 @@ class TowerApp:
         except ValueError as exc:
             raise ApiError(400, _one_line(str(exc))) from None
         by_issue: Dict[Any, Dict[str, Any]] = {}
-        for f in reader.snapshot(repo).get("flows") or []:
+        newest = sorted(reader.snapshot(repo).get("flows") or [],
+                        key=lambda f: (str(f.get("created") or ""), str(f.get("name") or "")))
+        for f in newest:
             if isinstance(f.get("issue"), int):
-                by_issue.setdefault(f["issue"], f)
+                by_issue[f["issue"]] = f
+        titles = {t.get("issue"): t.get("title") for t in tickets.load(repo) if isinstance(t, dict)}
         active = flow_hold.active(repo)
         existing = next((h.to_dict() for h in active if h.scope == scope and h.target == target), None)
         covers = []
         for issue in issues:
             row = by_issue.get(issue) or {}
-            covers.append({"issue": issue, "title": row.get("title"), "status": row.get("status"),
-                           "stage": row.get("stage"), "running": bool(row.get("alive")),
+            covers.append({"issue": issue, "title": row.get("title") or titles.get(issue),
+                           "status": row.get("status"), "stage": row.get("stage"),
+                           "running": _flow_running(repo, row),
                            "held_by": [h.to_dict() for h in flow_hold.holds_for(repo, issue)]})
         return {"scope": scope, "target": target, "covers": covers, "existing": existing}
 

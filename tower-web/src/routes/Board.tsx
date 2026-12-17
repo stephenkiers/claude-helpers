@@ -59,7 +59,6 @@ function epicNumber(label: string): number | null {
 function buildItems(snap: Snapshot): BoardItem[] {
   const items: BoardItem[] = [];
   const running = new Set<string>();
-  const snapHolds = snap.holds ?? [];
   // Links come from the ticket rows; a flow card borrows its ticket's.
   const links = (repo: string, issue: number) => {
     const rows = snap.tickets?.[repo] ?? [];
@@ -124,9 +123,7 @@ function buildItems(snap: Snapshot): BoardItem[] {
         baseSecs: null,
         requires: t.requires ?? [],
         requiredBy: t.required_by ?? [],
-        held: snapHolds.filter(
-          (h) => h.scope === "ticket" && h.repo === repo && h.target === t.issue,
-        ),
+        held: t.held_by ?? [],
       });
     }
   }
@@ -355,9 +352,8 @@ export function Board() {
                 repo={g.repo}
                 scope="epic"
                 target={g.epic}
-                held={snap.holds?.find(
-                  (h) =>
-                    h.scope === "epic" && h.repo === g.repo && h.target === g.epic,
+                held={snap.holds?.[g.repo]?.find(
+                  (h) => h.scope === "epic" && h.target === g.epic,
                 )}
               />
             </div>

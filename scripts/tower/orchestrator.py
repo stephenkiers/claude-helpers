@@ -391,14 +391,15 @@ class Orchestrator:
         return {"ok": err is None, "error": err, "gateway": _jsonable(res)}
 
     def _receipt(self, cid: str, kind: str, issue: int, out: dict[str, Any],
-                 cards: Optional[list[dict[str, Any]]] = None) -> None:
+                 cards: Optional[list[dict[str, Any]]] = None, output: str = "") -> None:
         raw = out.get("gateway")
         gw: dict[str, Any] = raw if isinstance(raw, dict) else {}
         status, detail = commands.status_of_result(out)
         atomic_write_json(self.dir / "receipts" / ("%s.json" % cid),
                           {"command": cid, "kind": kind, "issue": issue, "status": status,
                            "ok": bool(out.get("ok")), "error": detail if status == "error" else None,
-                           "dry_run": bool(gw.get("dry_run")), "cards": cards or []})
+                           "dry_run": bool(gw.get("dry_run")), "cards": cards or [],
+                           **({"output": output} if output else {})})
         out["receipt"] = cid
 
     def _reply(self, cid: str, issue: int, text: str, priority: str) -> dict[str, Any]:
@@ -555,7 +556,10 @@ class Orchestrator:
                 out = self._gw(self.gateway.release, self.repo, scope, target)
         except Exception as exc:  # the receipt is still written, so the human sees what happened
             out = {"ok": False, "error": _one_line(exc)}
-        self._receipt(cid, kind, target or 0, out)
+        gw = out.get("gateway")
+        printed = str(gw.get("stdout") or "") if isinstance(gw, dict) else ""
+        # The end of what the CLI printed says what resumed, what is still held and which messages failed.
+        self._receipt(cid, kind, target or 0, out, output="\n".join(printed.strip().splitlines()[-10:])[-1000:])
         return out
 
     def _handle(self, cmd: dict[str, Any]) -> dict[str, Any]:
@@ -761,8 +765,11 @@ class Orchestrator:
             log.warning("tower: %s: heal pass failed: %s", self.repo, _one_line(exc))
         if not paused:
             closed = frozenset(n for n, st in states.items() if st == "closed")
+            # Held tickets are left out before the slot cap, so they cannot starve the ones behind them.
+            held = frozenset(tk["issue"] for tk in rows
+                             if tk.get("state") == "queued" and _launch_held(self.repo, tk["issue"]))
             pick = tickets.next_to_launch(rows, flows, max(0, self._max_running() - unseen - healed), now=now,
-                                          closed=closed)
+                                          closed=closed, exclude=held)
             effective = tickets.effective_priorities(rows)
             for tk in pick["launch"]:
                 res: Any = None

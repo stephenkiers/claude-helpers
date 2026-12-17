@@ -48,8 +48,8 @@ export function RepoChips(props: {
   onTogglePause: (repo: string, paused: boolean) => void;
   /** Start or stop a repo's orchestrator; omitted when the page cannot. */
   onControl?: (repo: string, action: "start" | "stop") => void;
-  /** Every hold in place; the chip reads the whole-repo hold from it. Omitted reads as none. */
-  holds?: Hold[];
+  /** Holds in place, by repo; the chip reads the whole-repo hold from it. Omitted reads as none. */
+  holds?: Record<string, Hold[]>;
 }) {
   const {
     repos,
@@ -156,9 +156,7 @@ export function RepoChips(props: {
                     repo={repo}
                     scope="repo"
                     target={null}
-                    held={holds?.find(
-                      (h) => h.scope === "repo" && h.repo === repo,
-                    )}
+                    held={holds?.[repo]?.find((h) => h.scope === "repo")}
                   />
                 </div>
                 {onControl && orch?.repo_root && orch.controllable === true && (

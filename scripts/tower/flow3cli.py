@@ -115,7 +115,10 @@ class Gateway:
 
     def release(self, repo: str, scope: str, target: Optional[int]) -> Dict[str, Any]:
         """Lift a hold on a ticket, an epic group or the whole repo."""
-        return self._go(["release"] + self._scope_args(scope, target) + ["--repo", repo])
+        # A release resumes every held flow in turn and may wait for each one to let go, so it gets the long limit:
+        # a kill part-way would leave flows lifted but not resumed.
+        return self._go(["release"] + self._scope_args(scope, target) + ["--repo", repo],
+                        timeout=self.answer_timeout)
 
 
     def release_resume(self, repo: str, issue: int, priority: Optional[str] = None) -> Dict[str, Any]:

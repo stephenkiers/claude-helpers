@@ -180,6 +180,27 @@ def _dirty_files_strict(flow: FlowDir) -> List[str]:
     return record.uncommitted_strict(str(flow.get("worktree") or ""))
 
 
+def held_release(flow: FlowDir) -> Tuple[str, ...]:
+    """The files of a release that was granted but had not run when the flow's held stop was written; () when none."""
+    stop = flow.flow_state().stop
+    if stop is None or stop.cls != "held" or stop.stage != IMPLEMENT or not isinstance(stop.blocked, dict):
+        return ()
+    if stop.blocked.get("needs") != OTHER_FILE:
+        return ()
+    return tuple(str(p) for p in (flow.data("held_release") or {}).get("paths") or [])
+
+
+def _release_command(flow: FlowDir, holds: List[hold.Hold]) -> str:
+    """The command(s) that lift the holds covering a held flow."""
+    repo = flow.path.parent.name
+    parts = []
+    for h in holds:
+        where = "--whole-repo" if h.scope == "repo" else (
+            "--epic %d" % h.target if h.scope == "epic" else "%d" % h.target)
+        parts.append("python3 -m scripts.flow3 release %s --repo %s" % (where, repo))
+    return " && ".join(parts)
+
+
 def _holds_now(flow: FlowDir) -> List[hold.Hold]:
     """The holds that cover this flow, read now. Fails closed: a check that cannot run is itself a hold."""
     try:
@@ -843,9 +864,14 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
         if flow.flow_state().status != "waiting_human":
             _sweep_leftover_release(flow)
     attempt_released: Tuple[str, ...] = ()
+    parked_by_hold = False  # the stop about to be written comes from the hold check below, not from a stage
     while True:
         before = flow.flow_state()
-        state, action = driver.step(before, event, resume_command(flow))
+        command = resume_command(flow)
+        if event.kind == "stage_failed" and event.stop_cls == "held":
+            # A held stop is cleared by releasing, not by resuming.
+            command = _release_command(flow, _holds_now(flow)) or command
+        state, action = driver.step(before, event, command)
         if action.kind == "stop" and action.stop is not None:
             stop = _stop_with_state(flow, action.stop, attempt_released)
             action = dataclasses.replace(action, stop=stop)
@@ -897,14 +923,30 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
             holds = _holds_now(flow)
             if holds:
                 # Parked before the stage starts: the stage function is never called. A release ends here too, as it
-                # does for a dirty stop, and nothing it granted carries into the stop.
+                # does for a dirty stop, but it is recorded so `flow3 release` can grant it again when it resumes.
+                blocked_held: Optional[Mapping[str, Any]] = None
                 if this_release or this_continuing:
+                    fix_progress = flow.data("fix_progress") or {}
+                    role_here = fix_progress.get("resume_released_role") or (
+                        (before.stop.blocked or {}).get("role") if before.stop is not None else None)
+                    released_now = [str(p) for p in this_release] or _released_files(fix_progress)
                     _end_release(flow)
+                    blocked_held = {"needs": OTHER_FILE, "files": released_now, "what": ""}
+                    if role_here:
+                        blocked_held["role"] = role_here
+                    flow.set_data("held_release", {"paths": released_now})
+                else:
+                    if before.stop is not None and before.stop.blocked:
+                        blocked_held = before.stop.blocked
+                    if before.stop is None or before.stop.cls != "held":
+                        flow.set_data("held_release", {})
                 flow.set_data("card_release", {})
                 attempt_released = ()
                 flow.event("held", stage=action.stage, holds=[h.to_dict() for h in holds])
                 record.journal(flow, "Held before %s: %s" % (action.stage, hold.reason_text(holds)))
-                event = Event("stage_failed", stage=action.stage, stop_cls="held", reason=hold.reason_text(holds))
+                event = Event("stage_failed", stage=action.stage, stop_cls="held", reason=hold.reason_text(holds),
+                              blocked=dict(blocked_held) if blocked_held is not None else None)
+                parked_by_hold = True
                 continue
             # Clears the marker only when git strictly says the tree is clean and no agent record is live (see the helper).
             _clear_dead_driver_marker_if_settled(flow)
@@ -939,6 +981,14 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
             record.journal(flow, f"Stopped ({action.stop.cls}) at {action.stop.stage}: {action.stop.reason}")
             flow.event("stop", cls=action.stop.cls, reason=action.stop.reason, stage=action.stop.stage,
                        evidence=action.stop.evidence)
+            if parked_by_hold and action.stop.cls == "held" and not _holds_now(flow):
+                # The hold was lifted while this stop was being written, and the release saw a flow still running:
+                # carry on here, or nothing would resume it.
+                parked_by_hold = False
+                granted = held_release(flow)
+                pending_release = granted or None
+                event = Event("resume", release=bool(granted), release_paths=granted)
+                continue
         else:
             record.journal(flow, {
                 "park": f"Parked at {state.stage}: waiting for the human's answers.",

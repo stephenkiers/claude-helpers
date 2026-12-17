@@ -79,13 +79,15 @@ def _alive(flow: FlowDir, status: str = "running") -> bool:
 def _load_holds(repo: str) -> Tuple[List[Any], Callable[[Any], List[Dict[str, Any]]]]:
     """The repo's active holds, and a function giving the hold dicts covering one issue.
 
-    Membership of each epic hold is read once here. On error the holds are empty and nothing is covered.
+    Membership of each epic hold is read once here. Fails closed: a holds directory that cannot be listed counts
+    as a repo hold, and an epic hold whose members cannot be read covers every issue.
     """
     try:
         holds = flow_hold.active(repo)
-    except Exception:
-        return [], lambda _issue: []
-    members: Dict[int, List[int]] = {}
+    except Exception as exc:
+        holds = [flow_hold.Hold(id="", repo=repo, scope="repo", target=None, reason="hold check failed: %s" % exc,
+                                placed_at="", placed_by="unknown")]
+    members: Dict[int, Optional[List[int]]] = {}
 
     def covering(issue: Any) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
@@ -96,13 +98,22 @@ def _load_holds(repo: str) -> Tuple[List[Any], Callable[[Any], List[Dict[str, An
                 covers = h.target == issue
             else:
                 if h.target is not None and h.target not in members:
-                    members[h.target] = flow_hold.epic_members(repo, h.target)
-                covers = h.target is not None and issue in members.get(h.target, [])
+                    try:
+                        members[h.target] = flow_hold.epic_members(repo, h.target)
+                    except Exception:
+                        members[h.target] = None  # unknown, not empty
+                known = members.get(h.target)
+                covers = h.target is not None and (known is None or issue in known)
             if covers:
                 out.append(h.to_dict())
         return out
 
     return holds, covering
+
+
+def hold_cover(repo: str) -> Callable[[Any], List[Dict[str, Any]]]:
+    """A function giving the hold dicts covering one issue: the same one the flow rows' `held_by` uses."""
+    return _load_holds(repo)[1]
 
 
 def snapshot(repo: str) -> Dict[str, Any]:
@@ -127,7 +138,8 @@ def snapshot(repo: str) -> Dict[str, Any]:
     for row in out["flows"]:
         try:
             issue = row.get("issue")
-            row["held_by"] = covering(issue) if isinstance(issue, int) else []
+            done = row.get("status") == "done"  # nothing is left to hold
+            row["held_by"] = covering(issue) if isinstance(issue, int) and not done else []
         except Exception:  # a hold that cannot be resolved must not hide the flow
             row["held_by"] = []
     for key in ("questions", "merge_gates", "stops"):

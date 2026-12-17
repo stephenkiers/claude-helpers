@@ -776,6 +776,7 @@ def next_to_launch(
     max_running: int,
     now: Optional[datetime.datetime] = None,
     closed: Iterable[int] = frozenset(),
+    exclude: Iterable[int] = frozenset(),
 ) -> dict[str, list[Any]]:
     """Pick the queued Tower tickets to launch now, and report those blocked by a stopped requirement.
 
@@ -788,6 +789,8 @@ def next_to_launch(
     ``next_attempt_at`` is still in the future (launch backoff) is skipped. Launch order is
     effective priority (``effective_priorities``), then ``added``, then input position, capped at ``max_running`` minus the flows that
     are ``running``. Only Tower-sourced rows (source == "tower") are considered, and never an epic.
+    Issues in ``exclude`` (held ones) are never picked and take no slot; their rows still count for
+    requirements and effective priority.
     """
     status = {f["issue"]: f.get("status") for f in flows}
     done = {f["issue"] for f in flows if f.get("status") == "done"} | set(closed)
@@ -811,7 +814,7 @@ def next_to_launch(
         stopped = next((d for d in deps if status.get(d) == "stopped"), None)
         if stopped is not None:
             blocked.append({"issue": tk["issue"], "blocker": stopped})
-        elif not deps:
+        elif not deps and tk["issue"] not in exclude:
             ready.append((rank[effective[tk["issue"]]], str(tk.get("added", "")), pos, tk))
 
     ready.sort(key=lambda r: r[:3])

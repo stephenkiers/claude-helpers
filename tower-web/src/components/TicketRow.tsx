@@ -416,6 +416,9 @@ export function TicketRow(props: {
   // do not vanish when the ticket leaves the server's top 3 (an unenriched entry sends `similar: []`).
   const similarRef = useRef<Map<string, Similar[]>>(new Map());
 
+  // The ticket's own hold first; otherwise the epic or repo hold covering it, so it can be released.
+  const covering = held?.find((h) => h.scope === "ticket") ?? held?.[0];
+
   // A card id never seen before means a new batch: forget the old receipt.
   const ids = entry.cards.map((c) => c.id);
   const idsKey = ids.join("\n");
@@ -523,9 +526,9 @@ export function TicketRow(props: {
       />
       <HoldControl
         repo={entry.repo}
-        scope="ticket"
-        target={entry.issue}
-        held={held?.find((h) => h.scope === "ticket")}
+        scope={covering?.scope ?? "ticket"}
+        target={covering ? covering.target : entry.issue}
+        held={covering}
       />
       <section
         id={bodyId}
