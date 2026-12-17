@@ -36,8 +36,8 @@ import re
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
-from scripts.flow3 import (finding_route, gitops, low_tracker, low_tracker_issue, north_star, profile, prompts, questions,
-                           record, recurrence, schemas, stakes)
+from scripts.flow3 import (entries, finding_route, gitops, low_tracker, low_tracker_issue, north_star, profile, prompts,
+                           questions, record, recurrence, schemas, stakes)
 from scripts.flow3.context import Ctx
 from scripts.flow3.followup_match import (Candidate, Marker, borderline, exact_match, finding_key, likely_match,
                                           likely_score, render_marker)
@@ -65,10 +65,33 @@ def fix_text(f: Doc) -> str:
     return str(f.get("suggestion") or "").strip() or "%s: %s" % (f.get("title"), f.get("detail"))
 
 
-def named_files(item: Doc, f: Doc) -> List[str]:
-    """The files the triage item names, else the finding's own file."""
-    out = [str(x).strip() for x in item.get("files") or [] if str(x).strip()]
-    return out or [x for x in [str(f.get("file") or "").strip()] if x]
+def _raw_entries(item: Doc, f: Doc) -> List[str]:
+    """The triage item's file entries as written (stripped, non-empty), else the finding's own file (stripped)."""
+    raws = [str(x).strip() for x in item.get("files") or [] if str(x).strip()]
+    return raws or [str(f.get("file") or "").strip()]
+
+
+def raw_files(item: Doc, f: Doc) -> List[str]:
+    """The files stored for the fixer (triage doing_it[].files): the entries exactly as written, never split, so
+    fix.scan resolves each one literal-first (entries.resolve_all) and reports what does not resolve. Falls back to
+    the finding's own file."""
+    return [r for r in _raw_entries(item, f) if r]
+
+
+def named_files(item: Doc, f: Doc, changed_files: Iterable[str] = ()) -> List[str]:
+    """The files the triage item names, else the finding's own file, for routing only (never stored as the fixer's
+    list: see raw_files). An entry is kept whole only when it is one of `changed_files`, since a tracked name may
+    contain ' (' or a comma; every other entry, including the finding's own file used as the fallback, is split
+    (split_entry) so a combined or annotated entry routes by its paths, and an entry that splits to nothing is kept as
+    written. The pieces keep their order and duplicates are dropped."""
+    whole = {str(c).strip() for c in changed_files}
+    out: List[str] = []
+    for raw in _raw_entries(item, f):
+        pieces = [raw] if raw in whole else (entries.split_entry(raw) or [raw])
+        for piece in pieces:
+            if piece and piece not in out:
+                out.append(piece)
+    return out
 
 
 def signals(item: Doc, finding: Doc, changed_files: Iterable[str]) -> Optional[finding_route.Signals]:
@@ -76,11 +99,12 @@ def signals(item: Doc, finding: Doc, changed_files: Iterable[str]) -> Optional[f
     scope = item.get("scope")
     if scope not in _SCOPES:
         return None
+    changed = list(changed_files)
     return finding_route.Signals(
         severity=str(finding.get("severity") or "") or None,
         own_change=scope == "own_change",
         required=scope == "required",
-        outside_files=finding_route.outside_files(named_files(item, finding), changed_files),
+        outside_files=finding_route.outside_files(named_files(item, finding, changed), changed),
         widens=item.get("widens") is True,
         beyond=scope == "beyond",
     )
@@ -105,7 +129,7 @@ def infer_scopes(triage: Doc, by_id: Dict[str, Doc], changed_files: Iterable[str
         f = by_id.get(str(item.get("finding_id")))
         if f is None or item.get("scope") in _SCOPES or item.get("kind") == "non_goal":
             continue
-        files = [finding_route.norm_path(x) for x in named_files(item, f) if x.strip()]
+        files = [finding_route.norm_path(x) for x in named_files(item, f, changed) if x.strip()]
         if not files:
             continue
         item["scope"] = "own_change" if not base_known or any(x in changed for x in files) else "beyond"
@@ -147,7 +171,7 @@ def route_triage(triage: Doc, by_id: Dict[str, Doc], changed_files: List[str]) -
         item["route"] = rec
         if rec["action"] == finding_route.FIX:
             triage["deferred"].remove(item)
-            triage["doing_it"].append({"finding_id": str(f["id"]), "fix": fix_text(f), "files": named_files(item, f),
+            triage["doing_it"].append({"finding_id": str(f["id"]), "fix": fix_text(f), "files": raw_files(item, f),
                                        "route": rec, **{k: v for k, v in _carry(item).items() if k != "files"}})
 
 

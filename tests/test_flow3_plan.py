@@ -207,6 +207,14 @@ e = broken(lambda p: p["units"][1].update(acceptance=["c1"]))
 h.test_result("validate_plan: a criterion no unit lists", has(e, "c2") and has(e, "not listed"), repr(e))
 e = broken(lambda p: p.update(test_spec=[]))
 h.test_result("validate_plan: no test_spec and no reason", has(e, "untestable_reason"), repr(e))
+# r0-29: a missing existing-test file is told to name an existing file, not given the note and format advice.
+e = plan.entry_errors({"units": [], "existing_test_edits": [{"file": "tests/x.py", "why": "w"}]}, ["tests/a.py"])
+h.test_result("entry_errors: a missing existing-test file is told to name an existing file or remove the entry",
+              has(e, "matches no file") and has(e, "name a test file that already exists, or remove the entry")
+              and not has(e, "with no note"), repr(e))
+e = plan.entry_errors({"units": [], "existing_test_edits": [{"file": "tests/a.py, b.py", "why": "w"}]}, ["tests/a.py"])
+h.test_result("entry_errors: a shape error on an existing-test file keeps the one-path-per-entry advice",
+              has(e, "with no note") and not has(e, "name a test file that already exists"), repr(e))
 e = broken(lambda p: p.update(test_spec=[], untestable_reason="pure documentation"))
 h.test_result("validate_plan: an untestable reason excuses an empty test_spec", e == [], repr(e))
 

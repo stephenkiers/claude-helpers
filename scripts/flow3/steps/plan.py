@@ -26,10 +26,10 @@ import re
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Literal, Optional, Set, Tuple
+from typing import Any, Dict, List, Literal, Optional, Sequence, Set, Tuple
 
-from scripts.flow3 import (comments as issue_comments, config, consensus, heal, north_star, principles, prompts,
-                           questions, record, schemas, siblings, voice)
+from scripts.flow3 import (comments as issue_comments, config, consensus, entries, heal, north_star, principles,
+                           prompts, questions, record, schemas, siblings, voice)
 from scripts.flow3.retry import MAX_RESUMABLE_ATTEMPTS, counts_as_attempt
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import common, plan_beyond, plan_split_step
@@ -142,6 +142,45 @@ def validate_plan(plan: Dict[str, Any]) -> List[str]:
             errors.append("acceptance criterion %s is not listed by any unit" % c.get("id"))
     if not (plan.get("test_spec") or []) and not str(plan.get("untestable_reason") or "").strip():
         errors.append("test_spec is empty and no untestable_reason is given")
+    return errors
+
+
+def entry_errors(plan: Dict[str, Any], tracked: Sequence[str]) -> List[str]:
+    """
+    Errors for the file entries of a plan: each unit's files, each existing_test_edits file and each test_spec
+    test_file. Checked as written, against the files tracked at the stage's start. Empty when every entry is one
+    repo-relative path or glob (or a tracked directory).
+    """
+    errors: List[str] = []
+    for u in plan.get("units") or []:
+        if not isinstance(u, dict):
+            continue
+        uid = str(u.get("id"))
+        for f in u.get("files") or []:
+            err = entries.entry_error(str(f), tracked)
+            if err:
+                errors.append('unit %s file "%s" %s: write one repo-relative path or glob per entry, with no note'
+                              % (uid, f, err))
+    for e in plan.get("existing_test_edits") or []:
+        if not isinstance(e, dict):
+            continue
+        file = str(e.get("file") or "")
+        err = entries.entry_error(file, tracked, existing=True)
+        if err:
+            if err == "matches no file":
+                advice = "name a test file that already exists, or remove the entry (new tests belong in test_spec)"
+            else:
+                advice = "write one repo-relative path or glob per entry, with no note"
+            errors.append('existing_test_edits file "%s" %s: %s' % (file, err, advice))
+    for t in plan.get("test_spec") or []:
+        if not isinstance(t, dict):
+            continue
+        test_file = str(t.get("test_file") or "")
+        if not test_file:
+            continue
+        err = entries.shape_error(test_file, tracked)
+        if err:
+            errors.append('test_spec test_file "%s" %s: write one repo-relative path' % (test_file, err))
     return errors
 
 
@@ -1921,7 +1960,7 @@ def run(ctx: Ctx) -> StageResult:
                     return StageResult("needs_human")
                 continue
 
-        errors = validate_plan(syn["plan"])
+        errors = validate_plan(syn["plan"]) + entry_errors(syn["plan"], entries.tracked_files(ctx.worktree, "HEAD"))
         if errors:
             if d.get("validation_sent"):
                 raise FlowStop("runner", "the plan is still invalid after one revision: %s" % "; ".join(errors),

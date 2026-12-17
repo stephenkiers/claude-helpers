@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from scripts.flow3 import check_errors, checks, config, gitops, record, runner, schemas
+from scripts.flow3 import check_errors, checks, config, entries, gitops, record, runner, schemas
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps.common import API_ERROR_MARKER, OUT_OF_TURNS_MARKER
 from scripts.flow3.types import (STOP_FOR, CallResult, CallSpec, CheckRun, Failure,
@@ -774,8 +774,12 @@ def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequ
             gitops.revert_paths(wt, violations)
             if protected_used:
                 _salvage(ctx, allowed, protected, message)
-                raise _stop(ctx, "protected", "changed protected or out-of-unit paths twice: %s"
-                            % ", ".join(violations), evidence,
+                reason = "changed protected or out-of-unit paths twice: %s" % ", ".join(violations)
+                if allowed:
+                    tracked = gitops.git(["ls-files"], wt, check=False).splitlines()
+                    for entry in entries.dead_entries(allowed, tracked + list(violations)):
+                        reason += '; allowed entry "%s" matches no file' % entry
+                raise _stop(ctx, "protected", reason, evidence,
                             ["reverted %s and retried once with the rule restated" % ", ".join(reverted)])
             protected_used = True
             reverted = list(violations)

@@ -11,8 +11,8 @@ import dataclasses
 from pathlib import PurePosixPath
 from typing import Any, Dict, List, Optional, Tuple
 
-from scripts.flow3 import (config, gitops, heal, north_star, plan_interfaces, prompts, questions, record, repoconfig,
-                           voice)
+from scripts.flow3 import (config, entries, gitops, heal, north_star, plan_interfaces, prompts, questions, record,
+                           repoconfig, voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import implement, work
 from scripts.flow3.types import CallResult, FlowStop, StageResult
@@ -54,8 +54,17 @@ def _test_files(ctx: Ctx, plan: Dict[str, Any]) -> List[str]:
     """The spec test files the author writes. A protected file (the driver's config, the principles file, or
     under the repo's protected_paths, in any case) is never handed to the author, whatever the plan names."""
     files: List[str] = []
+    tracked = entries.tracked_files(ctx.worktree, 'HEAD')
     for item in plan.get("test_spec") or []:
         named = str(item.get("test_file") or "") if isinstance(item, dict) else ""
+        # A test_file must be a tracked path or one plain repo-relative path, checked before the author is called.
+        err = entries.shape_error(named, tracked) if named else None
+        if err:
+            raise FlowStop("implement", "the plan's test_spec test_file %s %s" % (named, err),
+                           tried=["no test author call"],
+                           evidence="Each test_file must be one repo-relative path. A plain resume reads the same "
+                                    "stored plan: abandon this flow (flow3 abandon %d) and run the ticket again so the "
+                                    "plan is rewritten." % ctx.issue)
         # Check the name the plan gave before _target moves it: .claude/flow.yaml exists in the base, so
         # _target would hand the author .claude/flow_spec.yaml, which no protected pattern matches.
         if named and implement.is_protected(named, ctx):
