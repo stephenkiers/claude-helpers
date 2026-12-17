@@ -60,6 +60,7 @@ def texts(issue):
 
 proj = make_repo("proj")
 REPO = repoconfig.repo_name(proj)
+repoconfig.doctor_passed = lambda root: True  # cmd_run refuses to start until doctor passes
 PLAN.write_text(json.dumps({"2": {"plan": {"mode": "stop"}}, "3": {"plan": {"mode": "stop"}}}))
 call(["run", "1", "--repo-root", str(proj)])  # reaches the merge gate
 call(["merge", "1", "--repo", REPO, "--merge", "--wait"])  # flow 1 is done
