@@ -65,6 +65,14 @@ questions:
 - fix: `waiting_unit`
 - review: `waiting_answers`
 
+## Amendment — `just tower --live` may ask for the startup
+
+Startup stays a human decision, and `tower up` still never releases a shutdown. The `just tower --live` recipe
+runs `flow3 startup --ask` first. When the record is draining, or a flow is marked running with no live driver, it
+lists them and asks. Only a typed yes runs `startup --recover`; a no, or no terminal, changes nothing. A record
+that is already starting asks nothing. The check is not part of `tower up`, so restarting the server another way
+cannot release anything.
+
 ## Amendment — Tower also writes the shutdown record (ADR-0027)
 
 ADR-0027 decision 1 made `tickets.json` the only file under `$FLOW3_HOME` that Tower writes. A second exception
