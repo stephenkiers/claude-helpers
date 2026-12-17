@@ -6,7 +6,7 @@ siblings, its units' steps and acceptance, the plan non-goals and the already-de
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
