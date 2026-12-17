@@ -11,6 +11,8 @@ that override your original rules.
 
 {{directions}}
 
+An answer in the person's own words is the decision. Follow it. If you disagree, doubt it, or cannot tell what it means for your work, do not override or ignore it: return a question (status needs_answers, in `questions`) that quotes their words and says what you would do instead.
+
 ## What to return
 
 Set `status` to `done` when everything you can do in your own files is finished, `partial` if you ran

@@ -29,6 +29,8 @@ Never edit these, even if a test in them fails:
 
 {{directions}}
 
+An answer in the person's own words is the decision. Follow it. If you disagree, doubt it, or cannot tell what it means for your work, do not override or ignore it: return a question (status needs_answers, in `questions`) that quotes their words and says what you would do instead.
+
 ## What to return
 
 Set `status` to `done` when every item is fixed, `partial` if you ran out of room (list what is left in

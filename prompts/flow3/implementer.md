@@ -35,6 +35,8 @@ are not yours to change:
 
 {{directions}}
 
+An answer in the person's own words is the decision. Follow it. If you disagree, doubt it, or cannot tell what it means for your work, do not override or ignore it: return a question (status needs_answers, in `questions`) that quotes their words and says what you would do instead.
+
 ## Work that belongs in another file
 
 If a step needs a change in a file that is not in your list, do not make it and do not ask about it.
