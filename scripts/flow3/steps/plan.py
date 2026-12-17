@@ -866,6 +866,11 @@ def _seed_inherited(ctx: Ctx, d: Dict[str, Any]) -> None:
     """
     if "inherited" in d:
         return
+    # Another card is pending (answers not yet taken): seeding now would replace its waiting tag, so the
+    # earlier answers would never be handled. Nothing is cached here; a later pass seeds once they are taken.
+    waiting = d.get("waiting")
+    if waiting and waiting != "inherit_edit":
+        return
     body = str((d.get("ticket_body") or {}).get("text") or "")
     rec = split_record.parent_of(ctx.repo, ctx.issue)
     if rec is None:
