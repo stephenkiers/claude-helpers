@@ -226,6 +226,19 @@ def _log_event(state_dir: Path, event: Dict[str, Any]) -> None:
         pass
 
 
+def _spelled_as_on_disk(path: Path) -> bool:
+    """Whether every part of the absolute `path` has the letter case the filesystem stores. False when unsure."""
+    try:
+        while path != path.parent:
+            with os.scandir(path.parent) as entries:
+                if not any(entry.name == path.name for entry in entries):
+                    return False
+            path = path.parent
+    except OSError:
+        return False
+    return True
+
+
 def _repo_root(cwd: Path) -> Path:
     """The git toplevel of `cwd`, or `cwd` itself when git cannot say."""
     if repo_identity.common_dir_from_files(Path(cwd)) is not None:
@@ -458,6 +471,8 @@ def queue_key(cwd: Path) -> Optional[str]:
     It is a safe slug of the repo name plus a short hash of the shared git directory.
     """
     common = repo_identity.common_dir_from_files(Path(cwd))
+    if common is not None and not _spelled_as_on_disk(Path(common)):
+        common = None  # git reports the on-disk spelling, and the key hashes it
     if common is None:
         try:
             # Try git rev-parse with --path-format=absolute (git 2.31+)

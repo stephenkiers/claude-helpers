@@ -192,9 +192,8 @@ def _repo_git(marker: Mapping[str, Any]) -> Optional[_GitRun]:
         argv: Optional[List[str]] = None
         # git walks up from a plain directory into any enclosing repo, so repo_root is accepted only when its common
         # dir is the recorded one (when the marker recorded one).
-        same_repo = bool(repo) and Path(repo).is_dir() and (
-            repo_identity.common_dir_from_files(Path(repo)) is not None
-            or _git_works(["git", "-C", str(repo)], ["rev-parse", "--git-common-dir"]))
+        same_repo = bool(repo) and Path(repo).is_dir() and _git_works(["git", "-C", str(repo)],
+                                                                     ["rev-parse", "--git-common-dir"])
         if same_repo and (not common or _common_dir(Path(repo)) == common):
             argv = ["git", "-C", str(repo)]
         elif common and Path(common).exists() and _git_works(["git", "--git-dir=" + str(common)],

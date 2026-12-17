@@ -43,14 +43,15 @@ def _config_stamp(repo_root: Path) -> Optional[Tuple[str, int, int]]:
         else:
             return None
         st = (common / "config").stat()
-    except (OSError, IndexError):
+    except (OSError, IndexError, ValueError):  # ValueError: undecodable .git or commondir
         return None
     return str(common), st.st_mtime_ns, st.st_size
 
 
 def common_dir_from_files(repo_root: Path) -> Optional[str]:
     """The resolved git common dir of a checkout or linked worktree, read from its `.git` entry without running
-    git; None when that cannot be done (nested or bare path, no HEAD file), so the caller asks git."""
+    git; None when that cannot be done (nested or bare path, no HEAD file or objects directory), so the caller
+    asks git. A non-None result is a check of the layout, not proof that git accepts the repo."""
     stamp = _config_stamp(Path(repo_root))
     if stamp is None or not (Path(stamp[0]) / "HEAD").is_file() or not (Path(stamp[0]) / "objects").is_dir():
         return None
