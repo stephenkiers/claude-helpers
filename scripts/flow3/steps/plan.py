@@ -63,6 +63,17 @@ RoundMode = Literal["rebuttal", "stances"]
 _PRIORITY = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 
 
+def _open_card(ctx: Ctx) -> Optional[str]:
+    """The id of a card still open in the plan's batch (a follow-up, check or doubt card), or None."""
+    batch = questions.open_batch(ctx.flow)
+    if batch is None or batch.get("stage") != "plan":
+        return None
+    for c in batch.get("cards") or []:
+        if isinstance(c, dict) and c.get("status") == "open":
+            return str(c.get("id") or "")
+    return None
+
+
 # -- mechanical validation --------------------------------------------------------------------
 
 def _after_cycle(after: Dict[str, List[str]]) -> Optional[str]:
@@ -1963,6 +1974,14 @@ def run(ctx: Ctx) -> StageResult:
             if qs and d["q_rounds"] >= limit:
                 d["stopped_on"] = STOP_ROUNDS
                 _save(ctx, d)
+                card = _open_card(ctx)
+                if card:
+                    # A card still open is not a round the synthesis used: the stop names it and can be resumed.
+                    raise FlowStop("runner",
+                                   "the plan synthesis hit the question-round cap after %d batches; card %s is still "
+                                   "open, so this round was not used. Answer card %s, then resume"
+                                   % (d["q_rounds"], card, card),
+                                   tried=["answered %d batches of questions" % d["q_rounds"]], resumable=True)
                 raise FlowStop("runner", "the plan synthesis still needs answers after %d question rounds. A plain "
                                "resume asks its new questions anyway, as one more round; to steer the plan "
                                "first, say what you want and then resume" % d["q_rounds"],

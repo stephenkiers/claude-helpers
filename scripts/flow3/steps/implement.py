@@ -103,6 +103,34 @@ def _heal_count(ctx: Ctx) -> int:
     return len([e for e in ctx.flow.events() if e.get("kind") == "heal"])
 
 
+def open_card_id(ctx: Ctx, stage: str) -> Optional[str]:
+    """
+    The id of a card still open in `stage`'s batch (a follow-up, a check card, or an agent's doubt card raised
+    from typed words), or None. A round cap checks this so an open card is never lost to it.
+    """
+    batch = questions.open_batch(ctx.flow)
+    if batch is None or batch.get("stage") != stage:
+        return None
+    for c in batch.get("cards") or []:
+        if isinstance(c, dict) and c.get("status") == "open":
+            return str(c.get("id") or "")
+    return None
+
+
+def cap_stop(ctx: Ctx, stage: str, cls: str, what: str, rounds: int) -> FlowStop:
+    """
+    The stop for a question-round cap, `rounds` being the count after this round. When a card is still open, the
+    round was not used by the agent: the stop names the card and is resumable, and the caller gives the round back
+    (its count less one). Otherwise the cap stands as before, with class `cls`.
+    """
+    tried = ["answered %d rounds of questions" % (rounds - 1)]
+    card = open_card_id(ctx, stage)
+    if card:
+        return FlowStop("human", "%s; card %s is still open, so this round was not used. Answer card %s, then resume"
+                        % (what, card, card), tried=tried, resumable=True)
+    return FlowStop(cls, what, tried=tried)
+
+
 def _words_followup(ctx: Ctx, card: Dict[str, Any], a: Answer) -> Dict[str, Any]:
     """
     Typed or dictated words on a gated card: an agent reads them and a follow-up card is raised. Grants nothing,
@@ -641,8 +669,11 @@ class _Stage:
         while work.needs_answers(result):
             u["asked"] += 1
             if u["asked"] > MAX_QUESTION_ROUNDS:
-                raise FlowStop("implement", "unit %s kept asking questions instead of finishing" % uid,
-                               tried=["answered %d rounds of questions" % (u["asked"] - 1)])
+                stop = cap_stop(ctx, STAGE, "implement", "unit %s kept asking questions instead of finishing" % uid,
+                                u["asked"])
+                if stop.resumable:
+                    u["asked"] -= 1  # the open card did not use this round
+                raise stop
             qs = [q for q in (result.output or {}).get("questions") or [] if isinstance(q, dict)]
             auto, cards = questions.resolve(
                 ctx, STAGE, qs, owner=self._owner(unit), propose=True,

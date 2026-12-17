@@ -234,8 +234,12 @@ def _author_file(ctx: Ctx, plan: Dict[str, Any], i: int, f: str, state: Dict[str
         state["rounds"] = int(state.get("rounds") or 0) + 1
         _save(ctx, state)
         if state["rounds"] > MAX_QUESTION_ROUNDS:
-            raise FlowStop("implement", "the test author kept asking questions instead of writing tests",
-                           tried=["answered %d rounds of questions" % (state["rounds"] - 1)])
+            stop = implement.cap_stop(ctx, STAGE, "implement",
+                                      "the test author kept asking questions instead of writing tests", state["rounds"])
+            if stop.resumable:
+                state["rounds"] -= 1  # the open card did not use this round
+                _save(ctx, state)
+            raise stop
         qs = [q for q in (result.output or {}).get("questions") or [] if isinstance(q, dict)]
         auto, cards = questions.resolve(
             ctx, STAGE, qs, propose=True,

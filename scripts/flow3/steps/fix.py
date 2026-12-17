@@ -368,8 +368,11 @@ class _Stage:
         while work.needs_answers(result):
             u["asked"] += 1
             if u["asked"] > MAX_QUESTION_ROUNDS:
-                raise FlowStop("implement", "the fix for %s kept asking questions instead of finishing" % uid,
-                               tried=["answered %d rounds of questions" % (u["asked"] - 1)])
+                stop = implement_stage.cap_stop(
+                    ctx, STAGE, "implement", "the fix for %s kept asking questions instead of finishing" % uid, u["asked"])
+                if stop.resumable:
+                    u["asked"] -= 1  # the open card did not use this round
+                raise stop
             qs = [q for q in (result.output or {}).get("questions") or [] if isinstance(q, dict)]
             auto, cards = questions.resolve(ctx, STAGE, qs, owner={
                 "unit": uid, "files": [str(f) for f in unit["files"]], "unit_ids": [uid]}, propose=True,

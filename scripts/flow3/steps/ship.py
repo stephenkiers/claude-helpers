@@ -193,8 +193,11 @@ def _merge_base_in(ctx: Ctx, base: str) -> Optional[bool]:
             rounds += 1
             if rounds > MAX_QUESTION_ROUNDS:
                 ctx.flow.set_data("base_ask", {"decisions": decisions})  # a resume gets a fresh budget
-                raise FlowStop("conflict", "the conflicts in %s kept raising questions" % ", ".join(ask.files),
-                               tried=["answered %d rounds of questions" % (rounds - 1)])
+                stop = implement.cap_stop(ctx, STAGE, "conflict",
+                                          "the conflicts in %s kept raising questions" % ", ".join(ask.files), rounds)
+                if stop.resumable:
+                    ctx.flow.set_data("base_ask", {"waiting": True, "rounds": rounds - 1, "decisions": decisions})
+                raise stop
             auto, cards = questions.resolve(ctx, STAGE, ask.questions,
                                             repair=implement._local_repair(ask.questions))
             if cards:
