@@ -24,34 +24,36 @@ export function isPicked(d: Draft | undefined): boolean {
   return d !== undefined && d.sent !== true;
 }
 
-function oneLine(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
-}
+/** Opens the general note: text not addressed to any card. It runs to the end or the next card marker. */
+export const GENERAL_MARKER = "(general):";
 
 /**
- * The reply to send: one `id: option` line per picked card, then the free text. Picks alone are
- * flow3's fast path (no model call); with any words it reads the whole reply and leaves a card open
- * when the two disagree.
+ * The reply to send, one block per picked card, then the general note under its marker.
+ * - A typed answer (no option): `<id> (own words): <text>`, line breaks kept verbatim.
+ * - A button pick: `<id>: <option>`, or `<id>: <option> — <words>` with a note (kept verbatim).
+ * - The general text: `(general): <text>`, so it never folds into the last card's answer.
+ * Picks alone are flow3's fast path (no model call); with any words it reads the whole reply and
+ * leaves a card open when the two disagree.
  */
 export function composeReply(
   cards: QuestionCard[],
   drafts: Drafts,
   text: string,
 ): string {
-  const lines = cards.flatMap((c) => {
+  const blocks = cards.flatMap((c) => {
     const d = drafts[draftKey(c)];
     if (!d || !isPicked(d)) return [];
-    const words = d.text ? oneLine(d.text) : "";
-    const value = d.option
-      ? words
-        ? `${d.option} — ${words}`
-        : d.option
-      : words;
-    return [`${c.id}: ${value}`];
+    const words = d.text?.trim() ?? "";
+    if (!d.option) {
+      return words ? [`${c.id} (own words): ${words}`] : [];
+    }
+    return [words ? `${c.id}: ${d.option} — ${words}` : `${c.id}: ${d.option}`];
   });
-  if (lines.length === 0) return text;
+  if (blocks.length === 0) return text;
   const free = text.trim();
-  return free ? `${lines.join("\n")}\n\n${free}` : lines.join("\n");
+  return free
+    ? `${blocks.join("\n")}\n\n${GENERAL_MARKER} ${free}`
+    : blocks.join("\n");
 }
 
 function load<T>(key: string): Record<string, T> {
