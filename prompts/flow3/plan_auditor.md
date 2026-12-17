@@ -64,7 +64,8 @@ Check that the plan took account of them: a comment from a project member that c
 3. Is anything in it a decision nobody made: a choice of behaviour, architecture, or scope that a
    human should have decided and nobody did?
 4. Does it respect the principles, or knowingly depart from one?
-5. For each question the experts raised: was it answered above, settled by a fact the plan names
+5. For each question the experts raised: was it answered above (an answer labelled `by: you, on #N` is an
+   answer already given, carried from a parent ticket, so the question it answers was asked), settled by a fact the plan names
    (a file and what it shows), decided directly by a principle, or listed in the plan's `settled`
    field as a `kind: "detail"` question, a fact the plan verified in code (file named), or a principle-decided
    question? If none of those, the plan chose for the human. That is an `unasked_question` gap, even when

@@ -1626,6 +1626,8 @@ def source_label(source: str) -> str:
     """Human-readable label for an answer source. "consensus" renders as "the panel"; all others unchanged."""
     if source == "consensus":
         return "the panel"
+    if source == "parent":
+        return "your answer on the parent ticket"
     return source
 
 
