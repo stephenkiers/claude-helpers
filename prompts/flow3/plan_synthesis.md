@@ -155,6 +155,10 @@ alone. Each question has:
   (the criterion ids it satisfies) and `after` (ids of units that must finish first). Two units may
   list the same file only if one is `after` the other. Keep units small enough that a cheap model can
   finish one.
+  Each entry in `files` is one repo-relative path, directory or glob, never a list, a description or a note,
+  and never wrapped in backticks. Good: `docs/adr/0029-amend.md`. Bad: `docs/adr (ADR-NNNN file holding the
+  amendment)`. A new file whose exact name is not yet known, such as the next ADR number, is written as a glob
+  (`docs/adr/*.md`), and the unit's `steps` say in prose which file is meant.
   Steps are file edits only. Running a command, timing it, looping a test N times, injecting a temporary error to confirm a gate fails, or inspecting the built environment (symlinks, artifacts) is never a unit step. Behaviour that needs proving goes in `test_spec`, which the driver's check stage runs; what only a person can judge goes in `worth_a_look`, as an item saying what the human must run or judge (never in `non_goals`: those are left out on purpose).
   Why: the implementer can only read and edit files and has no shell, so a unit that asks it to run something stops as blocked and the ticket waits on a re-plan.
 - `interfaces`: the public signatures the tests will be written against.
@@ -164,7 +168,7 @@ alone. Each question has:
   Why: the spec-blind test author sees only `interfaces` and `test_spec`, not the ticket, so any
   shape that is not in `interfaces` never reaches the tests.
 - `test_spec`: the behaviour to prove, each with an `id`, the `behaviour`, and the `test_file` it
-  belongs in. Write it against public interfaces only. If the change truly cannot be tested, leave it
+  belongs in. `test_file` is one repo-relative path. Write it against public interfaces only. If the change truly cannot be tested, leave it
   empty and say why in `untestable_reason`.
   New tests go in new files: name a `test_file` that does not exist yet, and do not list it in any
   unit's `files` (a separate author writes the tests first; units never write them).
@@ -176,7 +180,7 @@ alone. Each question has:
   `_spec`, `_spec_blind`, `_review_fixes`, `_followups` or `test_<digits>_` names. The `home` may not exist
   yet when this ticket creates the code it tests. `test_file` stays a separate new file, so the tests are
   still written blind; `home` is where they move later.
-- `existing_test_edits`: existing tests whose current assertions the plan expects to change, and why. One entry per file: `file` is one repo-relative path or glob, never a list or a note.
+- `existing_test_edits`: existing tests whose current assertions the plan expects to change, and why. One entry per file: `file` is one repo-relative path or glob, never a list or a note. The file must already exist.
   Adding new tests is not an existing-test edit.
 - `settled`: every expert question you settled without asking the human, and every disagreement
   between experts you resolved yourself. Each entry has `question`, `chosen` (what was decided, in

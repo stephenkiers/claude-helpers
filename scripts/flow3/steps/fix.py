@@ -42,9 +42,9 @@ import json
 import posixpath
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, cast
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple, cast
 
-from scripts.flow3 import config, gitops, heal, mustdo, plan_interfaces, prompts, questions, record, schemas, spec_weaken, voice
+from scripts.flow3 import config, entries, gitops, heal, mustdo, plan_interfaces, prompts, questions, record, schemas, spec_weaken, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import common
 from scripts.flow3.steps import implement as implement_stage
@@ -63,6 +63,13 @@ GATE_HAND = "hand"
 Doc = Dict[str, Any]
 
 
+class FixScan(NamedTuple):
+    round: int
+    items: List[Doc]
+    blocked: List[str]
+    unresolved: List[Doc]  # {'id', 'entry', 'reason'}: a finding with an entry the driver cannot turn into a path
+
+
 # -- reading what to fix ----------------------------------------------------------------------
 
 def fixed_ids(ctx: Ctx) -> List[str]:
@@ -77,15 +84,6 @@ def _norm_path(p: Any) -> str:
     """A repo-relative path in one form: forward slashes, normalised, no leading './'."""
     s = posixpath.normpath(str(p).strip().replace("\\", "/"))
     return s[2:] if s.startswith("./") else s
-
-
-def _clean_files(files: Any) -> List[str]:
-    out: List[str] = []
-    for f in files or []:
-        s = _norm_path(f) if str(f).strip() else ""
-        if s and s not in out:
-            out.append(s)
-    return out
 
 
 _PATH_IN_TEXT = re.compile(r"[A-Za-z0-9_./-]+\.[A-Za-z0-9]+")
@@ -110,12 +108,23 @@ def candidates(ctx: Ctx, all_rounds: bool = False) -> Tuple[int, List[Doc], List
     `all_rounds` (the merge gate's "finish": #1176) takes every review round's open doing-it findings, not
     only the latest round's.
     """
+    sc = scan(ctx, all_rounds)
+    return sc.round, sc.items, sc.blocked
+
+
+def scan(ctx: Ctx, all_rounds: bool = False) -> FixScan:
+    """
+    candidates, plus the findings whose file entries the driver cannot resolve (`unresolved`): those are left
+    open for the merge gate, with no fallback to the finding's own file.
+    """
     rounds = ctx.flow.data("review").get("rounds") or []
     if not rounds:
-        return 0, [], []
+        return FixScan(0, [], [], [])
     done = set(fixed_ids(ctx))
+    tracked = entries.tracked_files(ctx.worktree, "HEAD")
     items: List[Doc] = []
     blocked: List[str] = []
+    unresolved: List[Doc] = []
     seen: set = set()
     for rnd in (reversed(rounds) if all_rounds else [rounds[-1]]):
         triage_items = {str(i.get("finding_id")): i for i in (rnd.get("triage") or {}).get("doing_it") or []
@@ -128,7 +137,16 @@ def candidates(ctx: Ctx, all_rounds: bool = False) -> Tuple[int, List[Doc], List
                 continue
             seen.add(fid)
             t = triage_items.get(fid, {})
-            named = _clean_files(t.get("files")) or _clean_files([f.get("file")])
+            raws = [x for x in (t.get("files") or []) if str(x).strip()]
+            if not raws and str(f.get("file") or "").strip():
+                raws = [f.get("file")]
+            stored, bad = entries.resolve_all_stored(raws, tracked)
+            if bad:
+                unresolved.append({"id": fid, "entry": bad[0].raw, "reason": bad[0].reason})
+                continue
+            # `named` is the canonical repo path of each entry (what git reports); `files` keeps each entry in the
+            # stored form, so a root-level './NAME' is not read as a short name when the item is resolved again.
+            named = [entries.canonical(s) for s in stored]
             # A protected path is never a fixer's to change, except this flow's own spec tests the finding names
             # (spec_weaken.release_for): released for its unit only, automatically unless the human answered `fix`,
             # and never a path the repo's flow.yaml protects. A finding left with no file to edit stays open.
@@ -136,22 +154,25 @@ def candidates(ctx: Ctx, all_rounds: bool = False) -> Tuple[int, List[Doc], List
             spec = {_norm_path(x) for x in ctx.flow.get("protected") or [] if str(x).strip()}
             release, auto = spec_weaken.release_for(
                 named, spec, lambda x: gitops.match_protected(x, list(ctx.cfg.protected_paths)), fid in human_fix)
-            files = [x for x in named if x in release or not gitops.match_protected(x, guarded)]
+            keep = [x for x in named if x in release or not gitops.match_protected(x, guarded)]
+            files = [s for s, x in zip(stored, named) if x in keep]
             if named and not files:
                 blocked.append(fid)
                 continue
             # A file the finding's own text names as part of the fix may be edited too (#767): a finding filed
             # against one file whose fix lies in another was otherwise blocked by the fixer's file list.
             fix_text = str(t.get("fix") or f.get("suggestion") or "")
+            have = {entries.canonical(x) for x in files}
             for extra in _text_files(ctx, " ".join([str(f.get("title") or ""), str(f.get("detail") or ""), fix_text])):
-                if files and extra not in files and not gitops.match_protected(extra, guarded):
+                if files and extra not in have and not gitops.match_protected(extra, guarded):
                     files.append(extra)
+                    have.add(extra)
             items.append({"id": fid, "title": str(f.get("title") or ""), "detail": str(f.get("detail") or ""),
                           "file": str(f.get("file") or ""), "line": f.get("line"),
                           "severity": str(f.get("severity") or ""),
                           "fix": str(t.get("fix") or f.get("suggestion") or ""), "files": files, "release": release,
                           "auto_release": auto})
-    return int(rounds[-1].get("round", len(rounds) - 1)), items, blocked
+    return FixScan(int(rounds[-1].get("round", len(rounds) - 1)), items, blocked, unresolved)
 
 
 def group_units(items: List[Doc], prefix: str) -> List[Doc]:
@@ -161,7 +182,11 @@ def group_units(items: List[Doc], prefix: str) -> List[Doc]:
     """
     groups: List[Doc] = []
     for item in items:
-        files = list(item["files"])
+        files: List[str] = []
+        for f in item["files"]:
+            c = entries.canonical(str(f))
+            if c and c not in files:
+                files.append(c)
         if not files:
             groups.append({"files": [], "items": [item]})
             continue
@@ -200,6 +225,11 @@ def _note_text(item: Doc, note: str) -> str:
     return "\n".join(rows)
 
 
+def _unresolved_text(fid: str, entry: str, reason: str) -> str:
+    return 'Left open, the review named a file the driver could not turn into a path: finding %s, entry "%s" %s.' % (
+        fid, entry, reason)
+
+
 def _save(ctx: Ctx, p: Doc) -> None:
     # All release keys (work.RELEASE_KEYS), including the resume release's role, come only from the stored
     # record, which work.set_released writes. Whatever release keys this stage's in-memory progress holds
@@ -231,9 +261,56 @@ class _Stage:
 
     # -- units ------------------------------------------------------------------------------
 
+    def resolve_stored(self) -> Dict[str, Any]:
+        """
+        Re-resolve the stored file entries of the todo items against the stage's start_head, in the stored form
+        (a root-level './NAME' stays anchored). Returns the todo items whose entry no longer resolves, id to
+        Unresolved. Nothing is dropped here: units() drops them after it has numbered the units.
+        """
+        p = self.p
+        bad: Dict[str, Any] = {}
+        tracked: Optional[List[str]] = None
+        for i in p["todo"]:
+            item = p["items"][i]
+            if item.get("sendback") or not item.get("files"):
+                continue
+            if tracked is None:
+                tracked = entries.tracked_files(self.ctx.worktree, str(p["start_head"]))
+            paths, unresolved = entries.resolve_all_stored(item["files"], tracked)
+            if unresolved:
+                bad[i] = unresolved[0]
+            elif paths:
+                item["files"] = paths
+        return bad
+
     def units(self) -> List[Doc]:
         p = self.p
-        out = group_units([p["items"][i] for i in p["todo"] if not p["items"][i].get("sendback")], "a%d" % p["attempt"])
+        bad = self.resolve_stored()
+        if (p.get("unit_plan") or {}).get("attempt") != p["attempt"]:
+            # Numbered once per attempt, over the whole todo and before any unresolved item is dropped. Later calls
+            # use this numbering, so a unit keeps its a<attempt>-<n> id (done flags and pending answers are keyed by it).
+            # An unresolved item is numbered as a unit with no file, so it forms its own group and no other group moves.
+            numbered = [dict(p["items"][i], files=[]) if i in bad else p["items"][i]
+                        for i in p["todo"] if not p["items"][i].get("sendback")]
+            p["unit_plan"] = {"attempt": p["attempt"], "groups": group_units(numbered, "a%d" % p["attempt"])}
+        groups = p["unit_plan"]["groups"]
+        changed = False
+        for i, miss in bad.items():
+            gid = next((g["id"] for g in groups if i in g["ids"]), "")
+            if p["units"].get(gid, {}).get("done"):
+                continue  # its unit is already done: left as it is
+            p["todo"] = [t for t in p["todo"] if t != i]
+            p.setdefault("unresolved", []).append({"id": i, "entry": miss.raw, "reason": miss.reason})
+            self.log(_unresolved_text(i, miss.raw, miss.reason))
+            changed = True
+        if changed:
+            self.save()
+        todo = set(p["todo"])
+        out: List[Doc] = []
+        for g in groups:
+            ids = [i for i in g["ids"] if i in todo]
+            if ids:
+                out.append(dict(g, ids=ids))
         notes = [i for i in p["todo"] if p["items"][i].get("sendback")]
         if notes:
             # A send-back note's points are one unit with no file limit: a human's note rarely names files reliably.
@@ -485,7 +562,8 @@ class _Stage:
         reverted = dict(p.get("reverted") or {})
         notes = {i for i, item in p["items"].items() if item.get("sendback")}
         entry = {"review_round": p["review_round"], "fixed": [i for i in p["fixed"] if i not in notes],
-                 "open": [i for i in p["todo"] if i not in notes] + list(p.get("blocked") or []) + list(reverted),
+                 "open": [i for i in p["todo"] if i not in notes] + list(p.get("blocked") or [])
+                         + [str(u["id"]) for u in p.get("unresolved") or []] + list(reverted),
                  "sendback_fixed": [i for i in p["fixed"] if i in notes],
                  "sendback_open": [i for i in p["todo"] if i in notes],
                  "head": gitops.head_sha(self.wt), "reasons": reverted, "spec_auto_edited": sorted(set(p.get("auto_edited") or [])),
@@ -585,11 +663,20 @@ def _write_record(ctx: Ctx, p: Doc, entry: Doc) -> None:
 
 # -- the pre-ship gate (#1176) ------------------------------------------------------------------
 
-def gate_question(card_id: str, rows: List[Doc], retried: bool, note: str = "") -> Doc:
-    """The one card that lists the open must-do items and asks what to do before this ships."""
+def gate_question(card_id: str, rows: List[Doc], retried: bool, note: str = "", unresolved: Any = ()) -> Doc:
+    """
+    The one card that lists the open must-do items and asks what to do before this ships. `unresolved` holds the
+    _unresolved_text lines of the items whose file entry the driver could not turn into a path: for those a bare
+    retry would not work, so the card says so and does not recommend one.
+    """
     listing = ["%d. %s" % (k, mustdo.plain(r)) for k, r in enumerate(rows, 1)]
     if note:
         listing.append(note)
+    lines = [str(x) for x in unresolved or []]
+    if lines:
+        listing += lines
+        listing.append("The file entry for these items cannot be turned into a path, so another fix round cannot close "
+                       "them, with or without a note. File them, leave them with a reason, or take them over by hand.")
     opts = [
         {"id": GATE_RETRY, "label": "Try again",
          "consequence": "One more fix round on just these items, with any note you add; then this question "
@@ -602,7 +689,8 @@ def gate_question(card_id: str, rows: List[Doc], retried: bool, note: str = "") 
         {"id": GATE_HAND, "label": "Take over by hand",
          "consequence": "The flow stops; you finish them in the worktree, commit, and resume the flow."},
     ]
-    rec = common.FILE_OPTION if retried else GATE_RETRY
+    # A bare retry does not help an item whose entry cannot resolve, so the card does not recommend one for it.
+    rec = common.FILE_OPTION if (retried or lines) else GATE_RETRY
     return {"id": card_id,
             "question": "%d item%s this ticket must not ship without %s still open. What should happen?"
                         % (len(rows), "" if len(rows) == 1 else "s", "is" if len(rows) == 1 else "are"),
@@ -646,7 +734,10 @@ def _gate(ctx: Ctx, p: Doc) -> Optional[StageResult]:
         return None
     g["asks"] = int(g.get("asks") or 0) + 1
     card_id = "mustdo-%d-%d" % (p["stage_run"], g["asks"])
-    q = gate_question(card_id, rows, bool(p.get("retry")), str(g.get("note") or ""))
+    open_ids = {str(r["id"]) for r in rows}
+    stuck = [_unresolved_text(str(u["id"]), str(u["entry"]), str(u["reason"])) for u in p.get("unresolved") or []
+             if str(u["id"]) in open_ids]
+    q = gate_question(card_id, rows, bool(p.get("retry")), str(g.get("note") or ""), stuck)
     g.update({"card": card_id, "ids": [str(r["id"]) for r in rows], "note": ""})
     _save(ctx, p)
     auto, cards = questions.resolve(ctx, STAGE, [q])
@@ -727,23 +818,29 @@ def _fresh(ctx: Ctx, retry: bool = False) -> Doc:
     fin = flow.data("finish")
     finish = str(fin.get("model") or "") if fin and not fin.get("done") and not retry else ""
     mustdo.sync_answers(flow)
-    rnd, items, blocked = candidates(ctx, all_rounds=bool(finish) or retry)
+    sc = scan(ctx, all_rounds=bool(finish) or retry)
+    rnd, items, blocked, unresolved = sc.round, sc.items, sc.blocked, sc.unresolved
     if retry:
         wanted = {str(r["id"]) for r in mustdo.open_items(flow)}
         items = [i for i in items if i["id"] in wanted]
         blocked = [b for b in blocked if b in wanted]
+        unresolved = [u for u in unresolved if u["id"] in wanted]
     notes = _note_items(flow)
     sendback = "\n".join("- %s: %s" % (n["id"], n["fix"]) for n in notes) if notes else ""
     every = items + notes
+    log: List[str] = []
+    if blocked:
+        log.append("Left open, the finding is in a protected file a fixer may not edit: %s." % ", ".join(blocked))
+    log += [_unresolved_text(str(u["id"]), str(u["entry"]), str(u["reason"])) for u in unresolved]
     p: Doc = {"review_round": rnd, "stage_run": len(flow.data(STAGE).get("rounds") or []),
               "start_head": gitops.head_sha(ctx.worktree), "attempt": 1, "phase": "start",
               "items": {i["id"]: i for i in every}, "todo": [i["id"] for i in every], "sendback": sendback,
               "finish": finish, "retry": retry,
               "units": {}, "pending": {}, "verified": {}, "evidence": {}, "fixed": [], "blocked": blocked,
-              "log": ["Left open, the finding is in a protected file a fixer may not edit: %s." % ", ".join(blocked)]
-              if blocked else []}
+              "unresolved": unresolved, "log": log}
     if not every:
-        p["result"] = {"review_round": rnd, "fixed": [], "open": list(blocked), "head": p["start_head"]}
+        p["result"] = {"review_round": rnd, "fixed": [],
+                       "open": list(blocked) + [str(u["id"]) for u in unresolved], "head": p["start_head"]}
         if finish:
             p["result"]["finished_by"] = finish
         return p
