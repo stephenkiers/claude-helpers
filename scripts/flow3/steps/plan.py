@@ -656,7 +656,7 @@ def _apply_inherit(ctx: Ctx, d: Dict[str, Any], rec: split_record.SplitRecord, c
             lines.append("- %s Answer: %s%s" % (_flat(r.get("question")), _flat(answer),
                                                   ("; " + _flat(reason)) if reason.strip() else ""))
         if lines:
-            text.append("Answers you gave on #%d (already decided; do not ask them again):\n%s"
+            text.append("Answers already given on #%d (you decided these; do not ask them again):\n%s"
                         % (parent, "\n".join(lines)))
         dirs = [str(x).strip() for x in rec.get("directions") or [] if str(x).strip()]
         if dirs:
