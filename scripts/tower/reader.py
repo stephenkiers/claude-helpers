@@ -480,7 +480,7 @@ def flow_detail(repo: str, flow: str) -> Dict[str, Any]:
     split = _split_plan(fd)
     out["split_children"] = _split_children(split)
     out["split_complete"] = _split_complete(split)
-    stop =record.read_stop(fd) if row["status"] == "stopped" else None
+    stop = record.read_stop(fd) if row["status"] == "stopped" else None
     if isinstance(stop, dict):
         stop = dict(stop)
         stop["blocked"] = inbox.blocked_view(stop.get("blocked"), stop.get("released"))

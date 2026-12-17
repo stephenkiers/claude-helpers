@@ -155,8 +155,9 @@ The split option's consequence says it: the tickets carry your earlier answers, 
 questions about gaps before they are filed.
 
 **What a child body contains.** Each part's body is its own piece of the work, followed by the heading
-`## Already decided (do not ask again)`, which lists the answers the parent already settled that the part depends on.
-The body carries a `Depends on:` line only when the part must follow another part.
+`## Already decided (do not ask again)`, which lists all of the parent's settled answers and directions (the same in
+every part), plus any gap answers asked about that part only. The body also has Work, Tests, Interfaces, a list of the
+sibling tickets, and Goal sections. The body carries a `Depends on:` line only when the part must follow another part.
 
 **The readiness round.** After you choose `split` and before the first ticket is filed, the flow shows the composed
 ticket texts to a fresh check session that looks for gaps: a question a part cannot start without. Each gap becomes a
@@ -164,14 +165,19 @@ card with id `split-ready-<ticket>-<n>`, under the waiting tag `split_ready`. Yo
 bodies, for one round only; there is no second check. If the check fails or returns output it cannot use, the tickets
 are filed anyway, and the journal and the stop reason record that the tickets were not checked.
 
-**Parent answers in child runs.** The parent's answers are not sent to the matcher. The split writes a local record,
-`splits/<parent>.json` under the tickets directory, that lists the children, the decided text and the inherited rulings.
-Each child's plan stage seeds its answer list from that record, so the child does not ask again what you already
-answered. The same rulings are written to the split group's ledger, `epic-<parent>`, before the children are filed,
-and the qa rows for them read `source: parent`, `by: you, on #<parent>`. A resumed split does not write them twice.
-Risk and purpose answers are carried only to the same question. The record defines the `epic-<parent>` group until
-#1145 gives split groups their own home. See PROGRESS.md decision 75, which also says how this relates to
-decisions 57 and 58.
+**Parent answers in child runs.** The parent's answers seed each child. The split writes a local record,
+`splits/<parent>.json` under the tickets directory, that lists the children, the decided text, the inherited rulings
+and the directions. Each child's plan stage seeds its answer list from that record, so the child does not ask again
+what you already answered; the qa rows for them read `source: parent`, `by: you, on #<parent>`. Risk and purpose
+answers are carried only to the same question.
+The record and the rulings are written after all the tickets are filed and linked, not before, and are retried when
+the parent is resumed. So do not run a child until the parent stops with `split`. A child planned before its record
+exists inherits nothing, and that is not remembered, so it looks again on its next run.
+The same rulings also go to the split group's ledger: the parent's own epic group when a live epic owns the parent,
+otherwise `epic-<parent>`. A resumed split does not write them twice. The matcher reads them like any group ruling, so
+they can be suggested on a child's card, or, with `questions.epic_answers: apply`, answer a child question of the same
+kind. Siblings share that group. Tower's sweep does not re-check split siblings until #1145 registers the parent.
+See PROGRESS.md decision 75, which also says how this relates to decisions 57 and 58.
 
 **The edited-section card.** When an inherited answer section is edited by hand before the child plan runs, the card
 (waiting tag `inherit_edit`, card id `plan-inherit-edit`) asks you to confirm it, with the options `edited` or `saved`.

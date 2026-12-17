@@ -29,4 +29,4 @@ Rules:
 - Never fill a gap yourself. Do not choose the answer, and do not write the missing content into a ticket.
 - Each question must be answerable by a person reading this card alone.
 - Return an empty `gaps` list when every ticket stands alone.
-</content>
+

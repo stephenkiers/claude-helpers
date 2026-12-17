@@ -20,6 +20,7 @@ and the plan_rebuttal limits, and its results are saved by question id and reuse
 who answers a question: questions.resolve still decides that (decision 61).
 """
 
+import difflib
 import hashlib
 import json
 import re
@@ -635,7 +636,9 @@ def _settle(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], tag: str, sou
     # Plan-stage fact questions stay plain cards, with no proposal. See PLAN §6 rule 1 and decision 59.
     answers, cards = questions.resolve(ctx, "plan", qs, repair=repair, preface=_preface(d))
     if cards:
-        if tag != "confirm":
+        # The confirm card and the inherit card are not questions about the plan, so neither stands in for the
+        # plan's confirm card (run shows that card only when no other card was asked).
+        if tag not in ("confirm", "inherit_edit"):
             d["human_cards"] = int(d.get("human_cards") or 0) + len(cards)
         d["waiting"] = tag
         _save(ctx, d)
@@ -694,12 +697,18 @@ def _with_inherited(directions: str, d: Dict[str, Any]) -> str:
 
 
 def _inherit_question(parent: int, edited: str, filed: str) -> Dict[str, Any]:
-    """The card that asks which version of 'Already decided' stands: the edited one, or the one filed at the split."""
+    """The card that asks which version of 'Already decided' stands: the edited one, or the one filed at the split.
+    The context is the difference between the two, line by line (not cut, so the human sees what changed)."""
+    diff = "\n".join(difflib.unified_diff(filed.splitlines(), edited.splitlines(),
+                                          fromfile="saved at the split", tofile="your edit", lineterm=""))
+    cap = 4000
+    if len(diff) > cap:
+        diff = diff[:cap] + "\n(cut; see the ticket body and splits/%d.json)" % parent
     return {
         "id": INHERIT_ID,
         "question": "Which version of the decided list stands for this ticket: your edit, or the answers saved at the split?",
-        "context": "The 'Already decided' section of this ticket now reads: %s. The answers saved when #%d was split "
-                   "read: %s." % (_flat(edited, 600) or "(empty)", parent, _flat(filed, 600) or "(empty)"),
+        "context": "The 'Already decided' section of this ticket differs from the answers saved when #%d was split. "
+                   "The changes, from the saved answers to your edit:\n%s" % (parent, diff or "(no visible line changes)"),
         "options": [
             {"id": "edited", "label": "Use the edited section",
              "consequence": "The decisions in your edited section stand. The answers saved at the split are not carried over."},
@@ -712,14 +721,18 @@ def _inherit_question(parent: int, edited: str, filed: str) -> Dict[str, Any]:
     }
 
 
-def _apply_inherit(ctx: Ctx, d: Dict[str, Any], rec: split_record.SplitRecord, choice: str, edited: str) -> None:
+def _apply_inherit(ctx: Ctx, d: Dict[str, Any], rec: split_record.SplitRecord, choice: str, edited: str,
+                   words: str = "", free: bool = False) -> None:
     """
     Carry the parent's answers ('saved', or no edit) into d["qa"] and the directions text, or only the edited section
-    ('edited'). Journals which applied and saves d["inherited"].
+    ('edited'). Gap answers are carried only for the ticket they were asked about. `words` is the human's own text
+    with the choice (kept as a note); `free` marks a reply that was not one of the two options, so the saved answers
+    are used and the edited section is kept as a note. Journals which applied and saves d["inherited"].
     """
     parent = int(rec["parent"])
     who = "you, on #%d" % parent
     text: List[str] = []
+    mine = next((k for k, c in enumerate(rec.get("children") or []) if int(c["number"]) == ctx.issue), None)
     if choice == "edited":
         text.append("Your edited decisions for this ticket:\n" + edited.strip())
         journal = ("Plan: the 'Already decided' section you edited on this ticket is used; the answers saved at the split "
@@ -728,6 +741,10 @@ def _apply_inherit(ctx: Ctx, d: Dict[str, Any], rec: split_record.SplitRecord, c
     else:
         qa = d.setdefault("qa", [])
         rulings = [r for r in rec.get("rulings") or [] if isinstance(r, dict)]
+        # A gap answer is about the ticket it was asked about; other tickets' gap answers are not this ticket's.
+        rulings = [r for r in rulings
+                   if not (str(r.get("source") or "") == "gap"
+                           and plan_split.gap_ticket(str(r.get("question_id") or "")) != mine)]
         lines: List[str] = []
         for r in rulings:
             option_id = str(r.get("option_id") or "")
@@ -747,26 +764,59 @@ def _apply_inherit(ctx: Ctx, d: Dict[str, Any], rec: split_record.SplitRecord, c
             text.append("Directions you gave on #%d:\n%s" % (parent, "\n".join(
                 "%d. %s" % (n, x) for n, x in enumerate(dirs, 1))))
         rulings_n, directions_n = len(lines), len(dirs)
+        if free and edited.strip():
+            text.append("Your edited decisions for this ticket (kept as a note; your reply chose the saved answers):\n"
+                        + edited.strip())
         suffix = " You chose the answers saved at the split over your edit." if edited else ""
         journal = ("Plan: inherited %d answer(s) and %d direction(s) from #%d.%s"
                    % (rulings_n, directions_n, parent, suffix))
+        if free:
+            journal = ("Plan: your reply on the decided list (\"%s\") was not one of the two options, so the answers saved "
+                       "at the split of #%d are used, and your edit is kept as a note. %d answer(s) and %d direction(s) "
+                       "inherited." % (_short(words), parent, rulings_n, directions_n))
+    if words:
+        text.append("Your words on the decided list:\n" + words)
+        journal += " Your words are kept: \"%s\"." % _short(words)
     d["inherited_text"] = _join_text(*text)
     d["inherited"] = {"parent": parent, "choice": choice, "edited": edited, "rulings": rulings_n,
-                      "directions": directions_n}
+                      "directions": directions_n, "words": words}
     record.journal(ctx.flow, journal)
     _save(ctx, d)
 
 
 def _inherit_choice(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer]) -> None:
-    """Store the human's choice between the edited and the saved decided list, then apply it. No answer means 'edited'."""
+    """
+    Store the human's choice between the edited and the saved decided list, then apply it. No answer means 'edited'.
+    A reply in words (not one of the two options) keeps the saved answers, with the edit and the words as notes.
+    """
     state = dict(d.get("inherited") or {})
     a = answers.get(INHERIT_ID)
-    choice = a.option_id if a is not None and a.option_id in INHERIT_CHOICES else "edited"
+    words = ""
+    free = False
+    if a is None:
+        choice = "edited"
+    elif a.option_id in INHERIT_CHOICES:
+        choice = a.option_id
+        words = a.reason.strip()  # a grouped approval's reason is the system's text, so it is not kept
+        if a.in_group:
+            words = ""
+    else:
+        choice, free = "saved", True
+        words = " ".join(x for x in (a.text.strip(), "" if a.in_group else a.reason.strip()) if x)
     parent = state.get("parent")
     rec = split_record.read(ctx.repo, int(parent)) if parent is not None else None
     if rec is None:
         raise FlowStop("runner", "the split record for #%s is missing, so the inherited answers cannot be read" % parent)
-    _apply_inherit(ctx, d, rec, choice, str(state.get("edited") or ""))
+    _apply_inherit(ctx, d, rec, choice, str(state.get("edited") or ""), words=words, free=free)
+
+
+_SPLIT_FROM = re.compile(r"^Split from #(\d+)\.[ \t]*$", re.MULTILINE)  # the last line plan_split writes in a split body
+
+
+def _split_parent(body: str) -> Optional[int]:
+    """The parent number a split child's body names ('Split from #N.'), or None."""
+    m = _SPLIT_FROM.search(body)
+    return int(m.group(1)) if m else None
 
 
 def _seed_inherited(ctx: Ctx, d: Dict[str, Any]) -> None:
@@ -777,14 +827,29 @@ def _seed_inherited(ctx: Ctx, d: Dict[str, Any]) -> None:
     """
     if "inherited" in d:
         return
+    body = str((d.get("ticket_body") or {}).get("text") or "")
     rec = split_record.parent_of(ctx.repo, ctx.issue)
     if rec is None:
-        d["inherited"] = {"parent": None}
-        _save(ctx, d)
+        number = _split_parent(body)
+        if number is None and plan_split.DECIDED_HEADING not in body:
+            d["inherited"] = {"parent": None}  # not a split child: cached, so this is looked at once
+            _save(ctx, d)
+            return
+        # A split child whose record is not readable yet is not cached: a later run looks again. The parent's
+        # record is written after every child is filed, so this can be the window before it.
+        if number is not None and split_record.exists(ctx.repo, number):
+            record.journal(ctx.flow, "Plan: the split record for #%d could not be read, so nothing is inherited yet; "
+                                     "it is looked for again on the next run." % number)
+        else:
+            record.journal(ctx.flow, "Plan: the split record for this ticket was not found yet, so nothing is inherited "
+                                     "yet; resume the parent (#%s) to write it." % (number if number is not None else "?"))
         return
     parent = int(rec["parent"])
-    edited = plan_split.decided_section(str((d.get("ticket_body") or {}).get("text") or ""))
+    edited = plan_split.decided_section(body)
     filed = str((rec.get("decided_text") or {}).get(str(ctx.issue)) or "")
+    # Removing the whole section is an edit to an empty one, not a return to the saved answers.
+    if edited is None and _flat(filed, 10**9) not in ("", "(none)"):
+        edited = ""
     if edited is not None and _flat(edited, 10**9) != _flat(filed, 10**9):
         d["inherited"] = {"parent": parent, "choice": None, "edited": edited}
         answers = _settle(ctx, d, [_inherit_question(parent, edited, filed)], "inherit_edit", "plan_synthesis",

@@ -800,18 +800,25 @@ If this session restarts: read this file first, then continue from the first uni
     refusal says how to keep the files (commit them by hand) or discard them (revert them). A merge-stage command of a
     dead driver is refused, not killed (it may be merging the PR), and the PR state is read again after any stop.
 
-75. **Parent answers reach split children through a local split record, not the matcher (2026-12-17, #1144).**
-    When a plan is split, the parent's answers are not sent to the matcher. The split writes a local record,
-    `<tickets dir>/splits/<parent>.json` (`split_record.py`), that lists the children, the decided text and the
-    inherited rulings. Each child's plan stage seeds its own answer list from that record, so a child starts with
-    the parent's answers already in place and does not ask them again. The same rulings are written to the split
-    group's ledger, `epic-<parent>`, by `epic_rulings.backfill` before the children are filed. Backfill skips any
-    flow, question and answer that is already active, so a resumed split does not write them twice. A split record
-    defines the rulings group `epic-<parent>` until #1145 gives split groups their own home.
-    Decisions 57 and 58 are unchanged. Risk and purpose answers are carried only for the same question, and never
-    to a different question. The matcher still never reuses them: an inherited answer is a seed for the same
-    question, not a ruling applied to another. Under decision 58 a matcher suggestion still shows as a card, and
-    `questions.epic_answers` keeps its meaning.
+75. **Parent answers reach split children through a local split record and a rulings group (2026-12-17, #1144).**
+    When a plan is split, the parent's answers seed each child. The split writes a local record,
+    `<tickets dir>/splits/<parent>.json` (`split_record.py`), that lists the children, the decided text, the
+    inherited rulings and the directions. Each child's plan stage seeds its own answer list from that record, so a
+    child starts with the parent's answers already in place and does not ask them again. The record and the rulings
+    are written after every child is filed and linked, not before, and are retried when the parent is resumed; a
+    child should not be run until the parent stops with `split`. A child whose record is not there yet inherits
+    nothing, and that is not cached, so a later run looks again.
+    The same rulings (not the gap answers, which are about one ticket each) are also written to the split group's
+    ledger by `epic_rulings.backfill`. The group is the parent's own live epic group when one owns the parent, else
+    `epic-<parent>`. Backfill skips any flow, question, answer and answer text that is already active, so a resumed
+    split does not write them twice.
+    The epic matcher reads those rulings like any group ruling. Under `questions.epic_answers: suggest` (the default)
+    a matching parent answer shows as a suggestion on a child's card; under `apply` it can answer a child question
+    of the same kind, but never a `risk` or `purpose` question. Split siblings share one rulings group, so an answer
+    given in one child can be offered in another. Decisions 57 and 58 are otherwise unchanged; the overrule warning
+    names the sibling tickets (decision 58).
+    Split groups are not swept by Tower until #1145 registers the parent: heal's epic sweep reads only registry
+    epics, so open cards in split siblings are not re-checked against new rulings until then.
     Dependency lines: both providers now read `Depends on` and `Blocked by` through `provider.dependency_numbers`,
     which skips fenced code and accepts only issue references after the keyword. A line that mixes in other text
     is not a dependency.

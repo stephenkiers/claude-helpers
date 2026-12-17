@@ -15,14 +15,25 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 from scripts.flow3.split_record import InheritedRuling
 
 __all__ = ["SPLIT_ID", "MAX_BODY", "DECIDED_HEADING", "oversize", "validate_split", "split_question", "defuse",
-           "quote", "inherited_from_log", "ticket_bodies", "decided_section"]
+           "quote", "inherited_from_log", "ticket_bodies", "decided_section", "gap_ticket", "GAP_PREFIX",
+           "INHERIT_EDIT_ID"]
 
 SPLIT_ID = "plan-split"
 MAX_BODY = 60000  # GitHub's issue body limit, with room kept for the cut note
 DECIDED_HEADING = "## Already decided (do not ask again)"
 CONFIRM_ID = "plan-confirm"  # the plan's control choice; kept only when the human wrote free words or a reason
 CONFIRM_QUESTION = "Change you asked for before work started"
+INHERIT_EDIT_ID = "plan-inherit-edit"  # the child's choice between its edited and its saved decided list
+GAP_PREFIX = "split-ready-"  # the readiness gap cards: split-ready-<ticket index>-<n>
 WORK_NOTE = "(from the parent plan; background to check against current code)"
+
+
+def gap_ticket(question_id: str) -> Optional[int]:
+    """The ticket index a readiness gap card belongs to, read from its id 'split-ready-<ticket>-<n>'; None otherwise."""
+    parts = str(question_id or "").split("-")
+    if len(parts) == 4 and parts[:2] == ["split", "ready"] and parts[2].isdigit():
+        return int(parts[2])
+    return None
 
 
 def _units(plan: Mapping[str, Any]) -> List[Dict[str, Any]]:
@@ -177,7 +188,8 @@ def split_question(plan: Mapping[str, Any], split: Mapping[str, Any], limit: int
     why = str(split.get("why") or "").strip()
     if why:
         lines.append(why)
-    split_outcome = "The tickets are filed, linked in order, and this flow stops; each is then planned and run on its own."
+    split_outcome = ("The tickets carry your earlier answers. You may get one round of questions about gaps; then they "
+                     "are filed, linked in order, and this flow stops.")
     return {
         "id": SPLIT_ID,
         "question": "This plan has %d units, more than the %d this repo allows in one ticket. Split it into %d "
@@ -208,7 +220,8 @@ def defuse(text: str) -> str:
     from scripts.tower import addplan
 
     lines: List[str] = []
-    for line in str(text).split("\n"):
+    # splitlines, as the readers do: a lone CR or U+2028 also starts a new line for them.
+    for line in str(text).splitlines():
         hit = addplan._LINE.match(line) or addplan._TASK.match(line) or provider.DEPENDS.match(line)
         lines.append("> " + line if hit else line)
     return "\n".join(lines)
@@ -218,7 +231,7 @@ def quote(text: str) -> str:
     """Every line of the text prefixed with '> '. Empty text stays empty."""
     if not str(text).strip():
         return ""
-    return "\n".join("> " + line for line in str(text).split("\n"))
+    return "\n".join("> " + line for line in str(text).splitlines())
 
 
 def _dict_list(value: Any) -> List[Dict[str, Any]]:
@@ -239,17 +252,21 @@ def inherited_from_log(rows: Sequence[Mapping[str, Any]], flow_name: str, parent
     of the same (flow, id) before an overrule is dropped, so the overruling row's answer stands. The latest row per
     (id, question) is kept. Each kept row becomes an InheritedRuling, its answer_text the option label (or the free text)."""
     mine = [(i, r) for i, r in enumerate(rows) if isinstance(r, Mapping) and r.get("flow") == flow_name]
-    last_overrule: Dict[str, int] = {}
+    # Keyed by (id, question): question ids are reused for different questions (#1217).
+    last_overrule: Dict[Tuple[str, str], int] = {}
     for i, r in mine:
         if r.get("overruled") and r.get("id"):
-            last_overrule[str(r.get("id"))] = i
+            last_overrule[(str(r.get("id")), str(r.get("question") or ""))] = i
     picked: List[Tuple[int, InheritedRuling]] = []
     for i, r in mine:
         qid = str(r.get("id") or "")
         source = str(r.get("source") or "")
-        if not qid or qid == SPLIT_ID or qid.startswith("split-ready-"):
+        raw_question = str(r.get("question") or "")
+        # The child's own edited-section choice is about this ticket's text, not a decision to pass on.
+        if not qid or qid == SPLIT_ID or qid == INHERIT_EDIT_ID or qid.startswith(GAP_PREFIX):
             continue
-        if qid in last_overrule and i < last_overrule[qid]:
+        key = (qid, raw_question)
+        if key in last_overrule and i < last_overrule[key]:
             continue
         if not (source == "human" or source.startswith("epic:")):
             continue
@@ -257,9 +274,10 @@ def inherited_from_log(rows: Sequence[Mapping[str, Any]], flow_name: str, parent
         option_ids = {o["id"] for o in options}
         answer = str(r.get("answer") or "")
         answer_text = str(r.get("answer_text") or "")
-        reason = str(r.get("reason") or "").strip()
+        # A grouped approval's reason is text the system wrote, not the human's words.
+        reason = "" if r.get("answered_in_group") else str(r.get("reason") or "").strip()
         label = next((o["label"] for o in options if answer and o["id"] == answer), "")
-        question = str(r.get("question") or "")
+        question = raw_question
         if qid == CONFIRM_ID:
             free = bool(answer_text.strip()) and answer_text not in option_ids and answer_text != label
             if not (free or reason):
@@ -311,7 +329,8 @@ def _fit(build: Any, sanitize: Any) -> str:
     left: List[str] = []
     for stage in range(4):
         text, left = build(stage)
-        body = sanitize(text)
+        # defuse runs last: sanitize can delete a closing keyword and so bring a dependency line to the start of a line.
+        body = defuse(sanitize(text))
         note = _note(left)
         if len(body) + len(note) <= MAX_BODY:
             return body + note

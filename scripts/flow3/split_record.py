@@ -68,7 +68,17 @@ def _clean_child(row: Any) -> Optional[SplitChild]:
     return {"number": number, "title": title, "depends_on": depends_on}
 
 
+def exists(repo: str, parent: int) -> bool:
+    """True when the record file is there, whether or not it can be read (see `read`)."""
+    return _path(repo, parent).is_file()
+
+
 def read(repo: str, parent: int) -> Optional[SplitRecord]:
+    """
+    The record for `parent`, every field checked and defaulted, or None when the file is missing, unreadable, not a
+    JSON object, or its `parent` is not an int equal to the file's number. Use `exists` to tell a missing file from
+    an unreadable one.
+    """
     path = _path(repo, parent)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -76,31 +86,48 @@ def read(repo: str, parent: int) -> Optional[SplitRecord]:
         return None
     if not isinstance(data, dict):
         return None
+    stored = data.get("parent")
+    if not isinstance(stored, int) or isinstance(stored, bool) or stored != parent:
+        return None
     children_raw = data.get("children")
-    if not isinstance(children_raw, list):
-        children_raw = []
     children: List[SplitChild] = []
-    for row in children_raw:
+    for row in children_raw if isinstance(children_raw, list) else []:
         child = _clean_child(row)
         if child is not None:
             children.append(child)
-    rec = dict(data)
-    rec["children"] = children
-    return rec  # type: ignore[return-value]
+    rulings_raw = data.get("rulings")
+    rulings: List[InheritedRuling] = [r for r in rulings_raw if isinstance(r, dict)] if isinstance(rulings_raw, list) else []
+    directions_raw = data.get("directions")
+    directions = [str(x) for x in directions_raw if x is not None] if isinstance(directions_raw, list) else []
+    decided_raw = data.get("decided_text")
+    decided = {str(k): str(v) for k, v in decided_raw.items()} if isinstance(decided_raw, dict) else {}
+    return {
+        "parent": parent, "parent_flow": str(data.get("parent_flow") or ""),
+        "group_id": str(data.get("group_id") or ""), "children": children, "decided_text": decided,
+        "rulings": rulings, "directions": directions,
+    }
 
 
-def parent_of(repo: str, issue: int) -> Optional[SplitRecord]:
+def all_records(repo: str) -> List[SplitRecord]:
+    """Every readable record in the repo, in parent-number order (sorted by file name)."""
     directory = _dir(repo)
     if not directory.is_dir():
-        return None
+        return []
+    out: List[SplitRecord] = []
     for path in sorted(directory.glob("*.json")):
         try:
             parent = int(path.stem)
         except ValueError:
             continue
         rec = read(repo, parent)
-        if rec is None:
-            continue
+        if rec is not None:
+            out.append(rec)
+    return out
+
+
+def parent_of(repo: str, issue: int) -> Optional[SplitRecord]:
+    """The readable record that lists `issue` as a child, or None."""
+    for rec in all_records(repo):
         if any(child["number"] == issue for child in rec["children"]):
             return rec
     return None
