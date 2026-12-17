@@ -286,7 +286,8 @@ class Orchestrator:
         self.last_flow_count: Optional[int] = None
         self._ticks_run = 0  # ticks run by run_forever on this instance (drives BACKFILL_EVERY_TICKS)
         # issue -> (failed restart attempts, when to try again); in memory, so a restarted Tower tries afresh
-        self._restart_failures: dict[int, tuple[int, datetime]] = {}
+        # issue -> (shutdown record id, failed attempts, retry not before); a count of another record is ignored
+        self._restart_failures: dict[int, tuple[str, int, datetime]] = {}
 
     # ---- the one-per-repo lock ----------------------------------------------------------------------
     def acquire(self) -> None:
@@ -784,7 +785,12 @@ class Orchestrator:
             return "skipped", "it has moved on and is now %s" % what, False
         return entry.status, entry.reason, live
 
-    def _settle_shutdown(self, entries: tuple[shutdown.Entry, ...], now: datetime) -> tuple[list[int], int]:
+    def _restart_failure(self, issue: int, record_id: str) -> Optional[tuple[int, datetime]]:
+        """(failed attempts, retry not before) of this issue under this shutdown record, or None."""
+        failed = self._restart_failures.get(issue)
+        return None if failed is None or failed[0] != record_id else (failed[1], failed[2])
+
+    def _settle_shutdown(self, record: shutdown.Record, now: datetime) -> tuple[list[int], int]:
         """Bring this repo's recorded flows up to date (phase ``starting``). A dry run writes nothing.
 
         Returns the issues that may be resumed now (pending, no live driver, not held) and the number of
@@ -792,12 +798,16 @@ class Orchestrator:
         """
         restarts: list[int] = []
         waiting = 0
-        for entry in entries:
-            if entry.repo != self.repo or entry.status == "resumed":
+        for entry in record.entries:
+            if entry.repo != self.repo:
+                continue
+            if entry.status == "resumed":
+                self._restart_failures.pop(entry.issue, None)  # resumed by hand, say: its failures are over
                 continue
             try:
                 if not self._dry() and FlowDir.find(self.repo, entry.issue) is None:
                     shutdown.forget(self.repo, entry.issue)  # there is no flow left to report on
+                    self._restart_failures.pop(entry.issue, None)
                     continue
                 status, reason, live = self._settle_entry(entry, now)
                 if status != entry.status and not self._dry():
@@ -808,10 +818,12 @@ class Orchestrator:
                 if entry.status == "sent":
                     waiting += 1
                 continue
+            if status != "pending":
+                self._restart_failures.pop(entry.issue, None)
             if status == "sent":
                 waiting += 1
             elif status == "pending" and not live and not _launch_held(self.repo, entry.issue):
-                failed = self._restart_failures.get(entry.issue)
+                failed = self._restart_failure(entry.issue, record.id)
                 if failed is not None and now < failed[1]:
                     continue  # backing off: it takes no slot
                 if _agents_left(self.repo, entry.issue):
@@ -821,7 +833,7 @@ class Orchestrator:
                 restarts.append(entry.issue)
         return restarts, waiting
 
-    def _restart(self, issue: int, priority: int, now: datetime) -> None:
+    def _restart(self, issue: int, priority: int, now: datetime, record_id: str) -> None:
         """Resume one parked flow and record the outcome on its entry. A dry run records nothing."""
         if _launch_held(self.repo, issue) or _agents_left(self.repo, issue):
             return  # held, a shutdown began, or old agents showed up since the pick: it stays pending
@@ -839,10 +851,10 @@ class Orchestrator:
             if _launch_held(self.repo, issue):
                 return  # refused because it is held now: it stays pending, and this counts as no attempt
             if "resume refused" not in err:  # anything but the flow's own refusal (a busy flow, say) may pass
-                attempts = self._restart_failures.get(issue, (0, now))[0] + 1
+                attempts = (self._restart_failure(issue, record_id) or (0, now))[0] + 1
                 if attempts < tickets.MAX_LAUNCH_ATTEMPTS:
                     delay = min(tickets.BACKOFF_BASE_SECS * 2 ** (attempts - 1), tickets.BACKOFF_MAX_SECS)
-                    self._restart_failures[issue] = (attempts, now + timedelta(seconds=delay))
+                    self._restart_failures[issue] = (record_id, attempts, now + timedelta(seconds=delay))
                     return
         self._restart_failures.pop(issue, None)
         try:
@@ -919,12 +931,16 @@ class Orchestrator:
         except shutdown.ShutdownError as exc:
             log.warning("tower: %s: %s", self.repo, _one_line(exc))
             stopping = True
+        else:
+            # A cancelled shutdown begun again keeps its record id, so draining or no record drops the counts.
+            if record is None or record.phase == "draining":
+                self._restart_failures.clear()
         if record is not None and record.phase == "draining":
             stopping = True
         restarts: list[int] = []
         waiting = 0  # resumes already sent whose driver has not taken over: each holds a slot
         if record is not None and record.phase == "starting":
-            restarts, waiting = self._settle_shutdown(record.entries, now)
+            restarts, waiting = self._settle_shutdown(record, now)
             # Settling may have seen drivers take over since the last read: count slots from what is true now.
             flows = [f for f in reader.snapshot(self.repo).get("flows") or []
                      if isinstance(f, dict) and f.get("status") != "unreadable"]
@@ -947,8 +963,9 @@ class Orchestrator:
                                           closed=closed, exclude=held, restarts=restarts,
                                           launch_new=not paused)
             effective = tickets.effective_priorities(rows)
-            for issue in pick.get("resume", []):
-                self._restart(issue, effective.get(issue, tickets.PRIORITY_DEFAULT), now)
+            for issue in pick.get("resume", []):  # only ever non-empty with a starting record
+                assert record is not None
+                self._restart(issue, effective.get(issue, tickets.PRIORITY_DEFAULT), now, record.id)
             for tk in pick["launch"]:
                 res: Any = None
                 err: Optional[str]
