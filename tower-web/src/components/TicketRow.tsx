@@ -11,12 +11,13 @@ import {
   useRejected,
 } from "../drafts";
 import { sanitizeId, ticketDomId, useJump } from "../focus";
-import type {
-  Hold,
-  MergeAction,
-  NeedsEntry,
-  Receipt as ReceiptData,
-  Similar,
+import {
+  type Hold,
+  isPlacedHold,
+  type MergeAction,
+  type NeedsEntry,
+  type Receipt as ReceiptData,
+  type Similar,
 } from "../types";
 import { COMMAND_POLL_MS, isTerminal, useCommand } from "../useCommand";
 import { Card } from "./Card";
@@ -417,7 +418,10 @@ export function TicketRow(props: {
   const similarRef = useRef<Map<string, Similar[]>>(new Map());
 
   // The ticket's own hold first; otherwise the epic or repo hold covering it, so it can be released.
-  const covering = held?.find((h) => h.scope === "ticket") ?? held?.[0];
+  // A shutdown hold is never releasable, so it is only shown as text.
+  const placed = held?.filter(isPlacedHold) ?? [];
+  const covering = placed.find((h) => h.scope === "ticket") ?? placed[0];
+  const stopping = held?.find((h) => h.scope === "shutdown");
 
   // A card id never seen before means a new batch: forget the old receipt.
   const ids = entry.cards.map((c) => c.id);
@@ -530,6 +534,14 @@ export function TicketRow(props: {
         target={covering ? covering.target : entry.issue}
         held={covering}
       />
+      {stopping ? (
+        <p className="text-sm text-slate-600">{stopping.reason}</p>
+      ) : null}
+      {entry.shutdown_skip ? (
+        <p className="text-sm text-amber-800">
+          Not restarted after shutdown: {entry.shutdown_skip}
+        </p>
+      ) : null}
       <section
         id={bodyId}
         aria-labelledby={titleId}

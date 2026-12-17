@@ -1,6 +1,11 @@
 import { useState } from "react";
 import { formatDuration } from "../time";
-import type { Hold, Priority, RequirementLink } from "../types";
+import {
+  type Hold,
+  isPlacedHold,
+  type Priority,
+  type RequirementLink,
+} from "../types";
 import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
 import { HoldControl } from "./HoldControl";
@@ -26,6 +31,8 @@ export interface BoardItem {
   requiredBy?: number[];
   /** Holds covering this card's ticket (any scope); empty or absent when none. */
   held?: Hold[];
+  /** Why this card's flow was not restarted after a shutdown. */
+  shutdownSkip?: string;
 }
 
 export function TicketCard({
@@ -45,6 +52,7 @@ export function TicketCard({
   const blocked = requires.some((r) => !r.met);
   const heldBy = item.held ?? [];
   const held = heldBy.length > 0;
+  const placed = heldBy.find(isPlacedHold);
   // An epic is held through its members, so its card's control is the epic hold.
   const holdScope = item.isEpic ? "epic" : "ticket";
   const holdOnCard = heldBy.find(
@@ -87,7 +95,15 @@ export function TicketCard({
             data-testid={`held-${id}`}
             className="rounded bg-slate-200 px-1 text-slate-800"
           >
-            Held · {heldBy[0].scope}
+            {placed ? `Held · ${placed.scope}` : "Shutdown · waiting"}
+          </span>
+        ) : null}
+        {item.shutdownSkip ? (
+          <span
+            data-testid={`skipped-${id}`}
+            className="rounded bg-amber-100 px-1 text-amber-800"
+          >
+            Not restarted: {item.shutdownSkip}
           </span>
         ) : null}
         {!held &&

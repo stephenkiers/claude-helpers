@@ -66,7 +66,8 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
         best: dict[Any, dict[str, Any]] = {}
         # A flow stopped as held is parked by a human, not waiting on one: that stop is not Needs You. The one
         # exception is a held stop that no hold covers any more, which needs a resume. Everything else a held flow
-        # waits on (questions, merge gate, other stops) stays, carrying `held_by`.
+        # waits on (questions, merge gate, other stops) stays, carrying `held_by`. A flow not restarted after a
+        # shutdown stays listed with its reason (`shutdown_skip`), held or not.
         flow_rows = {f.get("name"): f for f in snap.get("flows") or [] if isinstance(f, dict)}
         for key, kind in _KIND_SOURCE:
             items = snap.get(key) or []
@@ -79,7 +80,8 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
                     continue
                 row = flow_rows.get(item.get("flow")) if item.get("flow") is not None else None
                 held_by = (row or {}).get("held_by") or []
-                if item.get("cls") == "held" and (row is None or held_by):
+                skipped = (row or {}).get("shutdown_skip")
+                if item.get("cls") == "held" and (row is None or held_by) and skipped is None:
                     continue
                 priority = prio_by_issue.get(issue, PRIORITY_DEFAULT)
                 parts = score.score_item(item, kind, effective.get(issue, PRIORITY_DEFAULT), now)
@@ -102,6 +104,8 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
                 }
                 if kind == "merge_gate":
                     best[issue]["head"] = item.get("head")
+                if skipped is not None:
+                    best[issue]["shutdown_skip"] = skipped
         entries.extend(best.values())
     entries.sort(key=_sort_key)
     n = max(0, top)

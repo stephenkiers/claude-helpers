@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from scripts.flow3 import hold as flow_hold
-from scripts.flow3 import inbox, record
+from scripts.flow3 import inbox, record, shutdown
 from scripts.flow3.state import FlowDir
 
 
@@ -108,6 +108,12 @@ def _load_holds(repo: str) -> Tuple[List[Any], Callable[[Any], List[Dict[str, An
                 covers = known is None or issue in known
             if covers:
                 out.append(h.to_dict())
+        if isinstance(issue, int):
+            # A draining (or unreadable) shutdown record, then the wait to be restarted; never both.
+            stopping = flow_hold._shutdown_hold(repo, issue)
+            waiting = stopping.to_dict() if stopping is not None else shutdown.waiting_entry(repo, issue)
+            if waiting is not None:
+                out.append(waiting)
         return out
 
     return holds, covering
@@ -144,6 +150,11 @@ def snapshot(repo: str) -> Dict[str, Any]:
             row["held_by"] = covering(issue) if isinstance(issue, int) and not done else []
         except Exception:  # a hold that cannot be resolved must not hide the flow
             row["held_by"] = []
+        issue = row.get("issue")
+        if isinstance(issue, int) and row.get("status") != "done":
+            skipped = shutdown.skip_reason(repo, issue)
+            if skipped is not None:
+                row["shutdown_skip"] = skipped
     for key in ("questions", "merge_gates", "stops"):
         out[key].sort(key=lambda r: str(r.get("since") or ""))
     return out
@@ -422,6 +433,9 @@ def flow_detail(repo: str, flow: str) -> Dict[str, Any]:
         "pr": pr if isinstance(pr, (str, dict, int)) else None,
         "stages": _stages(events), "journal": _journal(path), "calls": _calls(events),
     }
+    skipped = shutdown.skip_reason(repo, row["issue"]) if row["status"] != "done" else None
+    if skipped is not None:
+        out["shutdown_skip"] = skipped
     out.update(_checks(path, events))
     out.update(_heals_stops(events))
     out.update(_questions(path, flow, repo))
