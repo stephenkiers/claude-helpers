@@ -336,16 +336,24 @@ def backfill(repo: str, group_id: str, flow_name: str, issue: int, rows: Sequenc
     'gap'). A row whose flow, question_id, answer and answer_text already has an active ruling is skipped, so a
     resumed split writes nothing twice. Returns the number of rulings added.
     """
-    # Keyed by flow, question id, answer and answer text: question ids and option ids are reused, so the answer text
-    # tells two different answers apart.
-    have = {(str(r.get("flow")), str(r.get("question_id")), str(r.get("answer")), str(r.get("answer_text")))
+    # Keyed by flow, question id and option id. A free-text answer has no option, so it is keyed by its words instead.
+    # The option id is what the ledger row stores, so a reply already written by note_answer (whose text is the
+    # human's words, not the option label) matches its inherited copy and is not added twice.
+    def _key(flow: str, question_id: str, option_id: str, text: str) -> tuple:
+        if option_id:
+            return ("option", flow, question_id, option_id)
+        return ("text", flow, question_id, text)
+
+    have = {_key(str(r.get("flow")), str(r.get("question_id")), str(r.get("answer") or ""),
+                 str(r.get("answer_text") or ""))
             for r in active_rulings(read_rulings(repo, group_id))}
     added = 0
     for row in rows:
         source = str(row.get("source") or "")
         if not (source == "human" or source.startswith("epic:") or source == "gap"):
             continue
-        key = (flow_name, str(row.get("question_id")), str(row.get("option_id")), str(row.get("answer_text") or ""))
+        key = _key(flow_name, str(row.get("question_id")), str(row.get("option_id") or ""),
+                   str(row.get("answer_text") or ""))
         if key in have:
             continue
         add_ruling(repo, group_id, cast(AnsweredRuling, {
