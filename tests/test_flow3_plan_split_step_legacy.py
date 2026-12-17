@@ -26,10 +26,10 @@ os.environ["FLOW3_FAKE_LOG"] = str(LOG)
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import context, heal, repoconfig, runner  # noqa: E402
+from scripts.flow3 import context, heal, plan_split, repoconfig, runner  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.steps import plan_split_step, worktree  # noqa: E402
-from scripts.flow3.types import FlowStop  # noqa: E402
+from scripts.flow3.types import Answer, FlowStop  # noqa: E402
 
 _REAL_SLEEPS = (heal._sleep, runner._sleep)
 heal._sleep = lambda s: None  # type: ignore[assignment]
@@ -102,8 +102,9 @@ def calls_of(role):
 
 
 def run_split(issue, state, script_calls):
-    """Run check() on a stored split state; return (stop, {title: body}, plan data)."""
+    """Run check() on a stored split state; return (stop, {title: body}, plan data, card ids asked)."""
     ctx = make_ctx(issue)
+    asked = []
     for p in (SCRIPT, Path(str(SCRIPT) + ".consumed"), LOG):
         if p.exists():
             p.unlink()
@@ -119,28 +120,37 @@ def run_split(issue, state, script_calls):
 
     ctx.provider.create_issue = spy  # type: ignore[method-assign]
     stop = None
+
+    def settle(ctx_, d_, cards, *rest):
+        asked.extend(c["id"] for c in cards)
+        if [c["id"] for c in cards] == [plan_split.SPLIT_ID]:
+            return {plan_split.SPLIT_ID: Answer(plan_split.SPLIT_ID, "split", "Split", "human")}
+        return None
+
     try:
-        plan_split_step.check(ctx, d, lambda *a: None, save)
+        plan_split_step.check(ctx, d, settle, save)
     except FlowStop as exc:
         stop = exc
-    return stop, bodies, d
+    return stop, bodies, d, asked
 
 
 # Nothing filed: the stored proposal has no `tests`, so a new one is asked for and its tests are used.
-stop1, bodies1, d1 = run_split(
+stop1, bodies1, d1, asked1 = run_split(
     901, {"proposal": tickets(False), "choice": "split"},
     [{"role": "plan_split", "output": tickets(True)}])
 h.test_result("stored proposal without tests and nothing filed: re-proposed once, then filed",
               len(calls_of("plan_split")) == 1 and stop1 is not None and stop1.cls == "human"
               and all("tests" in t for t in d1["split"]["proposal"]["tickets"])
-              and set(bodies1) == {"Split A", "Split B"}, repr((stop1, list(bodies1))))
+              and set(bodies1) == {"Split A", "Split B"} and asked1 == [plan_split.SPLIT_ID],
+              repr((stop1, list(bodies1))))
 
 # Filing already started: no new proposal; each ticket says test specs were not assigned.
-stop2, bodies2, d2 = run_split(
+stop2, bodies2, d2, asked2 = run_split(
     902, {"proposal": tickets(False), "choice": "split", "filed": [{"intent": "file", "title": "Split A"}]}, [])
 h.test_result("stored proposal without tests and filing started: not re-proposed",
               len(calls_of("plan_split")) == 0 and stop2 is not None and stop2.cls == "human"
-              and set(bodies2) == {"Split A", "Split B"}, repr((stop2, list(bodies2))))
+              and set(bodies2) == {"Split A", "Split B"} and asked2 == [],
+              repr((stop2, list(bodies2))))
 h.test_result("filed bodies have a Tests section saying test specs were not assigned",
               all("Tests" in b and "not assigned" in b for b in bodies2.values()), repr(bodies2))
 
