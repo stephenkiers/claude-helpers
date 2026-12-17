@@ -24,6 +24,7 @@ from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from scripts.flow3 import detach, driver as driver_mod, engine, epic, hold, inbox, record, repoconfig, voice
 from scripts.flow3 import mainsweep, mustdo, principles, questions, scratch, ticket_metrics, tickets, tower_view, watch
+from scripts.flow3 import agents, shutdown
 from scripts.flow3 import profile as profile_mod
 from scripts.flow3 import stages as stages_mod
 from scripts.flow3.engine import FlowBusy
@@ -33,7 +34,7 @@ from scripts.flow3.provider import ProviderError
 from scripts.flow3.paths import flow_home
 from scripts.flow3.repoconfig import ConfigError
 from scripts.flow3.state import FlowDir
-from scripts.workflow.fsutil import LockHeld, nonblocking_flock
+from scripts.workflow.fsutil import LockHeld, nonblocking_flock, read_json_object
 from scripts.flow3.types import Event, FlowStop
 
 BuildCtx = Callable[[FlowDir], Any]
@@ -42,6 +43,8 @@ MERGED_ELSEWHERE_LEFT = 3
 LOCK_TRIES = 3
 LOCK_RETRY_SECS = 0.5
 RELEASE_WAIT_TRIES = 20  # about 10s for a driver that is just parking a held flow
+SHUTDOWN_POLL_SECS = 5.0
+SHUTDOWN_REPEAT_SECS = 60.0  # reprint an unchanged shutdown report this often, so the times stay current
 
 
 class CliError(Exception):
@@ -273,6 +276,11 @@ def _parser() -> argparse.ArgumentParser:
     _scope_args(p)
     p.add_argument("--dry-run", dest="dry_run", action="store_true", help="show what would happen; change nothing")
     _common(p)
+
+    p = sub.add_parser("shutdown", help="park every flow before its next stage and say when it is safe to restart; "
+                                        "kills nothing")
+    p.add_argument("--cancel", action="store_true", help="lift the shutdown; a live Tower resumes the parked flows")
+    p.add_argument("--dry-run", dest="dry_run", action="store_true", help="show what is running; change nothing")
 
     p = sub.add_parser("gate", help="show the merge gate screen")
     p.add_argument("issue", type=int)
@@ -1003,8 +1011,12 @@ def cmd_run(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx
     if not repoconfig.doctor_passed(root):
         raise CliError("doctor has not passed for this repo's current flow.yaml: run `%s doctor` first" % DRIVER)
     _warn_ignored_config(root)
-    title = _title_for(args, root)
     repo = _repo_of(args)
+    # Before anything is created: a draining (or unreadable) shutdown record refuses every start.
+    stopping = [h for h in hold.holds_for(repo, args.issue) if h.scope == hold.SHUTDOWN_SCOPE]
+    if stopping:
+        raise CliError("#%d was not started: %s" % (args.issue, hold.reason_text(stopping)))
+    title = _title_for(args, root)
     flow = FlowDir.create(repo, args.issue, title, root)
     priority = getattr(args, "priority", None)
     if priority is not None:
@@ -1113,10 +1125,261 @@ def _scope_repo(args: Any) -> Optional[str]:
     return None
 
 
+def _shutdown_banner() -> Optional[str]:
+    """One line saying where a shutdown stands, or None when there is none."""
+    try:
+        rec = shutdown.load()
+    except shutdown.ShutdownError as exc:
+        return "Shutdown: %s. No flow can start. Clear it with `%s shutdown --cancel`." % (exc, DRIVER)
+    if rec is None:
+        return None
+    waiting = sum(1 for e in rec.entries if e.status in ("pending", "sent"))
+    skipped = sum(1 for e in rec.entries if e.status == "skipped")
+    if rec.phase == "draining":
+        text = ("Shutdown: draining since %s; nothing new starts. %d flow(s) parked. `%s shutdown` shows progress, "
+                "`%s shutdown --cancel` lifts it." % (rec.created, waiting, DRIVER, DRIVER))
+    else:
+        text = "Shutdown: starting up; %d flow(s) waiting to be resumed by Tower." % waiting
+    return text + (" %d could not be resumed." % skipped if skipped else "")
+
+
 def cmd_status(args: Any) -> int:
     data = inbox.collect(_scope_repo(args))
-    print(json.dumps(data, indent=2, sort_keys=True) if args.json else inbox.status_table(data))
+    if args.json:
+        print(json.dumps(data, indent=2, sort_keys=True))
+        return 0
+    banner = _shutdown_banner()
+    if banner:
+        print(banner)
+    print(inbox.status_table(data))
     return 0
+
+
+# -- shutdown --------------------------------------------------------------------------------
+
+def _paused_repos() -> List[str]:
+    """The repos paused in Tower, from each control.json."""
+    try:
+        dirs = sorted(tower_view.tower_home().iterdir())
+    except OSError:
+        return []
+    return [d.name for d in dirs if (read_json_object(d / "control.json") or {}).get("paused")]
+
+
+def _elapsed(secs: float) -> str:
+    minutes = int(max(secs, 0) // 60)
+    if minutes < 1:
+        return "under a minute"
+    return "%dm" % minutes if minutes < 60 else "%dh %02dm" % (minutes // 60, minutes % 60)
+
+
+def _driver_marker(flow: FlowDir) -> Tuple[Optional[int], Optional[float]]:
+    """(pid, ts) of the flow's live driver: the newest of .driver.json and the launch marker whose pid is alive."""
+    found: List[Tuple[float, int]] = []
+    for name in (".driver.json", watch.LAUNCH_FILE):
+        doc = read_json_object(flow.path / name) or {}
+        pid, ts = doc.get("pid"), doc.get("ts")
+        if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1 or not isinstance(ts, (int, float)):
+            continue
+        try:
+            os.kill(pid, 0)
+        except PermissionError:
+            pass
+        except (OSError, OverflowError):
+            continue
+        found.append((float(ts), pid))
+    if not found:
+        return None, None
+    ts, pid = max(found)
+    return pid, ts
+
+
+def _shutdown_flow_report(flow: FlowDir) -> Tuple[List[str], bool]:
+    """What one flow means for a restart: (lines to show, whether it blocks the restart)."""
+    repo = flow.path.parent.name
+    label = "%s/%s" % (repo, flow.name)
+    lines: List[str] = []
+    blocking = False
+    status = stage = ""
+    try:
+        state = flow.flow_state()
+        status, stage = state.status, state.stage
+        label = "%s #%d" % (repo, int(flow.get("issue")))
+    except Exception as exc:  # one broken flow must not stop the report
+        lines.append("  %s: could not be read (%s: %s), so it is not confirmed safe."
+                     % (label, type(exc).__name__, exc))
+        blocking = True
+    live = False
+    records: List[Any] = []
+    try:
+        live = shutdown.driver_live(flow.path)
+        records = agents.live(flow.path / "agents")
+    except Exception as exc:
+        lines.append("  %s: its processes could not be checked (%s: %s), so it is not confirmed safe."
+                     % (label, type(exc).__name__, exc))
+        blocking = True
+    pid: Optional[int] = None
+    if live:
+        pid, ts = _driver_marker(flow)
+        lines.append("  %s  stage %s  driver pid %s%s" % (
+            label, stage or "?", pid if pid is not None else "unknown",
+            "  (running %s)" % _elapsed(time.time() - ts) if ts is not None else ""))
+    elif status == "running":
+        lines.append("  %s  stage %s: cut off and not recorded (marked running, but it has no live driver). "
+                     "`%s startup --recover` records it and a live Tower resumes it." % (label, stage, DRIVER))
+    elif records:
+        lines.append("  %s  stage %s: no live driver, but agents are still running." % (label, stage or "?"))
+    for rec in records:
+        lines.append("      agent %s  pid %d  process group %d" % (rec.role, rec.pid, rec.pgid))
+    if live or records:
+        blocking = True
+        kills = (["kill %d" % pid] if pid is not None else []) + ["kill -- -%d" % rec.pgid for rec in records]
+        if kills:
+            lines.append("      stuck? open Claude, or by hand: %s" % "; ".join(kills))
+    return lines, blocking
+
+
+def _shutdown_scan() -> Tuple[List[str], bool]:
+    """Every flow of every repo: (report lines, whether anything still blocks a restart)."""
+    lines: List[str] = []
+    blocking = False
+    for flow in FlowDir.all():
+        found, blocks = _shutdown_flow_report(flow)
+        lines += found
+        blocking = blocking or blocks
+    return lines, blocking
+
+
+def _print_safe() -> None:
+    print("Safe to restart.")
+    print("Epic sweeps and main checks are not tracked here: check for them yourself.")
+
+
+def _watch_shutdown() -> int:
+    """Report until nothing blocks a restart. It never times out. Without a terminal it reports once (exit 1 while
+    something is still running), so a script or an agent is not left hanging."""
+    follow = sys.stdout.isatty()
+    last: Optional[List[str]] = None
+    printed_at = 0.0
+    try:
+        while True:
+            lines, blocking = _shutdown_scan()
+            rec = shutdown.load()
+            if rec is None or rec.phase != "draining":
+                print("The shutdown was lifted elsewhere; stopped watching.")
+                return 1
+            # The "(running 5m)" suffix changes on its own, so it does not count as a change.
+            shape = [re.sub(r"  \(running [^)]*\)", "", line) for line in lines]
+            if shape != last or time.monotonic() - printed_at >= SHUTDOWN_REPEAT_SECS:
+                for line in lines:
+                    print(line)
+                last, printed_at = shape, time.monotonic()
+                if blocking:
+                    print("Not safe to restart yet. The shutdown stays in place; %s." % (
+                        "Ctrl-C only stops watching" if follow else "run `%s shutdown` again to check" % DRIVER))
+                    sys.stdout.flush()
+            if not blocking:
+                _print_safe()
+                return 0
+            if not follow:
+                return 1
+            time.sleep(SHUTDOWN_POLL_SECS)
+    except KeyboardInterrupt:
+        print("\nStopped watching. The shutdown stays in place; `%s shutdown --cancel` lifts it." % DRIVER)
+        return 1
+
+
+def _tower_live(repo: str) -> bool:
+    """True when a Tower that really sends commands (not a dry run) runs for the repo."""
+    try:
+        from scripts.tower import orchestrator  # lazy: flow3 needs Tower only to ask this
+        found = orchestrator.liveness(repo)
+    except Exception as exc:
+        print("warning: could not tell whether Tower is running for %s: %s" % (repo, exc), file=sys.stderr)
+        return False
+    return bool(found.get("alive")) and not found.get("dry_run")
+
+
+def _report_parked(entries: Any) -> None:
+    """Say what happens to each recorded flow once the shutdown is lifted. Resumes nothing."""
+    live: Dict[str, bool] = {}
+    for entry in entries:
+        name = "%s #%d" % (entry.repo, entry.issue)
+        if entry.status == "resumed":
+            continue
+        if entry.status == "skipped":
+            print("  %s: not resumed: %s" % (name, entry.reason))
+            continue
+        try:
+            if FlowDir.find(entry.repo, entry.issue) is None:
+                print("  %s: its flow no longer exists, so there is nothing to bring back." % name)
+                continue
+            holds = hold.holds_for(entry.repo, entry.issue)
+            if holds:
+                print("  %s stays held: %s" % (name, hold.reason_text(holds)))
+                continue
+        except Exception as exc:  # one broken flow must not stop the report
+            print("  %s could not be read: %s: %s" % (name, type(exc).__name__, exc))
+            continue
+        if entry.repo not in live:
+            live[entry.repo] = _tower_live(entry.repo)
+        if live[entry.repo]:
+            print("  %s: waiting for Tower to resume it." % name)
+        else:
+            print("  %s: no live Tower, so it stays parked. Start Tower live, or run: "
+                  "python3 -m scripts.flow3 resume %s %d --auto" % (name, entry.repo, entry.issue))
+
+
+def _cancel_shutdown(dry_run: bool) -> int:
+    try:
+        rec = shutdown.load()
+    except shutdown.ShutdownError as exc:
+        print(str(exc))
+        if dry_run:
+            print("Would clear the unreadable record. Nothing was changed.")
+            return 0
+        shutdown.clear()
+        print("Cleared the unreadable record. Which flows it had parked is lost: check `%s status` and resume any "
+              "that are stopped as held." % DRIVER)
+        return 0
+    if rec is None:
+        print("No shutdown is in progress.")
+        return 0
+    waiting = [e for e in rec.entries if e.status in ("pending", "sent")]
+    if dry_run:
+        print("Would lift the shutdown; %d parked flow(s) would be resumed by a live Tower. Nothing was changed."
+              % len(waiting))
+        return 0
+    if waiting:
+        shutdown.set_phase("starting")
+    else:
+        shutdown.clear()
+    print("Shutdown cancelled. A live Tower resumes the parked flows; flows still running carry on.")
+    _report_parked(rec.entries)
+    return 0
+
+
+def cmd_shutdown(args: Any) -> int:
+    """Start (or lift) a graceful shutdown. It parks flows through the record and signals no process."""
+    if args.cancel:
+        return _cancel_shutdown(args.dry_run)
+    paused = _paused_repos()
+    if args.dry_run:
+        lines, blocking = _shutdown_scan()
+        print("Would start a shutdown%s." % (" (paused repos: %s)" % ", ".join(paused) if paused else ""))
+        for line in lines:
+            print(line)
+        if not blocking:
+            print("Nothing is running now.")
+        print("Nothing was changed.")
+        return 0
+    try:
+        shutdown.begin(paused)
+    except shutdown.ShutdownError as exc:
+        raise CliError("%s. No flow can start while it is there; clear it with `%s shutdown --cancel`."
+                       % (exc, DRIVER))
+    print("Shutting down: nothing new starts, and each running flow parks before its next stage. Nothing is killed.")
+    return _watch_shutdown()
 
 
 def cmd_inbox(args: Any) -> int:
@@ -2030,6 +2293,8 @@ def main(argv: Optional[List[str]] = None,
             return cmd_hold(args)
         if cmd == "release":
             return cmd_release(args, stage_map, ctx_fn)
+        if cmd == "shutdown":
+            return cmd_shutdown(args)
         if cmd == "gate":
             return cmd_gate(args, ctx_fn)
         if cmd == "merge":
