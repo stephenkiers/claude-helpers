@@ -1560,6 +1560,22 @@ def _rebuttal(ctx: Ctx, cur: Doc, triage: Doc, by_id: Dict[str, Doc], views: Map
     return rb
 
 
+# A clear typed reading's option, by what the review does with it. `file_it` and `file_start` file nothing here: they
+# raise a follow-up card that puts the plan back to the person first.
+FREE_TEXT_ROUTES = {"fix": "fix", "leave": "defer", "defer": "defer",
+                    common.FILE_OPTION: "followup", common.FILE_START_OPTION: "followup"}
+
+
+def _raise_card(flow: FlowDir, cur: Doc, card: Doc, fid: str) -> None:
+    """Keep a follow-up or check card the review raised (cur['raised'], once per card id) and journal it."""
+    raised = list(cur.get("raised") or [])
+    if str(card.get("id")) not in {str(c.get("id")) for c in raised}:
+        raised.append(card)
+        cur["raised"] = raised
+        _save(flow, cur, "raised")
+        record.journal(flow, "Review finding %s: your words need a check (card %s)." % (fid, card.get("id")))
+
+
 def _apply_answers(ctx: Ctx, cur: Doc, triage: Doc, answers: Dict[str, Answer], by_id: Dict[str, Doc],
                    groups: Optional[Dict[str, List[str]]] = None) -> Tuple[Doc, List[str]]:
     """
@@ -1583,12 +1599,37 @@ def _apply_answers(ctx: Ctx, cur: Doc, triage: Doc, answers: Dict[str, Answer], 
             if item is None:
                 continue
             f = by_id[fid]
-            stored[fid] = {"option_id": a.option_id, "text": a.text, "source": a.source, "card": cid}
             if any(str(x.get("finding_id")) == fid for x in triage["doing_it"] + triage["deferred"]):
                 # A crash after the item reached its bucket but before it left needs_you: do not add it (or file
                 # its issue) a second time, only finish the move.
+                stored[fid] = {"option_id": a.option_id, "text": a.text, "source": a.source, "card": cid}
                 triage["needs_you"].remove(item)
                 continue
+            if a.free_text:
+                # Typed or dictated words: an agent reads them. A clear reading decides the finding; anything else
+                # raises a card and leaves the finding open in needs_you (nothing is filed here).
+                card = questions.build_card(ctx, STAGE, dict(item.get("question") or {}, id=fid))
+                reading = questions.read_free_text(ctx, STAGE, card, a)
+                if (item.get("deferral") or {}).get("private_security"):
+                    reading = dict(reading, clear=False)  # a held security finding is always checked with the person
+                if not reading["clear"] or reading["option_id"] not in FREE_TEXT_ROUTES:
+                    _raise_card(ctx.flow, cur, questions.clarify_card(card, a, reading), fid)
+                    continue
+                route = FREE_TEXT_ROUTES[reading["option_id"]]
+                if route == "followup":
+                    _raise_card(ctx.flow, cur, questions.followup_card(card, a, reading), fid)
+                    continue
+                stored[fid] = {"option_id": reading["option_id"], "text": a.text, "source": a.source, "card": cid}
+                if route == "fix":
+                    note = reading["instruction"] or _fix_text(f)
+                    triage["doing_it"].append({"finding_id": fid, "fix": "%s Human words: %s" % (note, a.text.strip()),
+                                               "files": _named_files(item, f) or [str(f.get("file") or "")]})
+                else:
+                    triage["deferred"].append({"finding_id": fid, "reason": "you answered: %s" % a.text.strip()})
+                _save(ctx.flow, cur, "filing")
+                triage["needs_you"].remove(item)
+                continue
+            stored[fid] = {"option_id": a.option_id, "text": a.text, "source": a.source, "card": cid}
             if a.option_id == "fix":
                 note = _fix_text(f)
                 if a.source == "human" and a.text.strip() and a.text.strip() != "Fix it":
