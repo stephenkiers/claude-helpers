@@ -108,7 +108,8 @@ def _carried(ctx: Ctx, d: Dict[str, Any]) -> Tuple[List[split_record.InheritedRu
     rulings (its gap answers only for this ticket, marked 'parent-gap') and directions when the saved answers were
     kept; the edited section as a direction when it was used instead. Empty when this ticket is not a split child.
     """
-    inh = d.get("inherited") if isinstance(d.get("inherited"), dict) else {}
+    inh_raw = d.get("inherited")
+    inh: Dict[str, Any] = inh_raw if isinstance(inh_raw, dict) else {}
     parent = inh.get("parent")
     if parent is None:
         return [], []

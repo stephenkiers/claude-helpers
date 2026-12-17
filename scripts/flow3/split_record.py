@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional, TypedDict
+from typing import Any, Dict, List, Optional, TypedDict, cast
 
 from scripts.flow3 import tickets
 from scripts.workflow.fsutil import atomic_write_text
@@ -96,7 +96,9 @@ def read(repo: str, parent: int) -> Optional[SplitRecord]:
         if child is not None:
             children.append(child)
     rulings_raw = data.get("rulings")
-    rulings: List[InheritedRuling] = [r for r in rulings_raw if isinstance(r, dict)] if isinstance(rulings_raw, list) else []
+    rulings: List[InheritedRuling] = (
+        [cast(InheritedRuling, r) for r in rulings_raw if isinstance(r, dict)] if isinstance(rulings_raw, list) else []
+    )
     directions_raw = data.get("directions")
     directions = [str(x) for x in directions_raw if x is not None] if isinstance(directions_raw, list) else []
     decided_raw = data.get("decided_text")
