@@ -20,7 +20,7 @@ the composition and the filing.
 """
 
 import json
-from typing import Any, Callable, Dict, List, NoReturn, Optional, Tuple
+from typing import Any, Callable, Dict, List, NoReturn, Optional, Tuple, cast
 
 from scripts.flow3 import epic_rulings, heal, plan_split, prompts, principles, record, schemas, split_record
 from scripts.flow3.context import Ctx
@@ -107,13 +107,23 @@ def _directions(ctx: Ctx, st: Dict[str, Any]) -> List[str]:
     return texts
 
 
+def _ready_state(st: Dict[str, Any]) -> Dict[str, Any]:
+    """The saved readiness result, or empty when there is none."""
+    ready = st.get("ready")
+    return ready if isinstance(ready, dict) else {}
+
+
+def _rulings_of(raw: Any) -> List[split_record.InheritedRuling]:
+    """The saved ruling rows, skipping anything that is not a row."""
+    return [cast(split_record.InheritedRuling, r) for r in raw or [] if isinstance(r, dict)]
+
+
 def _gap_rulings(st: Dict[str, Any]) -> List[split_record.InheritedRuling]:
     """The gap answers folded in so far (source 'gap')."""
-    ready = st.get("ready") if isinstance(st.get("ready"), dict) else {}
-    return [r for r in ready.get("answers") or [] if isinstance(r, dict)]
+    return _rulings_of(_ready_state(st).get("answers"))
 
 
-def _ticket_of(ruling: Dict[str, Any]) -> Optional[int]:
+def _ticket_of(ruling: split_record.InheritedRuling) -> Optional[int]:
     """The ticket index a gap answer belongs to, read from its card id 'split-ready-<ticket>-<n>'."""
     parts = str(ruling.get("question_id") or "").split("-")
     if len(parts) == 4 and parts[:2] == ["split", "ready"] and parts[2].isdigit():
@@ -235,7 +245,7 @@ def _readiness(ctx: Ctx, d: Dict[str, Any], settle: Settle, save: Save) -> Optio
     answered, or failed). Runs only when nothing has been filed and the check is not done yet.
     """
     st = _state(d)
-    ready = st.get("ready") if isinstance(st.get("ready"), dict) else {}
+    ready = _ready_state(st)
     if any(isinstance(r, dict) and r.get("number") for r in st.get("filed") or []) or ready.get("done"):
         return None
     tickets, _ = _compose(ctx, d)
@@ -273,7 +283,7 @@ def take_ready_answers(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer], 
     readiness check done. 'File as it is' keeps no ruling. The split choice is not changed.
     """
     st = _state(d)
-    ready = dict(st.get("ready") if isinstance(st.get("ready"), dict) else {})
+    ready = dict(_ready_state(st))
     meta = {str(m.get("id")): m for m in ready.get("gaps") or [] if isinstance(m, dict)}
     kept: List[split_record.InheritedRuling] = list(ready.get("answers") or [])
     for qid, a in answers.items():
@@ -407,7 +417,7 @@ def _write_record(ctx: Ctx, st: Dict[str, Any], filed: List[Dict[str, Any]], tic
     """
     group = epic_rulings.group_of(ctx.repo, ctx.issue)
     group_id = str((group or {}).get("id") or "epic-%d" % ctx.issue)
-    rulings = [r for r in st.get("rulings") or [] if isinstance(r, dict)]
+    rulings = _rulings_of(st.get("rulings"))
     rec: split_record.SplitRecord = {
         "parent": ctx.issue, "parent_flow": ctx.flow.name, "group_id": group_id,
         "children": [{"number": int(r["number"]), "title": str(r.get("title") or ""),
@@ -438,8 +448,8 @@ def file_and_stop(ctx: Ctx, d: Dict[str, Any], save: Save) -> NoReturn:
     if not st.get("done") and not isinstance(st.get("bodies"), list):
         _store_bodies(ctx, d, save)
     tickets = st.get("bodies") or []
-    ready = st.get("ready") if isinstance(st.get("ready"), dict) else {}
-    checked = ready.get("checked") is not False
+    ready = _ready_state(st)
+    checked =ready.get("checked") is not False
     filed: List[Dict[str, Any]] = st.setdefault("filed", [])
     if not st.get("done"):
         for k, ticket in enumerate(tickets):
