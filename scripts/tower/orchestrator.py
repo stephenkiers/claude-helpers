@@ -577,6 +577,8 @@ class Orchestrator:
             group = heals.group_of(self.repo, issue)
             if not text:
                 out: dict[str, Any] = {"ok": False, "error": "a rule needs some words"}
+            elif group is not None and group.get("split"):
+                out = {"ok": False, "error": "#%d is in a split group, which cannot take a rule" % issue}
             elif group is None or group.get("epic") != epic:
                 out = {"ok": False, "error": "#%d is not in epic #%d's group" % (issue, epic)}
             else:
