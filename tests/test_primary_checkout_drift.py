@@ -145,7 +145,23 @@ def _probe_fixture(tmpdir):
     return primary_path, ticket_path, baseline_path, planned_path, head_sha
 
 
-def _probe_compare(baseline_path, ticket_path, head_sha, planned_path, path_env=None, path_prefix=None, timeout=300):
+# Runs a script with one of its wait constants lowered, so a test does not sit out the real wait.
+_SHORT_WAIT = (
+    "import importlib.util, sys\n"
+    "path, name, secs = sys.argv[1:4]\n"
+    "spec = importlib.util.spec_from_file_location('under_test', path)\n"
+    "mod = importlib.util.module_from_spec(spec)\n"
+    "sys.modules[spec.name] = mod\n"
+    "spec.loader.exec_module(mod)\n"
+    "assert hasattr(mod, name), name\n"
+    "setattr(mod, name, float(secs))\n"
+    "sys.argv = [path] + sys.argv[4:]\n"
+    "sys.exit(mod.main())\n"
+)
+
+
+def _probe_compare(baseline_path, ticket_path, head_sha, planned_path, path_env=None, path_prefix=None, timeout=300,
+                   git_timeout=None):
     """Run the real compare subcommand as a subprocess.
     path_env replaces PATH outright; path_prefix is searched before the inherited PATH."""
     import os
@@ -158,7 +174,8 @@ def _probe_compare(baseline_path, ticket_path, head_sha, planned_path, path_env=
     script = REPO_ROOT / "scripts" / "primary-checkout-drift.py"
     return subprocess.run(
         [
-            sys.executable, str(script), "compare",
+            sys.executable, *(["-c", _SHORT_WAIT, str(script), "GIT_TIMEOUT", git_timeout]
+                             if git_timeout else [str(script)]), "compare",
             "--baseline", str(baseline_path),
             "--ticket-wt", str(ticket_path),
             "--start-sha", head_sha,
@@ -1681,6 +1698,7 @@ def main():
         try:
             result = _probe_compare(
                 baseline_path, ticket_path, head_sha, planned_path, path_prefix=stub_dir, timeout=300,
+                git_timeout="2",
             )
         except subprocess.TimeoutExpired:
             h.test_result(
