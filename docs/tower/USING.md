@@ -397,6 +397,9 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   ```
 
   A hold is a flow3 hold (`docs/v3/USING.md`, "Holds"), so Tower places and lifts it through the same store.
+  Tower queues the command and the repo's orchestrator runs it, so nothing is held until an orchestrator has
+  picked it up, and in dry run (the default) nothing is held at all. A release also resumes the held flows that
+  no other hold covers. To hold at once without an orchestrator, use `flow3 hold`.
   Pause and hold stay separate: resuming a paused repo does not lift a hold, and releasing a hold does not
   unpause a repo. Search a ticket by number or text; old done tickets appear while searching.
   A card with an unmet requirement has a red **B** in its corner; hover or focus it to list every

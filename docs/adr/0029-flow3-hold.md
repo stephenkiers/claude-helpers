@@ -17,9 +17,9 @@ confused with any of the three.
 ## Decision
 
 - **A `held` stop class.** A flow covered by a hold parks before its next stage with `stop.json` class
-  `held` and the events `held` `{stage, holds}`. `held` is one of `STOP_CLASSES`. Nothing resumes a held
-  flow on its own: `flow3 release` lifts the covering hold, and `resume` then continues the flow. Section 5
-  of the plan lists `held` as the fourth stop reason.
+  `held` and the events `held` `{stage, holds}`. `held` is one of `STOP_CLASSES`. A held flow is never
+  auto-resumed, and `resume` is refused while a hold covers it. Only a human's `flow3 release` continues it.
+  Section 5 of the plan lists `held` as the fourth stop reason.
 - **One file per scope, written atomically.** Holds live under `$FLOW3_HOME/<repo>/holds/`, one file per
   scope: `ticket-<n>.json`, `epic-<n>.json` or `repo.json`. Each file is written atomically (temporary file
   then rename), so a reader sees the old hold or the new one, never a torn file. A `Hold` records its id,
@@ -35,7 +35,8 @@ confused with any of the three.
   is therefore still stopped, and a gate that was stale is not a safety hole.
 - **Release semantics with overlapping scopes.** Scopes overlap (a ticket can be covered by its own hold, its
   epic's and the repo's). Releasing one scope lifts only that scope's hold. A flow stays held until every
-  covering hold is released. A release of a scope with no hold is a no-op.
+  covering hold is released. A release resumes, detached, each flow that is stopped `held` and that no other
+  hold covers, unless the normal resume checks refuse it. A release of a scope with no hold is a no-op.
 - **Pause stays separate.** The repo pause (`control.json`) keeps its meaning: it stops new launches only and
   running flows self-heal. A hold never sets or reads the pause flag, and unpausing never lifts a hold.
 - **Answers are kept while held.** A reply given to a held flow is saved and read as usual; the flow stays
@@ -44,7 +45,7 @@ confused with any of the three.
 ## Consequences
 
 - Humans can park work without losing it: a held flow keeps its state, its worktree and its answers, and
-  `flow3 release` followed by `resume` continues it at the stage where it parked.
+  `flow3 release` continues it at the stage where it parked.
 - The stop class `held` is distinct from the failure stops, so the inbox and the stop screen can say a flow is
   held rather than broken.
 - Because the engine is the only guard, Tower's preview can be slightly stale without risk. The cost is that

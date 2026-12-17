@@ -550,8 +550,9 @@ the merge gate as "your earlier answer in this flow (X)"; send back with notes n
 ## Holds
 
 A hold is a human pause on tickets. It is placed on one ticket, on an epic (its member tickets), or on a whole
-repo, and it stops those flows at their next stage boundary with stop class `held`. Nothing resumes a held flow
-on its own: `flow3 release` lifts the hold and only then can `resume` continue it.
+repo, and it stops those flows at their next stage boundary with stop class `held`. A held flow is never
+auto-resumed, and `resume` and `merge --merge` are refused while a hold covers it. `flow3 release` lifts the hold
+and resumes, in the background, the flows that no other hold covers.
 
 ```
 python3 -m scripts.flow3 hold 629 --repo-root <project> --reason "waiting on the API review"
@@ -567,7 +568,8 @@ python3 -m scripts.flow3 say --epic 600 --repo-root <project> use the v2 schema
   changes nothing.
 - `release [ISSUE | --epic N | --whole-repo] [--repo NAME] [--dry-run]`. A release lifts the hold on that
   scope only. A ticket covered by another hold (its own, its epic's or the repo's) stays held until every
-  covering hold is released.
+  covering hold is released. The output names the flows it resumed and those still held, with the reason
+  (another hold, or a refused resume such as a dirty worktree). `--dry-run` shows the same without changing anything.
 - `say [ISSUE | --epic N] TEXT...` gives a direction to one ticket, or to every member of an epic. Its text is
   kept with the flow like any `say`.
 
