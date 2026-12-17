@@ -51,8 +51,8 @@ class FlowDir:
 
 `state.json` top-level fields: `version` (1), `repo`, `issue`, `title`, `slug`, `repo_root`,
 `worktree`, `branch`, `base`, `pr` (null or `{number, url}`), `flow` (the `FlowState`, with `stop`
-as a dict or null), `data` (stage name to dict), `directions` (list of `{text, source, ts}`),
-`protected` (list of paths), `created`.
+as a dict or null), `data` (stage name to dict), `directions` (list of `{text, source, ts, verbatim}`,
+plus `fanout_id` on an entry sent by a fan-out), `protected` (list of paths), `created`.
 
 ## tickets.py
 
@@ -93,6 +93,40 @@ class RegistryCorrupt(ValueError)
 ```
 
 The per-repo ticket registry at `$FLOW3_HOME/<repo>/tickets.json` (default `~/.claude/flow3/<repo>/tickets.json`), owned by flow3; Tower writes it only through this module. Reads never create directories.
+
+## hold.py
+
+```python
+Scope = Literal["ticket", "epic", "repo"]
+SCOPES: Tuple[str, ...]                                # ("ticket", "epic", "repo")
+@dataclass(frozen=True)
+class Hold:
+    id: str; repo: str; scope: Scope; target: Optional[int]; reason: str; placed_at: str; placed_by: str
+    def to_dict(self) -> dict
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> "Hold"  # ValueError on a missing or ill-typed field
+def holds_dir(repo: str) -> Path                       # $FLOW3_HOME/<repo>/holds, not created
+def place(repo: str, scope: str, target: Optional[int], reason: str = "", placed_by: str = "human") -> Tuple[Hold, bool]
+def lift(repo: str, scope: str, target: Optional[int]) -> Optional[Hold]   # None when there was no file
+def active(repo: str) -> List[Hold]
+def holds_for(repo: str, issue: int) -> List[Hold]
+def epic_members(repo: str, epic: int) -> List[int]    # the epic row's `requires`, sorted; [] with no such epic row
+def covered(repo: str, scope: str, target: Optional[int]) -> List[int]     # ValueError "not an epic" with no epic row
+def reason_text(holds: Sequence[Hold]) -> str          # one line naming each hold and its release command
+```
+
+A hold is a human's instruction to park flows; nothing in the driver creates one. There is one JSON file
+per scope and target in `holds_dir`: `ticket-<n>.json`, `epic-<n>.json` or `repo.json`, holding
+`Hold.to_dict()`. A `repo` hold has a null `target`; the others need a positive issue number.
+
+- `place` returns `(hold, True)` when new, or `(existing, False)` when a readable hold is already there.
+  It replaces an unreadable file.
+- A hold file that cannot be read, or whose contents do not match its name and repo, still counts as a
+  hold (fail closed). `lift` removes it and reports it as a hold.
+- Epic membership is resolved on each call. When the registry cannot be read cleanly, `holds_for` counts an
+  epic hold as covering, while `epic_members` and `covered` raise `tickets.RegistryCorrupt`.
+- `covered` with `repo` scope is the queued non-epic tickets plus the flows that are not done; an
+  unreadable flow counts as covered.
 
 ## driver.py
 
@@ -175,6 +209,11 @@ Feeds `event` to `driver.step`, saves the state, performs the action, and loops 
 `stage_failed` event. Any other exception becomes a `stage_failed` with class `runner`, the traceback
 saved under the flow directory as evidence. `stop` writes `stop.json` (`record.write_stop`), a journal
 entry, and a `stop` event. Every stage start and end is an event.
+
+Before a stage starts, `run_flow` reads `hold.holds_for`; a check that cannot run counts as a hold. A held flow
+does not call the stage: it stops with class `held` (in `stop.json`), and its resume command is the release
+command. Hold events in `events.jsonl`: `held` (`stage`, `holds`), written by the engine; `hold_placed` (`hold`) and
+`hold_released` (`hold`), written by `flow3 hold` and `flow3 release`.
 
 ## record.py
 
@@ -475,9 +514,13 @@ its own working data and returns `StageResult("needs_human")`. When the stage is
 
 ```python
 def interpret(ctx: Ctx, text: str, cards: List[Dict[str, Any]]) -> Dict[str, Any]   # schemas.VOICE output
-def say(flow: FlowDir, text: str, source: str = "say") -> None                      # save verbatim, add a direction
+def say(flow: FlowDir, text: str, source: str = "say", fanout_id: str = "") -> None  # save verbatim, add a direction
+def has_fanout(flow: FlowDir, fanout_id: str) -> bool                               # False for an empty id
 def directions_text(flow: FlowDir) -> str                                           # for prompts; "" when none
 ```
+
+A non-empty `fanout_id` is stored on the direction entry. `has_fanout` is true only when the flow's latest
+direction carries that id, so a re-run of the same fan-out (`flow3 say --epic`) skips the flow.
 
 ## prompts.py
 

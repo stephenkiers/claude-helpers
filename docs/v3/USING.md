@@ -589,6 +589,45 @@ kind (not `risk` or `purpose`) is checked against your earlier answers by the sa
 (`questions.epic_answers: off` turns that check off). A reused answer is journaled (`answer_reused`) and listed at
 the merge gate as "your earlier answer in this flow (X)"; send back with notes naming the id to change it.
 
+## Holds
+
+A hold is a human pause on tickets. It is placed on one ticket, on an epic (its member tickets), or on a whole
+repo, and it stops those flows at their next stage boundary with stop class `held`. A held flow is never
+auto-resumed, and `resume` and `merge --merge` are refused while a hold covers it. `flow3 release` lifts the hold
+and resumes, in the background, every held flow that no hold covers any more.
+
+```
+python3 -m scripts.flow3 hold 629 --repo-root <project> --reason "waiting on the API review"
+python3 -m scripts.flow3 hold --epic 600 --repo-root <project> --say "use the v2 schema"
+python3 -m scripts.flow3 hold --whole-repo --repo-root <project> --dry-run
+python3 -m scripts.flow3 release 629 --repo-root <project>
+python3 -m scripts.flow3 release --epic 600 --repo-root <project>
+python3 -m scripts.flow3 say --epic 600 --repo-root <project> use the v2 schema
+```
+
+- `hold [ISSUE | --epic N | --whole-repo] [--repo NAME] [--reason TEXT] [--by NAME] [--say TEXT] [--dry-run]`.
+  `--say` gives a direction to the covered flows in the same step. The hold is placed first: if a message
+  delivery fails, the hold stays in place and the command exits 1, naming how many failed. `--dry-run` lists the
+  covered tickets and changes nothing. A whole-repo hold also covers queued tickets that have no flow yet; a
+  message reaches only tickets that already have a flow.
+- `release [ISSUE | --epic N | --whole-repo] [--repo NAME] [--dry-run]`. A release lifts the hold on that
+  scope only. A ticket covered by another hold (its own, its epic's or the repo's) stays held until every
+  covering hold is released. The output names the flows it resumed and those still held, with the reason
+  (another hold, or a refused resume such as a dirty worktree). `--dry-run` shows the same without changing anything.
+  It also resumes flows that an earlier release left stopped as `held`, even when nothing is held at the named scope
+  any more. One flow that fails does not stop the others; the command exits 1 if any failed. Paths you had already
+  granted a parked flow are granted again when it resumes.
+- `say [ISSUE | --epic N] TEXT...` gives a direction to one ticket, or to every member of an epic. Its text is
+  kept with the flow like any `say`. Repeating the same message at the same scope does not add it again while it is
+  still the flow's latest direction.
+
+A running flow finishes its current step first; the hold takes effect at the next stage boundary (`status` shows
+"will hold after this step" until then). The flow
+records a `hold_placed` event when the hold goes on, and a `held` event with the stage when it parks. Answers given while a flow is held are
+kept: the reply is saved and read as usual, and the flow stays parked until it is released. Holds are stored one
+file per scope under `$FLOW3_HOME/<repo>/holds/` (`ticket-<n>.json`, `epic-<n>.json`, `repo.json`), written
+atomically. Pausing a repo from Tower stops only new launches and is separate from a hold.
+
 ## The merge gate
 
 Nothing merges without you. At the gate:

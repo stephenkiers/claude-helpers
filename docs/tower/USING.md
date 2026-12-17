@@ -394,7 +394,33 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
 - **Board.** One column per stage (queued, worktree, plan, spec tests, implement, review, fix, ship,
   merge gate, done, stopped), one card per ticket, with the time in its current state counting
   live. Change a ticket's priority from its card (presets urgent 100, high 65, normal 30, low 10; any other number shows as is); the priority filter picks a band (100 urgent, 65-99 high, 30-64 normal, 0-29 low); open a card to see its timeline of state changes.
-  Pause a repo from its chip: that stops new launches but leaves running flows alone. Search a ticket by number or text; old done tickets appear while searching.
+  Pause a repo from its chip: it stops new launches only. Running flows and their self-heals carry on, and
+  unpausing the repo lifts it.
+  **Hold** is different. It parks running flows at their next step, blocks launches and heals of the tickets
+  it covers, and lasts until released. Hold a ticket, an epic's members, or the whole repo from its control
+  (the Board card's and epic's Hold button, the repo chip's Hold all flows button, or the ticket row). The
+  control asks first, lists the tickets it covers, and shows Held with a Release button while a hold is on.
+  Terminal equivalents:
+
+  ```sh
+  python3 -m scripts.tower hold 629 --repo claude-helpers --reason "waiting on API review"
+  python3 -m scripts.tower hold --epic 600 --repo claude-helpers
+  python3 -m scripts.tower hold --whole-repo --repo claude-helpers
+  python3 -m scripts.tower release 629 --repo claude-helpers
+  python3 -m scripts.tower release --epic 600 --repo claude-helpers
+  ```
+
+  A hold is a flow3 hold (`docs/v3/USING.md`, "Holds"), so Tower places and lifts it through the same store.
+  Tower queues the command and the repo's orchestrator runs it, so nothing is held until an orchestrator has
+  picked it up, and in dry run (the default) nothing is held at all. A release also resumes every held flow that
+  no hold covers any more, including ones an earlier release left stopped. To hold at once without an
+  orchestrator, use `flow3 hold`. The command's receipt shows the end of flow3's output, which names what was
+  resumed, what is still held and what failed.
+  A held flow still shows its questions, merge gate and other stops in Needs you, with a Release button. The
+  `held` stop itself is hidden while a hold covers the flow; if the hold is gone and the flow is still stopped,
+  it shows in Needs you and raises an alert. A whole-repo hold also covers queued tickets that have no flow yet.
+  Pause and hold stay separate: resuming a paused repo does not lift a hold, and releasing a hold does not
+  unpause a repo. Search a ticket by number or text; old done tickets appear while searching.
   A card with an unmet requirement has a red **B** in its corner; hover or focus it to list every
   requirement with number, title and stage. Met ones are struck through, and an unmet one Tower does not
   hold says "not queued". An epic whose requirements are all met says **ready to close**.
@@ -580,6 +606,7 @@ recorded yet` instead of rows.
 | `$TOWER_HOME/<repo>/commands/`, `commands-running/`, `commands-done/`, `commands-rejected/` | queued, claimed, finished and refused commands |
 | `$TOWER_HOME/<repo>/receipts/` | what each reply, answer, resume and merge did |
 | `$TOWER_HOME/<repo>/control.json` | paused flag and repo root |
+| `$FLOW3_HOME/<repo>/holds/` | human holds, one file per scope (`ticket-<n>.json`, `epic-<n>.json`, `repo.json`), written atomically; see `docs/v3/USING.md`, "Holds" |
 | `$TOWER_HOME/<repo>/orchestrator.lock` | held while an orchestrator runs |
 | `$TOWER_HOME/<repo>/orchestrator.json` | the orchestrator's pid, running flag, last tick and last error, plus `last_tick_ms`, `last_read_ms` and `poll_secs` |
 | `$TOWER_HOME/<repo>/timings.jsonl` | tick and snapshot durations (bounded: trimmed to the newest 2000 records once it passes 2500) |

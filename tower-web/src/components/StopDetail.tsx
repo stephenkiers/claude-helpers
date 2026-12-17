@@ -1,9 +1,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
-import { getFlowLog } from "../api";
+import { useState, type ReactNode } from "react";
+import { getFlowLog, holdPreview } from "../api";
 import type { StopBlocked } from "../types";
 import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
+import { HoldControl } from "./HoldControl";
 
 /** Far past any real stop's evidence; a bound for a runaway string, not a display limit. */
 export const EVIDENCE_MAX_CHARS = 100_000;
@@ -365,7 +366,47 @@ export function CommitResume(props: {
   );
 }
 
-/** The recovery actions of one stop: commit first when dirty, else the blocked-fixer pair or Resume. */
+/** A held stop: Release for each covering hold, since resume is refused under one; `uncovered` once none is left. */
+function HeldActions(props: {
+  repo: string;
+  issue: number;
+  uncovered: ReactNode;
+}) {
+  const { repo, issue, uncovered } = props;
+  const q = useQuery({
+    queryKey: ["held-stop", repo, issue],
+    queryFn: () => holdPreview(repo, "ticket", issue),
+    // A release, from here or from the CLI, shows up without a reload.
+    refetchInterval: 5000,
+  });
+  if (!q.data)
+    return q.isError ? (
+      <p className="text-sm text-red-700">Could not load the holds.</p>
+    ) : (
+      <p className="text-sm text-slate-500">Checking holds...</p>
+    );
+  const holds = q.data.covers.find((c) => c.issue === issue)?.held_by ?? [];
+  if (holds.length === 0) return <>{uncovered}</>;
+  return (
+    <div className="space-y-2" data-testid="stop-held">
+      <p className="text-sm text-amber-800">
+        This flow is held. Release the hold to let it continue.
+      </p>
+      {holds.map((h) => (
+        <HoldControl
+          key={h.id}
+          repo={repo}
+          scope={h.scope}
+          target={h.target}
+          held={h}
+        />
+      ))}
+    </div>
+  );
+}
+
+/** The recovery actions of one stop: Release when held, else commit first when dirty, else the blocked-fixer pair or
+ *  Resume. */
 export function StopActions(props: {
   repo: string;
   issue: number;
@@ -402,6 +443,14 @@ export function StopActions(props: {
     blocked?.needs === "other_file" &&
     blocked.files.length > 0 &&
     !blocked.released;
+  if (cls === "held")
+    return (
+      <HeldActions
+        repo={repo}
+        issue={issue}
+        uncovered={<StopActions {...props} cls={null} />}
+      />
+    );
   if (gitInProgress)
     return <GitInProgressNote what={gitInProgress} branch={branch} />;
   if (dirty && dirty.length > 0)

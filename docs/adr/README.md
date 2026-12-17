@@ -104,6 +104,10 @@ to North Star Nick).
   git repo holding personal and per-project principles, linked into `~/.claude` and the config home;
   one write gate with `include` / `principles-only` / `exclude` modes; commit and push are separate, and
   push fails closed unless the GitHub remote is private; GitHub only for now; `--check` reports drift
+- [ADR-0029: flow3 hold — a human pause on in-flight flows](0029-flow3-hold.md) — Status Proposed; a `held`
+  stop class (the fourth stop reason in PLAN section 5), one atomic file per scope under `$FLOW3_HOME/<repo>/holds`,
+  epic membership resolved when read, the engine stage-boundary check as the sole guard, human-only placement,
+  overlapping-scope release, and pause kept separate
 
 ## Format
 

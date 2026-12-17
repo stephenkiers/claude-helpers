@@ -47,7 +47,16 @@ Pass the human's arguments through to the driver as they typed them. The surface
 - `run <issue> [--priority N] [--detach]`, `resume <issue> [--detach]`. `--priority N` sets the ticket's priority before the flow starts: a whole number 0-100 (higher runs first), or one of `urgent`, `high`, `normal`, `low` (100, 65, 30, 10) in any case. A new flow with no `--priority` gets 30; an existing ticket keeps its stored number.
 - `priority <issue> <n>`: set a ticket's priority (same values as `--priority`) without starting anything. The reply names the repo key it wrote to and the ticket's state. A change takes effect at the next step Tower starts; a driver already running keeps the value it was launched with. There is no `<issue> priority <n>` form.
 - `status`, `inbox`: add `--json` for machine output
-- `reply`, `answer <issue>`, `say <issue> <text>`
+- `reply`, `answer <issue>`, `say <issue> <text>`, `say --epic N <text>`
+- `hold [ISSUE | --epic N | --whole-repo] [--repo NAME] [--reason TEXT] [--by NAME] [--say TEXT] [--dry-run]`,
+  `release [ISSUE | --epic N | --whole-repo] [--repo NAME] [--dry-run]`: a human hold parks covered flows at
+  their next stage boundary (stop class `held`). Nothing auto-resumes them, and `resume` and `merge --merge` are
+  refused while held. `release` lifts the hold and itself resumes, in the background, the flows no other hold
+  covers, so do not run `resume` after it; watch each one it lists as resumed (see "Watching a flow"). A running
+  flow finishes its current step first. Answers given while held are kept.
+  Examples: `hold 629 --reason "waiting on API review"`, `hold --epic 600 --say "use the v2 schema"`,
+  `release --epic 600`, `say --epic 600 use the v2 schema`. Only the human places or lifts a hold; never run
+  `hold` or `release` on the human's behalf unless they ask for it.
 - `gate <issue>`, `merge <issue> --merge | --send-back NOTES | --stop [NOTES]`
 - `overrule <issue> <question> <option> --reason TEXT`
 - `stop-screen <issue>`, `why <issue> <query>`

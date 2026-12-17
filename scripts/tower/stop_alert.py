@@ -44,7 +44,10 @@ class StopAlerter:
         """
         failed_repos = set(repo_errors)
         failed_flows = set(unreadable)
-        stops = [e for e in entries if e.get("kind") == "stop"]
+        # A held flow is parked on purpose: it is not a failure and never alerts. A held stop that no hold covers any
+        # more (an empty `held_by`) is stranded, and alerts like any other stop.
+        stops = [e for e in entries
+                 if e.get("kind") == "stop" and (e.get("cls") != "held" or e.get("held_by") == [])]
         keys = {(e.get("repo"), e.get("issue"), e.get("flow"), e.get("since")): e for e in stops}
         fresh = [e for k, e in keys.items() if k not in self._seen]
         remembered: dict[tuple[Any, ...], int] = {}

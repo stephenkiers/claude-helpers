@@ -13,7 +13,22 @@ export type CommandKind =
   | "set_priority"
   | "pause"
   | "retire_precedent"
-  | "make_rule";
+  | "make_rule"
+  | "hold"
+  | "release";
+
+export type HoldScope = "ticket" | "epic" | "repo";
+
+/** A hold on a ticket, an epic's group or the whole repo (scripts/flow3/hold.py `Hold`). */
+export interface Hold {
+  id: string;
+  repo: string;
+  scope: HoldScope;
+  target: number | null;
+  reason: string;
+  placed_at: string;
+  placed_by: string;
+}
 
 /** A whole number 0-100 (scripts/flow3/tickets.py); higher runs first. */
 export type Priority = number;
@@ -129,6 +144,8 @@ export interface NeedsEntry {
   enriched?: boolean;
   /** On merge gates: flow3's recorded ship head, or null when none is recorded. */
   head?: string | null;
+  /** The holds covering this entry's flow; empty when none. */
+  held_by?: Hold[];
   /** The Needs You score (scripts/flow3/score.py): the sum of score_parts; the server orders by it. */
   score?: number;
   /** The score's whole-number parts; `priority` is the effective (inherited) priority. */
@@ -215,6 +232,8 @@ export interface ReadableFlowRow {
   last_activity?: string;
   alive?: boolean;
   cost_usd?: number;
+  /** Holds covering this flow's ticket; absent or empty when none. */
+  held_by?: Hold[];
 }
 
 /** A flow whose state could not be read (reader.py `_unreadable`): no issue, title or stage. */
@@ -305,6 +324,29 @@ export interface CommandPayloads {
   retire_precedent: { decision_key: string; retired: boolean };
   /** A stated rule for epic `epic`'s ledger; `issue` must be in that epic's group. */
   make_rule: { issue: number; epic: number; text: string };
+  hold: {
+    scope: HoldScope;
+    target?: number;
+    reason?: string;
+    /** A message sent to every ticket the hold covers. */
+    say?: string;
+  };
+  release: { scope: HoldScope; target?: number };
+}
+
+/** GET /api/hold-preview: what a hold would cover, and any hold already in place. */
+export interface HoldPreview {
+  scope: HoldScope;
+  target: number | null;
+  covers: {
+    issue: number;
+    title: string | null;
+    status: string | null;
+    stage: string | null;
+    running: boolean;
+    held_by: Hold[];
+  }[];
+  existing: Hold | null;
 }
 
 export type MergeAction =
@@ -350,6 +392,8 @@ export interface Snapshot {
   dry_run?: boolean;
   /** Optional: repos whose orchestrator is paused. */
   paused?: Record<string, boolean>;
+  /** Holds in place, by repo. The server always sends it; optional so older fixtures still type. */
+  holds?: Record<string, Hold[]>;
   /** Optional: queued and tracked tickets per repo. */
   tickets?: Record<string, TicketRow[]>;
   /** Per repo: whether an orchestrator holds the repo lock, and its last tick error. */
@@ -433,6 +477,8 @@ export interface TicketRow {
   state: string;
   attempts?: number;
   last_error?: string;
+  /** The holds covering this ticket; empty when none or when it is finished. */
+  held_by?: Hold[];
 }
 
 export interface TimelineRow {
@@ -452,6 +498,8 @@ export interface Receipt {
   error?: string | null;
   dry_run?: boolean;
   kind?: string;
+  /** Hold and release only: the end of what flow3 printed. */
+  output?: string;
   cards: {
     card: string;
     question: string;

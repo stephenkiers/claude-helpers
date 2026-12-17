@@ -97,6 +97,33 @@ class Gateway:
         """Add a stated rule to an epic group's ledger (the text goes on stdin, never as an option)."""
         return self._go(["epic", "rule", repo, str(epic)], stdin_bytes=text.encode("utf-8"))
 
+    @staticmethod
+    def _scope_args(scope: str, target: Optional[int]) -> List[str]:
+        """The flow3 scope words: an issue number, --epic N, or --whole-repo."""
+        if scope == "ticket":
+            return [str(target)]
+        if scope == "epic":
+            return ["--epic", str(target)]
+        if scope == "repo":
+            return ["--whole-repo"]
+        raise ValueError("unknown hold scope: %r" % (scope,))
+
+    def hold(self, repo: str, scope: str, target: Optional[int], reason: str,
+             say: Optional[str] = None) -> Dict[str, Any]:
+        """Hold a ticket, an epic group or the whole repo (flow3 parks each flow at its next stage boundary)."""
+        # --opt=value keeps text that starts with "-" from being read as an option (see the module docstring).
+        args = ["hold"] + self._scope_args(scope, target) + ["--repo", repo, "--reason=%s" % reason, "--by", "tower"]
+        if say:
+            args.append("--say=%s" % say)
+        return self._go(args)
+
+    def release(self, repo: str, scope: str, target: Optional[int]) -> Dict[str, Any]:
+        """Lift a hold on a ticket, an epic group or the whole repo."""
+        # A release resumes every held flow in turn and may wait for each one to let go, so it gets the long limit:
+        # a kill part-way would leave flows lifted but not resumed.
+        return self._go(["release"] + self._scope_args(scope, target) + ["--repo", repo],
+                        timeout=self.answer_timeout)
+
 
     def release_resume(self, repo: str, issue: int, priority: Optional[int] = None) -> Dict[str, Any]:
         return self._go(["resume", repo, str(issue), "--release", "--detach"],

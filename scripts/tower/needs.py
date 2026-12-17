@@ -64,6 +64,10 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
         effective = effective_priorities(_plain_requires(rows))  # type: ignore[arg-type]
         epic_by_issue = epic_labels(tickets.get(repo, []))
         best: dict[Any, dict[str, Any]] = {}
+        # A flow stopped as held is parked by a human, not waiting on one: that stop is not Needs You. The one
+        # exception is a held stop that no hold covers any more, which needs a resume. Everything else a held flow
+        # waits on (questions, merge gate, other stops) stays, carrying `held_by`.
+        flow_rows = {f.get("name"): f for f in snap.get("flows") or [] if isinstance(f, dict)}
         for key, kind in _KIND_SOURCE:
             items = snap.get(key) or []
             if kind == "merge_gate":  # newest flow first: the same (created, flow) key as Orchestrator._flow_for
@@ -72,6 +76,10 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
             for item in items:
                 issue = item.get("issue")
                 if issue in best:
+                    continue
+                row = flow_rows.get(item.get("flow")) if item.get("flow") is not None else None
+                held_by = (row or {}).get("held_by") or []
+                if item.get("cls") == "held" and (row is None or held_by):
                     continue
                 priority = prio_by_issue.get(issue, PRIORITY_DEFAULT)
                 parts = score.score_item(item, kind, effective.get(issue, PRIORITY_DEFAULT), now)
@@ -88,6 +96,7 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
                     "dirty_protected": item.get("dirty_protected") or [],
                     "git_in_progress": item.get("git_in_progress") or "",
                     "last_refusal": item.get("last_refusal") or "",
+                    "held_by": held_by,
                     "score": parts.total, "score_parts": parts.as_dict(),
                     "last_answer": item.get("last_answer") or "",
                 }

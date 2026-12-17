@@ -61,6 +61,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
 
+from scripts.flow3 import hold
 from scripts.workflow import check_queue
 
 from . import commands, heals, precedents, reader, tickets, timeline, timings
@@ -208,6 +209,14 @@ def _default_close_issue(repo_root: str) -> Callable[[int], None]:
         provider.for_repo(root, repoconfig.load(root)).close_issue(number)
 
     return close
+
+
+def _launch_held(repo: str, issue: int) -> bool:
+    """True when a hold covers the ticket, or the hold store cannot be read (fail closed)."""
+    try:
+        return bool(hold.holds_for(repo, issue))
+    except Exception:
+        return True
 
 
 def _git_head(worktree: Optional[str]) -> Optional[str]:
@@ -382,14 +391,15 @@ class Orchestrator:
         return {"ok": err is None, "error": err, "gateway": _jsonable(res)}
 
     def _receipt(self, cid: str, kind: str, issue: int, out: dict[str, Any],
-                 cards: Optional[list[dict[str, Any]]] = None) -> None:
+                 cards: Optional[list[dict[str, Any]]] = None, output: str = "") -> None:
         raw = out.get("gateway")
         gw: dict[str, Any] = raw if isinstance(raw, dict) else {}
         status, detail = commands.status_of_result(out)
         atomic_write_json(self.dir / "receipts" / ("%s.json" % cid),
                           {"command": cid, "kind": kind, "issue": issue, "status": status,
                            "ok": bool(out.get("ok")), "error": detail if status == "error" else None,
-                           "dry_run": bool(gw.get("dry_run")), "cards": cards or []})
+                           "dry_run": bool(gw.get("dry_run")), "cards": cards or [],
+                           **({"output": output} if output else {})})
         out["receipt"] = cid
 
     def _reply(self, cid: str, issue: int, text: str, priority: int) -> dict[str, Any]:
@@ -535,6 +545,23 @@ class Orchestrator:
         self._receipt(cid, "make_rule", issue, out)
         return out
 
+    def _hold_command(self, cid: str, kind: str, p: dict[str, Any]) -> dict[str, Any]:
+        """Place or lift a hold through the gateway, with a receipt. A failure is recorded, never raised."""
+        scope, target = p["scope"], p.get("target")
+        try:
+            if kind == "hold":
+                out = self._gw(self.gateway.hold, self.repo, scope, target, p.get("reason") or "",
+                               say=p.get("say"))
+            else:
+                out = self._gw(self.gateway.release, self.repo, scope, target)
+        except Exception as exc:  # the receipt is still written, so the human sees what happened
+            out = {"ok": False, "error": _one_line(exc)}
+        gw = out.get("gateway")
+        printed = str(gw.get("stdout") or "") if isinstance(gw, dict) else ""
+        # The end of what the CLI printed says what resumed, what is still held and which messages failed.
+        self._receipt(cid, kind, target or 0, out, output="\n".join(printed.strip().splitlines()[-10:])[-1000:])
+        return out
+
     def _handle(self, cmd: dict[str, Any]) -> dict[str, Any]:
         kind, p, cid = cmd.get("kind"), cmd.get("payload") or {}, str(cmd.get("id"))
         commands.validate(kind, p)
@@ -560,6 +587,8 @@ class Orchestrator:
             return self._check_limit(p)
         elif kind == "make_rule":
             return self._make_rule(cid, p)
+        elif kind in ("hold", "release"):
+            return self._hold_command(cid, kind, p)
         elif kind in GATEWAY_KINDS:
             issue = p["issue"]
             prio = tickets.priority_of(repo, issue)
@@ -736,12 +765,17 @@ class Orchestrator:
             log.warning("tower: %s: heal pass failed: %s", self.repo, _one_line(exc))
         if not paused:
             closed = frozenset(n for n, st in states.items() if st == "closed")
+            # Held tickets are left out before the slot cap, so they cannot starve the ones behind them.
+            held = frozenset(tk["issue"] for tk in rows
+                             if tk.get("state") == "queued" and _launch_held(self.repo, tk["issue"]))
             pick = tickets.next_to_launch(rows, flows, max(0, self._max_running() - unseen - healed), now=now,
-                                          closed=closed)
+                                          closed=closed, exclude=held)
             effective = tickets.effective_priorities(rows)
             for tk in pick["launch"]:
                 res: Any = None
                 err: Optional[str]
+                if _launch_held(self.repo, tk["issue"]):
+                    continue  # a held ticket is never launched; it stays queued, not launched or failed
                 try:
                     res = self.gateway.run_detached(self.repo_root, tk["issue"], tk.get("title") or "",
                                                     effective[tk["issue"]], repo=self.repo)

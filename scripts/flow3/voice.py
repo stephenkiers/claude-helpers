@@ -37,15 +37,29 @@ def interpret(ctx: Ctx, text: str, cards: List[Dict[str, Any]]) -> Dict[str, Any
     return result.output
 
 
-def say(flow: FlowDir, text: str, source: str = "say") -> None:
-    """Save a direction verbatim and add it to the flow's directions (reaches the next step to start)."""
+def say(flow: FlowDir, text: str, source: str = "say", fanout_id: str = "") -> None:
+    """Save a direction verbatim and add it to the flow's directions (reaches the next step to start).
+
+    A non-empty fanout_id is stored on the entry, so has_fanout can tell that this direction was already
+    sent by one fan-out (`flow3 say --epic`), and a re-run skips it.
+    """
     rel = record.save_human(flow, text, kind="direction")
     entry = {"text": text, "source": source, "ts": datetime.now(timezone.utc).isoformat(), "verbatim": rel}
+    if fanout_id:
+        entry["fanout_id"] = fanout_id
 
     def apply(doc: Dict[str, Any]) -> None:
         doc.setdefault("directions", []).append(entry)
 
     flow.update(apply)
+
+
+def has_fanout(flow: FlowDir, fanout_id: str) -> bool:
+    """True when the flow's directions already carry an entry with this fan-out id."""
+    if not fanout_id:
+        return False
+    directions = [d for d in (flow.get("directions") or []) if isinstance(d, dict)]
+    return bool(directions) and directions[-1].get("fanout_id") == fanout_id
 
 
 def directions_text(flow: FlowDir) -> str:

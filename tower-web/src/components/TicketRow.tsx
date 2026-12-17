@@ -12,6 +12,7 @@ import {
 } from "../drafts";
 import { sanitizeId, ticketDomId, useJump } from "../focus";
 import type {
+  Hold,
   MergeAction,
   NeedsEntry,
   Receipt as ReceiptData,
@@ -20,6 +21,7 @@ import type {
 import { COMMAND_POLL_MS, isTerminal, useCommand } from "../useCommand";
 import { Card } from "./Card";
 import { CommandState } from "./CommandState";
+import { HoldControl } from "./HoldControl";
 import { MergeRecapPanel, useMergeRecap } from "./MergeRecapPanel";
 import { Receipt } from "./Receipt";
 import { RefRepo } from "./RefLink";
@@ -388,6 +390,8 @@ export function TicketRow(props: {
   readOnly?: boolean;
   /** Collapsed by hand: tag the row "set aside". */
   setAside?: boolean;
+  /** Holds covering this row's ticket (any scope); empty or absent when none. */
+  held?: Hold[];
 }) {
   const {
     entry,
@@ -398,6 +402,7 @@ export function TicketRow(props: {
     issueUrlBase,
     readOnly,
     setAside,
+    held,
   } = props;
   const reply = useReplyFlow(entry);
   const { drafts, setDraft, discardFor, markSent, keepOnly } = useDrafts(
@@ -410,6 +415,9 @@ export function TicketRow(props: {
   // R3: the last non-empty similar list per card id from an enriched entry, so precedents in an open row
   // do not vanish when the ticket leaves the server's top 3 (an unenriched entry sends `similar: []`).
   const similarRef = useRef<Map<string, Similar[]>>(new Map());
+
+  // The ticket's own hold first; otherwise the epic or repo hold covering it, so it can be released.
+  const covering = held?.find((h) => h.scope === "ticket") ?? held?.[0];
 
   // A card id never seen before means a new batch: forget the old receipt.
   const ids = entry.cards.map((c) => c.id);
@@ -515,6 +523,12 @@ export function TicketRow(props: {
         readOnly={readOnly}
         unsent={inFlight ? 0 : picked}
         setAside={setAside}
+      />
+      <HoldControl
+        repo={entry.repo}
+        scope={covering?.scope ?? "ticket"}
+        target={covering ? covering.target : entry.issue}
+        held={covering}
       />
       <section
         id={bodyId}

@@ -201,6 +201,7 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
     >
       <TicketRow
         entry={entry}
+        held={entry.held_by}
         worktree={worktreeOf(snapshot, entry)}
         expanded={isExpanded(key)}
         setAside={aside.isAside(entry) && !isExpanded(key)}
