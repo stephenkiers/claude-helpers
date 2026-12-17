@@ -2324,6 +2324,14 @@ def render_md(batch: Dict[str, Any]) -> str:
 # -- replies ---------------------------------------------------------------------------------
 
 _FAST_LINE = re.compile(r"^\s*([^\s:=]+)\s*[:=]\s*(\S+)\s*$")
+# A plain pick: `<card id>: <option id>` on its own line. A Tower button pick adds ` — <note>`, kept verbatim.
+# Anything else with words in it is not a pick and goes to an agent.
+_TOWER_PICK = re.compile(r"^\s*([^\s:=]+)\s*:\s*(\S+)\s+\u2014\s+(.*\S)\s*$")
+# Typed words for one card: `<card id> (own words): <text>`. The text runs, with its line breaks, until the next
+# card marker line or `(general):`.
+_OWN_WORDS = re.compile(r"^\s*([^\s:()]+)\s*\(own words\)\s*:\s?(.*)$", re.IGNORECASE)
+# A note not addressed to any card: `(general): <text>`. It runs to the end or the next card marker.
+_GENERAL = re.compile(r"^\s*\(general\)\s*:\s?(.*)$", re.IGNORECASE)
 GROUP_TOKEN = 'approve-panel'  # reply line; 'approve-panel except <id> [<id> ...]' leaves the named cards open (ids matched to open card ids ignoring case; any unrecognised id means the group approves nothing) (in scripts/flow3/questions.py)
 GROUP_REASON = 'approved with the panel group'
 _GROUP_LINE = re.compile(r"^\s*approve-panel(?:\s+except\b(.*?))?\s*$", re.IGNORECASE)
@@ -2375,6 +2383,7 @@ class FastReply:
     excluded: Tuple[str, ...]
     unknown_excluded: Tuple[str, ...]
     empty_except: bool = False  # 'approve-panel except' named no card id: the group approves nothing
+    notes: Dict[str, str] = dataclasses.field(default_factory=dict)  # a Tower pick's note, verbatim, by card id
 
 
 def _group_line(line: str, cards: Mapping[str, Any]) -> "Optional[re.Match[str]]":
@@ -2440,6 +2449,8 @@ def _hold_back_panel_picks(text: str, cards: Dict[str, Dict[str, Any]], placed: 
         if m is not None:
             explicit.setdefault(m.group(1), set()).add(m.group(2))
     for cid in list(placed):
+        if placed[cid].get("free_text"):  # the human's own words are kept as written, never a panel pick
+            continue
         ev = cards[cid].get("consensus_eval")
         if not isinstance(ev, dict) or ev.get("shown") is not True:
             continue
@@ -2450,8 +2461,60 @@ def _hold_back_panel_picks(text: str, cards: Dict[str, Dict[str, Any]], placed: 
                             "answer this card" % (cid, cid))
 
 
+def _starts_marker(line: str, cards: Mapping[str, Any]) -> bool:
+    """True for a line that starts a marker for an open card id (`<id> (own words):`, `<id>:`) or `(general):`."""
+    if _GENERAL.match(line):
+        return True
+    m = re.match(r"^\s*([^\s:()]+)\s*(?:\(own words\)\s*)?:", line, re.IGNORECASE)
+    return m is not None and any(m.group(1).lower() == cid.lower() for cid in cards)
+
+
+def _split_marked(text: str, cards: Mapping[str, Any]) -> Tuple[Dict[str, str], List[str], List[str]]:
+    """
+    Split a reply into the human's marked words: (own, general, rest). `own` maps an open card id to its typed
+    answer (`<id> (own words): <text>`), with line breaks kept; the block runs until the next card marker line or a
+    `(general):` line, and blank lines stay inside it. `general` is the text of each `(general):` note. `rest` is every
+    other line, unchanged, for the plain-pick path and the agent.
+    """
+    own: Dict[str, List[str]] = {}
+    general: List[str] = []
+    rest: List[str] = []
+    block: Optional[Tuple[str, List[str]]] = None  # (card id, lines) or ("", lines) for a general note
+    open_by_lower = {cid.lower(): cid for cid in cards}
+
+    def close() -> None:
+        nonlocal block
+        if block is None:
+            return
+        key, lines = block
+        words = "\n".join(lines).strip()
+        if key:
+            own.setdefault(key, []).append(words)
+        else:
+            general.append(words)
+        block = None
+
+    for line in text.splitlines():
+        if block is not None and not _starts_marker(line, cards):
+            block[1].append(line)
+            continue
+        close()
+        m = _OWN_WORDS.match(line)
+        if m is not None and m.group(1).lower() in open_by_lower:
+            block = (open_by_lower[m.group(1).lower()], [m.group(2)])
+            continue
+        g = _GENERAL.match(line)
+        if g is not None:
+            block = ("", [g.group(1)])
+            continue
+        rest.append(line)
+    close()
+    return {cid: "\n\n".join(parts) for cid, parts in own.items()}, general, rest
+
+
 def _fast_path(text: str, cards: Dict[str, Dict[str, Any]]) -> Optional[FastReply]:
     picked: Dict[str, str] = {}
+    notes: Dict[str, str] = {}
     group = False
     empty_except = False
     excluded: List[str] = []
@@ -2474,7 +2537,9 @@ def _fast_path(text: str, cards: Dict[str, Dict[str, Any]]) -> Optional[FastRepl
                 elif hit not in excluded:
                     excluded.append(hit)
             continue
-        m = _FAST_LINE.match(line)
+        # A plain pick, or a Tower button pick with its note kept verbatim. The option must be an option id.
+        t = _TOWER_PICK.match(line)
+        m = t or _FAST_LINE.match(line)
         if not m or m.group(1) not in cards:
             return None
         cid, oid = m.group(1), m.group(2)
@@ -2483,25 +2548,37 @@ def _fast_path(text: str, cards: Dict[str, Dict[str, Any]]) -> Optional[FastRepl
         if picked.get(cid, oid) != oid:
             return None
         picked[cid] = oid
+        if t is not None:
+            notes[cid] = t.group(3)
     if not picked and not group:
         return None
     return FastReply(picks=picked, group=group, excluded=tuple(excluded), unknown_excluded=tuple(unknown),
-                     empty_except=empty_except)
+                     empty_except=empty_except, notes=notes)
 
 
-def _interpret_items(out: Dict[str, Any], cards: Dict[str, Dict[str, Any]]) -> Tuple[Dict[str, Dict[str, str]], List[str]]:
-    """Confident, unambiguous placements from a voice result, and what was left unplaced."""
+def _verbatim_words(item: Mapping[str, Any]) -> str:
+    """The words a voice item says the human wrote: `text_verbatim`, or `answer` when the item has no such key."""
+    return str(item.get("text_verbatim") or item.get("answer") or "")
+
+
+def _interpret_items(out: Dict[str, Any], cards: Dict[str, Dict[str, Any]],
+                     saved: Optional[str] = None) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
+    """
+    Confident placements from a voice result, and what was left unplaced. A voice answer is always written words:
+    it never sets an option, and its `text_verbatim` must be the exact span of the saved reply (`saved`), so a
+    paraphrase is not recorded. Without `saved` the span is not checked.
+    """
     unplaced = [str(u) for u in out.get("unplaced") or []]
     seen: Dict[str, List[Dict[str, Any]]] = {}
     for item in out.get("answers") or []:
         seen.setdefault(str(item.get("question_id")), []).append(item)
-    placed: Dict[str, Dict[str, str]] = {}
+    placed: Dict[str, Dict[str, Any]] = {}
     for cid, items in seen.items():
         card = cards.get(cid)
         if card is None:
             unplaced.append("an answer for an unknown question %s" % cid)
             continue
-        keys = {(str(i.get("option_id") or ""), str(i.get("answer") or "")) for i in items}
+        keys = {_verbatim_words(i) for i in items}
         if len(keys) > 1:
             unplaced.append("%s: the reply gives conflicting answers" % cid)
             continue
@@ -2509,13 +2586,21 @@ def _interpret_items(out: Dict[str, Any], cards: Dict[str, Dict[str, Any]]) -> T
         if item.get("confidence") != "high":
             unplaced.append("%s: not sure which answer was meant" % cid)
             continue
-        oid = str(item.get("option_id") or "")
-        if oid and oid not in [o["id"] for o in card["options"]]:
-            unplaced.append("%s: option %s does not exist" % (cid, oid))
+        text = _verbatim_words(item)
+        if not text.strip() or (saved is not None and text not in saved):
+            unplaced.append("%s: could not find the words in the reply" % cid)
             continue
-        placed[cid] = {"option_id": oid, "text": str(item.get("answer") or ""),
-                       "reason": str(item.get("reason_quote") or "")}
+        placed[cid] = {"option_id": "", "text": text, "reason": str(item.get("reason_quote") or ""),
+                       "free_text": True, "entry": "split"}
     return placed, unplaced
+
+
+def _add_marked(placed: Dict[str, Dict[str, Any]], own: Dict[str, str], unplaced: List[str]) -> None:
+    """The human's own-words blocks as answers. A card that also has a pick or split answer keeps the typed words."""
+    for cid, words in own.items():
+        if cid in placed:
+            unplaced.append("%s: both a pick and typed words were given; the typed words were kept" % cid)
+        placed[cid] = {"option_id": "", "text": words, "reason": "", "free_text": True, "entry": "marked"}
 
 
 def apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
@@ -2546,12 +2631,14 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
                   if isinstance(c.get("consensus_eval"), dict) and c["consensus_eval"].get("overrule_unknown")
                   and c["consensus_eval"].get("shown") is True]
 
-    directions: List[str] = []
+    own, general, rest_lines = _split_marked(text, cards)
+    rest_text = "\n".join(rest_lines)
+    directions: List[str] = [g for g in general if g.strip()]  # a general note is a direction, never a card's answer
     unplaced: List[str] = []
     notes: List[str] = []
     grouped: Set[str] = set()
     group_approved: List[str] = []
-    fast = _fast_path(text, cards)
+    fast = _fast_path(rest_text, cards)
     placed: Dict[str, Dict[str, Any]]
     if fast is not None:
         picks = dict(fast.picks)
@@ -2569,10 +2656,12 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
                 grouped.add(cid)
                 group_approved.append(cid)
         placed = {cid: {"option_id": oid, "text": _pick_label(cards[cid], oid),
-                        "reason": GROUP_REASON if cid in grouped else "", "in_group": cid in grouped}
+                        "reason": GROUP_REASON if cid in grouped else fast.notes.get(cid, ""),
+                        "in_group": cid in grouped, "entry": "option"}
                   for cid, oid in picks.items()}
+        _add_marked(placed, own, unplaced)
         interp: Dict[str, Any] = {
-            "fast_path": True, "directions": [], "unplaced": [],
+            "fast_path": True, "directions": list(directions), "unplaced": [], "marked": dict(own),
             "answers": [{"question_id": cid, "option_id": p["option_id"], "answer": p["text"],
                          "reason_quote": "", "confidence": "high"} for cid, p in placed.items()]}
         if fast.group:
@@ -2583,14 +2672,16 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     else:
         # A correctly written group line is a command, not words, so only that whole line is kept from the
         # interpreter. Everything else reaches it exactly as written; what it may answer is limited below.
-        interp_text = "\n".join(ln for ln in text.splitlines() if not _group_line(ln, cards))
+        interp_text = "\n".join(ln for ln in rest_lines if not _group_line(ln, cards))
         if interp_text.strip():
             out = voice.interpret(ctx, interp_text, list(cards.values()))
         else:
             out = {"fast_path": False, "directions": [], "unplaced": [], "answers": []}
+        out = dict(out, marked=dict(own))
         record.save_interpretation(flow, rel, out)
-        placed, unplaced = _interpret_items(out, cards)
-        directions = [str(d.get("text")) for d in out.get("directions") or [] if isinstance(d, dict) and d.get("text")]
+        placed, unplaced = _interpret_items(out, cards, text)
+        directions += [str(d.get("text")) for d in out.get("directions") or [] if isinstance(d, dict) and d.get("text")]
+        _add_marked(placed, own, unplaced)
         if _GROUP_MENTION.search(text):
             _hold_back_panel_picks(text, cards, placed, unplaced)
             notes.append(_group_not_applied_note(text, cards))
@@ -2603,7 +2694,8 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     for cid, p in placed.items():
         card = cards[cid]
         answer = Answer(cid, p["option_id"], p["text"], "human", reason=p["reason"], verbatim_path=rel,
-                        shape=p.get("shape", ""), in_group=bool(p.get("in_group")))
+                        shape=p.get("shape", ""), in_group=bool(p.get("in_group")),
+                        free_text=bool(p.get("free_text")), entry=p.get("entry", "option"))
         card["status"] = "answered"
         card["answer"] = dataclasses.asdict(answer)
         _record(ctx, stage, card, answer, batch_id)
