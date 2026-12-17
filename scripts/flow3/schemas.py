@@ -236,6 +236,15 @@ PLAN_SPLIT: Schema = _obj(
     },
 )
 
+# The readiness check on composed split tickets (plan_split_ready): one gap per ticket a human must fill.
+# `ticket` is the 0-based index in the list the check was given; `question` is the standard plan question card.
+PLAN_SPLIT_READY: Schema = _obj(
+    {
+        "gaps": _arr(_obj({"ticket": _INT, "question": QUESTION})),
+    },
+    required=["gaps"],
+)
+
 # The rebuttal round: each expert's position after reading the others' views on one question.
 # The model's `stance` is advisory. The driver derives the stored hold/moved from the favoured option
 # (plan.panel_views), so the model's word is not read for the card.
@@ -591,6 +600,7 @@ BY_ROLE: Dict[str, Schema] = {
     "plan_carl": PLAN_EXPERT,
     "plan_synthesis": PLAN_SYNTHESIS,
     "plan_split": PLAN_SPLIT,
+    "plan_split_ready": PLAN_SPLIT_READY,
     "plan_auditor": PLAN_AUDIT,
     "plan_rebuttal": PLAN_REBUTTAL,
     "plan_stances": PANEL_STANCES,
