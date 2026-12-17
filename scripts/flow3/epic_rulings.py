@@ -55,6 +55,7 @@ class AnsweredRuling(TypedDict, total=False):
     reason: str
     supersedes: str
     batch: str
+    free_text: bool  # the human's own words with no option chosen: context only, never applied
 
 
 Ruling = Union[StatedRule, AnsweredRuling]
@@ -69,6 +70,15 @@ class EpicNote(TypedDict, total=False):
     option_id: str
     confidence: Literal['high', 'low']
     reason: str
+    free_text: bool
+
+
+def is_free_text(row: Ruling) -> bool:
+    """
+    A typed answer with no option chosen: its words are shown on similar cards as context and are never
+    applied. A stated rule is never free text (it has no option by design, and is handled apart).
+    """
+    return row.get("source") != "stated" and (bool(row.get("free_text")) or not row.get("answer"))
 
 
 def _now() -> str:
@@ -273,6 +283,8 @@ def note_answer(ctx: Ctx, card: Dict[str, Any], answer: Answer, batch_id: str = 
         # A grouped approval's reason is text the system wrote, not the human's words: the ruling carries none.
         "reason": "" if answer.in_group else answer.reason,
         "supersedes": str(old.get("id")) if old else "", "batch": batch_id,
+        # Words with no option chosen: recorded as they were typed, shown as context, never applied.
+        "free_text": not answer.option_id,
     }))
 
 
@@ -298,7 +310,7 @@ def note_overrule(flow: FlowDir, question_id: str, option_id: str, reason: str,
                   if isinstance(o, dict) and o.get("id") == option_id), "")
     row: Dict[str, Any] = dict(old)
     row.update(answer=option_id, answer_text=label or option_id, reason=reason, supersedes=str(old.get("id")),
-               batch=str(old.get("batch") or ""))
+               batch=str(old.get("batch") or ""), free_text=not option_id)
     return add_ruling(repo, gid, cast(Ruling, row))
 
 

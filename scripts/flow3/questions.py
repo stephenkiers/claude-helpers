@@ -2275,7 +2275,13 @@ def _render_card(card: Dict[str, Any], shared_risks: Optional[Set[str]] = None) 
                      % (pick.get("principle_id"), pick.get("option_id"),
                         str(pick.get("reason") or "").strip().rstrip(".")))
     earlier = card.get("earlier")
-    if earlier:
+    if earlier and earlier.get("free_text"):
+        # The human's own words on a similar card in another ticket: context only, never applied.
+        lines += ["", "**Your own words on #%s** (%s): \"%s\". No option was chosen, so nothing is applied; "
+                      "this card is still yours to answer. %s"
+                  % (earlier.get("issue"), earlier.get("ruling_id"), earlier.get("answer_text"),
+                     str(earlier.get("reason") or "").strip())]
+    elif earlier:
         where = "your stated rule" if earlier.get("source") == "stated" else (
             "your answer on #%s to \"%s\"" % (earlier.get("issue"), earlier.get("question")))
         points = " It points to option `%s` here." % earlier["option_id"] if earlier.get("option_id") else ""

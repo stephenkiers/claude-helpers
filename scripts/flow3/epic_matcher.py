@@ -12,7 +12,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 from scripts.flow3 import inbox, prompts, questions, record, schemas
 from scripts.flow3.context import Ctx
 from scripts.flow3.epic_rulings import (RULING_ID, EpicNote, Ruling, active_rulings, group_of,
-                                        ledger_version, read_rulings)
+                                        is_free_text, ledger_version, read_rulings)
 from scripts.flow3.repoconfig import EpicAnswers
 from scripts.flow3.state import FlowDir
 from scripts.flow3.types import Answer, CallSpec, FlowStop
@@ -44,6 +44,11 @@ def _mode(ctx: Ctx) -> EpicAnswers:
 def _ruling_view(row: Ruling) -> Dict[str, Any]:
     if row.get("source") == "stated":
         return {"id": row.get("id"), "stated_rule": row.get("answer_text")}
+    if is_free_text(row):
+        # Words with no option chosen: shown as context only. No option, no chosen option, nothing to apply.
+        return {"id": row.get("id"), "ticket": "#%s" % row.get("issue"), "kind": row.get("kind"),
+                "question": row.get("question"), "free_text": True, "their_words": row.get("answer_text"),
+                "note": "no option was chosen; use it as context only, never as an answer"}
     return {"id": row.get("id"), "ticket": "#%s" % row.get("issue"), "kind": row.get("kind"),
             "question": row.get("question"), "options": row.get("options"),
             "chosen_option": row.get("answer"), "answer": row.get("answer_text"),
@@ -146,6 +151,8 @@ def _agrees(ruling: Ruling, option: Dict[str, str]) -> bool:
     The option the human chose in an answered ruling and the option being applied name the same choice:
     by id, or by label (case-insensitive, stripped) when the ids differ. Nothing to compare is no agreement.
     """
+    if is_free_text(ruling):
+        return False  # words with no option chosen name no choice to agree with
     chosen_id = str(ruling.get("answer") or "")
     chosen = next((o for o in _options_view(ruling.get("options")) if chosen_id and o["id"] == chosen_id), None)
     if chosen is None:
@@ -163,11 +170,11 @@ def _may_apply(kind: str, ruling: Ruling, option: Dict[str, str]) -> bool:
         return False
     if ruling.get("source") == "stated":
         return True
+    if is_free_text(ruling):
+        return False  # the human's own words, no option chosen: shown as a note, never applied
     ruling_kind = str(ruling.get("kind") or "")
     if ruling_kind not in REUSABLE_KINDS or ruling_kind != kind:
         return False
-    # An answer in the human's own words, with no option chosen, names no choice to carry over: it is
-    # shown beside the question as a note and never applied (_agrees is False with nothing to compare).
     return _agrees(ruling, option)
 
 
@@ -203,7 +210,10 @@ def judge_checked(ctx: Ctx, rulings: List[Ruling], view: Dict[str, Any], mode: E
     ruling = next((r for r in rulings if str(r.get("id")) == str(out.get("ruling_id") or "")), None)
     if ruling is None or confidence not in ("high", "low"):
         return None, None, True
-    option = next((o for o in view.get("options") or [] if o.get("id") == str(out.get("option_id") or "")), None)
+    # Words with no option chosen point to no option here: the note carries none, and nothing is applied.
+    free = is_free_text(ruling)
+    option = None if free else next(
+        (o for o in view.get("options") or [] if o.get("id") == str(out.get("option_id") or "")), None)
     why = str(out.get("reason") or "").strip()
     kind = str(view.get("kind") or "")
     if (mode == "apply" and confidence == "high" and option is not None and not view.get("must_ask")
@@ -216,6 +226,7 @@ def judge_checked(ctx: Ctx, rulings: List[Ruling], view: Dict[str, Any], mode: E
         "source": str(ruling.get("source") or ""), "question": str(ruling.get("question") or ""),
         "answer_text": str(ruling.get("answer_text") or ""),
         "option_id": str(option["id"]) if option is not None else "", "confidence": confidence, "reason": why,
+        "free_text": free,
     }), True
 
 
