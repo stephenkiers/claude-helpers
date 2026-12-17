@@ -1679,6 +1679,8 @@ def run(ctx: Ctx) -> StageResult:
                     _save(ctx, d)
             elif waiting == "split":
                 plan_split_step.take_answer(ctx, d, answers, lambda dd: _save(ctx, dd))
+            elif waiting == "split_ready":
+                plan_split_step.take_ready_answers(ctx, d, answers, lambda dd: _save(ctx, dd))
             else:
                 _note_answers(d, answers)
                 plan_beyond.apply_answers(ctx, d, answers, lambda dd: _save(ctx, dd))
