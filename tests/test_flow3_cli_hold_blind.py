@@ -97,4 +97,5 @@ finally:
 fl = FlowDir.find(REPO, 1)
 h.test_result("merge --merge on a held flow at the gate is refused and records nothing",
               rc != 0 and not launched and fl.flow_state().status == "merge_gate"
-              and not any(e["kind"] == "merge_decision" for e in fl.events()), out + err)
+              and not any(e.get("kind") == "transition" and e.get("event") == "merge_decision"
+                          for e in fl.events()), out + err)
