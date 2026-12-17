@@ -2947,6 +2947,15 @@ def answers_for_prompt(answers: Dict[str, Answer]) -> str:
     """Plain text for resuming a step: one block per question."""
     blocks: List[str] = []
     for qid, a in answers.items():
+        if a.free_text:
+            # A typed or dictated answer is the decision in the person's own words; any reading of it sits under it.
+            lines = ["Question %s" % qid,
+                     '  The person answered in their own words (this is the decision): "%s"' % a.text]
+            if a.reason:
+                lines.append("  Reading: %s" % a.reason)
+            lines.append("  Decided by: %s" % _by_who(a))
+            blocks.append("\n".join(lines))
+            continue
         blocks.append("\n".join([
             "Question %s" % qid,
             "  Chosen option: %s" % (a.option_id or "(none; free-text answer)"),
@@ -2955,3 +2964,98 @@ def answers_for_prompt(answers: Dict[str, Answer]) -> str:
             "  Reason: %s" % (a.reason or "(none given)"),
         ]))
     return "\n\n".join(blocks)
+
+
+# -- typed answers: read, follow up, clarify ------------------------------------------------------
+
+class FreeTextReading(TypedDict):
+    """What an agent made of a typed or dictated answer to one card (prompts/flow3/read_free_text.md)."""
+    option_id: str  # one of the card's option ids, or "" when the words do not decide it
+    instruction: str
+    clear: bool
+    heard: str
+    plan_instead: str
+    pivot: str
+    directions: List[str]
+
+
+_WORDS_ID = re.compile(r"-words-(\d+)$")
+
+
+def _words_card_id(card_id: str) -> str:
+    """The id of the next follow-up or check card for `card_id`: <orig>-words-<n>, n counting up from 1."""
+    m = _WORDS_ID.search(card_id)
+    if m is None:
+        return "%s-words-1" % card_id
+    return "%s-words-%d" % (card_id[:m.start()], int(m.group(1)) + 1)
+
+
+def _original_options(card: Dict[str, Any]) -> List[Dict[str, Any]]:
+    return [dict(o) for o in _options(card)]
+
+
+def read_free_text(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer) -> FreeTextReading:
+    """
+    Read a typed or dictated answer against the card's options (one model call). The words were saved before this
+    runs (record.note_free_text); the reading and its outcome are recorded after it. A reading is `clear` only when
+    it names one of the card's options and says what to do under it.
+    """
+    cid = str(card.get("id") or "")
+    shown = {"id": cid, "decision": str(card.get("decision") or ""), "why": str(card.get("why") or ""),
+             "recommended": str(card.get("recommended") or ""),
+             "options": [{"id": o.get("id"), "label": o.get("label"), "consequence": o.get("consequence")}
+                         for o in _options(card)]}
+    prompt = prompts.render("read_free_text", card=json.dumps(shown, indent=2, sort_keys=True), stage=stage,
+                            answer=answer.text)
+    spec = CallSpec(role="free_text", prompt=prompt, schema=schemas.READ_FREE_TEXT, cwd=ctx.repo_root, tools=(),
+                    label=cid)
+    out = _call(ctx, spec).output or {}
+    ids = {str(o.get("id") or "") for o in _options(card)}
+    option = str(out.get("option_id") or "").strip()
+    if option not in ids:
+        option = ""
+    clear = out.get("clear") is True and bool(option)
+    reading: FreeTextReading = {
+        "option_id": option, "instruction": str(out.get("instruction") or "").strip(), "clear": clear,
+        "heard": str(out.get("heard") or "").strip(), "plan_instead": str(out.get("plan_instead") or "").strip(),
+        "pivot": str(out.get("pivot") or "").strip(),
+        "directions": [str(d).strip() for d in out.get("directions") or [] if str(d).strip()],
+    }
+    key = record.note_free_text(ctx.flow, {
+        "stage": stage, "batch": _batch_id(open_batch(ctx.flow) or {}), "question_id": cid, "entry": answer.entry,
+        "text": answer.text, "reading": json.dumps(reading, sort_keys=True),
+        "confidence": "high" if clear else "low",
+    })
+    record.note_free_text_outcome(ctx.flow, key, "read_as:%s" % option if clear else "sent_back")
+    return reading
+
+
+def followup_card(card: Dict[str, Any], answer: Answer, reading: FreeTextReading) -> Dict[str, Any]:
+    """
+    The card that puts the plan back to the person after a typed answer that gated the flow (it grants nothing):
+    the words quoted, what the flow will do instead, and any bigger pivot. Its options are `go_ahead` and the
+    card's own options; it always needs the person.
+    """
+    qid = str(card.get("id") or "")
+    body = ['You answered in your own words: "%s"' % answer.text,
+            "This is what we're going to do instead: %s" % reading["plan_instead"]]
+    if reading["pivot"]:
+        body.append("This is a bigger change than this card: %s" % reading["pivot"])
+    go_ahead = {"id": "go_ahead", "label": "Go ahead with this", "consequence": reading["plan_instead"]}
+    return dict(card, id=_words_card_id(qid), why="\n\n".join(body), options=[go_ahead] + _original_options(card),
+                recommended="go_ahead", must_ask=True, no_low_stakes=True, followup_of=qid,
+                status="open", answer=None)
+
+
+def clarify_card(card: Dict[str, Any], answer: Answer, reading: FreeTextReading) -> Dict[str, Any]:
+    """
+    The check card for a typed answer an agent could not read clearly: 'Is this what you meant? I read: …'. Its
+    options are `yes` and the card's own options; the finding or fact stays open until the person answers.
+    """
+    qid = str(card.get("id") or "")
+    heard = reading["heard"] or reading["instruction"] or "(nothing clear)"
+    yes = {"id": "yes", "label": "Yes, that is what I meant", "consequence": reading["plan_instead"] or heard}
+    return dict(card, id=_words_card_id(qid), decision="Is this what you meant? I read: %s" % heard,
+                why='You answered in your own words: "%s"' % answer.text,
+                options=[yes] + _original_options(card), recommended="yes", must_ask=True, no_low_stakes=True,
+                followup_of=qid, status="open", answer=None)

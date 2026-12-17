@@ -601,6 +601,22 @@ VOICE: Schema = _obj(
     required=["answers", "directions"],
 )
 
+# Reads one typed or dictated answer against its card (questions.read_free_text). `option_id` is one of the card's
+# option ids, or "" when the words do not decide the card. `clear` says the decision and the path are both clear;
+# `pivot` is set when the words change scope beyond the card. `directions` are instructions the words also give.
+READ_FREE_TEXT: Schema = _obj(
+    {
+        "option_id": _STR,
+        "instruction": _STR,  # the path in plain words, as the agent will carry it out
+        "clear": _BOOL,
+        "heard": _STR,  # what the agent heard the person say, in its own short words
+        "plan_instead": _STR,  # what the flow will do instead, in plain words
+        "pivot": _STR,  # a change of scope beyond the card; "" when there is none
+        "directions": _arr(_STR),
+    },
+    required=["option_id", "instruction", "clear", "heard", "plan_instead", "pivot", "directions"],
+)
+
 FINDING_SUMMARY = _obj({"problems": _arr(_obj({"headline": _TEXT, "points": _arr(_TEXT, 1),
                                                "finding_ids": _arr(_TEXT, 1)}), 1)})
 
@@ -651,6 +667,7 @@ BY_ROLE: Dict[str, Schema] = {
     "card_matcher": CARD_MATCHER,
     "dup_judge": DUP_JUDGE,
     "voice": VOICE,
+    "free_text": READ_FREE_TEXT,
     "pr_text": PR_TEXT,
     "finding_summary": FINDING_SUMMARY,
 }
