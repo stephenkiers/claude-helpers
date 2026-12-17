@@ -157,7 +157,7 @@ def driver_live(flow_path: Path, now=None) -> bool      # run lock held, or a fr
 The record is `$FLOW3_HOME/_shutdown.json`, changed under a flock on `_shutdown.lock`. See
 [ADR-0030](../adr/0030-flow3-shutdown.md).
 
-CLI: `shutdown [--cancel] [--dry-run]` and `startup [--recover] [--dry-run]`. `resume <issue> --auto` on a held
+CLI: `shutdown [--cancel] [--dry-run]` and `startup [--recover] [--dry-run] [--ask]`. `resume <issue> --auto` on a held
 stop passes `engine.held_release(flow)` as the release and records no human answer.
 `orchestrator.liveness(repo)` adds `dry_run: True` for a running dry run.
 
