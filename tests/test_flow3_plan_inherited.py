@@ -26,10 +26,11 @@ os.environ["FLOW3_FAKE_LOG"] = str(LOG)
 from _test_harness import Harness  # noqa: E402
 from _template_repo import seeded_repo  # noqa: E402
 
-from scripts.flow3 import context, heal, questions, repoconfig, runner, split_record  # noqa: E402
+from scripts.flow3 import context, heal, questions, repoconfig, runner, split_record, tickets  # noqa: E402
 from scripts.flow3.plan_split import DECIDED_HEADING  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.steps import plan, worktree  # noqa: E402
+from scripts.flow3.types import Answer  # noqa: E402
 
 heal._sleep = lambda s: None  # type: ignore[assignment]
 runner._sleep = lambda s: None  # type: ignore[assignment]
@@ -47,12 +48,13 @@ def body_with(section):
     return "# Plan ticket\n\n\nAdd a thing to src/mod.py.\n\n" + section
 
 
-def make_child(section_in_body):
+def make_child(section_in_body, confirm=False):
     """A sandbox repo, a child issue whose body holds `section_in_body`, a split record from PARENT, a ready worktree."""
     _COUNTER[0] += 1
     issue = _COUNTER[0]
     origin, clone = TMP / ("o%d.git" % issue), TMP / ("c%d" % issue)
-    text = "provider: local\ncheck: {full: 'true'}\nquestions: {trust: normal, confirm_plan: false}\n"
+    text = ("provider: local\ncheck: {full: 'true'}\nquestions: {trust: normal, confirm_plan: %s}\n"
+            % ("true" if confirm else "false"))
     seeded_repo(TMP, origin, clone, {".claude/flow.yaml": text, "README.md": "hi\n",
                                      "docs/principles.md": "# Goal\nA small tool.\n"})
     repoconfig.external_config_file(clone).parent.mkdir(parents=True, exist_ok=True)
@@ -173,7 +175,73 @@ for choice in ("saved", "edited"):
                       len(rows) == 1 and ANSWER in str(rows[0].get("answer")) and "Answers already given" in prompts,
                       repr(rows))
     else:
+        passed = str(ctx.flow.data("plan").get("inherited_text") or "")
         h.test_result("T12 (edited): no answers are seeded and the edited text is passed as a direction",
-                      rows == [] and EDITED in prompts, repr(rows))
+                      rows == [] and EDITED in prompts and "Your edited decisions for this ticket:" in prompts
+                      and "Your edited decisions for this ticket:\n- Use the cache? -> " + EDITED in passed,
+                      repr((rows, passed)))
+
+# ---- the edited-section card does not stand in for the plan confirm card ------------------------------------
+ctx = make_child(DECIDED_HEADING + "\n- Use the cache? -> " + EDITED + "\n", confirm=True)
+script([router()] + experts() + [SYN_DONE, AUDIT_PASS])
+plan.run(ctx)
+questions.apply_reply(ctx, "plan-inherit-edit: saved")
+res = plan.run(ctx)
+h.test_result("after the edited-section card, the plan confirm card is still shown",
+              res.kind == "needs_human" and card_ids(ctx) == ["plan-confirm"], repr((res, card_ids(ctx))))
+
+# ---- a reply in words keeps the saved answers, with the edit and the words as notes --------------------------
+ctx = make_child(DECIDED_HEADING + "\n- Use the cache? -> " + EDITED + "\n")
+script([])
+plan.run(ctx)
+WORDS = "use the saved ones, my edit was a typo"
+d = dict(ctx.flow.data("plan"))
+plan._inherit_choice(ctx, d, {plan.INHERIT_ID: Answer(plan.INHERIT_ID, "", WORDS, "human")})
+passed = str(d.get("inherited_text") or "")
+h.test_result("a free-text reply carries the saved answers, the edited text and the human's words",
+              len(parent_rows(ctx)) == 1 and ANSWER in passed and EDITED in passed and WORDS in passed
+              and (d.get("inherited") or {}).get("words") == WORDS, repr((parent_rows(ctx), passed)))
+
+# ---- removing the whole section is an edit ------------------------------------------------------------------
+ctx = make_child("")
+script([])
+res = plan.run(ctx)
+h.test_result("a removed 'Already decided' section raises the edited-section card",
+              res.kind == "needs_human" and card_ids(ctx) == ["plan-inherit-edit"], repr((res, card_ids(ctx))))
+
+# ---- a child planned before the record exists is not cached as having no parent ------------------------------
+ctx = make_child(SECTION)
+record_path = tickets.repo_dir(ctx.repo) / "splits" / ("%d.json" % PARENT)
+saved_record = split_record.read(ctx.repo, PARENT)
+assert saved_record is not None
+body = {"ticket_body": {"text": body_with(SECTION) + "\n## Goal\n\nA thing.\n\nSplit from #%d.\n" % PARENT}}
+record_path.unlink()
+d = dict(body)
+plan._seed_inherited(ctx, d)
+h.test_result("with no record yet, a split child's lookup is not cached", "inherited" not in d, repr(d))
+record_path.write_text("not json")
+plan._seed_inherited(ctx, d)
+h.test_result("with an unreadable record, a split child's lookup is not cached", "inherited" not in d, repr(d))
+split_record.write(ctx.repo, saved_record)
+plan._seed_inherited(ctx, d)
+h.test_result("once the record is written, the next run inherits",
+              (d.get("inherited") or {}).get("parent") == PARENT and len(d.get("qa") or []) == 1, repr(d))
+
+# ---- a gap answer reaches only the ticket it was asked about ------------------------------------------------
+ctx = make_child(SECTION)
+rec = split_record.read(ctx.repo, PARENT)
+assert rec is not None
+rec["children"].insert(0, {"number": 9100, "title": "Sibling", "depends_on": []})
+for index, answer in ((0, "SIBLING-ONLY-GAP"), (1, "MY-OWN-GAP")):
+    rec["rulings"].append({
+        "parent": PARENT, "question_id": "split-ready-%d-1" % index, "stage": "plan", "kind": "behaviour",
+        "question": "Which storage %d?" % index, "options": [], "option_id": "", "answer_text": answer,
+        "reason": "", "source": "gap"})
+split_record.write(ctx.repo, rec)
+d = {"ticket_body": {"text": body_with(SECTION)}}
+plan._seed_inherited(ctx, d)
+seeded = repr(d.get("qa")) + str(d.get("inherited_text"))
+h.test_result("a sibling's gap answer is not seeded; this ticket's own gap answer is",
+              "SIBLING-ONLY-GAP" not in seeded and "MY-OWN-GAP" in seeded, seeded)
 
 h.summarize_and_exit()
