@@ -642,9 +642,12 @@ next one, as `held`. Nothing is killed. In a terminal it keeps reporting what is
 `Safe to restart.`; it never times out, and Ctrl-C only stops watching. Without a terminal it reports once and
 exits 1 while anything runs. `--dry-run` lists what is running and changes nothing. `--cancel` lifts the
 shutdown, and a live Tower resumes the parked flows. Epic sweeps and main checks are not tracked, so check for
-them yourself. A review follow-up ticket launched moments earlier may also be missing from the list.
+them yourself. A review follow-up ticket that was to start now is queued in Tower instead, and starts after the
+shutdown. One launched moments before the shutdown may be missing from the list.
 
-After the restart, do both of these, in either order:
+Nothing starts until you run `startup` or `shutdown --cancel`. Starting Tower live does not end a shutdown.
+
+After the restart, do both of these, in either order (`startup` first, then Tower, is the usual way):
 
 - `flow3 startup` is your permission. It ends the shutdown and says what will be resumed. It launches nothing.
 - `python3 -m scripts.tower up --live` is the engine that acts. It resumes the parked flows and launches new
@@ -654,7 +657,10 @@ Starting Tower live before `startup` resumes no parked flow, and while the shutd
 nothing. After `startup`, parked flows and new tickets share the free slots in one priority order. A paused repo
 has its parked flows resumed, but its new tickets stay unlaunched. A flow under a hold stays parked until you
 release it. A dry-run Tower resumes nothing. With no live Tower, `startup` warns you and prints the
-`resume <repo> <issue> --auto` commands.
+`resume <repo> <issue> --auto` commands. Tower counts as live only if it has ticked in the last 10 minutes.
+
+A flow whose old agent processes are still running is not resumed. `startup` lists it under Problems with each
+process group, and it waits until you stop them by hand.
 
 ### A stuck step
 
@@ -665,6 +671,9 @@ kill <driver pid>
 kill -- -<pgid>      # once for each agent process group listed
 ```
 
+A `kill` command is printed only for a process group confirmed to be that flow's agent. For one that cannot be
+confirmed, check it with `ps -g <pgid>` first.
+
 A flow killed this way shows as cut off and not recorded. It stops blocking `Safe to restart.` once its
 processes are gone. A killed step may leave uncommitted files in the worktree: look at them before resuming,
 because a resume of a dirty worktree is refused (see [When a flow stops](#when-a-flow-stops)). Then run
@@ -673,9 +682,12 @@ resumes it.
 
 ### Flows that were not resumed
 
-A flow is skipped when it no longer exists, has moved on, is refused by the normal resume checks, or its resume
-did not start. The reason is shown in the output of `startup` and `shutdown --cancel`, in the `inbox` banner and
-under the flow's line there, and in Tower. See [ADR-0030](../adr/0030-flow3-shutdown.md).
+A flow is skipped when it has moved on, is refused by the normal resume checks, or its resume did not start. A
+resume that fails for another reason, such as a busy flow, is tried 3 times first. The reason is shown in the
+output of `startup` and `shutdown --cancel`, in the `inbox` banner and under the flow's line there, and in Tower.
+Once everything else is finished, dismiss the skipped flows with `shutdown --cancel`. A flow that is abandoned,
+merged elsewhere, started again or no longer on disk is dropped from the list. See
+[ADR-0030](../adr/0030-flow3-shutdown.md).
 
 ## The merge gate
 

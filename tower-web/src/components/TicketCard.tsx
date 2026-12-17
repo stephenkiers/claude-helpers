@@ -33,6 +33,23 @@ export interface BoardItem {
   held?: Hold[];
   /** Why this card's flow was not restarted after a shutdown. */
   shutdownSkip?: string;
+  /** A stopped flow's stop class; "held" means it parked on a hold. */
+  stopCls?: string;
+}
+
+/**
+ * Whether a hold keeps this card from waiting on the human. A shutdown's hold does not take a
+ * question, merge gate or real stop away from them; only a placed hold does.
+ */
+export function isHeld(item: BoardItem): boolean {
+  const heldBy = item.held ?? [];
+  if (heldBy.some(isPlacedHold)) return true;
+  const onHuman =
+    item.status === "merge_gate" ||
+    item.status === "waiting_human" ||
+    item.status === "ready_to_close" ||
+    (item.status === "stopped" && item.stopCls !== "held");
+  return heldBy.length > 0 && !onHuman;
 }
 
 export function TicketCard({
@@ -95,7 +112,11 @@ export function TicketCard({
             data-testid={`held-${id}`}
             className="rounded bg-slate-200 px-1 text-slate-800"
           >
-            {placed ? `Held · ${placed.scope}` : "Shutdown · waiting"}
+            {placed
+              ? `Held · ${placed.scope}`
+              : item.status === "running"
+                ? "Shutdown · will park"
+                : "Shutdown · waiting"}
           </span>
         ) : null}
         {item.shutdownSkip ? (
@@ -106,7 +127,7 @@ export function TicketCard({
             Not restarted: {item.shutdownSkip}
           </span>
         ) : null}
-        {!held &&
+        {!isHeld(item) &&
         (item.status === "stopped" ||
           item.status === "merge_gate" ||
           item.status === "waiting_human") ? (

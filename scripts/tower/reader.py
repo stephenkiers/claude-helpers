@@ -109,11 +109,10 @@ def _load_holds(repo: str) -> Tuple[List[Any], Callable[[Any], List[Dict[str, An
             if covers:
                 out.append(h.to_dict())
         if isinstance(issue, int):
-            # A draining (or unreadable) shutdown record, then the wait to be restarted; never both.
-            stopping = flow_hold._shutdown_hold(repo, issue)
-            waiting = stopping.to_dict() if stopping is not None else shutdown.waiting_entry(repo, issue)
-            if waiting is not None:
-                out.append(waiting)
+            # A draining (or unreadable) shutdown record, or the wait to be restarted; never both.
+            cover = flow_hold.shutdown_cover(repo, issue)
+            if cover is not None:
+                out.append(cover[1])
         return out
 
     return holds, covering
@@ -140,6 +139,8 @@ def snapshot(repo: str) -> Dict[str, Any]:
         except Exception as exc:  # a bad flow must not hide the others
             out["flows"].append(inbox.unreadable_row(flow.name, repo, exc))
             continue
+        if item is not None and item[0] == "stops":
+            row["stop_cls"] = item[1].get("cls")  # the Board tells a parked (held) stop from one to act on
         out["flows"].append(row)
         if item is not None:
             out[item[0]].append(item[1])

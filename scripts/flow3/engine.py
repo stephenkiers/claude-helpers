@@ -5,6 +5,7 @@ It loops while the action is `run_stage`, turning each stage's outcome into the 
 other action ends the loop and is returned to the caller.
 """
 
+import contextlib
 import dataclasses
 import json
 import os
@@ -44,6 +45,9 @@ MERGE_COMMAND_ROLES = ("merge", "pre_merge", "post_merge")
 # Set while a dead driver may have left edits no one has checked. Cleared once the tree is clean.
 DEAD_DRIVER_MARKER = "dead_driver_edits"
 TEXT_CAP = 300
+# A run lock found held is tried again this many times, this far apart, before the flow is called busy.
+LOCK_TRIES = 3
+LOCK_RETRY_SECS = 0.5
 
 
 def resume_command(flow: FlowDir) -> str:
@@ -736,10 +740,23 @@ def run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
     driver's code is loaded and its commit recorded under the lock before anything else (see _pin_driver).
     """
     try:
-        with nonblocking_flock(flow.path / ".run.lock"):
-            _write_driver_file(flow)
-            code_head = _pin_driver(flow) if pin else ""
-            return _run_flow(flow, event, stages, build_ctx, code_head)
+        with contextlib.ExitStack() as locks:
+            # A status viewer or a shutdown's liveness probe holds the lock for a moment: try again before refusing.
+            for attempt in range(1, LOCK_TRIES + 1):
+                try:
+                    locks.enter_context(nonblocking_flock(flow.path / ".run.lock"))
+                    break
+                except LockHeld:
+                    if attempt == LOCK_TRIES:
+                        raise
+                    time.sleep(LOCK_RETRY_SECS)
+            try:
+                _write_driver_file(flow)
+                code_head = _pin_driver(flow) if pin else ""
+                return _run_flow(flow, event, stages, build_ctx, code_head)
+            finally:
+                with contextlib.suppress(OSError):
+                    (flow.path / ".driver.json").unlink()
     except LockHeld:
         raise FlowBusy("another process is already running %s" % flow.name) from None
     except FileNotFoundError:
@@ -766,8 +783,8 @@ class FlowBusy(Exception):
 
 
 def _write_driver_file(flow: FlowDir) -> None:
-    """Leave this process's pid in <flow>/.driver.json, so a shutdown can list it. Written under the run lock; the
-    file outlives the run, so it means nothing unless the lock is held."""
+    """Leave this process's pid in <flow>/.driver.json, so a shutdown can list it. Written and removed under the run
+    lock; a killed driver leaves it behind, so it means nothing unless the lock is held."""
     atomic_write_text(flow.path / ".driver.json", json.dumps({"pid": os.getpid(), "ts": time.time()}) + "\n")
 
 
@@ -778,6 +795,19 @@ def _record_shutdown_park(flow: FlowDir) -> None:
         shutdown.add_pending(flow.path.parent.name, int(flow.get("issue") or 0), flow.name)
     except Exception as exc:
         message = "Could not record this flow as parked for the shutdown, so it will not be resumed by itself: %s" % exc
+        print("flow3: %s" % message, file=sys.stderr)
+        record.journal(flow, message)
+
+
+def _record_shutdown_resumed(flow: FlowDir) -> None:
+    """While a shutdown's restart is under way, record that this flow is running a stage again, however it was
+    started. A flow with no entry is left alone. A failure is reported and never stops the stage."""
+    try:
+        rec = shutdown.load()
+        if rec is not None and rec.phase == "starting":
+            shutdown.mark(flow.path.parent.name, int(flow.get("issue") or 0), "resumed")
+    except Exception as exc:
+        message = "Could not record this flow as resumed after the shutdown: %s" % exc
         print("flow3: %s" % message, file=sys.stderr)
         record.journal(flow, message)
 
@@ -977,6 +1007,7 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
                 continue
             # Clears the marker only when git strictly says the tree is clean and no agent record is live (see the helper).
             _clear_dead_driver_marker_if_settled(flow)
+            _record_shutdown_resumed(flow)
             flow.event("stage_start", stage=action.stage)
             flow.set_data("card_release", {})
             attempt_released = this_release

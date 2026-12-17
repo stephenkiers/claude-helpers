@@ -63,11 +63,11 @@ import os
 import subprocess
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
 
-from scripts.flow3 import hold, shutdown
+from scripts.flow3 import agents, hold, shutdown
 from scripts.flow3.state import FlowDir
 from scripts.flow3.tickets import occupies_slot
 from scripts.workflow import check_queue
@@ -232,6 +232,30 @@ def _launch_held(repo: str, issue: int) -> bool:
         return True
 
 
+def _agents_left(repo: str, issue: int) -> bool:
+    """True when the flow still has agents running (or that cannot be told): resuming it would run beside them."""
+    try:
+        flow = FlowDir.find(repo, issue)
+        return flow is not None and bool(agents.live(flow.path / "agents"))
+    except Exception:
+        return True
+
+
+def _ran_since(flow: FlowDir, at: datetime) -> bool:
+    """True when the flow's engine has moved it since ``at``. A driver start alone does not count: a refused
+    resume records one too."""
+    try:
+        events = flow.events()
+    except (OSError, ValueError):  # a torn last line: the next tick reads it again
+        return False
+    for event in events:
+        if event.get("kind") in ("transition", "stage_start", "held"):
+            when = parse_iso(event.get("ts"))
+            if when is not None and when >= at:
+                return True
+    return False
+
+
 def _git_head(worktree: Optional[str]) -> Optional[str]:
     if not worktree:
         return None
@@ -261,6 +285,8 @@ class Orchestrator:
         self.last_read_ms: Optional[float] = None
         self.last_flow_count: Optional[int] = None
         self._ticks_run = 0  # ticks run by run_forever on this instance (drives BACKFILL_EVERY_TICKS)
+        # issue -> (failed restart attempts, when to try again); in memory, so a restarted Tower tries afresh
+        self._restart_failures: dict[int, tuple[int, datetime]] = {}
 
     # ---- the one-per-repo lock ----------------------------------------------------------------------
     def acquire(self) -> None:
@@ -290,7 +316,8 @@ class Orchestrator:
         self.last_read_ms = None
         self.last_flow_count = None
         self._write_status(running=True, pid=os.getpid(), last_error=None, last_tick_ms=None,
-                           last_read_ms=None, poll_secs=None, dry_run=self._dry())
+                           last_read_ms=None, poll_secs=None, dry_run=self._dry(),
+                           last_tick=datetime.now(timezone.utc).isoformat())  # live from the start, before a tick
 
     def _migrate_registry(self) -> None:
         """Import the pre-#675 ``$TOWER_HOME/<repo>/tickets.json`` and any unrecorded flows.
@@ -742,6 +769,11 @@ class Orchestrator:
             if moved_on:
                 return "resumed", "", False
             at = parse_iso(entry.sent_at)
+            ran = at is not None and _ran_since(flow, at)
+            if _launch_held(self.repo, entry.issue) or (held and ran):
+                return "pending", "", False  # parked again: no slot, and sent again once uncovered
+            if ran:
+                return "resumed", "", False
             if at is not None and (now - at).total_seconds() <= LAUNCH_GRACE_SECS:
                 return "sent", "", False
             return "skipped", "resume did not start", False
@@ -764,6 +796,9 @@ class Orchestrator:
             if entry.repo != self.repo or entry.status == "resumed":
                 continue
             try:
+                if not self._dry() and FlowDir.find(self.repo, entry.issue) is None:
+                    shutdown.forget(self.repo, entry.issue)  # there is no flow left to report on
+                    continue
                 status, reason, live = self._settle_entry(entry, now)
                 if status != entry.status and not self._dry():
                     shutdown.mark(self.repo, entry.issue, status, reason, now=now)
@@ -776,13 +811,20 @@ class Orchestrator:
             if status == "sent":
                 waiting += 1
             elif status == "pending" and not live and not _launch_held(self.repo, entry.issue):
+                failed = self._restart_failures.get(entry.issue)
+                if failed is not None and now < failed[1]:
+                    continue  # backing off: it takes no slot
+                if _agents_left(self.repo, entry.issue):
+                    log.warning("tower: %s: #%d is not resumed while its old agents run; see `flow3 startup`",
+                                self.repo, entry.issue)
+                    continue
                 restarts.append(entry.issue)
         return restarts, waiting
 
     def _restart(self, issue: int, priority: int, now: datetime) -> None:
         """Resume one parked flow and record the outcome on its entry. A dry run records nothing."""
-        if _launch_held(self.repo, issue):
-            return  # held, or a shutdown began, since the pick: it stays pending
+        if _launch_held(self.repo, issue) or _agents_left(self.repo, issue):
+            return  # held, a shutdown began, or old agents showed up since the pick: it stays pending
         res: Any = None
         err: Optional[str]
         try:
@@ -794,6 +836,15 @@ class Orchestrator:
             return
         if err is not None:
             log.warning("tower: %s: restart of #%d failed: %s", self.repo, issue, err)
+            if _launch_held(self.repo, issue):
+                return  # refused because it is held now: it stays pending, and this counts as no attempt
+            if "resume refused" not in err:  # anything but the flow's own refusal (a busy flow, say) may pass
+                attempts = self._restart_failures.get(issue, (0, now))[0] + 1
+                if attempts < tickets.MAX_LAUNCH_ATTEMPTS:
+                    delay = min(tickets.BACKOFF_BASE_SECS * 2 ** (attempts - 1), tickets.BACKOFF_MAX_SECS)
+                    self._restart_failures[issue] = (attempts, now + timedelta(seconds=delay))
+                    return
+        self._restart_failures.pop(issue, None)
         try:
             if err is None:
                 shutdown.mark(self.repo, issue, "sent", now=now)
@@ -874,6 +925,9 @@ class Orchestrator:
         waiting = 0  # resumes already sent whose driver has not taken over: each holds a slot
         if record is not None and record.phase == "starting":
             restarts, waiting = self._settle_shutdown(record.entries, now)
+            # Settling may have seen drivers take over since the last read: count slots from what is true now.
+            flows = [f for f in reader.snapshot(self.repo).get("flows") or []
+                     if isinstance(f, dict) and f.get("status") != "unreadable"]
         flows = [self._with_driver(f) for f in flows]
         healed = 0
         try:  # runs while paused too: it then sends nothing but still writes heals.json

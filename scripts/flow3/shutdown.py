@@ -136,9 +136,28 @@ def _remove() -> None:
         pass
 
 
+def _resumable(entry: Entry) -> bool:
+    """True when a skipped entry's flow can still be resumed: a held stop, or marked running with no live driver.
+    A flow that cannot be read counts as resumable, so it is not lost."""
+    # Imported here: reading the record must not depend on the flow store.
+    from scripts.flow3.state import FlowDir
+
+    try:
+        flow = FlowDir.find(entry.repo, entry.issue)
+        if flow is None:
+            return False
+        state = flow.flow_state()
+        if state.status == "stopped":
+            return state.stop is not None and state.stop.cls == "held"
+        return state.status == "running" and not driver_live(flow.path)
+    except Exception as exc:
+        log.warning("flow3: could not check the parked flow %s #%d: %s", entry.repo, entry.issue, exc)
+        return True
+
+
 def begin(paused_repos: Sequence[str]) -> Record:
-    """Start draining. A draining record is returned unchanged. A starting one goes back to draining, without
-    its resumed entries and with the others pending."""
+    """Start draining. A draining record is returned unchanged. A starting one goes back to draining, keeping its
+    pending and sent entries, and its skipped ones whose flow can still be resumed, all as pending."""
     with _locked():
         record = load()
         if record is None:
@@ -148,7 +167,8 @@ def begin(paused_repos: Sequence[str]) -> Record:
             return record
         else:
             kept = tuple(replace(e, status="pending", reason="", sent_at=None)
-                         for e in record.entries if e.status != "resumed")
+                         for e in record.entries
+                         if e.status in _WAITING_STATUSES or (e.status == "skipped" and _resumable(e)))
             record = replace(record, phase="draining", paused_repos=tuple(paused_repos), entries=kept)
         _save(record)
         return record
@@ -173,7 +193,8 @@ def add_pending(repo: str, issue: int, flow: str) -> None:
 
 def mark(repo: str, issue: int, status: str, reason: str = "", now: Optional[When] = None) -> None:
     """Set the status of an entry; no entry, no change. 'sent' stamps sent_at, 'pending' clears it and the
-    reason. The record is removed once it is starting and every entry is resumed."""
+    reason. A resumed entry never goes back to 'sent': a detached driver can get there before its sender records
+    the send. The record is removed once it is starting and every entry is resumed."""
     if status not in STATUSES:
         raise ValueError("unknown shutdown status: %r" % (status,))
     with _locked():
@@ -184,6 +205,8 @@ def mark(repo: str, issue: int, status: str, reason: str = "", now: Optional[Whe
         for index, entry in enumerate(entries):
             if (entry.repo, entry.issue) != (repo, issue):
                 continue
+            if status == "sent" and entry.status == "resumed":
+                return
             if status == "pending":
                 entries[index] = replace(entry, status=status, reason="", sent_at=None)
             else:
@@ -212,6 +235,37 @@ def clear() -> None:
     """Remove the record, readable or not."""
     with _locked():
         _remove()
+
+
+def finish() -> Optional[Record]:
+    """End the drain in one locked step: remove the record when no entry is pending or sent, else move it to
+    starting. Returns the record acted on, or None when there was none."""
+    with _locked():
+        record = load()
+        if record is None:
+            return None
+        if any(e.status in _WAITING_STATUSES for e in record.entries):
+            record = replace(record, phase="starting")
+            _save(record)
+        else:
+            _remove()
+        return record
+
+
+def forget(repo: str, issue: int) -> None:
+    """Drop the entry of one issue: its flow is gone, closed or replaced. A starting record with nothing left to
+    resume is removed."""
+    with _locked():
+        record = load()
+        if record is None:
+            return
+        entries = tuple(e for e in record.entries if (e.repo, e.issue) != (repo, issue))
+        if len(entries) == len(record.entries):
+            return
+        if record.phase == "starting" and all(e.status == "resumed" for e in entries):
+            _remove()
+            return
+        _save(replace(record, entries=entries))
 
 
 def _find(repo: str, issue: int) -> Tuple[Optional[Record], Optional[Entry]]:
@@ -252,8 +306,11 @@ def _lock_held(path: Path) -> bool:
     """True when another open file holds the flock on `path`. Opens read-only and never creates it."""
     try:
         fd = os.open(str(path), os.O_RDONLY | os.O_CLOEXEC)
-    except OSError:
+    except FileNotFoundError:
         return False
+    except OSError as exc:
+        log.warning("flow3: could not check the lock %s, counting it as held: %s", path, exc)
+        return True
     try:
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
     except OSError:

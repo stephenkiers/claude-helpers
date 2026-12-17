@@ -26,6 +26,8 @@ from scripts.flow3 import paths, shutdown, state, tickets
 Scope = Literal["ticket", "epic", "repo", "shutdown"]
 SCOPES: Tuple[str, ...] = ("ticket", "epic", "repo")  # the scopes a hold file can have; 'shutdown' has no file
 SHUTDOWN_SCOPE = "shutdown"
+_DRAINING_REASON = ("a shutdown is draining; nothing starts until `flow3 startup` (after the restart) or "
+                    "`flow3 shutdown --cancel`, and starting Tower live alone does not end it")
 
 _FILE_RE = re.compile(r"^(ticket|epic)-(\d+)\.json$")
 _REPO_FILE = "repo.json"
@@ -271,8 +273,20 @@ def _shutdown_hold(repo: str, issue: int) -> Optional[Hold]:
                     placed_by="unknown")
     if record is None or record.phase != "draining":
         return None
-    return Hold(id=record.id, repo=repo, scope=SHUTDOWN_SCOPE, target=issue, reason="a shutdown is draining",
+    return Hold(id=record.id, repo=repo, scope=SHUTDOWN_SCOPE, target=issue, reason=_DRAINING_REASON,
                 placed_at=record.created, placed_by="shutdown")
+
+
+def shutdown_cover(repo: str, issue: int) -> Optional[Tuple[str, Dict[str, Any]]]:
+    """What a shutdown holds `issue` for, as (state, hold dict), or None. The state is 'draining' (also for an
+    unreadable record) or 'waiting' (to be resumed after the shutdown); branch on it, not on the reason text."""
+    stopping = _shutdown_hold(repo, issue)
+    if stopping is not None:
+        return "draining", stopping.to_dict()
+    waiting = shutdown.waiting_entry(repo, issue)
+    if waiting is not None:
+        return "waiting", waiting
+    return None
 
 
 def holds_for(repo: str, issue: int) -> List[Hold]:

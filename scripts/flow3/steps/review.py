@@ -804,8 +804,8 @@ def _start_ticket(ctx: Ctx, number: int, title: str, now: bool) -> str:
             return "#%d was not started: it is already in Tower or has a flow" % number
         stopping = [h for h in hold.holds_for(ctx.repo, number) if h.scope == hold.SHUTDOWN_SCOPE]
         if stopping:
-            return "#%d was not started: %s; start it yourself once the shutdown is over" % (
-                number, hold.reason_text(stopping))
+            tickets.add(ctx.repo, number, title)  # not blocked by this ticket: it was asked to start now
+            return "#%d is queued in Tower and starts after the shutdown" % number
         log = ctx.flow.path / ("start-%d.log" % number)
         # The new flow has no directory until `run` creates it, so the pending launch is marked here, under this
         # process's pid until the child has one.

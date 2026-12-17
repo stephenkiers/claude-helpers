@@ -90,7 +90,14 @@ afterEach(() => {
 
 test("a shutdown-held card reads Shutdown · waiting and offers no release", async () => {
   await show(
-    [flow({ issue: 12, held_by: [shutdownHold(12)] })],
+    [
+      flow({
+        issue: 12,
+        status: "stopped",
+        stop_cls: "held",
+        held_by: [shutdownHold(12)],
+      } as Partial<ReadableFlowRow>),
+    ],
     [ticket(13, { held_by: [shutdownHold(13)] })],
   );
   for (const id of ["card-alpha-12", "card-alpha-13"]) {
@@ -99,6 +106,35 @@ test("a shutdown-held card reads Shutdown · waiting and offers no release", asy
     expect(
       within(card).queryByRole("button", { name: /release/i }),
     ).not.toBeInTheDocument();
+  }
+});
+
+test("a running card under a draining shutdown will park", async () => {
+  await show([flow({ issue: 12, held_by: [shutdownHold(12)] })], []);
+  expect(screen.getByTestId("card-alpha-12")).toHaveTextContent(
+    "Shutdown · will park",
+  );
+});
+
+test("a draining shutdown keeps cards that wait on the human pinned", async () => {
+  await show(
+    [
+      flow({ issue: 12, status: "merge_gate", held_by: [shutdownHold(12)] }),
+      flow({ issue: 13, status: "waiting_human", held_by: [shutdownHold(13)] }),
+      flow({
+        issue: 14,
+        status: "stopped",
+        stop_cls: "needs_human",
+        held_by: [shutdownHold(14)],
+      } as Partial<ReadableFlowRow>),
+    ],
+    [],
+  );
+  const pinned = screen.getByTestId("column-needs_action");
+  for (const issue of [12, 13, 14]) {
+    const card = within(pinned).getByTestId(`card-alpha-${issue}`);
+    expect(card).toHaveTextContent("Shutdown · waiting");
+    expect(within(card).getByTestId(`need-alpha-${issue}`)).toBeInTheDocument();
   }
 });
 

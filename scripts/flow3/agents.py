@@ -7,6 +7,7 @@ as live only while its process group exists and the process still has the start 
 against a reused pid. Nothing here raises on I/O trouble, except where noted: problems are printed to stderr or
 reported in the return value.
 """
+import calendar
 import json
 import os
 import re
@@ -393,6 +394,36 @@ def live(agents_dir: Path) -> List[AgentRecord]:
     return verified + unverified
 
 
+def scan(agents_dir: Path) -> Tuple[List[AgentRecord], List[AgentRecord]]:
+    """The live records as (verified, unverified): only a verified group is known to be that agent's (see _scan)."""
+    return _scan(agents_dir)
+
+
+def unverified_note(agents_dir: Path, rec: AgentRecord) -> str:
+    """What to tell the human about a live group that cannot be confirmed to be the recorded agent."""
+    return ("could not verify agent %s (pid %d, group %d); its group is still running, so it was not signalled. "
+            "Check it with `ps -g %d`; if it is not a flow3 agent, delete %s"
+            % (rec.role, rec.pid, rec.pgid, rec.pgid, _record_path(agents_dir, rec.pid)))
+
+
+def leftover_note(agents_dir: Path) -> str:
+    """'' when no agent is live. Else each live process group, its record and how to stop it by hand. Signals
+    nothing."""
+    verified, unverified = _scan(agents_dir)
+    notes = ["agent %s (pid %d, group %d) is still running; stop it by hand with `kill -- -%d` (record %s)"
+             % (rec.role, rec.pid, rec.pgid, rec.pgid, _record_path(agents_dir, rec.pid)) for rec in verified]
+    notes += [unverified_note(agents_dir, rec) for rec in unverified]
+    return "; ".join(notes)
+
+
+def started_at(pid: int) -> Optional[float]:
+    """The process's start time as an epoch, or None when it cannot be read."""
+    try:
+        return float(calendar.timegm(time.strptime(_lstart(pid), "%a %b %d %H:%M:%S %Y")))
+    except ValueError:
+        return None
+
+
 def stop_all(agents_dir: Path, grace: float = 5.0, *,
              verify: Optional[Callable[[Path], Optional[str]]] = None) -> Tuple[List[AgentRecord], List[str]]:
     """Stop every live agent: SIGTERM its group, SIGKILL after the grace period if still alive.
@@ -406,11 +437,7 @@ def stop_all(agents_dir: Path, grace: float = 5.0, *,
     failures: List[str] = []
     verified, unverified = _scan(agents_dir)
     for rec in unverified:
-        failures.append(
-            "could not verify agent %s (pid %d, group %d); its group is still running, so it was not signalled. "
-            "Check it with `ps -g %d`; if it is not a flow3 agent, delete %s"
-            % (rec.role, rec.pid, rec.pgid, rec.pgid, _record_path(agents_dir, rec.pid))
-        )
+        failures.append(unverified_note(agents_dir, rec))
     for rec in verified:
         path = _record_path(agents_dir, rec.pid)
         if verify is not None:

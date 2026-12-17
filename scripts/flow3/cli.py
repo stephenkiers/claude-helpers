@@ -43,6 +43,7 @@ MERGED_ELSEWHERE_LEFT = 3
 LOCK_TRIES = 3
 LOCK_RETRY_SECS = 0.5
 RELEASE_WAIT_TRIES = 20  # about 10s for a driver that is just parking a held flow
+TOWER_TICK_STALE_SECS = 600.0  # a Tower that has not ticked for this long is not taken as live
 SHUTDOWN_POLL_SECS = 5.0
 SHUTDOWN_REPEAT_SECS = 60.0  # reprint an unchanged shutdown report this often, so the times stay current
 
@@ -1026,6 +1027,7 @@ def cmd_run(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx
         raise CliError("#%d was not started: %s" % (args.issue, hold.reason_text(stopping)))
     title = _title_for(args, root)
     flow = FlowDir.create(repo, args.issue, title, root)
+    _forget_parked(flow.path.parent.name, args.issue)  # a new run replaces whatever an old shutdown recorded
     priority = getattr(args, "priority", None)
     if priority is not None:
         # Written after create: ensure() ignores priority on an existing row, and create may give up on the
@@ -1148,8 +1150,13 @@ def _shutdown_banner() -> Optional[str]:
     waiting = sum(1 for e in rec.entries if e.status in ("pending", "sent"))
     skipped = sum(1 for e in rec.entries if e.status == "skipped")
     if rec.phase == "draining":
-        text = ("Shutdown: draining since %s; nothing new starts. %d flow(s) parked. `%s shutdown` shows progress, "
-                "`%s shutdown --cancel` lifts it." % (rec.created, waiting, DRIVER, DRIVER))
+        return ("Shutdown: draining since %s; %d flow(s) parked. Nothing starts until `%s startup` (after the "
+                "restart) or `%s shutdown --cancel`; starting Tower live alone does not end the shutdown. "
+                "`%s shutdown` shows progress." % (rec.created, waiting, DRIVER, DRIVER, DRIVER)
+                + (" %d could not be resumed." % skipped if skipped else ""))
+    if skipped and not waiting:
+        return ("Shutdown: finished; %d flow(s) not resumed. Dismiss with `%s shutdown --cancel`."
+                % (skipped, DRIVER))
     else:
         text = "Shutdown: starting up; %d flow(s) waiting to be resumed by Tower." % waiting
     return text + (" %d could not be resumed." % skipped if skipped else "")
@@ -1199,6 +1206,9 @@ def _driver_marker(flow: FlowDir) -> Tuple[Optional[int], Optional[float]]:
             pass
         except (OSError, OverflowError):
             continue
+        started = agents.started_at(pid)
+        if started is not None and started > ts + 2:
+            continue  # the pid was reused: this process began after the marker was written
         found.append((float(ts), pid))
     if not found:
         return None, None
@@ -1222,10 +1232,11 @@ def _shutdown_flow_report(flow: FlowDir) -> Tuple[List[str], bool]:
                      % (label, type(exc).__name__, exc))
         blocking = True
     live = False
-    records: List[Any] = []
+    verified: List[Any] = []
+    unverified: List[Any] = []
     try:
         live = shutdown.driver_live(flow.path)
-        records = agents.live(flow.path / "agents")
+        verified, unverified = agents.scan(flow.path / "agents")
     except Exception as exc:
         lines.append("  %s: its processes could not be checked (%s: %s), so it is not confirmed safe."
                      % (label, type(exc).__name__, exc))
@@ -1239,13 +1250,16 @@ def _shutdown_flow_report(flow: FlowDir) -> Tuple[List[str], bool]:
     elif status == "running":
         lines.append("  %s  stage %s: cut off and not recorded (marked running, but it has no live driver). "
                      "`%s startup --recover` records it and a live Tower resumes it." % (label, stage, DRIVER))
-    elif records:
+    records = verified + unverified
+    if not live and status != "running" and records:
         lines.append("  %s  stage %s: no live driver, but agents are still running." % (label, stage or "?"))
-    for rec in records:
+    for rec in verified:
         lines.append("      agent %s  pid %d  process group %d" % (rec.role, rec.pid, rec.pgid))
+    for rec in unverified:  # no kill hint: the group may belong to something else by now
+        lines.append("      %s" % agents.unverified_note(flow.path / "agents", rec))
     if live or records:
         blocking = True
-        kills = (["kill %d" % pid] if pid is not None else []) + ["kill -- -%d" % rec.pgid for rec in records]
+        kills = (["kill %d" % pid] if pid is not None else []) + ["kill -- -%d" % rec.pgid for rec in verified]
         if kills:
             lines.append("      stuck? open Claude, or by hand: %s" % "; ".join(kills))
     return lines, blocking
@@ -1264,6 +1278,8 @@ def _shutdown_scan() -> Tuple[List[str], bool]:
 
 def _print_safe() -> None:
     print("Safe to restart.")
+    print("After restarting, run `%s startup` to release the parked flows, and `python3 -m scripts.tower up --live` "
+          "so Tower resumes them." % DRIVER)
     print("Epic sweeps and main checks are not tracked here: check for them yourself.")
 
 
@@ -1302,14 +1318,46 @@ def _watch_shutdown() -> int:
 
 
 def _tower_live(repo: str) -> bool:
-    """True when a Tower that really sends commands (not a dry run) runs for the repo."""
+    """True when a Tower that really sends commands (not a dry run) runs for the repo and has ticked lately: its
+    status file can outlive it, and its pid can be reused."""
     try:
         from scripts.tower import orchestrator  # lazy: flow3 needs Tower only to ask this
         found = orchestrator.liveness(repo)
     except Exception as exc:
         print("warning: could not tell whether Tower is running for %s: %s" % (repo, exc), file=sys.stderr)
         return False
-    return bool(found.get("alive")) and not found.get("dry_run")
+    if not found.get("alive") or found.get("dry_run"):
+        return False
+    age = _age_secs(found.get("last_tick"))
+    return age is not None and age <= TOWER_TICK_STALE_SECS
+
+
+def _age_secs(stamp: Any) -> Optional[float]:
+    """Seconds since an ISO 8601 timestamp (naive is UTC), or None when it is not one."""
+    try:
+        when = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - when).total_seconds()
+
+
+def _leftover_agents(repo: str, issue: int) -> str:
+    """'' unless the flow has no live driver but still has agents running: resuming it would run beside them."""
+    flow = FlowDir.find(repo, issue)
+    if flow is None or shutdown.driver_live(flow.path):
+        return ""
+    note = agents.leftover_note(flow.path / "agents")
+    return "not resumed while its old agents run; stop them first. %s" % note if note else ""
+
+
+def _forget_parked(repo: str, issue: int) -> None:
+    """Drop the flow's shutdown entry, if any. A failure is reported and never fails the command."""
+    try:
+        shutdown.forget(repo, issue)
+    except Exception as exc:
+        print("warning: could not drop %s #%d from the shutdown record: %s" % (repo, issue, exc), file=sys.stderr)
 
 
 def _report_parked(entries: Any) -> None:
@@ -1329,6 +1377,10 @@ def _report_parked(entries: Any) -> None:
             holds = hold.holds_for(entry.repo, entry.issue)
             if holds:
                 print("  %s stays held: %s" % (name, hold.reason_text(holds)))
+                continue
+            leftover = _leftover_agents(entry.repo, entry.issue)
+            if leftover:
+                print("  %s: %s" % (name, leftover))
                 continue
         except Exception as exc:  # one broken flow must not stop the report
             print("  %s could not be read: %s: %s" % (name, type(exc).__name__, exc))
@@ -1362,10 +1414,7 @@ def _cancel_shutdown(dry_run: bool) -> int:
         print("Would lift the shutdown; %d parked flow(s) would be resumed by a live Tower. Nothing was changed."
               % len(waiting))
         return 0
-    if waiting:
-        shutdown.set_phase("starting")
-    else:
-        shutdown.clear()
+    rec = shutdown.finish() or rec  # reads the entries under the lock, so a flow parked just now is not lost
     print("Shutdown cancelled. A live Tower resumes the parked flows; flows still running carry on.")
     _report_parked(rec.entries)
     return 0
@@ -1427,7 +1476,9 @@ def _startup_verdict(entry: shutdown.Entry, build_ctx: BuildCtx) -> Tuple[str, s
         return "resumed", "", ""
     holds = [h for h in hold.holds_for(entry.repo, entry.issue) if h.scope != hold.SHUTDOWN_SCOPE]
     held_by = hold.reason_text(holds) if holds else ""
-    if live or entry.status == "sent":  # its driver is still parking, or Tower has already sent the resume
+    sent_age = _age_secs(entry.sent_at) if entry.status == "sent" else None
+    sent_lately = sent_age is not None and sent_age <= watch.LAUNCH_GRACE_SECS
+    if live or sent_lately:  # its driver is still parking, or Tower has only just sent the resume
         return entry.status, entry.reason, held_by
     if not held and state.status != "running":
         if entry.status in ("resumed", "skipped"):
@@ -1489,7 +1540,13 @@ def cmd_startup(args: Any, build_ctx: BuildCtx) -> int:
         if status == "skipped":
             problems.append((entry, "not resumed: %s" % reason))
         elif status in ("pending", "sent"):
-            if held_by:
+            try:
+                leftover = _leftover_agents(entry.repo, entry.issue)
+            except Exception as exc:
+                leftover = "its agents could not be checked: %s: %s" % (type(exc).__name__, exc)
+            if leftover:
+                problems.append((entry, leftover))  # stays pending: Tower resumes it once they are gone
+            elif held_by:
                 held.append((entry, held_by))
             else:
                 waiting.append(entry)
@@ -1498,7 +1555,15 @@ def cmd_startup(args: Any, build_ctx: BuildCtx) -> int:
         for entry, status, reason in sorted(changes, key=lambda c: c[1] == "resumed"):
             shutdown.mark(entry.repo, entry.issue, status, reason)
         if rec is not None and not entries:
-            shutdown.clear()
+            shutdown.finish()
+        # Listed under Problems below; a flow that is gone cannot be resumed, so its entry goes.
+        for entry in entries:
+            try:
+                if FlowDir.find(entry.repo, entry.issue) is None:
+                    shutdown.forget(entry.repo, entry.issue)
+            except Exception as exc:
+                print("warning: could not drop %s #%d from the shutdown record: %s"
+                      % (entry.repo, entry.issue, exc), file=sys.stderr)
 
     if dry_run:
         print("Dry run: nothing is changed.")
@@ -2102,6 +2167,7 @@ def cmd_abandon(args: Any) -> int:
     except OSError as e:
         raise CliError("could not move %s to %s: %s; the flow was not moved and is still at %s"
                        % (flow.path, dest, e, flow.path)) from None
+    _forget_parked(dest_dir.name, args.issue)
     print("Abandoned %s. Its record was moved to %s." % (name, dest))
     show_branch = branch_state in ("exists", "unknown")
     if worktree_path or show_branch:
@@ -2265,6 +2331,7 @@ def cmd_merged_elsewhere(args: Any, build_ctx: BuildCtx) -> int:
             print("no flow for #%d in %s; nothing to do" % (args.issue, repo))
         return 0
 
+    _forget_parked(flow.path.parent.name, args.issue)
     print("%s: PR #%d was merged outside flow3; the flow is now done (was %s at %s). It stays in status as done; "
           "there is no undo command." % (flow.name, pr, prev_status, prev_stage))
     if post:
@@ -2497,6 +2564,9 @@ def main(argv: Optional[List[str]] = None,
         return int(exc.code or 0) if isinstance(exc.code, int) else 0
     except (CliError, engine.FlowGone, engine.ResumeRefused) as exc:
         print(str(exc), file=sys.stderr)
+        return 1
+    except shutdown.ShutdownError as exc:
+        print("%s; clear it with `%s shutdown --cancel`" % (exc, DRIVER), file=sys.stderr)
         return 1
     except (FlowBusy, ConfigError, ProviderError, FileExistsError, GitError, ValueError, RuntimeError) as exc:
         print("%s: %s" % (type(exc).__name__, exc), file=sys.stderr)

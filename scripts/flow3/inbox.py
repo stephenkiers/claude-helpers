@@ -288,13 +288,23 @@ def _held_by(row: Dict[str, Any]) -> List[Dict[str, Any]]:
         skipped = shutdown.skip_reason(repo, issue)
         if skipped is not None:
             row["shutdown_skip"] = skipped
-        out = [h.to_dict() for h in hold.holds_for(repo, issue)]
-        waiting = shutdown.waiting_entry(repo, issue)
-        if waiting is not None:
-            out.append(dict(waiting, reason=_WAITING_REASON))
+        out = [h.to_dict() for h in hold.holds_for(repo, issue) if h.scope != hold.SHUTDOWN_SCOPE]
+        cover = hold.shutdown_cover(repo, issue)  # a drain, or the wait to be restarted
+        if cover is not None:
+            state, held = cover
+            out.append(dict(held, reason=_WAITING_REASON) if state == "waiting" else held)
         return out
     except Exception:
         return []
+
+
+def _awaiting_restart(row: Mapping[str, Any]) -> bool:
+    """True when the flow's shutdown hold is the wait to be restarted, not a drain. False on any error."""
+    try:
+        cover = hold.shutdown_cover(str(row["repo"]), int(row["issue"]))
+    except Exception:
+        return False
+    return cover is not None and cover[0] == "waiting"
 
 
 def flow_row(flow: FlowDir, events: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
@@ -365,7 +375,8 @@ def collect(repo: Optional[str], now: Optional[datetime] = None, *,
                                "ts": ev.get("ts")})
         # A stop parked by the shutdown, or waiting to be restarted, is not stranded: nothing for the human to do.
         parked = (item is not None and item[0] == "stops" and item[1].get("cls") == "held"
-                  and "shutdown_skip" not in row and any(h.get("scope") == "shutdown" for h in row["held_by"]))
+                  and "shutdown_skip" not in row and bool(row["held_by"])
+                  and all(h.get("scope") == "shutdown" for h in row["held_by"]))  # a placed hold still shows
         if item is not None and not parked:
             if repo_name not in effective:
                 effective[repo_name] = dict(tickets.effective_priorities(tickets.load(repo_name)))
@@ -394,13 +405,12 @@ def collect(repo: Optional[str], now: Optional[datetime] = None, *,
             "today": {"date": today, "cost_usd": round(today_cost, 4), "flows": today_flows}}
 
 
-def _held_label(held: Mapping[str, Any]) -> str:
+def _held_label(held: Mapping[str, Any], waiting: bool) -> str:
     scope = held.get("scope")
     if scope == "repo":
         return "held (repo)"
     if scope == "shutdown":
-        # The waiting entry's reason is set by `_held_by`; any other shutdown hold is a drain (or unreadable record).
-        return "waiting for Tower (restart)" if held.get("reason") == _WAITING_REASON else "held (shutdown)"
+        return "waiting for Tower (restart)" if waiting else "held (shutdown)"
     return "held (%s #%s)" % (scope, held.get("target"))
 
 
@@ -429,7 +439,12 @@ def shutdown_banner() -> List[str]:
         return []
     waiting = sum(1 for e in unresolved if e.status != "skipped")
     if rec.phase == "draining":
-        lines = ["SHUTDOWN: draining since %s; nothing new starts. %d flow(s) parked." % (rec.created, waiting)]
+        lines = ["SHUTDOWN: draining since %s; nothing new starts. %d flow(s) parked." % (rec.created, waiting),
+                 "  Nothing starts until `flow3 startup` (after the restart) or `flow3 shutdown --cancel`; "
+                 "starting Tower live alone does not end the shutdown."]
+    elif not waiting:
+        lines = ["SHUTDOWN: finished; %d flow(s) not resumed. Dismiss with `flow3 shutdown --cancel`."
+                 % len(unresolved)]
     else:
         lines = ["SHUTDOWN: starting up; %d flow(s) waiting for Tower." % waiting]
     lines += ["  %s #%d not restarted: %s" % (e.repo, e.issue, e.reason) for e in unresolved if e.status == "skipped"]
@@ -445,10 +460,10 @@ def _flow_line(row: Dict[str, Any]) -> str:
     if status == "running":
         if not row["alive"]:
             status = "running (no live process: resume it)"
-        if held and held.get("reason") != _WAITING_REASON:  # a flow waiting to restart is not about to hold
+        if held and not _awaiting_restart(row):  # a flow waiting to restart is not about to hold
             status += " (will hold after this step)"
     elif held:
-        status = _held_label(held)
+        status = _held_label(held, _awaiting_restart(row))
     line = "  %-40s %-10s %-26s $%.2f  %s" % ("%s/%s" % (row["repo"], row["name"]), row["stage"], status, row["cost_usd"],
                                              fmt_secs(row["elapsed_secs"]))
     if row.get("shutdown_skip") is not None:
