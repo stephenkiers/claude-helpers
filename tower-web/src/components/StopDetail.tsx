@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { getFlowLog, holdPreview } from "../api";
-import type { StopBlocked } from "../types";
+import { isPlacedHold, type StopBlocked } from "../types";
 import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
 import { HoldControl } from "./HoldControl";
@@ -387,12 +387,19 @@ function HeldActions(props: {
     );
   const holds = q.data.covers.find((c) => c.issue === issue)?.held_by ?? [];
   if (holds.length === 0) return <>{uncovered}</>;
+  const placed = holds.filter(isPlacedHold);
+  const stopping = holds.find((h) => h.scope === "shutdown");
   return (
     <div className="space-y-2" data-testid="stop-held">
-      <p className="text-sm text-amber-800">
-        This flow is held. Release the hold to let it continue.
-      </p>
-      {holds.map((h) => (
+      {stopping ? (
+        <p className="text-sm text-slate-600">{stopping.reason}</p>
+      ) : null}
+      {placed.length > 0 ? (
+        <p className="text-sm text-amber-800">
+          This flow is held. Release the hold to let it continue.
+        </p>
+      ) : null}
+      {placed.map((h) => (
         <HoldControl
           key={h.id}
           repo={repo}

@@ -2,7 +2,13 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
 import { getReceipt, holdPreview } from "../api";
 import { useCommand, errorText } from "../useCommand";
-import type { CommandInput, Hold, HoldPreview, HoldScope } from "../types";
+import {
+  isPlacedHold,
+  type CommandInput,
+  type Hold,
+  type HoldPreview,
+  type HoldScope,
+} from "../types";
 import { CommandState } from "./CommandState";
 
 interface Props {
@@ -166,9 +172,12 @@ export function HoldControl({ repo, scope, target, held }: Props) {
 
   const covers = preview.data?.covers ?? [];
   const running = covers.filter((c) => c.running);
-  const alreadyHeld = covers.filter((c) => !c.running && c.held_by.length > 0);
+  // A shutdown's hold ends by itself, so it does not make a ticket "already held".
+  const alreadyHeld = covers.filter(
+    (c) => !c.running && c.held_by.some(isPlacedHold),
+  );
   const notRunning = covers.filter(
-    (c) => !c.running && c.held_by.length === 0,
+    (c) => !c.running && !c.held_by.some(isPlacedHold),
   );
 
   const cancelButton = (

@@ -65,6 +65,24 @@ that Tower sees your flows correctly before you let it act.
 With `--live`, every command you give runs the real flow3 command, and queued tickets are launched
 as slots free up.
 
+## Restarting: `flow3 startup` and `tower up --live`
+
+Before restarting the machine or Tower, run `python3 -m scripts.flow3 shutdown` and wait for
+`Safe to restart.` Afterwards two separate things are needed:
+
+- `python3 -m scripts.flow3 startup` is your permission: it ends the shutdown and launches nothing.
+- `python3 -m scripts.tower up --live` is the engine that acts: it resumes the parked flows and launches queued
+  tickets.
+
+Starting Tower live before `startup` resumes no parked flow, and while the shutdown is draining it launches
+nothing. After `startup`, parked flows and new tickets share the free slots in one priority order. A paused repo
+has its parked flows resumed, but launches no new tickets. A flow that was not resumed shows the reason in
+Tower. Dry run resumes nothing.
+
+Tower never kills a step. For a stuck one, open Claude or kill the listed processes yourself; a killed step may
+leave uncommitted files. Then run `flow3 startup --recover`. See
+[Shutdown and startup](../v3/USING.md#shutdown-and-startup).
+
 ## Add a ticket
 
 ```sh

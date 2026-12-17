@@ -39,3 +39,9 @@ repo keys. This is known and not fixed here. A single shared repo key is a cross
   renamed `tickets.json.migrated` and never deleted.
 - The "Tower never writes flow3 state" rule is now "Tower writes flow3 state only through the registry
   module".
+
+## Amendment — Tower also writes the shutdown record (ADR-0030)
+
+Decision 1 and the last consequence above are revised by [ADR-0030](0030-flow3-shutdown.md): Tower may also
+update its own repo's entries in `$FLOW3_HOME/_shutdown.json`, only through `scripts.flow3.shutdown`. See the
+amendment there.

@@ -33,7 +33,8 @@ browser ──HTTP──> API server ──writes──> <repo>/commands/*.json
    ^                  │                          │ consumed by
    └── snapshot <─────┘                  per-repo orchestrator ──CLI──> flow3 (run, resume, reply, merge)
                       reads                      │ writes
-                 flow3 state (read-only, except tickets.json)   <repo>/events.jsonl, receipts/, $FLOW3_HOME/<repo>/tickets.json (via scripts.flow3.tickets)
+                 flow3 state (read-only, except tickets.json    <repo>/events.jsonl, receipts/, $FLOW3_HOME/<repo>/tickets.json (via scripts.flow3.tickets),
+                 and _shutdown.json)                            $FLOW3_HOME/_shutdown.json (own repo's entries, via scripts.flow3.shutdown)
 ```
 
 | Part | Module | Job |
@@ -79,7 +80,7 @@ tickets.json                    written by flow3 (FlowDir.create) and by Tower o
 tickets.lock                    write lock for the registry
 ```
 
-Flow3's own state under `$FLOW3_HOME` is never written by Tower, except the ticket registry, which Tower writes only through `scripts.flow3.tickets`. The exception is recorded in [ADR-0027](../adr/0027-shared-ticket-registry.md). Everything else there changes only through flow3 commands.
+Flow3's own state under `$FLOW3_HOME` is never written by Tower, with two exceptions: the ticket registry, which Tower writes only through `scripts.flow3.tickets` ([ADR-0027](../adr/0027-shared-ticket-registry.md)), and its own repo's entries in the shutdown record `_shutdown.json`, which Tower updates only through `scripts.flow3.shutdown` ([ADR-0030](../adr/0030-flow3-shutdown.md)). Everything else there changes only through flow3 commands.
 
 ## Ticket registry structure
 
@@ -94,8 +95,10 @@ If flow3 could not write a registry row when a flow was created (the registry lo
 - **Repos are sandboxed.** An orchestrator touches one repo's directory. Nothing reads another repo's
   decisions. The app shows all repos, but each request names its repo.
 - **One writer per file under `$TOWER_HOME`.** The API writes commands. The orchestrator writes everything
-  else. The one shared file is the ticket registry under `$FLOW3_HOME`: Tower and flow3 both write it, always
-  through `scripts.flow3.tickets` under its flock.
+  else. Two files under `$FLOW3_HOME` are shared, and Tower and flow3 both write them, always under a flock:
+  the ticket registry, through `scripts.flow3.tickets`, and the shutdown record, through
+  `scripts.flow3.shutdown`. The shutdown record covers every repo; an orchestrator changes only its own
+  repo's entries.
 - **No model in Tower.** Similar-decision lookup is by kind, themes and recency, not a model call.
 - **Nothing merges without a human click.** A merge is a command the human sent; the orchestrator never
   creates one.
@@ -176,9 +179,11 @@ the opposers of an option) and `Expert.stance`, from lane A's `questions.py`; ca
 
 The machine this is built on has real flows in flight.
 
-- Tower reads the live `$FLOW3_HOME` only through `reader.py` and `scripts.flow3.tickets`, and reads create
-  nothing there. Tower writes `$FLOW3_HOME` only to the ticket registry, through `scripts.flow3.tickets`
-  under its lock; the start-up migration runs only with `--live`.
+- Tower reads the live `$FLOW3_HOME` only through `reader.py`, `scripts.flow3.tickets` and
+  `scripts.flow3.shutdown`, and reads create nothing there. Tower writes `$FLOW3_HOME` only to the ticket
+  registry, through `scripts.flow3.tickets`, and to its own repo's entries in the shutdown record, through
+  `scripts.flow3.shutdown`, each under its lock. A dry run does not write the shutdown record; the start-up
+  migration runs only with `--live`.
 - Every test sets `TOWER_HOME` and `FLOW3_HOME` to temporary directories and uses fake flow data.
 - While building: no `git push`, no merge, no GitHub issue or comment, no flow3 `run`, `resume`, `reply`,
   `answer` or `merge` against the live home. The gateway takes a `dry_run` flag, on by default until the

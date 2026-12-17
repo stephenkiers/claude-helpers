@@ -7,7 +7,7 @@ import { FlowDetail } from "../components/FlowDetail";
 import { HoldControl } from "../components/HoldControl";
 import { PrioritySelect } from "../components/PrioritySelect";
 import { SearchBox } from "../components/SearchBox";
-import { type BoardItem, TicketCard } from "../components/TicketCard";
+import { type BoardItem, isHeld, TicketCard } from "../components/TicketCard";
 import { Timeline } from "../components/Timeline";
 import { BANDS, band, toPriority } from "../priority";
 import { matchesQuery, type SearchFields } from "../search";
@@ -38,7 +38,6 @@ const NEEDS_ME = new Set([
 ]);
 
 /** A held ticket is not waiting on the human: it waits on the hold, so it is not pinned or counted. */
-const isHeld = (i: BoardItem) => (i.held?.length ?? 0) > 0;
 const waitsOnHuman = (i: BoardItem) =>
   i.status !== null && NEEDS_ME.has(i.status) && !isHeld(i);
 
@@ -93,6 +92,8 @@ function buildItems(snap: Snapshot): BoardItem[] {
         stale: r.stale === true,
         baseSecs: r.in_state_secs ?? 0,
         held: r.held_by ?? [],
+        shutdownSkip: r.shutdown_skip,
+        stopCls: (r as { stop_cls?: string }).stop_cls,
         ...links(rrepo, r.issue),
       });
     }
@@ -119,6 +120,7 @@ function buildItems(snap: Snapshot): BoardItem[] {
         requires: t.requires ?? [],
         requiredBy: t.required_by ?? [],
         held: t.held_by ?? [],
+        shutdownSkip: t.shutdown_skip,
       });
     }
   }

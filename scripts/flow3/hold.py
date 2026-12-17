@@ -4,6 +4,10 @@ Holds: a human's instruction to park in-flight flows at a scope (one ticket, an 
 A hold is one JSON file per scope and target under $FLOW3_HOME/<repo>/holds/: ticket-<n>.json, epic-<n>.json or
 repo.json. Only a human command places a hold; nothing in the driver creates one. Membership is resolved every time
 a hold is checked, never cached. An unreadable hold file still counts as a hold (fail closed).
+
+A graceful shutdown is a hold too, with no file here: while the shutdown record is draining or unreadable,
+holds_for adds a synthetic hold of scope 'shutdown' to every ticket. It is lifted by cancelling the shutdown,
+never by a release.
 """
 
 import json
@@ -15,12 +19,15 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, List, Literal, Mapping, Optional, Sequence, Tuple, TypeGuard
+from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, Tuple, TypeGuard
 
-from scripts.flow3 import paths, state, tickets
+from scripts.flow3 import paths, shutdown, state, tickets
 
-Scope = Literal["ticket", "epic", "repo"]
-SCOPES: Tuple[str, ...] = ("ticket", "epic", "repo")
+Scope = Literal["ticket", "epic", "repo", "shutdown"]
+SCOPES: Tuple[str, ...] = ("ticket", "epic", "repo")  # the scopes a hold file can have; 'shutdown' has no file
+SHUTDOWN_SCOPE: Scope = "shutdown"
+_DRAINING_REASON = ("a shutdown is draining; nothing starts until `flow3 startup` (after the restart) or "
+                    "`flow3 shutdown --cancel`, and starting Tower live alone does not end it")
 
 _FILE_RE = re.compile(r"^(ticket|epic)-(\d+)\.json$")
 _REPO_FILE = "repo.json"
@@ -240,7 +247,7 @@ def epic_members(repo: str, epic: int) -> List[int]:
     tickets.RegistryCorrupt when the registry cannot be read cleanly: the members are then unknown, not empty.
     """
     row = _epic_row(repo, epic)
-    return [] if row is None else sorted(tickets.requires_of(row))
+    return [] if row is None else sorted(tickets.requires_of(dict(row)))
 
 
 def _epic_covers(hold: Hold, issue: int) -> bool:
@@ -254,13 +261,39 @@ def _epic_covers(hold: Hold, issue: int) -> bool:
         log.warning("flow3: the hold on epic #%s (%s) covers nothing: the registry has no such epic",
                     hold.target, hold.repo)
         return False
-    return issue in tickets.requires_of(row)
+    return issue in tickets.requires_of(dict(row))
+
+
+def _shutdown_hold(repo: str, issue: int) -> Optional[Hold]:
+    """The synthetic hold of a shutdown that is draining, or whose record cannot be read (fail closed)."""
+    try:
+        record = shutdown.load()
+    except shutdown.ShutdownError as exc:
+        return Hold(id="", repo=repo, scope=SHUTDOWN_SCOPE, target=issue, reason=str(exc), placed_at="",
+                    placed_by="unknown")
+    if record is None or record.phase != "draining":
+        return None
+    return Hold(id=record.id, repo=repo, scope=SHUTDOWN_SCOPE, target=issue, reason=_DRAINING_REASON,
+                placed_at=record.created, placed_by="shutdown")
+
+
+def shutdown_cover(repo: str, issue: int) -> Optional[Tuple[str, Dict[str, Any]]]:
+    """What a shutdown holds `issue` for, as (state, hold dict), or None. The state is 'draining' (also for an
+    unreadable record) or 'waiting' (to be resumed after the shutdown); branch on it, not on the reason text."""
+    stopping = _shutdown_hold(repo, issue)
+    if stopping is not None:
+        return "draining", stopping.to_dict()
+    waiting = shutdown.waiting_entry(repo, issue)
+    if waiting is not None:
+        return "waiting", waiting
+    return None
 
 
 def holds_for(repo: str, issue: int) -> List[Hold]:
     """Every active hold that covers `issue`. Epic membership is resolved on each call.
 
-    An epic hold whose members cannot be read counts as covering (fail closed).
+    An epic hold whose members cannot be read counts as covering (fail closed). A draining or unreadable
+    shutdown record covers every issue of every repo.
     """
     out: List[Hold] = []
     for hold in active(repo):
@@ -272,6 +305,9 @@ def holds_for(repo: str, issue: int) -> List[Hold]:
             covers = _epic_covers(hold, issue)
         if covers:
             out.append(hold)
+    stopping = _shutdown_hold(repo, issue)
+    if stopping is not None:
+        out.append(stopping)
     return out
 
 
@@ -284,7 +320,7 @@ def covered(repo: str, scope: str, target: Optional[int]) -> List[int]:
         row = _epic_row(repo, target)  # type: ignore[arg-type]
         if row is None:
             raise ValueError("not an epic: #%s" % (target,))
-        return sorted(tickets.requires_of(row))
+        return sorted(tickets.requires_of(dict(row)))
     issues = {row["issue"] for row in tickets.load(repo)
               if row.get("state") == "queued" and row.get("kind") != "epic"}
     done = set()
@@ -308,9 +344,13 @@ def covered(repo: str, scope: str, target: Optional[int]) -> List[int]:
 
 
 def reason_text(holds: Sequence[Hold]) -> str:
-    """One line naming each hold, with the command that releases it."""
+    """One line naming each hold, with the command that lifts it."""
     parts: List[str] = []
     for hold in holds:
+        if hold.scope == SHUTDOWN_SCOPE:
+            since = " since %s" % (hold.placed_at,) if hold.placed_at else ""
+            parts.append("held for a shutdown%s: %s; cancel with: flow3 shutdown --cancel" % (since, hold.reason))
+            continue
         if hold.scope == "repo":
             where = "repo"
             release = "flow3 release --whole-repo"

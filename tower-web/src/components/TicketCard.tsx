@@ -1,6 +1,11 @@
 import { useState } from "react";
 import { formatDuration } from "../time";
-import type { Hold, Priority, RequirementLink } from "../types";
+import {
+  type Hold,
+  isPlacedHold,
+  type Priority,
+  type RequirementLink,
+} from "../types";
 import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
 import { HoldControl } from "./HoldControl";
@@ -26,6 +31,25 @@ export interface BoardItem {
   requiredBy?: number[];
   /** Holds covering this card's ticket (any scope); empty or absent when none. */
   held?: Hold[];
+  /** Why this card's flow was not restarted after a shutdown. */
+  shutdownSkip?: string;
+  /** A stopped flow's stop class; "held" means it parked on a hold. */
+  stopCls?: string;
+}
+
+/**
+ * Whether a hold keeps this card from waiting on the human. A shutdown's hold does not take a
+ * question, merge gate or real stop away from them; only a placed hold does.
+ */
+export function isHeld(item: BoardItem): boolean {
+  const heldBy = item.held ?? [];
+  if (heldBy.some(isPlacedHold)) return true;
+  const onHuman =
+    item.status === "merge_gate" ||
+    item.status === "waiting_human" ||
+    item.status === "ready_to_close" ||
+    (item.status === "stopped" && item.stopCls !== "held");
+  return heldBy.length > 0 && !onHuman;
 }
 
 export function TicketCard({
@@ -45,6 +69,7 @@ export function TicketCard({
   const blocked = requires.some((r) => !r.met);
   const heldBy = item.held ?? [];
   const held = heldBy.length > 0;
+  const placed = heldBy.find(isPlacedHold);
   // An epic is held through its members, so its card's control is the epic hold.
   const holdScope = item.isEpic ? "epic" : "ticket";
   const holdOnCard = heldBy.find(
@@ -87,10 +112,22 @@ export function TicketCard({
             data-testid={`held-${id}`}
             className="rounded bg-slate-200 px-1 text-slate-800"
           >
-            Held · {heldBy[0].scope}
+            {placed
+              ? `Held · ${placed.scope}`
+              : item.status === "running"
+                ? "Shutdown · will park"
+                : "Shutdown · waiting"}
           </span>
         ) : null}
-        {!held &&
+        {item.shutdownSkip ? (
+          <span
+            data-testid={`skipped-${id}`}
+            className="rounded bg-amber-100 px-1 text-amber-800"
+          >
+            Not restarted: {item.shutdownSkip}
+          </span>
+        ) : null}
+        {!isHeld(item) &&
         (item.status === "stopped" ||
           item.status === "merge_gate" ||
           item.status === "waiting_human") ? (

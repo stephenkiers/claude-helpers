@@ -56,3 +56,12 @@ confused with any of the three.
   combined file would have. A corrupt file is reported, not silently treated as no hold.
 - Overlapping scopes need care: releasing the repo hold does not free a ticket that has its own hold. The
   `--dry-run` form of `hold` and `release` shows the covered tickets before anything changes.
+
+## Amendment — shutdown holds are resumed by Tower (ADR-0030)
+
+The decision above says a `held` flow is never auto-resumed and that only `flow3 release` continues it.
+[ADR-0030](0030-flow3-shutdown.md) revises that for one case. A `held` stop parked by `flow3 shutdown` is
+resumed by Tower with `resume --auto` and no release, after `flow3 startup`.
+
+- Human holds are unchanged. They are still never auto-resumed and still need `flow3 release`.
+- A flow that a human hold also covers is not resumed while that hold stands.

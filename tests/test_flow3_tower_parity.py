@@ -168,6 +168,10 @@ finally:
 
 snap_rows = {r["name"]: r for r in snap["flows"]}
 data_rows = {r["name"]: r for r in data["flows"]}
+# Tower adds stop_cls to a stopped flow's row for the Board (#1241); everything else matches the inbox
+stop_classes = {n: r.pop("stop_cls") for n, r in snap_rows.items() if "stop_cls" in r}
+h.test_result("T1 Tower names the stopped flow's stop class", stop_classes == {"6-stopped": "runner"},
+              repr(stop_classes))
 h.test_result("T1 flows are equal by name", snap_rows == data_rows, "%r != %r" % (snap_rows, data_rows))
 SCORE_KEYS = ("score", "score_parts")  # added by inbox.collect; Tower scores in needs.queue (#1130)
 for key in ("questions", "merge_gates", "stops"):

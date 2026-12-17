@@ -820,6 +820,11 @@ def effective_priorities(rows: Iterable[Ticket]) -> dict[int, Priority]:
     return best
 
 
+def occupies_slot(row: dict[str, Any]) -> bool:
+    """Whether a flow row uses a ``max_running`` slot: ``running``, and its driver is not known dead."""
+    return row.get("status") == "running" and row.get("alive", True) is not False
+
+
 def next_to_launch(
     tickets: list[Ticket],
     flows: list[dict[str, Any]],
@@ -827,6 +832,8 @@ def next_to_launch(
     now: Optional[datetime.datetime] = None,
     closed: Iterable[int] = frozenset(),
     exclude: Iterable[int] = frozenset(),
+    restarts: Iterable[int] = (),
+    launch_new: bool = True,
 ) -> dict[str, list[Any]]:
     """Pick the queued Tower tickets to launch now, and report those blocked by a stopped requirement.
 
@@ -838,17 +845,25 @@ def next_to_launch(
     is not done is never launched again (flow3 already owns it). With ``now``, a ticket whose
     ``next_attempt_at`` is still in the future (launch backoff) is skipped. Launch order is
     effective priority (``effective_priorities``, highest first), then ``added``, then input position, capped at ``max_running`` minus the flows that
-    are ``running``. Only Tower-sourced rows (source == "tower") are considered, and never an epic.
+    occupy a slot (``occupies_slot``). Only Tower-sourced rows (source == "tower") are considered, and never an epic.
     Issues in ``exclude`` (held ones) are never picked and take no slot; their rows still count for
     requirements and effective priority.
+
+    ``restarts`` are issues whose flow is to be resumed. They share the one order and the free slots
+    with the new tickets, using their ticket row's effective priority, ``added`` and position. With no
+    ticket row they get PRIORITY_DEFAULT, an empty ``added`` and a position after every row. The
+    chosen ones are listed in order under ``resume``, a key present only when ``restarts`` is
+    non-empty. With ``launch_new`` False no new ticket is picked; restarts and ``blocked`` are
+    unaffected.
     """
     status = {f["issue"]: f.get("status") for f in flows}
     done = {f["issue"] for f in flows if f.get("status") == "done"} | set(closed)
     has_flow = {f["issue"] for f in flows if f.get("status") not in ("done", "unreadable")}
-    running = sum(1 for f in flows if f.get("status") == "running")
+    running = sum(1 for f in flows if occupies_slot(f))
     slots = max(0, max_running - running)
     effective = effective_priorities(tickets)
-    ready: list[tuple[int, str, int, Ticket]] = []
+    # (-priority, added, position, ticket to launch or None, issue to resume or None)
+    ready: list[tuple[int, str, int, Optional[Ticket], Optional[int]]] = []
     blocked: list[dict[str, int]] = []
 
     for pos, tk in enumerate(tickets):
@@ -863,11 +878,23 @@ def next_to_launch(
         stopped = next((d for d in deps if status.get(d) == "stopped"), None)
         if stopped is not None:
             blocked.append({"issue": tk["issue"], "blocker": stopped})
-        elif not deps and tk["issue"] not in exclude:
-            ready.append((-effective[tk["issue"]], str(tk.get("added", "")), pos, tk))
+        elif launch_new and not deps and tk["issue"] not in exclude:
+            ready.append((-effective[tk["issue"]], str(tk.get("added", "")), pos, tk, None))
+
+    wanted = list(dict.fromkeys(restarts))
+    rows = {tk["issue"]: (pos, tk) for pos, tk in enumerate(tickets)}
+    for index, issue in enumerate(wanted):
+        if issue in exclude:
+            continue
+        pos, row = rows.get(issue, (len(tickets) + index, {}))
+        ready.append((-effective.get(issue, PRIORITY_DEFAULT), str(row.get("added", "")), pos, None, issue))
 
     ready.sort(key=lambda r: r[:3])
-    return {"launch": [r[3] for r in ready[:slots]], "blocked": blocked}
+    picked = ready[:slots]
+    result: dict[str, list[Any]] = {"launch": [r[3] for r in picked if r[3] is not None], "blocked": blocked}
+    if wanted:
+        result["resume"] = [r[4] for r in picked if r[4] is not None]
+    return result
 
 
 def requires_of(row: Ticket) -> list[int]:
@@ -1089,6 +1116,7 @@ __all__ = [
     "remove",
     "priority_of",
     "effective_priorities",
+    "occupies_slot",
     "next_to_launch",
     "requirement_status",
     "epic_labels",

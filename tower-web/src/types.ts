@@ -19,15 +19,25 @@ export type CommandKind =
 
 export type HoldScope = "ticket" | "epic" | "repo";
 
-/** A hold on a ticket, an epic's group or the whole repo (scripts/flow3/hold.py `Hold`). */
+/**
+ * A hold on a ticket, an epic's group or the whole repo (scripts/flow3/hold.py `Hold`), or the
+ * `shutdown` hold of a graceful shutdown, which cannot be released.
+ */
 export interface Hold {
   id: string;
   repo: string;
-  scope: HoldScope;
+  scope: HoldScope | "shutdown";
   target: number | null;
   reason: string;
   placed_at: string;
   placed_by: string;
+}
+
+/** A hold someone placed, so it can be released. */
+export type PlacedHold = Hold & { scope: HoldScope };
+
+export function isPlacedHold(hold: Hold): hold is PlacedHold {
+  return hold.scope !== "shutdown";
 }
 
 /** A whole number 0-100 (scripts/flow3/tickets.py); higher runs first. */
@@ -146,6 +156,8 @@ export interface NeedsEntry {
   head?: string | null;
   /** The holds covering this entry's flow; empty when none. */
   held_by?: Hold[];
+  /** Why the flow was not restarted after a shutdown. */
+  shutdown_skip?: string;
   /** The Needs You score (scripts/flow3/score.py): the sum of score_parts; the server orders by it. */
   score?: number;
   /** The score's whole-number parts; `priority` is the effective (inherited) priority. */
@@ -234,6 +246,8 @@ export interface ReadableFlowRow {
   cost_usd?: number;
   /** Holds covering this flow's ticket; absent or empty when none. */
   held_by?: Hold[];
+  /** Why the flow was not restarted after a shutdown. */
+  shutdown_skip?: string;
 }
 
 /** A flow whose state could not be read (reader.py `_unreadable`): no issue, title or stage. */
@@ -479,6 +493,8 @@ export interface TicketRow {
   last_error?: string;
   /** The holds covering this ticket; empty when none or when it is finished. */
   held_by?: Hold[];
+  /** Why the ticket's flow was not restarted after a shutdown. */
+  shutdown_skip?: string;
 }
 
 export interface TimelineRow {
@@ -712,6 +728,8 @@ export interface FlowDetail {
   base: string | null;
   pr: string | { url?: string; number?: number } | number | null;
   head: string | null;
+  /** Why the flow was not restarted after a shutdown. */
+  shutdown_skip?: string;
   stages: FlowStage[];
   journal: { ts: string; text: string }[];
   calls: FlowCall[];

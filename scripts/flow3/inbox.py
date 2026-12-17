@@ -22,7 +22,8 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
-from scripts.flow3 import dead_driver, hold, mainsweep, questions, record, reply_state, score, state, tickets
+from scripts.flow3 import (agents, dead_driver, hold, mainsweep, paths, questions, record, reply_state, score, shutdown,
+                           state, tickets)
 from scripts.flow3.types import HUMAN_ANSWER
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
@@ -276,15 +277,59 @@ def flow_entry(flow: FlowDir, events: List[Dict[str, Any]], alive: Callable[[Flo
     return row, item_for(flow, row, events, now)
 
 
+def not_restarted(repo: str, issue: int) -> Optional[str]:
+    """Why a flow parked by a shutdown is not being resumed, else None.
+
+    The reason of a skipped entry; or, for a pending entry of a starting record whose flow has no live driver but
+    still has agent records live, how to clear them. Creates no files; an error while checking agents gives None.
+    """
+    skipped = shutdown.skip_reason(repo, issue)
+    if skipped is not None:
+        return skipped
+    try:
+        rec = shutdown.load()
+        if rec is None or rec.phase != "starting":
+            return None
+        entry = next((e for e in rec.entries if (e.repo, e.issue) == (repo, issue)), None)
+        if entry is None or entry.status != "pending":
+            return None
+        flow_path = paths.flow_home() / repo / entry.flow
+        adir = flow_path / "agents"
+        # Agents first: the run lock is probed only for a flow that has some.
+        if not agents.live(adir) or shutdown.driver_live(flow_path):
+            return None
+        return agents.leftover_note(adir) or None
+    except Exception:
+        return None
+
+
 def _held_by(row: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The holds that cover this row's issue, as dicts; [] for a finished flow, and on any error (a hold must never
-    break a status line)."""
+    """The holds that cover this row's issue, as dicts, plus the wait for Tower after a shutdown; [] for a finished
+    flow, and on any error (a hold must never break a status line). Also sets the row's `shutdown_skip` when the
+    flow was not restarted."""
     if row.get("status") == "done":
         return []
     try:
-        return [h.to_dict() for h in hold.holds_for(str(row["repo"]), int(row["issue"]))]
+        repo, issue = str(row["repo"]), int(row["issue"])
+        skipped = not_restarted(repo, issue)
+        if skipped is not None:
+            row["shutdown_skip"] = skipped
+        out =[h.to_dict() for h in hold.holds_for(repo, issue) if h.scope != hold.SHUTDOWN_SCOPE]
+        cover = hold.shutdown_cover(repo, issue)  # a drain, or the wait to be restarted
+        if cover is not None:
+            out.append(cover[1])
+        return out
     except Exception:
         return []
+
+
+def _awaiting_restart(row: Mapping[str, Any]) -> bool:
+    """True when the flow's shutdown hold is the wait to be restarted, not a drain. False on any error."""
+    try:
+        cover = hold.shutdown_cover(str(row["repo"]), int(row["issue"]))
+    except Exception:
+        return False
+    return cover is not None and cover[0] == "waiting"
 
 
 def flow_row(flow: FlowDir, events: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
@@ -353,7 +398,11 @@ def collect(repo: Optional[str], now: Optional[datetime] = None, *,
                                "finding": ev.get("finding"), "followup": ev.get("issue"),
                                "severity": ev.get("severity"), "title": ev.get("title"), "how": ev.get("how"),
                                "ts": ev.get("ts")})
-        if item is not None:
+        # A stop parked by the shutdown, or waiting to be restarted, is not stranded: nothing for the human to do.
+        parked = (item is not None and item[0] == "stops" and item[1].get("cls") == "held"
+                  and "shutdown_skip" not in row and bool(row["held_by"])
+                  and all(h.get("scope") == "shutdown" for h in row["held_by"]))  # a placed hold still shows
+        if item is not None and not parked:
             if repo_name not in effective:
                 effective[repo_name] = dict(tickets.effective_priorities(tickets.load(repo_name)))
             priority = effective[repo_name].get(int(item[1].get("issue") or 0), tickets.PRIORITY_DEFAULT)
@@ -381,6 +430,52 @@ def collect(repo: Optional[str], now: Optional[datetime] = None, *,
             "today": {"date": today, "cost_usd": round(today_cost, 4), "flows": today_flows}}
 
 
+def _held_label(held: Mapping[str, Any], waiting: bool) -> str:
+    scope = held.get("scope")
+    if scope == "repo":
+        return "held (repo)"
+    if scope == "shutdown":
+        return "waiting for Tower (restart)" if waiting else "held (shutdown)"
+    return "held (%s #%s)" % (scope, held.get("target"))
+
+
+def _parked_while_draining(row: Mapping[str, Any]) -> bool:
+    """True when the draining shutdown has recorded this flow to be resumed."""
+    try:
+        rec = shutdown.load()
+    except shutdown.ShutdownError:
+        return False
+    return rec is not None and rec.phase == "draining" and any(
+        (e.repo, e.issue) == (row.get("repo"), row.get("issue")) and e.status in ("pending", "sent")
+        for e in rec.entries)
+
+
+def shutdown_banner() -> List[str]:
+    """The inbox's shutdown lines: while draining, or starting with unresolved entries; [] otherwise. Each skipped
+    flow is listed with its reason."""
+    try:
+        rec = shutdown.load()
+    except shutdown.ShutdownError as exc:
+        return ["SHUTDOWN: %s. No flow can start." % exc]
+    if rec is None:
+        return []
+    unresolved = [e for e in rec.entries if e.status != "resumed"]
+    if rec.phase != "draining" and not unresolved:
+        return []
+    waiting = sum(1 for e in unresolved if e.status != "skipped")
+    if rec.phase == "draining":
+        lines = ["SHUTDOWN: draining since %s; nothing new starts. %d flow(s) parked. "
+                 "Nothing starts until `flow3 startup` (after the restart) or `flow3 shutdown --cancel`; "
+                 "starting Tower live alone does not end the shutdown." % (rec.created, waiting)]
+    elif not waiting:
+        lines = ["SHUTDOWN: finished; %d flow(s) not resumed. Dismiss with `flow3 shutdown --cancel`."
+                 % len(unresolved)]
+    else:
+        lines = ["SHUTDOWN: starting up; %d flow(s) waiting for Tower." % waiting]
+    lines += ["  %s #%d not restarted: %s" % (e.repo, e.issue, e.reason) for e in unresolved if e.status == "skipped"]
+    return lines
+
+
 def _flow_line(row: Dict[str, Any]) -> str:
     if row["status"] == "unreadable":
         return "  %-40s UNREADABLE: %s (skipped; the other flows are shown normally)" % (
@@ -390,12 +485,16 @@ def _flow_line(row: Dict[str, Any]) -> str:
     if status == "running":
         if not row["alive"]:
             status = "running (no live process: resume it)"
-        if held:
+        if held and not _awaiting_restart(row):  # a flow waiting to restart is not about to hold
             status += " (will hold after this step)"
     elif held:
-        status = "held (repo)" if held.get("scope") == "repo" else "held (%s #%s)" % (held.get("scope"), held.get("target"))
+        status = _held_label(held, _awaiting_restart(row) and row.get("shutdown_skip") is None)
     line = "  %-40s %-10s %-26s $%.2f  %s" % ("%s/%s" % (row["repo"], row["name"]), row["stage"], status, row["cost_usd"],
                                              fmt_secs(row["elapsed_secs"]))
+    if row.get("shutdown_skip") is not None:
+        line += "\n    not restarted: %s" % row["shutdown_skip"]
+    elif status != "running" and _parked_while_draining(row):
+        line += "\n    parked for the restart: waiting for Tower once the shutdown ends"
     if row["over_soft_budget"]:
         soft = row.get("soft_usd")
         line += "\n    over its soft budget%s (the flow keeps going)" % (" of $%.2f" % float(soft) if soft else "")
@@ -421,7 +520,8 @@ def status_table(data: Dict[str, Any]) -> str:
 
 def render(data: Dict[str, Any]) -> str:
     """The inbox as text."""
-    out: List[str] = [status_table(data), ""]
+    banner = shutdown_banner()  # `status` prints its own line, so the banner is not part of `status_table`
+    out: List[str] = (banner + [""] if banner else []) + [status_table(data), ""]
     red = data.get("main_red") or []
     if red:  # a red regression sweep of the default branch (#792): loud, above everything else
         out += ["DEFAULT BRANCH RED (%d)" % len(red)] + ["  " + line for line in red] + [""]

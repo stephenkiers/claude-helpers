@@ -108,6 +108,11 @@ def _load_holds(repo: str) -> Tuple[List[Any], Callable[[Any], List[Dict[str, An
                 covers = known is None or issue in known
             if covers:
                 out.append(h.to_dict())
+        if isinstance(issue, int):
+            # A draining (or unreadable) shutdown record, or the wait to be restarted; never both.
+            cover = flow_hold.shutdown_cover(repo, issue)
+            if cover is not None:
+                out.append(cover[1])
         return out
 
     return holds, covering
@@ -134,6 +139,8 @@ def snapshot(repo: str) -> Dict[str, Any]:
         except Exception as exc:  # a bad flow must not hide the others
             out["flows"].append(inbox.unreadable_row(flow.name, repo, exc))
             continue
+        if item is not None and item[0] == "stops":
+            row["stop_cls"] = item[1].get("cls")  # the Board tells a parked (held) stop from one to act on
         out["flows"].append(row)
         if item is not None:
             out[item[0]].append(item[1])
@@ -144,6 +151,11 @@ def snapshot(repo: str) -> Dict[str, Any]:
             row["held_by"] = covering(issue) if isinstance(issue, int) and not done else []
         except Exception:  # a hold that cannot be resolved must not hide the flow
             row["held_by"] = []
+        issue = row.get("issue")
+        if isinstance(issue, int) and row.get("status") != "done":
+            skipped = inbox.not_restarted(repo, issue)
+            if skipped is not None:
+                row["shutdown_skip"] = skipped
     for key in ("questions", "merge_gates", "stops"):
         out[key].sort(key=lambda r: str(r.get("since") or ""))
     return out
@@ -422,6 +434,9 @@ def flow_detail(repo: str, flow: str) -> Dict[str, Any]:
         "pr": pr if isinstance(pr, (str, dict, int)) else None,
         "stages": _stages(events), "journal": _journal(path), "calls": _calls(events),
     }
+    skipped = inbox.not_restarted(repo, row["issue"]) if row["status"] != "done" else None
+    if skipped is not None:
+        out["shutdown_skip"] = skipped
     out.update(_checks(path, events))
     out.update(_heals_stops(events))
     out.update(_questions(path, flow, repo))

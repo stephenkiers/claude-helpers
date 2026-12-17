@@ -141,6 +141,9 @@ def _mark_held_tickets(repo: str, rows: List[Dict[str, Any]], flows: List[Dict[s
         if row.get("state") in ("done", "removed") or (issue in done and row.get("state") != "queued"):
             row["held_by"] = []
             continue
+        skipped = inbox.not_restarted(repo, issue) if isinstance(issue, int) else None
+        if skipped is not None:
+            row["shutdown_skip"] = skipped
         held = covering(issue)
         if row.get("kind") == "epic":
             held += [h for h in holds if h.get("scope") == "epic" and h.get("target") == issue and h not in held]
@@ -699,13 +702,14 @@ class TowerApp:
         titles = {t.get("issue"): t.get("title") for t in tickets.load(repo) if isinstance(t, dict)}
         active = flow_hold.active(repo)
         existing = next((h.to_dict() for h in active if h.scope == scope and h.target == target), None)
+        covering = reader.hold_cover(repo)  # includes the wait to be restarted, as the rows' `held_by` does
         covers = []
         for issue in issues:
             row = by_issue.get(issue) or {}
             covers.append({"issue": issue, "title": row.get("title") or titles.get(issue),
                            "status": row.get("status"), "stage": row.get("stage"),
                            "running": _flow_running(repo, row),
-                           "held_by": [h.to_dict() for h in flow_hold.holds_for(repo, issue)]})
+                           "held_by": covering(issue)})
         return {"scope": scope, "target": target, "covers": covers, "existing": existing}
 
     def _precedents(self, query: Dict[str, List[str]]) -> Any:
