@@ -99,7 +99,8 @@ def _test_errors(plan: Mapping[str, Any], tickets: List[Dict[str, Any]]) -> List
         if not key:
             continue
         if key in seen_titles:
-            errors.append("ticket %d and ticket %d have the same title" % (seen_titles[key] + 1, i + 1))
+            errors.append("ticket %d and ticket %d have the same title: %s"
+                          % (seen_titles[key] + 1, i + 1, str(ticket.get("title")).strip()))
         else:
             seen_titles[key] = i
     return errors
