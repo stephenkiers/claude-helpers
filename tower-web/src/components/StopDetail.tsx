@@ -430,8 +430,6 @@ export function StopActions(props: {
   /** The flow's branch name, for git advice. */
   branch?: string | null;
   disabled?: boolean;
-  /** Why the flow was not restarted after a shutdown, where the caller does not already show it. */
-  shutdownSkip?: string | null;
 }) {
   const {
     repo,
@@ -445,7 +443,6 @@ export function StopActions(props: {
     cls,
     branch,
     disabled,
-    shutdownSkip,
   } = props;
   // The server accepts a release only for the implement stage, and only once for the same files.
   const offerRelease =
@@ -453,15 +450,6 @@ export function StopActions(props: {
     blocked?.needs === "other_file" &&
     blocked.files.length > 0 &&
     !blocked.released;
-  if (shutdownSkip)
-    return (
-      <div className="space-y-2">
-        <p className="text-sm text-amber-800">
-          Not restarted after shutdown: {shutdownSkip}
-        </p>
-        <StopActions {...props} shutdownSkip={null} />
-      </div>
-    );
   if (cls === "held")
     return (
       <HeldActions
