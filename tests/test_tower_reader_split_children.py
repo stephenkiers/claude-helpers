@@ -51,7 +51,7 @@ def detail(repo: str, filed: Optional[List[Dict[str, Any]]], done: bool, record:
 
 h = Harness("Tower reader: split children")
 
-full = detail("full", [{"number": c["number"], "title": c["title"]} for c in CHILDREN], True, True)
+full = detail("full", [dict(c) for c in CHILDREN], True, True)
 h.test_result("a full split lists every child with its dependencies", full["split_children"] == CHILDREN,
               repr(full.get("split_children")))
 h.test_result("a full split is complete", full["split_complete"] is True, repr(full.get("split_complete")))
@@ -70,7 +70,7 @@ none = detail("none", None, False, False)
 h.test_result("a flow with no split gives [] and None",
               none["split_children"] == [] and none["split_complete"] is None, repr(none))
 
-stopped = detail("stopped", [{"number": c["number"], "title": c["title"]} for c in CHILDREN], True, True)
+stopped = detail("stopped", [dict(c) for c in CHILDREN], True, True)
 h.test_result("no stop file is needed for the split fields",
               not (Path(stopped["worktree"] or "/nonexistent")).exists() and stopped["stop"] is None
               and stopped["split_children"] == CHILDREN and stopped["split_complete"] is True, repr(stopped))
