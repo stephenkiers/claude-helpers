@@ -562,6 +562,8 @@ def _keep_draft(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer]) -> bool
         return False  # the human said something since the draft was written; the synthesis must hear it
     for q in qs:
         a = answers.get(str(q.get("id")))
+        if a is not None and a.free_text:
+            return False  # typed words are the person's decision, never a recommended pick: the synthesis hears them
         rec = str(q.get("recommended") or "")
         if a is None or not rec or a.option_id != rec:
             return False
