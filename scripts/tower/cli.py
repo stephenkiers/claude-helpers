@@ -273,8 +273,10 @@ def _cmd_hold_release(args: argparse.Namespace, kind: str, out: IO[str]) -> int:
     if kind == "hold" and args.reason is not None:
         payload["reason"] = args.reason
     commands.validate(kind, payload)  # refuse bad input before anything is queued
-    # No TTL, as for add: the hold waits until the repo's orchestrator next runs.
-    out.write("%s\n" % commands.submit(args.repo, kind, payload, ttl_secs=None))
+    # A hold has no TTL, as for add: it waits until the repo's orchestrator next runs. A release
+    # expires: it lifts by scope and target, so a stale one could lift a hold placed after it.
+    ttl = None if kind == "hold" else commands.DEFAULT_TTL_SECS
+    out.write("%s\n" % commands.submit(args.repo, kind, payload, ttl_secs=ttl))
     return 0
 
 
