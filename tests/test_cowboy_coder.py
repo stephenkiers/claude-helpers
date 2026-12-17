@@ -146,7 +146,10 @@ class Fixture:
                        env={"HOME": str(self.home), "PATH": os.environ.get("PATH", "")})
 
     def run(self, *args, stdin=None, env=None):
-        return subprocess.run([sys.executable, str(SCRIPT), *args], input=stdin, capture_output=True,
+        command = [sys.executable, str(SCRIPT)]
+        if args[0] == "launch":
+            command = [sys.executable, "-c", _SHORT_WAIT, str(SCRIPT), "LAUNCH_WAIT_SECS", "0.1"]
+        return subprocess.run([*command, *args], input=stdin, capture_output=True,
                               text=True, env=env or self.env(), cwd=str(self.base), timeout=60)
 
     def prepare_args(self):
@@ -159,6 +162,21 @@ class Fixture:
         result = self.run(*self.prepare_args(), env=self.env(**env_kwargs))
         expect(result.returncode == 0, f"prepare exit {result.returncode}: {result.stderr}")
         return last_json(result.stdout)
+
+
+# Runs a script with one of its wait constants lowered, so a test does not sit out the real wait.
+_SHORT_WAIT = (
+    "import importlib.util, sys\n"
+    "path, name, secs = sys.argv[1:4]\n"
+    "spec = importlib.util.spec_from_file_location('under_test', path)\n"
+    "mod = importlib.util.module_from_spec(spec)\n"
+    "sys.modules[spec.name] = mod\n"
+    "spec.loader.exec_module(mod)\n"
+    "assert hasattr(mod, name), name\n"
+    "setattr(mod, name, float(secs))\n"
+    "sys.argv = [path] + sys.argv[4:]\n"
+    "sys.exit(mod.main())\n"
+)
 
 
 def last_json(text):

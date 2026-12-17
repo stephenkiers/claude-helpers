@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -149,7 +150,8 @@ os.close(fd)
 
 busy = manual(20, "Busy one", "implement", "running")
 fd = hold(busy)
-rc, out, err = call(["wait", "20", "--repo", REPO, "--timeout", "1", "--grace", "0"])
+with mock.patch.object(watch, "WAIT_POLL_SECS", 0.1):
+    rc, out, err = call(["wait", "20", "--repo", REPO, "--timeout", "1", "--grace", "0"])
 heartbeat = [ln for ln in out.splitlines()[1:] if busy.name in ln and "implement" in ln]
 h.test_result("running output starts FLOW running and has a heartbeat with the flow name and stage",
               rc == 0 and out.splitlines()[0] == "FLOW running" and heartbeat, out + err)

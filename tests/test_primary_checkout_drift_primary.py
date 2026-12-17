@@ -147,6 +147,21 @@ def make_classic(root: Path) -> Tuple[Path, Path, Path]:
     return repo, linked, sub
 
 
+# Runs a script with one of its wait constants lowered, so a test does not sit out the real wait.
+_SHORT_WAIT = (
+    "import importlib.util, sys\n"
+    "path, name, secs = sys.argv[1:4]\n"
+    "spec = importlib.util.spec_from_file_location('under_test', path)\n"
+    "mod = importlib.util.module_from_spec(spec)\n"
+    "sys.modules[spec.name] = mod\n"
+    "spec.loader.exec_module(mod)\n"
+    "assert hasattr(mod, name), name\n"
+    "setattr(mod, name, float(secs))\n"
+    "sys.argv = [path] + sys.argv[4:]\n"
+    "sys.exit(mod.main())\n"
+)
+
+
 def run_primary(cwd: Path, *extra: str, env: Optional[dict] = None) -> Tuple[int, str, str]:
     r = subprocess.run(
         [sys.executable, str(DRIFT_SCRIPT), "primary", *extra],
@@ -630,7 +645,8 @@ def main() -> None:
         slow_err = root_n / "slow-err.txt"
         with open(slow_out, "w") as fo, open(slow_err, "w") as fe:
             try:
-                slow = subprocess.run([sys.executable, str(DRIFT_SCRIPT), "primary"], cwd=str(classic_n),
+                slow = subprocess.run([sys.executable, "-c", _SHORT_WAIT, str(DRIFT_SCRIPT), "GIT_TIMEOUT", "2",
+                                       "primary"], cwd=str(classic_n),
                                       env=fake_env(shim, sleep=300), stdout=fo, stderr=fe, timeout=200)
                 slow_rc: Optional[int] = slow.returncode
             except subprocess.TimeoutExpired:
