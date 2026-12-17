@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from scripts.flow3 import detach, driver as driver_mod, engine, epic, hold, inbox, record, repoconfig, voice
-from scripts.flow3 import mainsweep, mustdo, principles, questions, scratch, ticket_metrics, tickets, watch
+from scripts.flow3 import mainsweep, mustdo, principles, questions, scratch, ticket_metrics, tickets, tower_view, watch
 from scripts.flow3 import profile as profile_mod
 from scripts.flow3 import stages as stages_mod
 from scripts.flow3.engine import FlowBusy
@@ -57,7 +57,7 @@ def _default_ctx(flow: FlowDir) -> Any:
 def _flow_priority(flow: FlowDir) -> Iterator[None]:
     """Set FLOW3_PRIORITY for the body, from the environment or the ticket registry.
 
-    Env wins when non-blank; else the registry priority (normal when absent). The prior value is
+    Env wins when non-blank; else the registry priority (30 when absent), as a number. The prior value is
     restored, or removed, on exit. Any failure reading the flow or the registry yields with the
     environment unchanged. A non-blank env value is passed through without checking it.
     If the flow or registry cannot be read, priority falls back to unset with a one-line stderr warning.
@@ -70,7 +70,7 @@ def _flow_priority(flow: FlowDir) -> Iterator[None]:
             repo, issue = flow.get("repo"), int(flow.get("issue"))
             if not isinstance(repo, str) or not repo:
                 raise ValueError("the flow records no repo")
-            priority = tickets.priority_of(repo, issue)
+            priority = str(tickets.priority_of(repo, issue))
         except Exception as e:  # fail open on any read failure; the warning below makes it visible
             print("flow3: priority for %s falls back to unset: %s: %s" % (getattr(flow, "name", "?"), type(e).__name__, e),
                   file=sys.stderr)
@@ -104,6 +104,14 @@ def _scope_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("issue", type=int, nargs="?", default=None, help="the ticket to hold")
     p.add_argument("--epic", type=int, default=None, metavar="N", help="every sub-ticket of epic N")
     p.add_argument("--whole-repo", dest="whole_repo", action="store_true", help="every unfinished flow in the repo")
+
+
+def priority_arg(text: str) -> int:
+    """A ticket priority: a whole number 0-100, or urgent/high/normal/low (``tickets.parse_priority``)."""
+    try:
+        return tickets.parse_priority(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
 
 
 def positive_int(text: str) -> int:
@@ -194,6 +202,15 @@ def _parser() -> argparse.ArgumentParser:
         _common(p)
         p.add_argument("--title", default="", help="override the issue's title")
         p.add_argument("--detach", action="store_true", help="drive it in the background")
+        p.add_argument("--priority", type=priority_arg, default=None, metavar="N",
+                       help="the ticket's priority: a whole number 0-100 or urgent/high/normal/low "
+                            "(default: keep the stored one; 30 for a new ticket)")
+
+    p = sub.add_parser("priority", help="set a ticket's priority (never starts a flow)")
+    p.add_argument("issue", type=int)
+    p.add_argument("priority", type=priority_arg, metavar="N",
+                   help="a whole number 0-100, or urgent/high/normal/low (100/65/30/10)")
+    _common(p)
 
     p = sub.add_parser("resume", help="resume a stopped, parked or interrupted flow")
     p.add_argument("target", nargs="+", help="ISSUE, or REPO ISSUE")
@@ -211,12 +228,15 @@ def _parser() -> argparse.ArgumentParser:
                         "written (commit or revert those by hand). Refused during an unfinished git operation (merge, "
                         "cherry-pick, revert, rebase, unmerged files), when the PR is already merged, and on done or "
                         "parked flows")
+    p.add_argument("--auto", action="store_true",
+                   help="an automatic resume (Tower's heal); not recorded as a human answer")
 
     p = sub.add_parser("status", help="every flow's stage, state, cost and time")
     _common(p, root=False)
     p.add_argument("--repo-root", default=None, help="show only the repo of this checkout (default: every repo)")
     p.add_argument("--json", action="store_true")
-    p = sub.add_parser("inbox", help="everything waiting for you, oldest first")
+    p = sub.add_parser("inbox", help="everything waiting for you, highest score first (priority, age, quick return, "
+                                     "kind)")
     _common(p, root=False)
     p.add_argument("--repo-root", default=None, help="show only the repo of this checkout (default: every repo)")
     p.add_argument("--json", action="store_true")
@@ -984,8 +1004,40 @@ def cmd_run(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx
         raise CliError("doctor has not passed for this repo's current flow.yaml: run `%s doctor` first" % DRIVER)
     _warn_ignored_config(root)
     title = _title_for(args, root)
-    flow = FlowDir.create(_repo_of(args), args.issue, title, root)
+    repo = _repo_of(args)
+    flow = FlowDir.create(repo, args.issue, title, root)
+    priority = getattr(args, "priority", None)
+    if priority is not None:
+        # Written after create: ensure() ignores priority on an existing row, and create may give up on the
+        # registry lock and write no row (set_priority backfills one from the flow dir).
+        try:
+            tickets.set_priority(repo, args.issue, priority)
+        except Exception as exc:  # never strand a created, undriven flow
+            print("flow3: could not record priority %d for #%d: %s; set it with `%s priority %d %d`"
+                  % (priority, args.issue, exc, DRIVER, args.issue, priority), file=sys.stderr)
+        # The flag beats an inherited value, and a detached child inherits it.
+        os.environ["FLOW3_PRIORITY"] = str(priority)
     return _drive(flow, Event("resume") if args.detach else Event("start"), args.detach, stages, build_ctx)
+
+
+_NOT_LIVE_STATES = ("done", "removed")  # the states effective_priorities treats as not live
+
+
+def cmd_priority(args: Any) -> int:
+    """Set a ticket's priority in the registry. Never creates a flow or drives anything."""
+    repo = _repo_of(args)
+    try:
+        row = tickets.set_priority(repo, args.issue, args.priority)
+    except KeyError:
+        print("no ticket or flow for #%d in repo %s; start one with `%s run %d --priority %d`"
+              % (args.issue, repo, DRIVER, args.issue, args.priority), file=sys.stderr)
+        return 1
+    state = str(row.get("state") or "?")
+    line = "priority #%d = %d (repo %s, state %s)" % (args.issue, args.priority, repo, state)
+    if state in _NOT_LIVE_STATES:
+        line += "; this ticket is %s, so nothing will run at this priority" % state
+    print(line)
+    return 0
 
 
 def _commit_precheck_locked(flow: FlowDir, event: Event, build_ctx: BuildCtx) -> Tuple[Optional[str], Optional[str]]:
@@ -1047,6 +1099,8 @@ def cmd_resume(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: Build
     # The config is read again on resume, so say which in-repo keys are ignored, as `run` does (#922 r4-18).
     if flow.get("repo_root"):
         _warn_ignored_config(Path(str(flow.get("repo_root"))))
+    if not getattr(args, "auto", False):
+        record.human_answer(flow, "commit_resume" if event.commit else "release" if event.release else "resume")
     return _drive(flow, event, args.detach, stages, build_ctx)
 
 
@@ -1066,7 +1120,10 @@ def cmd_status(args: Any) -> int:
 
 
 def cmd_inbox(args: Any) -> int:
-    data = inbox.collect(_scope_repo(args))
+    scope = _scope_repo(args)
+    # Every repo: leave out the ones hidden in Tower. Scoped to one repo: show it even when it is hidden (#1130).
+    skip = tower_view.hidden_repos() if scope is None else frozenset()
+    data = inbox.collect(scope, skip_repos=skip)
     print(json.dumps(data, indent=2, sort_keys=True) if args.json else inbox.render(data).rstrip("\n"))
     return 0
 
@@ -1112,6 +1169,7 @@ def _apply(flow: FlowDir, text: str, build_ctx: BuildCtx) -> Tuple[str, bool]:
     if flow.flow_state().status != "waiting_human":
         return (msg + "\nAll answered. The flow is %s, not waiting, so nothing was restarted."
                 % flow.flow_state().status, False)
+    record.human_answer(flow, "reply")
     return (msg + "\nAll answered.", True)
 
 
@@ -1532,12 +1590,14 @@ def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
         if red:
             record.journal(flow, "The human merged while the default branch was red (--while-red): %s" % red)
         event = Event("merge_decision", decision="merge", expect_head=expect)
+        record.human_answer(flow, "merge")
     elif args.send_back is not None:
         notes = args.send_back.strip()
         if not notes:
             raise CliError("--send-back needs notes saying what to change")
         voice.say(flow, notes, source="send_back")
         mustdo.record_sendback(flow, notes)  # one must-do item per point of the note (#1176)
+        record.human_answer(flow, "send_back")
         event = Event("merge_decision", decision="send_back", notes=notes)
     elif args.finish == "sonnet":
         _refuse_if_busy(flow)
@@ -1952,6 +2012,8 @@ def main(argv: Optional[List[str]] = None,
             return cmd_run(args, stage_map, ctx_fn)
         if cmd == "resume":
             return cmd_resume(args, stage_map, ctx_fn)
+        if cmd == "priority":
+            return cmd_priority(args)
         if cmd == "status":
             return cmd_status(args)
         if cmd == "inbox":

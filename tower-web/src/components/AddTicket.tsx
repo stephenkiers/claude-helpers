@@ -1,6 +1,6 @@
 import { type FormEvent, useState } from "react";
 import { postAddPlan, postCommand } from "../api";
-import { PRIORITIES } from "../priority";
+import { PRESETS, toPriority } from "../priority";
 import type { AddPlan, CommandPayloads, Priority } from "../types";
 import { errorText, useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
@@ -26,7 +26,7 @@ export function AddTicket({ repos }: { repos: string[] }) {
   const [chosen, setChosen] = useState("");
   const repo = repos.includes(chosen) ? chosen : (repos[0] ?? "");
   const [issue, setIssue] = useState("");
-  const [priority, setPriority] = useState<Priority>("normal");
+  const [priority, setPriority] = useState<Priority | null>(null);
   const [pending, setPending] = useState<{
     repo: string;
     plan: AddPlan;
@@ -110,14 +110,20 @@ export function AddTicket({ repos }: { repos: string[] }) {
         />
         <select
           aria-label="Priority for new ticket"
-          value={priority}
+          value={priority ?? ""}
           disabled={locked}
-          onChange={(e) => setPriority(e.target.value as Priority)}
+          onChange={(e) =>
+            setPriority(
+              e.target.value === "" ? null : toPriority(e.target.value),
+            )
+          }
           className="rounded border px-1"
         >
-          {PRIORITIES.map((p) => (
-            <option key={p} value={p}>
-              {p}
+          {/* No priority is sent until one is picked, so an add never overwrites a stored one. */}
+          <option value="">default</option>
+          {PRESETS.map((p) => (
+            <option key={p.label} value={p.value}>
+              {`${p.label} (${p.value})`}
             </option>
           ))}
         </select>

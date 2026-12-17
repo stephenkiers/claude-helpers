@@ -10,7 +10,8 @@ finding's severity and the files this PR changes, `finding_route.route` decides 
   security-flagged) and not a plan non-goal is filed as a follow-up issue at once, with a follow-up marker, and is
   never put to the human as a card. Before filing, it is matched exactly against what this flow already filed (any
   round) and the open issues that carry a marker, then by a likely title match against every open issue
-  (followup_match.likely_match, #1117); a match files nothing new and writes nothing to the matched issue. A high or
+  (followup_match.likely_match, #1117), then, for a title that only nearly matches, one haiku call (`dup_judge`, #1210); a match files nothing new, but raises the matched issue's recurrence counter (recurrence.py, #1210) unless this flow
+  filed it. A high or
   critical one raises a `followup_alert` event shown at the top of the inbox and the merge gate. A security finding
   is filed only when the repository is private; otherwise it is held for a card (`private_security`), since an issue
   would publish an unfixed vulnerability;
@@ -30,16 +31,19 @@ every file it names is outside the files this PR changes, `own_change` otherwise
 that names no file is left exactly as before. `route_triage` itself never infers a scope. `needs_you` items
 are questions the triage could not rule on and are never moved. Filing never stops the flow.
 """
+import json
 import re
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
-from scripts.flow3 import finding_route, gitops, low_tracker, low_tracker_issue, north_star, profile, record, stakes
+from scripts.flow3 import (finding_route, gitops, low_tracker, low_tracker_issue, north_star, profile, prompts, questions,
+                           record, recurrence, schemas, stakes)
 from scripts.flow3.context import Ctx
-from scripts.flow3.followup_match import (Candidate, Marker, exact_match, finding_key, likely_match, likely_score,
-                                          render_marker)
+from scripts.flow3.followup_match import (Candidate, Marker, borderline, exact_match, finding_key, likely_match,
+                                          likely_score, render_marker)
 from scripts.flow3.provider import OpenItem, ProviderError
 from scripts.flow3.steps import common
+from scripts.flow3.types import CallSpec, FlowStop
 
 Doc = Dict[str, Any]
 Save = Callable[[str], None]
@@ -222,6 +226,44 @@ def likely_existing(finding: Doc, issues: Iterable[OpenItem], exclude: Iterable[
     return number, likely_score(file, title, next(i for i in pool if i.number == number))
 
 
+def judge_borderline(ctx: Ctx, finding: Doc, issues: Iterable[OpenItem], exclude: Iterable[int]) -> Optional[Tuple[int, float]]:
+    """
+    (number, score) when a haiku call says one of the open issues whose title only borderline matches (followup_match.
+    borderline) is the same problem as the finding, else None (#1210). No call when no title is borderline. Only a
+    number that was offered counts; a failed call is journalled and means no match, never a stopped flow.
+    """
+    skip = set(exclude)
+    pool = [i for i in issues if i.number not in skip]
+    file, title = str(finding.get("file") or ""), str(finding.get("title") or "")
+    near = borderline(file, title, pool)
+    if not near:
+        return None
+    names = {i.number: i.title for i in pool}
+    view = {"title": title, "file": file, "detail": str(finding.get("detail") or "")[:1500]}
+    prompt = prompts.render("dup_judge", finding=json.dumps(view, indent=2, sort_keys=True),
+                            issues=json.dumps([{"number": n, "title": names[n]} for n, _ in near], indent=2))
+    spec = CallSpec(role="dup_judge", prompt=prompt, schema=schemas.DUP_JUDGE, cwd=ctx.worktree, tools=(),
+                    label="dup-%s" % finding.get("id"))
+    try:
+        out = questions.model_call(ctx, spec).output or {}
+    except Exception as exc:  # noqa: BLE001 - any failure means no match, never a stopped flow
+        why = exc.reason if isinstance(exc, FlowStop) else "%s: %s" % (type(exc).__name__, exc)
+        record.journal(ctx.flow, "Could not check review finding %s against close issue titles (%s); filed as new."
+                       % (finding.get("id"), why))
+        return None
+    picked = out.get("issue")
+    scores = dict(near)
+    return (picked, scores[picked]) if type(picked) is int and picked in scores else None
+
+
+def likely_or_judged(ctx: Ctx, finding: Doc, issues: Iterable[OpenItem],
+                     exclude: Iterable[int]) -> Optional[Tuple[int, float]]:
+    """likely_existing, then judge_borderline when no title scores high enough."""
+    issues = list(issues)
+    skip = set(exclude)
+    return likely_existing(finding, issues, skip) or judge_borderline(ctx, finding, issues, skip)
+
+
 def _likely_record(ctx: Ctx, fid: str, title: str, key: str, hit: Tuple[int, float]) -> Doc:
     record.journal(ctx.flow, "Review finding %s looks already tracked as #%d (title match %.2f); not filed again."
                    % (fid, hit[0], hit[1]))
@@ -323,6 +365,31 @@ def _issue_body(ctx: Ctx, item: Doc, f: Doc, key: str, why: str, numbers: Option
         common.sanitize_body(raw), f.get("lens"), ctx.issue, " (%s)" % where if where else "", why, marker)
 
 
+def note_recurrence(ctx: Ctx, rec: Doc, own: Set[int], fid: str, save: Optional[Save] = None) -> None:
+    """
+    Raise the recurrence counter (scripts/flow3/recurrence.py) of the open issue a finding matched, once per record
+    (`rec["seen"]`), unless this flow filed that issue itself. Reaching RECURRENCE_ALERT raises one
+    `recurrence_alert` event and an ALERT journal line. A failure is journalled and never stops the flow.
+    """
+    number = rec.get("issue")
+    if type(number) is not int or not rec.get("matched") or number in own or "seen" in rec:
+        return
+    try:
+        got = recurrence.bump(ctx.provider, ctx.repo_root, number, ctx.flow.path.name, _pr_number(ctx))
+    except (ProviderError, NotImplementedError, recurrence.RecurrenceError, OSError) as exc:
+        record.journal(ctx.flow, "Could not count review finding %s on #%d (%s)." % (fid, number, exc or type(exc).__name__))
+        return
+    rec["seen"] = got.count
+    if got.changed:
+        record.journal(ctx.flow, "Review finding %s is raised again: #%d now says it came up %d times."
+                       % (fid, number, got.count))
+    if got.count >= recurrence.RECURRENCE_ALERT and got.changed:
+        ctx.flow.event("recurrence_alert", finding=fid, issue=number, count=got.count)
+        record.journal(ctx.flow, "ALERT: #%d has now come up %d times; it needs a look." % (number, got.count))
+    if save is not None:
+        save("recurrence")
+
+
 def file_followup(ctx: Ctx, cur: Doc, item: Doc, f: Doc, open_followups: List[Candidate], save: Save,
                   issues: Iterable[OpenItem] = ()) -> str:
     """
@@ -339,7 +406,7 @@ def file_followup(ctx: Ctx, cur: Doc, item: Doc, f: Doc, open_followups: List[Ca
         title = str(item.get("issue_title") or "").strip() or str(f.get("title") or "")[:80]
         rounds = ctx.flow.data(STAGE).get("rounds") or []
         match = existing_match(f, item, filed_candidates(rounds, cur), open_followups)
-        hit = likely_existing(f, issues, own_filings(rounds, cur)) if match is None else None
+        hit = likely_or_judged(ctx, f, issues, own_filings(rounds, cur)) if match is None else None
         if match is not None:
             filed[fid] = {"issue": match, "title": title, "key": key, "matched": True}
             record.journal(ctx.flow, "Review finding %s is already tracked as #%d; not filed again." % (fid, match))
@@ -356,6 +423,7 @@ def file_followup(ctx: Ctx, cur: Doc, item: Doc, f: Doc, open_followups: List[Ca
             filed[fid] = result
             save("filing")
     got = filed[fid]
+    note_recurrence(ctx, got, own_filings(ctx.flow.data(STAGE).get("rounds") or [], cur), fid, save)
     _alert(ctx, got, fid, f, save)
     if got.get("issue"):
         return "%s; %s" % (why, _tracked_as(got))
@@ -385,7 +453,7 @@ def file_deferral(ctx: Ctx, cur: Doc, item: Doc, f: Doc, save: Save) -> str:
         dup = dup_match(fid, refs, rounds, cur) if match is None else None
         if match is None and dup is None:
             match = existing_match(f, d, [], open_followups(ctx))
-        hit = likely_existing(f, open_issues(ctx), own_filings(rounds, cur)) if match is None and dup is None \
+        hit = likely_or_judged(ctx, f, open_issues(ctx), own_filings(rounds, cur)) if match is None and dup is None \
             else None
         if hit is not None:
             filed[fid] = _likely_record(ctx, fid, title, key, hit)
@@ -409,6 +477,7 @@ def file_deferral(ctx: Ctx, cur: Doc, item: Doc, f: Doc, save: Save) -> str:
             filed[fid] = result
             save("filing")
     got = filed[fid]
+    note_recurrence(ctx, got, own_filings(ctx.flow.data(STAGE).get("rounds") or [], cur), fid, save)
     if got.get("issue"):
         if not got.get("matched"):
             return "you chose to file it: filed as #%s" % got["issue"]
@@ -499,6 +568,14 @@ def hold_private_security(ctx: Ctx, cur: Doc, items: List[Doc], by_id: Dict[str,
     return out
 
 
+def _low_seen(ctx: Ctx, item: Doc, number: int, own: Set[int], fid: str) -> None:
+    """Count a low finding on the open issue it matched (note_recurrence); the count rides on the item."""
+    rec: Doc = {"issue": number, "matched": True, **({"seen": item["seen"]} if "seen" in item else {})}
+    note_recurrence(ctx, rec, own, fid)
+    if "seen" in rec:
+        item["seen"] = rec["seen"]
+
+
 def track_lows(ctx: Ctx, cur: Doc, items: List[Doc], by_id: Dict[str, Doc], found: List[Candidate],
                save: Save, issues: Iterable[OpenItem] = ()) -> Set[str]:
     """
@@ -512,20 +589,23 @@ def track_lows(ctx: Ctx, cur: Doc, items: List[Doc], by_id: Dict[str, Doc], foun
     done: Set[str] = set()
     lines: Dict[str, str] = {}
     rounds = ctx.flow.data(STAGE).get("rounds") or []
+    own = own_filings(rounds, cur)
     issues = list(issues)
     for item in items:
         f = by_id[str(item["finding_id"])]
         why = str((item.get("route") or {}).get("reason") or "an unrelated low-severity finding")
         match = existing_match(f, item, filed_candidates(rounds, cur), found)
-        hit = likely_existing(f, issues, own_filings(rounds, cur)) if match is None else None
+        hit = likely_or_judged(ctx, f, issues, own_filings(rounds, cur)) if match is None else None
         key = finding_key(str(f.get("file") or ""), str(f.get("title") or ""))
         if match is not None:
             item["reason"] = "%s; already tracked as #%d" % (why, match)
+            _low_seen(ctx, item, match, own, str(f["id"]))
             item["auto_filed"] = True
             done.add(str(f["id"]))
         elif hit is not None:
             item["reason"] = "%s; likely already tracked as #%d (title match), not added" % (why, hit[0])
             item["likely_issue"] = {"issue": hit[0], "score": hit[1]}
+            _low_seen(ctx, item, hit[0], own, str(f["id"]))
             item["auto_filed"] = True
             done.add(str(f["id"]))
         elif key:

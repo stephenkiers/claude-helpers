@@ -3,15 +3,16 @@
 
 Assumed interface for scripts/tower/tickets.py (the implementer must conform; this file is fixed):
 
-  PRIORITIES = ("urgent", "high", "normal", "low")   # launch order, first is first
+  Priority is a whole number 0-100 (higher launches first); the words urgent/high/normal/low are
+  accepted as input aliases for 100/65/30/10. Stored rows always hold the number.
 
   load(repo: str) -> list[dict]
       Every ticket recorded for `repo` (including state "removed"), in the order added.
       Persisted at $FLOW3_HOME/<repo>/tickets.json (written atomically; a missing file loads as []).
-  add(repo, issue: int, title: str = "", priority: str = "normal", requires=(),
+  add(repo, issue: int, title: str = "", priority: int | str | None = None, requires=(),
       now: str | None = None, related=()) -> dict
       Appends and persists a ticket and returns it. `now` is an ISO-8601 timestamp string (default: the
-      current UTC time). A ticket dict has exactly the scope keys: issue (int), title (str), priority (str),
+      current UTC time). A ticket dict has exactly the scope keys: issue (int), title (str), priority (int, 30 when not given),
       requires (list[int]), related (list[int]), added (the ISO string), state ("queued" on add).
       A bad priority raises ValueError (one line, names the bad value). A dependency cycle, including a
       ticket depending on itself, raises ValueError whose message is a single line (no newline) and
@@ -20,7 +21,7 @@ Assumed interface for scripts/tower/tickets.py (the implementer must conform; th
   set_priority(repo, issue, priority) -> dict     updated ticket; bad priority -> ValueError;
                                                   unknown issue -> KeyError
   remove(repo, issue) -> dict                     marks the ticket state "removed" (it stays in load())
-  priority_of(repo, issue) -> str                 the ticket's priority, "normal" for an issue the
+  priority_of(repo, issue) -> int                 the ticket's priority, 30 for an issue the
                                                   tower never added
 
   next_to_launch(tickets, flows, max_running) -> {"launch": [ticket, ...], "blocked": [{"issue", "blocker"}, ...]}
@@ -88,7 +89,7 @@ def ids(ts):
 # --- add / load -----------------------------------------------------------------------------------------
 rec = tickets.add("alpha", 1, title="First", now=t(1))
 h.test_result("add returns a queued ticket with the scope fields",
-              rec["issue"] == 1 and rec["title"] == "First" and rec["priority"] == "normal"
+              rec["issue"] == 1 and rec["title"] == "First" and rec["priority"] == 30
               and list(rec["requires"]) == [] and "epic" not in rec and rec["state"] == "queued"
               and rec["added"] == t(1), str(rec))
 h.test_result("load returns what was added", ids(tickets.load("alpha")) == [1])
@@ -100,7 +101,7 @@ h.test_result("tickets are persisted at <repo>/tickets.json as JSON",
 tickets.add("alpha", 2, priority="high", requires=[1], now=t(2))
 two = [x for x in tickets.load("alpha") if x["issue"] == 2][0]
 h.test_result("add keeps priority and requires",
-              two["priority"] == "high" and list(two["requires"]) == [1] and "epic" not in two, str(two))
+              two["priority"] == 65 and list(two["requires"]) == [1] and "epic" not in two, str(two))
 h.test_result("repos never share tickets", tickets.load("beta") == [])
 
 # --- priority -------------------------------------------------------------------------------------------
@@ -111,21 +112,21 @@ h.test_result("a refused add writes nothing", 9 not in ids(tickets.load("alpha")
 err = raises(lambda: tickets.set_priority("alpha", 1, "asap"), ValueError)
 h.test_result("a bad priority on set_priority is refused",
               isinstance(err, ValueError) and "\n" not in str(err), repr(err))
-h.test_result("a refused set_priority leaves the priority alone", tickets.priority_of("alpha", 1) == "normal")
-h.test_result("priority_of defaults to normal for a flow the tower never added",
-              tickets.priority_of("alpha", 4242) == "normal")
-h.test_result("priority_of defaults to normal for an unknown repo", tickets.priority_of("nowhere", 1) == "normal")
+h.test_result("a refused set_priority leaves the priority alone", tickets.priority_of("alpha", 1) == 30)
+h.test_result("priority_of defaults to 30 for a flow the tower never added",
+              tickets.priority_of("alpha", 4242) == 30)
+h.test_result("priority_of defaults to 30 for an unknown repo", tickets.priority_of("nowhere", 1) == 30)
 upd = tickets.set_priority("alpha", 1, "urgent")
 h.test_result("set_priority returns the updated ticket and priority_of sees it",
-              upd["priority"] == "urgent" and tickets.priority_of("alpha", 1) == "urgent")
+              upd["priority"] == 100 and tickets.priority_of("alpha", 1) == 100)
 h.test_result("set_priority persists across load",
-              [x for x in tickets.load("alpha") if x["issue"] == 1][0]["priority"] == "urgent")
+              [x for x in tickets.load("alpha") if x["issue"] == 1][0]["priority"] == 100)
 h.test_result("set_priority on an unknown issue is a KeyError",
               isinstance(raises(lambda: tickets.set_priority("alpha", 777, "low"), KeyError), KeyError))
 for p in ("urgent", "high", "normal", "low"):
     tickets.add("beta", {"urgent": 10, "high": 11, "normal": 12, "low": 13}[p], priority=p, now=t(10))
 h.test_result("all four priorities are accepted",
-              [tickets.priority_of("beta", n) for n in (10, 11, 12, 13)] == ["urgent", "high", "normal", "low"])
+              [tickets.priority_of("beta", n) for n in (10, 11, 12, 13)] == [100, 65, 30, 10])
 
 # --- remove ---------------------------------------------------------------------------------------------
 tickets.add("alpha", 3, now=t(3))

@@ -402,7 +402,7 @@ class Orchestrator:
                            **({"output": output} if output else {})})
         out["receipt"] = cid
 
-    def _reply(self, cid: str, issue: int, text: str, priority: str) -> dict[str, Any]:
+    def _reply(self, cid: str, issue: int, text: str, priority: int) -> dict[str, Any]:
         before = [c for c in self._questions(issue) if c.get("status") == "open"]
         try:
             out = self._gw(self.gateway.reply, self.repo, issue, text, priority=priority)
@@ -568,7 +568,7 @@ class Orchestrator:
         repo = self.repo
         if kind == "add":
             requires = p["requires"] if "requires" in p else p.get("depends_on")  # a pre-#783 payload
-            tickets.add(repo, p["issue"], p["title"], p.get("priority") or "normal",
+            tickets.add(repo, p["issue"], p["title"], p.get("priority"),
                         requires or [], related=p.get("related") or [],
                         requires_source=p.get("requires_source"), kind=p.get("kind"))
         elif kind == "set_priority":

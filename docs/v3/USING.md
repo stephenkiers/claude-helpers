@@ -349,7 +349,7 @@ and the merge gate name the spec files a fixer did edit this way. A path listed 
 `check.max_concurrent: <n>` in `flow.yaml` limits how many checks of this repo run at once on this machine.
 Many sessions in different worktrees can each start a check that is itself parallel, and several at once make
 timing tests fail. Every check waits for a turn: the queue is per repo, shared by all of its worktrees, and waiters are
-granted in grant order (priority, then first in first out). Time spent waiting does not count against `check.timeout_secs` or the reported duration. Installs and
+granted in grant order (class, then score). Time spent waiting does not count against `check.timeout_secs` or the reported duration. Installs and
 format runs are not queued. A repo that sets no limit anywhere runs one check at a time (limit 1). The same limit
 applies to the checks that `/shipit`, `checks validate` and the other `/expert-flow` tools run, and to the local
 merge queue's gate steps. A check typed directly into a shell is not queued, unless the repo's own recipe calls
@@ -359,15 +359,27 @@ in the first column; waiters show `waiting #N` in grant order; a gate step's lab
 
 `check-queue.py run --priority gate -- <command>` queues a check with merge-gate priority, so it is granted ahead of
 ordinary (`normal`) waiters. Priority orders the waiting line only: a running check is never demoted, and a grant, once
-given, is never revoked. Among equal priority, the earlier arrival goes first.
+given, is never revoked.
+
+Inside a class (gate, normal, low) waiters are ordered by score, highest first (#1131). A flow3 check of a ticket
+(its checks, heals and merge-gate commands) carries the ticket's score: its effective priority, plus the boosts its last
+answered card had when you answered it (age, quick return, kind, broken merge; see the inbox score), plus 35 points for
+every 120 s it has waited, with no cap. The priority is re-read from the ticket registry every 5 s while the check waits,
+so a priority change shows within one refresh. A check with no ticket (`/shipit`, `checks validate`, the merge queue's
+gate steps) counts as priority 30 plus its wait. Equal scores go to the earlier arrival. Waiting always adds points, so
+a low check is never passed for ever; the bound and a worked example are in ADR-0021's #1131 amendment. `status` prints
+` score N` after each waiting check's label. Each grant is logged as a `granted` event in the queue's `events.jsonl`, with
+the waited seconds, the score parts and the runner-up, so the wait rate can be measured later.
 
 `python3 ~/.claude/scripts/check-queue.py move <ticket-file> --to front|up|down` moves one waiting check. The ticket
 file name is the `[<file>]` that `status` prints after the label. It runs under the queue lock, refuses a ticket that is
 gone, already running, or an old-format ticket (exit 2 with one line), and writes only the optional `band` and `order`
-fields on the ticket; `priority` is never changed, and a moved ticket is marked `moved` in `status`. A ticket with neither
-field is ordered exactly as before. Moving a check past a gate check puts it in the gate band, and past the last gate check
+fields; `priority` and `score` are never changed, and a moved ticket is marked `moved` in `status`. Only the moved check
+changes place: since unmoved checks sort by score, which changes as they wait, the move also pins the checks of its band
+ahead of it (they get `band` and `order` and show as `moved` too). Moved and pinned checks stay first in their band; later
+checks sort by score behind them. Moving a check past a gate check puts it in the gate band, and past the last gate check
 out of it. `--enqueued T` guards against a reused file name; without it the time is read from the ticket. Each move is logged
-as a `moved` event, and the queue also logs a `done` event with `ran_secs` when a check finishes.
+as a `moved` event (with a `pinned` list), and the queue also logs a `done` event with `ran_secs` and `at` when a check finishes.
 
 The limit is the first of these that is set:
 
@@ -425,13 +437,39 @@ tests are written before the implementation and cannot pass such a hook. Only th
 ## One ticket
 
 ```
-run <issue> --repo-root <project> [--title TEXT] [--detach]
+run <issue> --repo-root <project> [--title TEXT] [--priority N] [--detach]
+priority <issue> <n> [--repo-root <project> | --repo R]
 wait <issue> [--timeout SECONDS] [--grace SECONDS] [--json] [--repo-root <project>]
 ```
 
 `--detach` creates the flow, starts a background driver and returns at once. Without it the driver runs in
 the foreground and prints each stage. `resume <issue>` (or `resume <repo> <issue>`) continues a flow that was
-interrupted. A flow holds a lock, so two drivers never run the same flow.
+interrupted. A flow holds a lock, so two drivers never run the same flow. A resume you start counts as your answer
+for the inbox's quick-return bonus; `resume --auto` (what Tower's own heals use) does not.
+
+A ticket's priority is a whole number 0-100; higher runs first. Input may also be one of `urgent`, `high`,
+`normal` or `low` in any case (stored as 100, 65, 30 and 10; only numbers are stored, and old word rows are
+still read). `run --priority N` sets it before the flow starts; a new flow without it gets 30, and an existing
+ticket keeps its stored number. `priority <issue> <n>` only sets the number and never starts a flow; it
+prints the repo key it wrote to and the ticket's state, and exits 1 when there is no ticket or flow for the
+issue. A change takes effect at the next step Tower starts; a driver already running keeps its launch value,
+except in the check queue and the model-slot queue, where a waiting call re-reads it from the registry every 5 s.
+
+Model calls of all flow3 processes on the machine share `$FLOW3_SLOTS` slots, and a free slot goes to the waiter
+with the highest score (#1131), the same score the check queue uses: the ticket's effective priority, plus the boosts
+its last answered card had when you answered it, plus 35 points for every 120 s waited, with no cap. A carried quick
+return means that card arrived within a minute of your previous answer to the ticket (+30; a smaller bonus up to ten
+minutes): the ticket keeps that bonus while it runs, until its next card arrives. A call with no ticket
+counts as `$FLOW3_PRIORITY` (30 when unset) plus its wait. Ordering is per process, which is per ticket: a ticket's
+parallel calls all carry its score and are not ordered among themselves. Each waiter file under
+`<flow home>/slots/waiters/` keeps the legacy band word in `priority` (so an older runner still orders it by band) and
+adds a `score` record; a reader maps a file with no `score` from its word (urgent 100, high 65, normal 30, low 10). If
+an old and a new waiter ever each defer to the other, a slot that stays free for 2 s goes to whichever waiter polls
+it, so neither can stall. The slot cap itself is enforced by file locks and never exceeded. Each grant appends a
+`granted` line to `<flow home>/slots/events.jsonl` (waited seconds, score parts, other waiters, runner-up, and
+`forced` when the 2 s guard took the slot). There is no wait ceiling here, unlike the check queue's 3600 s: a waiter
+whose base score is D points below a newer one passes it after about D × 120/35 s more waiting (342 s for priority 0
+against 100, 787 s against a priority-100 broken-merge stop answered quickly).
 
 `wait` blocks until no driver holds the flow's run lock and its state has settled (stopped, waiting, merge-gate,
 done or died). A freshly launched detached driver that has not yet taken the lock counts as holding it, for a
@@ -460,8 +498,12 @@ Comments are read when the plan is made, so a later comment does not reach a run
 ## Seeing what is going on
 
 - `status [--repo R | --repo-root PATH] [--json]`: every flow, its stage, running or not, and today's cost.
-- `inbox [--repo R | --repo-root PATH] [--json]`: what needs you, oldest first. Four groups: questions, merge gates, stops,
-  flows in progress. A flow whose files cannot be read (for example a torn last line in `events.jsonl`, or a
+- `inbox [--repo R | --repo-root PATH] [--json]`: what needs you. Four groups: questions, merge gates, stops,
+  flows in progress. Inside each group items are ordered by score, highest first, the same score Tower's Needs
+  you uses (`scripts/flow3/score.py`: effective priority, age, a quick-return bonus for a card that arrived soon
+  after your last answer, merge gate, broken merge); each line shows it, and `--json` carries `score` and
+  `score_parts`. Repos hidden in Tower are left out and named at the end; `--repo` or `--repo-root` shows one
+  anyway. A flow whose files cannot be read (for example a torn last line in `events.jsonl`, or a
   corrupt `state.json`) is still listed, marked `UNREADABLE` with the exception class and what failed to read
   (`"unreadable"` in `--json`); every other flow is reported normally.
 

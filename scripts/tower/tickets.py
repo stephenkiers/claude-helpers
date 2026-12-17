@@ -1,6 +1,11 @@
 """Re-export of ``scripts.flow3.tickets``, the ticket registry flow3 owns."""
 from scripts.flow3.tickets import (
-    PRIORITIES,
+    Priority,
+    PRIORITY_DEFAULT,
+    PRIORITY_URGENT,
+    parse_priority,
+    read_priority,
+    band,
     STATES,
     SOURCES,
     SOURCE_STATES,
@@ -32,7 +37,12 @@ from scripts.flow3.tickets import (
 )
 
 __all__ = [
-    "PRIORITIES",
+    "Priority",
+    "PRIORITY_DEFAULT",
+    "PRIORITY_URGENT",
+    "parse_priority",
+    "read_priority",
+    "band",
     "STATES",
     "SOURCES",
     "SOURCE_STATES",

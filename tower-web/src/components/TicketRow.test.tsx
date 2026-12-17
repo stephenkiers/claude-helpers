@@ -6,7 +6,8 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { NeedsEntry, QuestionCard, Similar } from "../types";
 import { TicketRow } from "./TicketRow";
 
-const MUTED = /Similar past decisions load for the 3 highest-priority tickets/;
+const MUTED =
+  /Similar past decisions load for the first 3 tickets in Needs you order/;
 
 const precedent: Similar = {
   key: "9:q0:2026-11-02T10:00:00+00:00",
@@ -42,7 +43,7 @@ function entry(over: Partial<NeedsEntry> = {}): NeedsEntry {
     repo: "alpha",
     issue: 12,
     kind: "question",
-    priority: "normal",
+    priority: 30,
     cards: [card()],
     waiting_secs: 60,
     title: "Ticket twelve",

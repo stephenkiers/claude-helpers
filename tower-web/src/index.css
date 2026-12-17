@@ -32,9 +32,9 @@
     --color-slate-200: #5c5c5c;
     --color-slate-300: #777;
     --color-slate-400: #888;
-    --color-slate-500: #ccc;
-    --color-slate-600: #d4d4d4;
-    --color-slate-700: #e0e0e0;
+    --color-slate-500: #777;
+    --color-slate-600: #777;
+    --color-slate-700: #777;
     --color-red-50: var(--color-red-950);
     --color-red-500: var(--color-red-300);
     --color-red-600: var(--color-red-300);
@@ -72,7 +72,14 @@
 
   body {
     background-color: #111;
-    color: #eee;
+    color: #777;
+    /* thinner glyphs: light text on dark looks over-sharp with the macOS default */
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* the few things to read first */
+  .call-out {
+    color: #ccc;
   }
 
   .bg-white {

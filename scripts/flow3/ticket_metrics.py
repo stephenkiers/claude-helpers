@@ -16,7 +16,9 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from scripts.flow3 import gate_open, gitops, state
 from scripts.flow3.paths import is_test_path
-from scripts.flow3.types import resume_bookkeeping
+from scripts.flow3.types import not_driver_activity
+# Kept importable here: not_driver_activity builds on it, and the engine must share the same predicate.
+from scripts.flow3.types import resume_bookkeeping  # noqa: F401
 
 
 _BRACE_RENAME = re.compile(r'\{([^{}]*) => ([^{}]*)\}')
@@ -228,7 +230,7 @@ def flow_times(events: Sequence[Mapping[str, Any]]) -> FlowTimes:
         if dt is None:
             continue
         kind = ev.get('kind')
-        bookkeeping = resume_bookkeeping(ev)
+        bookkeeping = not_driver_activity(ev)
 
         if kind == 'driver_start':
             # The last real event before the first pin since the last real event: a refused or repeated resume

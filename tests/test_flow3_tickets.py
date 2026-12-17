@@ -76,7 +76,7 @@ loaded = tickets.load("repo1")
 h.test_result(
     "Test 1: /flow3 run creates a row",
     len(loaded) == 1 and loaded[0]["issue"] == 7 and loaded[0]["state"] == "launched"
-    and loaded[0]["source"] == "flow3" and loaded[0]["priority"] == "normal"
+    and loaded[0]["source"] == "flow3" and loaded[0]["priority"] == 30
     and "epic" not in loaded[0] and loaded[0]["requires"] == [],
     str(loaded[0]) if loaded else "no rows"
 )
@@ -91,7 +91,7 @@ loaded2 = tickets.load("repo2")
 h.test_result(
     "Test 2: Tower add then launch leaves one row",
     len(loaded2) == 1 and loaded2[0]["issue"] == 8 and loaded2[0]["source"] == "tower"
-    and loaded2[0]["state"] == "launched" and loaded2[0]["priority"] == "high"
+    and loaded2[0]["state"] == "launched" and loaded2[0]["priority"] == 65
     and "epic" not in loaded2[0] and loaded2[0]["launched_at"] is not None,
     str(loaded2[0]) if loaded2 else "no rows"
 )
@@ -103,8 +103,8 @@ flow3 = FlowDir.create("repo3", 9, "T", root3)
 tk_prio = tickets.set_priority("repo3", 9, "urgent")
 h.test_result(
     "Test 3: set_priority on a flow3-started ticket succeeds",
-    tk_prio["priority"] == "urgent" and tk_prio["source"] == "flow3"
-    and tickets.load("repo3")[0]["priority"] == "urgent",
+    tk_prio["priority"] == 100 and tk_prio["source"] == "flow3"
+    and tickets.load("repo3")[0]["priority"] == 100,
     str(tk_prio)
 )
 
@@ -181,7 +181,7 @@ if tickets_file.exists():
 tk_back = tickets.set_priority("repo6a", 12, "high")
 h.test_result(
     "Test 6a: set_priority creates backfill row from flow dir",
-    tk_back["source"] == "backfill" and tk_back["priority"] == "high" and tk_back["state"] == "launched",
+    tk_back["source"] == "backfill" and tk_back["priority"] == 65 and tk_back["state"] == "launched",
     str(tk_back)
 )
 
@@ -238,7 +238,7 @@ for state_before in ("queued", "launch_failed", "removed", "done"):
         tk_reactivated.get("last_error") is None and
         tk_reactivated.get("next_attempt_at") is None and
         tk_reactivated["source"] == "tower" and  # source unchanged
-        tk_reactivated["priority"] == "low" and  # priority unchanged
+        tk_reactivated["priority"] == 10 and  # priority unchanged
         tk_reactivated["requires"] == [3]  # requires unchanged
     )
     h.test_result(
@@ -275,7 +275,7 @@ rows8 = [r for r in tickets.load("repo8") if r["issue"] == 15]
 h.test_result(
     "Test 8a: tower add on a flow3-started issue adopts the row (one row, flow3, launched, Tower's fields)",
     len(rows8) == 1 and rows8[0]["source"] == "flow3" and rows8[0]["state"] == "launched"
-    and rows8[0]["priority"] == "high" and rows8[0]["requires"] == [14]
+    and rows8[0]["priority"] == 65 and rows8[0]["requires"] == [14]
     and rows8[0]["title"] == "Started from a terminal" and adopted8["issue"] == 15,
     str(rows8)
 )
@@ -306,7 +306,7 @@ rows8c = [r for r in tickets.load("repo8b") if r["issue"] == 17]
 h.test_result(
     "Test 8c: add on a removed row replaces it",
     tk_add_removed["state"] == "queued" and tk_add_removed["source"] == "tower"
-    and tk_add_removed["title"] == "T2" and tk_add_removed["priority"] == "high"
+    and tk_add_removed["title"] == "T2" and tk_add_removed["priority"] == 65
     and tk_add_removed["added"] == t(2)
     and len(rows8c) == 1 and rows8c[0] == tk_add_removed,
     str(rows8c)
@@ -331,8 +331,8 @@ h.test_result(
 # priority_of on missing repo
 prio_missing = tickets.priority_of("ghost2", 1)
 h.test_result(
-    "Test 9d: priority_of on missing repo returns normal",
-    prio_missing == "normal" and not (Path(os.environ["FLOW3_HOME"]) / "ghost2").exists(),
+    "Test 9d: priority_of on missing repo returns 30",
+    prio_missing == 30 and not (Path(os.environ["FLOW3_HOME"]) / "ghost2").exists(),
     f"prio={prio_missing}, dir exists={(Path(os.environ['FLOW3_HOME']) / 'ghost2').exists()}"  # noqa: F606
 )
 
@@ -442,7 +442,7 @@ h.test_result(
 tk11 = tickets.set_priority("repo11", 16, "high")
 h.test_result(
     "Test 11e: set_priority creates row after lock released",
-    ticket_at("repo11", 16) is not None and ticket_at("repo11", 16)["priority"] == "high",
+    ticket_at("repo11", 16) is not None and ticket_at("repo11", 16)["priority"] == 65,
     str(ticket_at("repo11", 16))
 )
 
@@ -480,7 +480,7 @@ row22 = next((r for r in loaded12 if r["issue"] == 22), None)
 
 h.test_result(
     "Test 12a: Backfill imports legacy row with tower source",
-    row20 is not None and row20["source"] == "tower" and row20["priority"] == "high",
+    row20 is not None and row20["source"] == "tower" and row20["priority"] == 65,
     str(row20)
 )
 
@@ -530,7 +530,7 @@ try:
     row51 = ticket_at("repo13", 51)
     h.test_result(
         "Test 13a: acquire imports the legacy Tower row into the flow3 registry",
-        row50 is not None and row50["source"] == "tower" and row50["priority"] == "low"
+        row50 is not None and row50["source"] == "tower" and row50["priority"] == 10
         and row50["state"] == "queued",
         str(row50)
     )
@@ -668,7 +668,7 @@ h.test_result(
 )
 h.test_result(
     "Test 15b: both concurrent writes land: the row is launched with Tower's priority",
-    len(loaded15) == 1 and loaded15[0]["state"] == "launched" and loaded15[0]["priority"] == "high"
+    len(loaded15) == 1 and loaded15[0]["state"] == "launched" and loaded15[0]["priority"] == 65
     and len(results15) == 2,
     f"rows={loaded15}, results={results15}"
 )
@@ -688,7 +688,7 @@ prio50 = tickets.priority_of("repo16", 50)
 prio51 = tickets.priority_of("repo16", 51)
 h.test_result(
     "Test 16a: priority_of reads from registry",
-    prio50 == "high" and prio51 == "low",
+    prio50 == 65 and prio51 == 10,
     f"prio50={prio50}, prio51={prio51}"
 )
 
@@ -700,7 +700,7 @@ with flow3_cli._flow_priority(flow16a):
 after16 = os.environ.get("FLOW3_PRIORITY")
 h.test_result(
     "Test 16b: _flow_priority sets the row's priority for the run and removes it after",
-    inside16 == "high" and after16 is None,
+    inside16 == "65" and after16 is None,
     f"inside={inside16}, after={after16}"
 )
 
@@ -726,7 +726,7 @@ finally:
     flow3_cli._detach = real_detach  # type: ignore[assignment]
 h.test_result(
     "Test 16d: a detached drive launches with the row's priority in the environment",
-    rc16 == 0 and seen16 == ["low"] and os.environ.get("FLOW3_PRIORITY") is None,
+    rc16 == 0 and seen16 == ["10"] and os.environ.get("FLOW3_PRIORITY") is None,
     f"rc={rc16}, seen={seen16}"
 )
 
@@ -808,9 +808,18 @@ pick19 = tickets.next_to_launch(rows19, [], 1)
 h.test_result(
     "Test 19a: add on an abandoned flow3 row queues a fresh Tower row that next_to_launch picks",
     len(rows19) == 1 and rows19[0] == added19 and added19["source"] == "tower" and added19["state"] == "queued"
-    and added19["title"] == "Tower title" and added19["priority"] == "high" and added19["added"] == t(2)
+    and added19["title"] == "Tower title" and added19["priority"] == 65 and added19["added"] == t(2)
     and [tk["issue"] for tk in pick19["launch"]] == [60],
     f"rows={rows19}, pick={pick19}"
+)
+
+# A re-add with no priority keeps the number the abandoned ticket already had.
+tickets.ensure("repo19b", 60, "Started then abandoned", state="launched", source="flow3", priority=80, now=t(1))
+readded19 = tickets.add("repo19b", 60, "Tower title", None, [], now=t(2))
+h.test_result(
+    "Test 19c: a re-add with no priority keeps the abandoned ticket's priority",
+    readded19["source"] == "tower" and readded19["priority"] == 80,
+    str(readded19)
 )
 
 # Finished: a done flow is refused loudly and the row is left as it was.
@@ -891,21 +900,22 @@ row71 = ticket_at("repo22", 71)
 h.test_result(
     "Test 22a: a legacy row colliding with a flow3 row merges Tower's fields and becomes a Tower row",
     res22["merged"] == [66] and row66 is not None and row66["source"] == "tower" and row66["state"] == "launched"
-    and row66["priority"] == "urgent" and "epic" not in row66 and row66["requires"] == [5]
+    and row66["priority"] == 100 and "epic" not in row66 and row66["requires"] == [5]
     and row66["title"] == "Registered during the upgrade" and bool(row66.get("launched_at")),
     f"result={res22}, row={row66}"
 )
 h.test_result(
     "Test 22b: malformed legacy rows are reported by position and the valid one is imported with defaults",
-    res22["invalid"] == [1, 2, 3, 4, 5, 6] and res22["imported"] == [71]
+    res22["invalid"] == [1, 2, 3, 4, 6] and res22["imported"] == [69, 71]
     and row71 is not None and row71["source"] == "tower" and row71["state"] == "queued"
-    and row71["priority"] == "normal" and len(tickets.load("repo22")) == 2,
+    and row71["priority"] == 30 and ticket_at("repo22", 69)["priority"] == 30
+    and len(tickets.load("repo22")) == 3,
     f"result={res22}, rows={tickets.load('repo22')}"
 )
 res22b = tickets.backfill("repo22", legacy22, flows=[])
 h.test_result(
     "Test 22c: a second backfill skips the merged row instead of merging again",
-    res22b["merged"] == [] and sorted(res22b["skipped"]) == [66, 71],
+    res22b["merged"] == [] and sorted(res22b["skipped"]) == [66, 69, 71],
     str(res22b)
 )
 
@@ -992,7 +1002,7 @@ finally:
     flow3_cli._run = real_run27  # type: ignore[assignment]
 h.test_result(
     "Test 27a: _run sees the row's priority and the environment is restored when it raises",
-    raised27 and seen27 == ["high"] and os.environ.get("FLOW3_PRIORITY") is None,
+    raised27 and seen27 == ["65"] and os.environ.get("FLOW3_PRIORITY") is None,
     f"raised={raised27}, seen={seen27}, after={os.environ.get('FLOW3_PRIORITY')}"
 )
 
@@ -1166,10 +1176,10 @@ reg29g = tickets.registry_path("repo_prio29")
 reg29g.parent.mkdir(parents=True, exist_ok=True)
 reg29g.write_text(json.dumps([7, {"state": "queued"}, {"issue": 502, "priority": "bogus"},
                               {"issue": 503, "priority": "high"}]))
-h.test_result("Test 29g: priority_of gives normal for a junk priority and skips malformed rows",
-              tickets.priority_of("repo_prio29", 502) == "normal"
-              and tickets.priority_of("repo_prio29", 503) == "high"
-              and tickets.priority_of("repo_prio29", 999) == "normal",
+h.test_result("Test 29g: priority_of gives 30 for a junk priority and skips malformed rows",
+              tickets.priority_of("repo_prio29", 502) == 30
+              and tickets.priority_of("repo_prio29", 503) == 65
+              and tickets.priority_of("repo_prio29", 999) == 30,
               str([tickets.priority_of("repo_prio29", n) for n in (502, 503, 999)]))
 
 # Test 29h: a live orchestrator backfills a flow dir that has no row, once every BACKFILL_EVERY_TICKS ticks

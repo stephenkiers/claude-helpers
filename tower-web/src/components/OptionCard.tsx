@@ -180,7 +180,7 @@ export function OptionCard(props: {
       <div className="space-y-2">
         {/* Label with recommended badge */}
         <div className="flex flex-wrap items-baseline gap-2">
-          <span id={labelId} className="text-lg font-semibold">
+          <span id={labelId} className="call-out text-lg font-semibold">
             {option.label}
           </span>
           {recommended && (

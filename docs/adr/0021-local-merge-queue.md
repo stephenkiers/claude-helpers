@@ -581,9 +581,10 @@ Gate steps now take priority over ordinary checks, and the queue stores its gran
   A grant is never taken back: a running check is never demoted, even when a gate arrives later.
 - **Grant order.** Waiters are granted in the order (priority desc, file name). Priority is `gate` (1) or `normal`
   (0). FIFO is kept among equal priority, because file names sort by arrival. Grant order replaces the former
-  "same FIFO queue" wording.
+  "same FIFO queue" wording. (Amended by #1131 below: score order inside each class.)
 - **Own limit only.** A waiter grants only itself, and only against the limit it recorded when it joined. A
   waiter never grants another ticket, so a change to a setting still applies to later arrivals only.
+  (Retired by #1131 below: any up-to-date poller grants head tickets.)
 - **Legacy tickets.** A ticket with neither `granted` nor `priority` counts as running if it is among the first N by
   file name, N being its recorded limit, or the repo's resolved limit when it has none. A ticket with `priority` but
   no `granted` is waiting. This
@@ -607,6 +608,90 @@ count against the step's `timeout_secs`. Decision 55 in `docs/v3/PROGRESS.md` am
 resolution (per-repo default, per-repo file, fall-through); decision 50 is otherwise unchanged.
 
 The per-repo check queue also has a convenience PreToolUse hook (`scripts/check-route-guard.py`) that routes raw heavy check commands through it for all sessions. It is not a guardrail and fails open; see ADR-0008 Amendment 2026-12-03 (#607).
+
+**Amendment (#1131, 2026-12-15): score order inside a class.** Amends the "Grant order" and "Own limit only"
+bullets of the #605 amendment. The classes, stored grants, legacy tickets, lock order and wait lines are unchanged.
+
+- **Score order.** The class still comes first: merge-gate checks, then normal checks, then low background
+  checks. Inside a class, waiters are ordered by score, highest first. The score is the ticket's priority, plus
+  the boosts its last answered card carried (age, quick return, kind, broken merge, frozen at the answer), plus
+  `queue_wait_bonus` for the time it has waited: 35 points per 120 s, linear, no cap (`scripts/flow3/score.py`).
+  The waiter writes everything except the wait term into its ticket as a `score` record and re-reads its priority
+  every 5 s. The picker adds the wait term at the pick, with one `now` per pass. Ties go to the earlier arrival,
+  then the file name.
+- **Moves keep their place.** Moved checks, and the checks a move pinned, stay first within their band, in
+  `order`. A move pins the tickets of its band ahead of it (they get `band` and `order` too), so only the moved
+  check changes place, as before. The `moved` event lists them as `pinned`.
+  A move or pin cannot be cleared: nothing removes `band` or `order`, and moving again only reorders (and can pin
+  more). It lasts until the ticket leaves the queue (its check finishes, or its waiter gives up or dies). A later
+  run of the check takes a new, unpinned ticket. Accepted (#1131): document this, keep `moved`.
+- **Ticketless checks.** A check with no ticket (the merge queue's gate steps, `checks validate`, `/shipit`) counts
+  as priority 30 plus its wait. If the score module cannot be imported, every unmoved check counts as 30, which is
+  first in, first out.
+- **Grant for head.** Any up-to-date poller grants head tickets, whoever owns them, until no waiter is left or the
+  limit is reached. The rule that only a waiter grants its own ticket is retired. Older waiters already treat a
+  ticket with `granted` as running, and the ones that still grant only themselves do it under the same lock and
+  limit check, so the running count never exceeds the limit and old and new waiters both make progress.
+- **Grant log.** Every grant appends a `granted` event to the queue's `events.jsonl`: grant time, waited seconds,
+  class, band, whether it was moved, the score parts and total, the queue length, the runner-up and who granted
+  it. A `done` event now carries `at`.
+
+**Starvation bound.** Waiter X is ahead of waiter Y once `base_X + queue_wait_bonus(w_X) >= base_Y + queue_wait_bonus(w_Y)` (a tie goes to the earlier arrival). Let D = base_Y − base_X. X therefore passes any newer arrival after waiting about D × 120/35 s longer.
+
+| Case | D | Wait needed (first whole second) |
+|---|---|---|
+| Within a class, no carried boosts (priority 0 vs 100) | 100 | 342 s (`queue_wait_bonus(342) = 100`) |
+| Worst non-age case: priority 100 + quick_return 30 + broken_merge 100 (a stop card; kind 10 needs a merge gate and cannot also be a broken merge) | 230 | 787 s |
+| Plus a carried age of 7 days (`5*(2^7-1) = 635`) | 865 | 2965 s |
+| Plus a carried age of 8 days (1275) | 1505 | 5160 s |
+
+Carried age is not capped: the user accepted the #1130 age curve, and a carried value is frozen, not growing.
+
+- **Check queue.** The existing `CLAUDE_CHECK_QUEUE_MAX_WAIT` ceiling (3600 s) gives at most `queue_wait_bonus(3600) = 1050` points. X is ordered ahead of every competitor with D ≤ 1050, which is any card answered within about 7.4 days of arriving. Against a larger D, X is not ordered ahead; at 3600 s it fails open as it does today: `max-wait` event, the check runs unqueued.
+- **Model slots.** There is no ceiling, and the bound is D × 120/35 s.
+
+The `granted` logs (`waited_secs`, `runner_up`) measure how often either case happens.
+
+**Accepted (#1131).** The starvation bound being conditional, as above, and the 5 s priority refresh are accepted.
+
+**How far a score reaches (#1131).**
+
+- **Fan-out.** A ticket's parallel calls each carry the ticket's score and are not capped against each other, so one
+  ticket that fans out can hold many slots. This is accepted; only the wait bonus lets lower tickets in.
+- **Carried boost lifetime.** The boosts of the last answered card apply to every later check and model call of the
+  ticket until its next arrival (park, merge gate or stop) is logged. So a broken-merge or merge-gate boost stays on
+  through the work that follows the answer.
+
+**Worked example.**
+
+**Check queue, normal lane, limit 1, one slot frees at time T.** The waiting tickets:
+
+| Ticket | Class | Moved | Score record | Waited at T | Total |
+|---|---|---|---|---|---|
+| D | gate | no | none (merge-queue gate) | 1 s | 30 + 0 = 30 |
+| E | normal | yes (band 0, order 1.0) | priority 10 | 5 s | (moved, not compared by score) |
+| A | normal | no | priority 30, carried zeros | 240 s | 30 + 70 = 100 |
+| B | normal | no | priority 65, carried quick_return 30 | 10 s | 95 + 3 = 98 |
+| C | normal | no | none (ticketless `scripts/workflow/checks.py`) | 60 s | 30 + 18 = 48 |
+
+- The grant order is D, E, A, B, C: the gate class first, then the moved ticket in the normal band, then score.
+- The wait bonuses are `queue_wait_bonus(240) = 70`, `queue_wait_bonus(10) = round_half_up(2.917) = 3` and `queue_wait_bonus(60) = round_half_up(17.5) = 18`.
+- D is granted. Its event has `class "gate"`, `waited_secs 1.0`, `score.total 30`, `queue_len 5`, `runner_up {"ticket": E, "total": 11}` (E's `ticket_total`: 10 + `queue_wait_bonus(5)` = 10 + 1).
+- If A had waited 230 s instead (bonus 67, total 97), B would be ahead of A.
+- **A move on this line.** `up` on C (the normal band reads E, A, B, C) gives E, A, C, B. E, A and C get orders 1.0, 2.0 and 3.0. B passed is the last in the band, so the prefix includes B as well: it gets band 0, order 4.0. The event's `pinned` is `[A, B]`. A ticket that arrives later with total 200 sorts after B.
+
+**Model slots, one slot frees.**
+- P1, a new runner: priority 100, fresh, total 100.
+- P2, an old runner: legacy file `{"priority": "low", "arrival": T-330}`. Its total is `10 + queue_wait_bonus(330) = 10 + 96 = 106`.
+- P2 is ordered first by new readers. If an old reader and a new reader ever each defer to the other, a slot left free for 2 s goes to whichever waiter polls it, logged with `forced: true`.
+
+**Carried boosts.**
+- A question batch is created at 10:00:28 (`questions.json` `created`). The park event is at 10:00:30, the previous answer at 10:00:00, and the human answers at 11:00:30.
+- `carried_parts` gives `score(0, "question", 10:00:28, 10:00:00, now=11:00:30)`: age 0, quick_return 30, kind 0, broken_merge 0. This equals `score_item` for the inbox card of that batch evaluated at 11:00:30.
+- With priority 65, the running ticket's base is 95. This holds whether it is computed at 11:00:31 or 3 days later.
+
+The flow3 model-slot queue uses the same score and wait rate; see `docs/v3/USING.md` and `docs/v3/INTERFACES.md`.
+Decision 56 in `docs/v3/PROGRESS.md` points here.
 
 ## Amendment (#609, 2026-12): gate_setup and reachable reuse
 

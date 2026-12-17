@@ -59,7 +59,8 @@ def _build_parser() -> argparse.ArgumentParser:
     add = sub.add_parser("add", help="queue an issue for a repo (picked up by its orchestrator)")
     add.add_argument("issue", type=int)
     add.add_argument("--repo", default=None, help="repo name (required)")
-    add.add_argument("--priority", default=None, help="urgent, high, normal or low")
+    add.add_argument("--priority", default=None,
+                     help="a whole number 0-100 (or urgent/high/normal/low); default 30 for a new ticket")
     add.add_argument("--requires", default=None,
                      help="comma-separated issue numbers this one waits for (each merged or closed)")
     add.add_argument("--related", default=None,
@@ -244,7 +245,10 @@ def _cmd_add(args: argparse.Namespace, out: IO[str]) -> int:
         raise _UsageError("add needs --repo")
     payload: dict[str, Any] = {"issue": args.issue, "title": args.title or "Issue %d" % args.issue}
     if args.priority is not None:
-        payload["priority"] = args.priority
+        try:
+            payload["priority"] = tickets.parse_priority(args.priority)
+        except ValueError as exc:
+            raise _UsageError(str(exc)) from None
     payload["requires"] = _issue_list(args.requires, "--requires")
     payload["related"] = _issue_list(args.related, "--related")
     commands.validate("add", payload)  # refuse bad input before asking the provider anything
@@ -291,7 +295,7 @@ def _planned(args: argparse.Namespace, payload: dict[str, Any], out: IO[str]) ->
             raise ValueError("--epic needs an issue provider to find sub-issues, or --requires")
         return [dict(payload, kind="epic")]
     plan = addplan.build(args.repo, args.issue, provider, title=args.title,
-                         priority=payload.get("priority") or "normal",
+                         priority=payload.get("priority"),
                          requires=payload["requires"], related=payload["related"], epic=args.epic)
     for warning in plan["warnings"]:
         out.write("warning: %s\n" % one_line(warning))

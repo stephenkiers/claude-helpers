@@ -424,14 +424,14 @@ def ticket(issue, priority, requires=(), state="queued", minute=0):
 @scenario
 def test_a4_effective_priority_follows_chains_and_live_dependants_only():
     got = tickets.effective_priorities([ticket(1, "low"), ticket(2, "normal", [1]), ticket(3, "urgent", [2])])
-    eq((got[1], got[2], got[3]), ("urgent", "urgent", "urgent"), "chain")
+    eq((got[1], got[2], got[3]), (100, 100, 100), "chain")
     got = tickets.effective_priorities([ticket(1, "high"), ticket(2, "low", [1])])
-    eq((got[1], got[2]), ("high", "low"), "never lowered, never flows downward")
+    eq((got[1], got[2]), (65, 10), "never lowered, never flows downward")
     got = tickets.effective_priorities([ticket(1, "low"), ticket(2, "normal", [1]), ticket(3, "high", [1])])
-    eq(got[1], "high", "highest of several dependants")
+    eq(got[1], 65, "highest of several dependants")
     for state in ("done", "removed"):
         got = tickets.effective_priorities([ticket(1, "low"), ticket(2, "urgent", [1], state=state)])
-        eq(got[1], "low", f"{state} dependant does not count")
+        eq(got[1], 10, f"{state} dependant does not count")
 
 
 @scenario
@@ -451,8 +451,8 @@ def test_a4_orchestrator_launches_ahead_passes_priority_and_drops_back():
     gw = Gateway()
     orch(repo, gw, max_running=1).tick(now())
     eq(gw.launched, [234], "ahead of the normal ticket")
-    eq(gw.priorities, ["high"], "launch passes the effective priority")
-    eq(rows(repo)[234]["priority"], "low", "never stored")
+    eq(gw.priorities, [65], "launch passes the effective priority")
+    eq(rows(repo)[234]["priority"], 10, "never stored")
 
     repo = "a4b.repo"
     tickets.add(repo, 234, "low base", "low")
@@ -490,7 +490,7 @@ def test_c_build_passes_title_priority_and_related_to_the_root():
     plan = addplan().build("c2.repo", 123, simple(), title="Mine", priority="high", requires=[234], related=[50])
     eq(plan["title"], "Mine", "title")
     for payload in (plan["accept"][-1], plan["decline"][0]):
-        eq((payload["title"], payload["priority"], payload["related"]), ("Mine", "high", [50]), "root payload")
+        eq((payload["title"], payload["priority"], payload["related"]), ("Mine", 65, [50]), "root payload")
 
 
 @scenario

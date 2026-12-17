@@ -30,7 +30,8 @@ export interface Hold {
   placed_by: string;
 }
 
-export type Priority = "urgent" | "high" | "normal" | "low";
+/** A whole number 0-100 (scripts/flow3/tickets.py); higher runs first. */
+export type Priority = number;
 export type NeedsKind = "question" | "merge_gate" | "stop";
 
 export interface CardOption {
@@ -145,6 +146,18 @@ export interface NeedsEntry {
   head?: string | null;
   /** The holds covering this entry's flow; empty when none. */
   held_by?: Hold[];
+  /** The Needs You score (scripts/flow3/score.py): the sum of score_parts; the server orders by it. */
+  score?: number;
+  /** The score's whole-number parts; `priority` is the effective (inherited) priority. */
+  score_parts?: {
+    priority: number;
+    age: number;
+    quick_return: number;
+    kind: number;
+    broken_merge: number;
+  };
+  /** When the human last answered this ticket before the card arrived (ISO time), or empty. */
+  last_answer?: string;
 }
 
 /** GET /api/merge-gate, from scripts/tower/mergecard.py `build`. */
@@ -635,6 +648,10 @@ export interface LineupTicket {
   typical_secs?: number | null;
   /** Wait ceiling in seconds; null = none. */
   ceiling_secs?: number | null;
+  /** The ticket's queue score (higher is granted first within its band). */
+  score?: number;
+  /** True when a score record with an issue backs the score. */
+  scored?: boolean;
 }
 
 export type MoveTo = "front" | "up" | "down";

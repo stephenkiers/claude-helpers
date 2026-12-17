@@ -44,7 +44,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from scripts.flow3 import epic_matcher, epic_rulings, hold, inbox, record
+from scripts.flow3 import epic_matcher, epic_rulings, hold, inbox, record, score
 from scripts.flow3.state import FlowDir
 from scripts.flow3.types import epoch_or_none
 
@@ -245,7 +245,7 @@ def _stamp(item: dict[str, Any]) -> str:
 # ---- the pass -----------------------------------------------------------------------------------------
 
 def _heal_stops(repo: str, doc: dict[str, Any], stops: list[dict[str, Any]], ok: Callable[[dict[str, Any]], bool],
-                gateway: Any, prio: Callable[[int], str], now: datetime, paused: bool, room: int) -> int:
+                gateway: Any, prio: Callable[[int], int], now: datetime, paused: bool, room: int) -> int:
     sent = 0
     resumes = doc.setdefault("resumes", {})
     failed: dict[str, dict[str, Any]] = doc.setdefault("failed", {})
@@ -306,7 +306,7 @@ def _heal_stops(repo: str, doc: dict[str, Any], stops: list[dict[str, Any]], ok:
             pending.append(issue)
             pending_stops[str(issue)] = stamp
         try:
-            res = gateway.resume(repo, issue, priority=prio(issue))
+            res = gateway.resume(repo, issue, priority=prio(issue), auto=True)  # not a human answer (#1130)
         except Exception as exc:
             log.warning("tower: %s: resume of #%d failed: %s", repo, issue, exc_line(exc))
             res = None
@@ -345,7 +345,7 @@ def _answered_batch(path: Path) -> Optional[dict[str, Any]]:
 
 
 def _heal_answered(repo: str, doc: dict[str, Any], waiting: list[dict[str, Any]], ok: Callable[[dict[str, Any]], bool],
-                   gateway: Any, prio: Callable[[int], str], now: datetime, paused: bool, room: int) -> int:
+                   gateway: Any, prio: Callable[[int], int], now: datetime, paused: bool, room: int) -> int:
     sent = 0
     answered = doc.setdefault("answered", {})
     failed: dict[str, dict[str, Any]] = doc.setdefault("failed", {})
@@ -457,8 +457,9 @@ def run(repo: str, snap: dict[str, Any], rows: list[dict[str, Any]], gateway: An
     ok = _eligible(rows, flows)
     effective = tickets.effective_priorities(rows)
 
-    def prio(issue: int) -> str:
-        return effective.get(issue) or "normal"
+    def prio(issue: int) -> int:
+        v = effective.get(issue)
+        return tickets.PRIORITY_DEFAULT if v is None else v
 
     busy = _inflight(doc, flows, now)
     room = max(0, room - busy)
@@ -508,8 +509,10 @@ def overlay(repo: str, snap: dict[str, Any], now: datetime) -> dict[str, Any]:
     """The snapshot as Needs you should see it, given heals.json. Never raises; on trouble, ``snap`` as is.
 
     A pending stop is hidden while heals.json is fresh and the repo is not paused (so a stop is never lost
-    when no orchestrator runs). An exhausted stop's reason says Tower will not retry. A stalled ticket's
-    question entry becomes a stop entry saying it was answered but not resumed.
+    when no orchestrator runs), except a broken merge (``score.is_broken_merge``), which always shows at once.
+    An exhausted stop's reason says Tower will not retry. A stalled ticket's question entry becomes a stop entry
+    saying it was answered but not resumed; it ages from the answer (``answered_at``), not from the question,
+    and gets no quick-return bonus.
     """
     try:
         doc = _load(repo)
@@ -524,7 +527,8 @@ def overlay(repo: str, snap: dict[str, Any], now: datetime) -> dict[str, Any]:
         stops: list[dict[str, Any]] = []
         for item in snap.get("stops") or []:
             issue = item.get("issue")
-            if issue in hide and (not isinstance(stamps, dict) or stamps.get(str(issue)) == _stamp(item)):
+            if issue in hide and (not isinstance(stamps, dict) or stamps.get(str(issue)) == _stamp(item)) \
+                    and not score.is_broken_merge("stop", item.get("stage"), item.get("cls")):
                 continue  # only the stop Tower judged pending: a newer stop or another flow's shows
             if isinstance(exhausted, dict) and exhausted.get(str(issue)) == item.get("cls"):
                 item = dict(item, reason=("%s %s" % (item.get("reason") or "", EXHAUSTED_NOTE)).strip())
@@ -532,7 +536,14 @@ def overlay(repo: str, snap: dict[str, Any], now: datetime) -> dict[str, Any]:
         questions: list[dict[str, Any]] = []
         for item in snap.get("questions") or []:
             if item.get("issue") in stalled:
-                stops.append(dict(item, cls="answered", reason=STALLED_REASON, cards=[]))
+                entry = dict(item, cls="answered", reason=STALLED_REASON, cards=[], last_answer="")
+                answered_at = item.get("answered_at")
+                if isinstance(answered_at, str) and answered_at:
+                    entry["since"] = answered_at
+                    if "waiting_secs" in item:
+                        moment = score.parse_moment(answered_at)
+                        entry["waiting_secs"] = max(0.0, (now - moment).total_seconds()) if moment else 0.0
+                stops.append(entry)
             else:
                 questions.append(item)
         stops.sort(key=lambda r: str(r.get("since") or ""))

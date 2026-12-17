@@ -16,7 +16,7 @@ function entry(over: Partial<NeedsEntry> = {}): NeedsEntry {
     repo: "alpha",
     issue: 12,
     kind: "merge_gate",
-    priority: "normal",
+    priority: 30,
     cards: [],
     waiting_secs: 60,
     title: "Ticket twelve",

@@ -3,7 +3,7 @@ import type { Draft } from "../drafts";
 import type { CardOption, QuestionCard } from "../types";
 import { pickImpact } from "./cardView";
 import { OptionCard } from "./OptionCard";
-import { Brief, RichText, sentences } from "./RichText";
+import { RichText, sentences } from "./RichText";
 
 function day(ts: string): string {
   return ts.slice(0, 10);
@@ -28,6 +28,23 @@ function Panel(props: {
       </h5>
       <div className="space-y-1 p-3">{props.children}</div>
     </div>
+  );
+}
+
+/** The impact text with its first sentence brightened. */
+function ImpactText({ text }: { text: string }) {
+  const whole = text.trim();
+  const first = sentences(whole)[0] ?? "";
+  const lead = whole.startsWith(first) ? first : "";
+  return (
+    <>
+      {lead && (
+        <span className="call-out">
+          <RichText text={lead} />
+        </span>
+      )}
+      <RichText text={whole.slice(lead.length)} />
+    </>
   );
 }
 
@@ -221,7 +238,7 @@ export function Card(props: {
       <h4
         ref={headingRef}
         tabIndex={-1}
-        className="text-2xl font-semibold leading-snug"
+        className="call-out text-2xl font-semibold leading-snug"
       >
         {sentences(card.decision).map((q, i) => (
           <span key={i} className="block">
@@ -239,14 +256,9 @@ export function Card(props: {
       <div className="grid gap-3 md:grid-cols-2">
         {card.why && (
           <Panel title="Context" color="blue">
-            {/* Separate lines are a list (goal, work, left out): show them all. */}
-            {card.why.includes("\n") ? (
-              <div className="whitespace-pre-line">
-                <RichText text={card.why} />
-              </div>
-            ) : (
-              <Brief text={card.why} label="Context" />
-            )}
+            <div className="call-out whitespace-pre-line">
+              <RichText text={card.why} />
+            </div>
           </Panel>
         )}
         {(impact || card.reversible === false) && (
@@ -256,7 +268,9 @@ export function Card(props: {
                 {impact.label && (
                   <span className="text-slate-500">({impact.label}) </span>
                 )}
-                <Brief text={impact.text} label="Impact" />
+                <span className="whitespace-pre-line">
+                  <ImpactText text={impact.text} />
+                </span>
               </>
             )}
             {card.reversible === false && (
@@ -378,7 +392,9 @@ export function Card(props: {
       )}
       {enriched === false && card.similar.length === 0 && (
         <p className="text-sm text-slate-500">
-          Similar past decisions load for the 3 highest-priority tickets.
+          {
+            "Similar past decisions load for the first 3 tickets in Needs you order."
+          }
         </p>
       )}
     </section>

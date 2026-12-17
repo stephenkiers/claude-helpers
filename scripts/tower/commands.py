@@ -14,7 +14,7 @@ replaying it. A pending command older than its ``ttl_secs`` (default 600 s, None
 as ``expired`` when claimed, and reported as expired by ``status``/``recent`` before that.
 
 Public API:
-  KINDS, PRIORITIES, MERGE_ACTIONS, STATUSES, DEFAULT_TTL_SECS
+  KINDS, MERGE_ACTIONS, STATUSES, DEFAULT_TTL_SECS
   validate(kind, payload)                 raise ValueError for an unknown kind or a bad payload
   submit(repo, kind, payload, ttl_secs=DEFAULT_TTL_SECS) -> id
   pending(repo) -> list[dict]             readable queued commands, in submit order
@@ -37,11 +37,11 @@ import uuid
 from pathlib import Path
 from typing import Any, Optional
 
+from . import tickets
 from .paths import repo_dir
 from .store import atomic_write_json, read_json
 from .util import iso_from_ns, one_line
 
-PRIORITIES = ("urgent", "high", "normal", "low")
 MERGE_ACTIONS = ("merge", "send_back", "finish_sonnet", "finish_hand", "update", "stop")
 STATUSES = ("pending", "running", "ok", "error", "dry_run", "expired", "rejected")
 DEFAULT_TTL_SECS = 600
@@ -145,8 +145,13 @@ def validate(kind: Any, payload: Any) -> None:
     if kind == "add":
         if not isinstance(payload["title"], str) or not payload["title"]:
             raise ValueError("add: title must be a non-empty string")
-        if "priority" in payload and payload["priority"] not in PRIORITIES:
-            raise ValueError("add: priority must be one of %s" % ", ".join(PRIORITIES))
+        # A missing or null priority means "not given". A word from a payload queued before #1129 is
+        # read as its number, and the payload carries the int from here on.
+        if payload.get("priority") is not None:
+            try:
+                payload["priority"] = tickets.parse_priority(payload["priority"])
+            except ValueError as exc:
+                raise ValueError("add: %s" % exc) from None
         # A pending payload written before #783 carries depends_on, read as requires.
         for key in ("requires", "related", "depends_on"):
             links = payload.get(key, [])
@@ -164,8 +169,11 @@ def validate(kind: Any, payload: Any) -> None:
         epic = payload.get("epic")
         if epic is not None and not isinstance(epic, str):
             raise ValueError("add: epic must be a string")
-    if kind == "set_priority" and payload["priority"] not in PRIORITIES:
-        raise ValueError("set_priority: priority must be one of %s" % ", ".join(PRIORITIES))
+    if kind == "set_priority":
+        try:
+            payload["priority"] = tickets.parse_priority(payload["priority"])
+        except ValueError as exc:
+            raise ValueError("set_priority: %s" % exc) from None
     if kind == "check_move":
         if not isinstance(payload["key"], str) or not _QUEUE_KEY_RE.fullmatch(payload["key"]):
             raise ValueError("check_move: key must be a queue key")
