@@ -61,6 +61,9 @@ export function HoldControl({ repo, scope, target, held }: Props) {
     queryFn: () => holdPreview(repo, scope, target),
     enabled: open && !held,
     retry: false,
+    // A background refetch would unmount the open form and move focus to Cancel.
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
 
   const receiptId = cmd.record?.receipt_id ?? null;
