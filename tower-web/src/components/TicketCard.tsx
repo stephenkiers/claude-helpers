@@ -45,7 +45,12 @@ export function TicketCard({
   const blocked = requires.some((r) => !r.met);
   const heldBy = item.held ?? [];
   const held = heldBy.length > 0;
-  const holdOnTicket = heldBy.find((h) => h.scope === "ticket");
+  // An epic is held through its members, so its card's control is the epic hold.
+  const holdScope = item.isEpic ? "epic" : "ticket";
+  const holdOnCard = heldBy.find(
+    (h) => h.scope === holdScope && h.target === item.issue,
+  );
+  const done = item.stage === "done" || item.status === "done";
   const card = (
     <button
       type="button"
@@ -153,12 +158,14 @@ export function TicketCard({
       {card}
       {badge}
       {ready ? <CloseEpic repo={item.repo} issue={item.issue} /> : null}
-      <HoldControl
-        repo={item.repo}
-        scope="ticket"
-        target={item.issue}
-        held={holdOnTicket}
-      />
+      {done ? null : (
+        <HoldControl
+          repo={item.repo}
+          scope={holdScope}
+          target={item.issue}
+          held={holdOnCard}
+        />
+      )}
     </div>
   );
 }
