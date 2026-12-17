@@ -50,7 +50,7 @@ class Gateway:
         self.calls.append(call)
         return {"argv": [call[0]], "exit": 0, "stdout": "", "stderr": "", "dry_run": False}
 
-    def resume(self, repo, issue, priority=None):
+    def resume(self, repo, issue, priority=None, auto=False):
         return self._res("resume", repo, issue)
 
     def drive_answered(self, repo, issue, priority=None):

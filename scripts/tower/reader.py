@@ -96,14 +96,16 @@ def _load_holds(repo: str) -> Tuple[List[Any], Callable[[Any], List[Dict[str, An
                 covers = True
             elif h.scope == "ticket":
                 covers = h.target == issue
+            elif h.target is None:
+                covers = False
             else:
-                if h.target is not None and h.target not in members:
+                if h.target not in members:
                     try:
                         members[h.target] = flow_hold.epic_members(repo, h.target)
                     except Exception:
                         members[h.target] = None  # unknown, not empty
                 known = members.get(h.target)
-                covers = h.target is not None and (known is None or issue in known)
+                covers = known is None or issue in known
             if covers:
                 out.append(h.to_dict())
         return out

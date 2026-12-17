@@ -102,7 +102,7 @@ def row(name, issue, stage, status, cost, elapsed, last, alive=False, over=False
     return {"split_into": [], "name": name, "repo": REPO, "issue": issue, "title": "Ticket %d" % issue, "stage": stage,
             "status": status, "review_round": rr, "sendbacks": sb, "cost_usd": cost, "elapsed_secs": elapsed,
             "created": CREATED, "last_activity": last, "alive": alive, "over_soft_budget": over,
-            "soft_usd": soft}
+            "soft_usd": soft, "held_by": []}
 
 
 def item(name, issue, stage, since, **extra):
