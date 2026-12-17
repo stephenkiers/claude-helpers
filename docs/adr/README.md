@@ -108,6 +108,9 @@ to North Star Nick).
   stop class (the fourth stop reason in PLAN section 5), one atomic file per scope under `$FLOW3_HOME/<repo>/holds`,
   epic membership resolved when read, the engine stage-boundary check as the sole guard, human-only placement,
   overlapping-scope release, and pause kept separate
+- [ADR-0030: flow3 shutdown — park at a stage boundary, resume through Tower](0030-flow3-shutdown.md) — Status
+  Proposed; a shutdown record separate from holds, parking only between stages, a manual `flow3 startup`, resume by
+  a live Tower, and no process is ever killed; tracks parking within a stage as a follow-up
 
 ## Format
 

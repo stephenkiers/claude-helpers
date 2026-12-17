@@ -85,7 +85,9 @@ def priority_of(repo: str, issue: int) -> Priority   # 30 when no row
 # ensure/add: priority None means not given: a new row gets 30, an existing row keeps its number (0 is kept).
 # Rows store ints only; old word rows are read through read_priority.
 def effective_priorities(rows: Iterable[Ticket]) -> dict[int, Priority]   # max over live requiring tickets
-def next_to_launch(tickets: List[Ticket], flows: List[dict], max_running: int, now: Optional[datetime] = None) -> dict
+def occupies_slot(row: dict) -> bool    # status 'running' and row.get('alive', True) is not False
+def next_to_launch(tickets: List[Ticket], flows: List[dict], max_running: int, now: Optional[datetime] = None, closed: Iterable[int] = frozenset(), exclude: Iterable[int] = frozenset(), restarts: Iterable[int] = (), launch_new: bool = True) -> dict
+    # {'launch': [ticket], 'blocked': [...], 'resume': [issue]}; 'resume' only when restarts (issue numbers) is non-empty
 def backfill(repo: str, legacy_rows: Iterable[Any] = (), flows: Optional[Iterable[FlowInfo]] = None) -> dict[str, List[Any]]  # keys: imported, skipped, merged, invalid, backfilled, failed
 def source_of(row: Ticket) -> Source
 class RegistryBusy(Exception)
@@ -97,8 +99,9 @@ The per-repo ticket registry at `$FLOW3_HOME/<repo>/tickets.json` (default `~/.c
 ## hold.py
 
 ```python
-Scope = Literal["ticket", "epic", "repo"]
-SCOPES: Tuple[str, ...]                                # ("ticket", "epic", "repo")
+Scope = Literal["ticket", "epic", "repo", "shutdown"]
+SCOPES: Tuple[str, ...]                                # ("ticket", "epic", "repo"): the scopes a hold file can have
+SHUTDOWN_SCOPE = "shutdown"                            # no file; see shutdown.py
 @dataclass(frozen=True)
 class Hold:
     id: str; repo: str; scope: Scope; target: Optional[int]; reason: str; placed_at: str; placed_by: str
@@ -127,6 +130,39 @@ per scope and target in `holds_dir`: `ticket-<n>.json`, `epic-<n>.json` or `repo
   epic hold as covering, while `epic_members` and `covered` raise `tickets.RegistryCorrupt`.
 - `covered` with `repo` scope is the queued non-epic tickets plus the flows that are not done; an
   unreadable flow counts as covered.
+- While the shutdown record is draining or unreadable, `holds_for` also returns a `shutdown` hold for every
+  issue. `release` does not lift it; `flow3 shutdown --cancel` does.
+
+## shutdown.py
+
+```python
+@dataclass(frozen=True)
+class Entry: repo: str; issue: int; flow: str; status: str = "pending"; reason: str = ""; sent_at: Optional[str] = None
+    # status: 'pending' | 'sent' | 'resumed' | 'skipped'
+@dataclass(frozen=True)
+class Record: id: str; phase: str; created: str; paused_repos: Tuple[str, ...] = (); entries: Tuple[Entry, ...] = ()
+    # phase: 'draining' | 'starting'
+class ShutdownError(Exception)                          # the record exists but cannot be read
+def begin(paused_repos: Sequence[str]) -> Record        # a draining record is returned unchanged
+def load() -> Optional[Record]                          # None with no file; raises ShutdownError
+def add_pending(repo: str, issue: int, flow: str) -> None          # only while draining
+def mark(repo: str, issue: int, status: str, reason: str = "", now=None) -> None   # removes a starting record once all are resumed
+def set_phase(phase: str) -> None
+def clear() -> None
+def waiting_entry(repo: str, issue: int) -> Optional[dict]         # hold-shaped; starting phase, pending or sent only
+def skip_reason(repo: str, issue: int) -> Optional[str]
+def driver_live(flow_path: Path, now=None) -> bool      # run lock held, or a fresh launch marker with a live pid
+```
+
+The record is `$FLOW3_HOME/_shutdown.json`, changed under a flock on `_shutdown.lock`. See
+[ADR-0030](../adr/0030-flow3-shutdown.md).
+
+CLI: `shutdown [--cancel] [--dry-run]` and `startup [--recover] [--dry-run]`. `resume <issue> --auto` on a held
+stop passes `engine.held_release(flow)` as the release and records no human answer.
+`orchestrator.liveness(repo)` adds `dry_run: True` for a running dry run.
+
+Row fields for the UI: a `held_by` entry `{id, repo, scope: "shutdown", target, reason, placed_at, placed_by}`,
+and an optional `shutdown_skip` string.
 
 ## driver.py
 
@@ -212,7 +248,9 @@ entry, and a `stop` event. Every stage start and end is an event.
 
 Before a stage starts, `run_flow` reads `hold.holds_for`; a check that cannot run counts as a hold. A held flow
 does not call the stage: it stops with class `held` (in `stop.json`), and its resume command is the release
-command. Hold events in `events.jsonl`: `held` (`stage`, `holds`), written by the engine; `hold_placed` (`hold`) and
+command (`shutdown --cancel` for a shutdown hold). A flow parked while a shutdown drains is added to the
+shutdown record. Once it holds the run lock, the driver writes `<flow dir>/.driver.json` = `{pid, ts}`; the file
+outlives the run, so it means nothing unless the lock is held. Hold events in `events.jsonl`: `held` (`stage`, `holds`), written by the engine; `hold_placed` (`hold`) and
 `hold_released` (`hold`), written by `flow3 hold` and `flow3 release`.
 
 ## record.py

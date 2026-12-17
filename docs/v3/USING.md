@@ -628,6 +628,55 @@ kept: the reply is saved and read as usual, and the flow stays parked until it i
 file per scope under `$FLOW3_HOME/<repo>/holds/` (`ticket-<n>.json`, `epic-<n>.json`, `repo.json`), written
 atomically. Pausing a repo from Tower stops only new launches and is separate from a hold.
 
+## Shutdown and startup
+
+Use these before restarting the machine or Tower. They cover every repo.
+
+```
+python3 -m scripts.flow3 shutdown [--cancel] [--dry-run]
+python3 -m scripts.flow3 startup [--recover] [--dry-run]
+```
+
+`shutdown` stops anything new from starting. Each running flow finishes its current stage and parks before the
+next one, as `held`. Nothing is killed. In a terminal it keeps reporting what is still running until it prints
+`Safe to restart.`; it never times out, and Ctrl-C only stops watching. Without a terminal it reports once and
+exits 1 while anything runs. `--dry-run` lists what is running and changes nothing. `--cancel` lifts the
+shutdown, and a live Tower resumes the parked flows. Epic sweeps and main checks are not tracked, so check for
+them yourself. A review follow-up ticket launched moments earlier may also be missing from the list.
+
+After the restart, do both of these, in either order:
+
+- `flow3 startup` is your permission. It ends the shutdown and says what will be resumed. It launches nothing.
+- `python3 -m scripts.tower up --live` is the engine that acts. It resumes the parked flows and launches new
+  tickets.
+
+Starting Tower live before `startup` resumes no parked flow, and while the shutdown is draining it launches
+nothing. After `startup`, parked flows and new tickets share the free slots in one priority order. A paused repo
+has its parked flows resumed, but its new tickets stay unlaunched. A flow under a hold stays parked until you
+release it. A dry-run Tower resumes nothing. With no live Tower, `startup` warns you and prints the
+`resume <repo> <issue> --auto` commands.
+
+### A stuck step
+
+Dealing with it is manual. Open Claude and ask it to look, or use the commands `shutdown` prints under the flow:
+
+```
+kill <driver pid>
+kill -- -<pgid>      # once for each agent process group listed
+```
+
+A flow killed this way shows as cut off and not recorded. It stops blocking `Safe to restart.` once its
+processes are gone. A killed step may leave uncommitted files in the worktree: look at them before resuming,
+because a resume of a dirty worktree is refused (see [When a flow stops](#when-a-flow-stops)). Then run
+`flow3 startup --recover`, which records every flow that is marked running with no live driver; a live Tower
+resumes it.
+
+### Flows that were not resumed
+
+A flow is skipped when it no longer exists, has moved on, is refused by the normal resume checks, or its resume
+did not start. The reason is shown in the output of `startup` and `shutdown --cancel`, in the `inbox` banner and
+under the flow's line there, and in Tower. See [ADR-0030](../adr/0030-flow3-shutdown.md).
+
 ## The merge gate
 
 Nothing merges without you. At the gate:
