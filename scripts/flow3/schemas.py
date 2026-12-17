@@ -228,7 +228,10 @@ PLAN_SYNTHESIS: Schema = _obj(
 # scripts/flow3/plan_split.validate_split checks what the schema cannot (coverage, order, size).
 PLAN_SPLIT: Schema = _obj(
     {
-        "tickets": _arr(_obj({"title": _TEXT, "summary": _STR, "units": _arr(_TEXT, 1), "after": _arr(_INT)}), 2),
+        # `tests`: the plan's test_spec ids this ticket proves (optional, so saved proposals made before it still load).
+        "tickets": _arr(_obj({"title": _TEXT, "summary": _STR, "units": _arr(_TEXT, 1), "after": _arr(_INT),
+                              "tests": _arr(_TEXT)},
+                             required=["title", "summary", "units", "after"]), 2),
         "why": _STR,
     },
 )

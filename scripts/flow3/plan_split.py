@@ -59,6 +59,44 @@ def _earlier(tickets: List[Dict[str, Any]], index: int) -> Set[int]:
     return seen
 
 
+def _test_ids(plan: Mapping[str, Any]) -> List[str]:
+    """The ids of the plan's test specs, in order."""
+    raw = plan.get("test_spec")
+    if not isinstance(raw, list):
+        return []
+    return [str(t.get("id")) for t in raw if isinstance(t, dict) and t.get("id")]
+
+
+def _test_errors(plan: Mapping[str, Any], tickets: List[Dict[str, Any]]) -> List[str]:
+    """Each plan test spec id is in exactly one ticket's `tests`; no unknown ids; no two tickets share a title."""
+    errors: List[str] = []
+    known = _test_ids(plan)
+    known_set = set(known)
+    owner: Dict[str, int] = {}
+    for i, ticket in enumerate(tickets):
+        n = i + 1
+        for tid in _str_list(ticket.get("tests")):
+            if tid not in known_set:
+                errors.append("ticket %d names test spec %s, which is not in the plan" % (n, tid))
+            elif tid in owner:
+                errors.append("test spec %s is in more than one ticket (%d and %d)" % (tid, owner[tid] + 1, n))
+            else:
+                owner[tid] = i
+    for tid in known:
+        if tid not in owner:
+            errors.append("test spec %s is not in any ticket" % tid)
+    seen_titles: Dict[str, int] = {}
+    for i, ticket in enumerate(tickets):
+        key = str(ticket.get("title") or "").strip().casefold()
+        if not key:
+            continue
+        if key in seen_titles:
+            errors.append("ticket %d and ticket %d have the same title" % (seen_titles[key] + 1, i + 1))
+        else:
+            seen_titles[key] = i
+    return errors
+
+
 def validate_split(plan: Mapping[str, Any], split: Mapping[str, Any], limit: int) -> List[str]:
     """Plain-sentence errors, empty when the proposed split is acceptable. Tickets are numbered from 1."""
     errors: List[str] = []
@@ -91,6 +129,7 @@ def validate_split(plan: Mapping[str, Any], split: Mapping[str, Any], limit: int
     for uid in plan_ids:
         if uid not in owner:
             errors.append("unit %s is not in any ticket" % uid)
+    errors.extend(_test_errors(plan, tickets))
     for u in units:
         uid = str(u.get("id"))
         here: Optional[int] = owner.get(uid)
@@ -150,7 +189,8 @@ def split_question(plan: Mapping[str, Any], split: Mapping[str, Any], limit: int
 
 
 def ticket_bodies(issue: int, plan: Mapping[str, Any], split: Mapping[str, Any]) -> List[Dict[str, Any]]:
-    """The text of each proposed ticket, in order: {"title", "body", "after": [indexes]}. Plain text, not filed."""
+    """The text of each proposed ticket, in order: {"title", "body", "after": [indexes], "tests": [ids]}. Plain text,
+    not filed. A ticket with no `tests` list (a proposal saved before tests were assigned) says so in its Tests section."""
     by_id = {str(u.get("id")): u for u in _units(plan)}
     out: List[Dict[str, Any]] = []
     for ticket in _tickets(split):
@@ -159,8 +199,15 @@ def ticket_bodies(issue: int, plan: Mapping[str, Any], split: Mapping[str, Any])
             unit = by_id.get(uid, {})
             files = ", ".join(str(f) for f in unit.get("files") or [])
             work.append("- %s%s" % (unit.get("title") or uid, " (%s)" % files if files else ""))
+        if isinstance(ticket.get("tests"), list):
+            tests = _str_list(ticket.get("tests"))
+            tests_text = "\n".join("- %s" % t for t in tests) if tests else "No test specs are assigned to this ticket."
+        else:
+            tests = []
+            tests_text = "test specs were not assigned for this ticket"
         parts = [str(ticket.get("summary") or "").strip(), "Split from #%d." % issue,
-                 "## Work\n\n" + "\n".join(work), "## Goal\n\n" + str(plan.get("goal") or "")]
+                 "## Work\n\n" + "\n".join(work), "## Tests\n\n" + tests_text,
+                 "## Goal\n\n" + str(plan.get("goal") or "")]
         out.append({"title": str(ticket.get("title") or ""), "body": "\n\n".join(p for p in parts if p) + "\n",
-                    "after": [a for a in _after(ticket) if _is_index(a)]})
+                    "after": [a for a in _after(ticket) if _is_index(a)], "tests": tests})
     return out

@@ -69,6 +69,7 @@ def _propose(ctx: Ctx, d: Dict[str, Any], plan: Dict[str, Any], limit: int) -> T
     for label in ("split", "split-repair"):
         prompt = prompts.render("plan_split", count=str(len(units)), limit=str(limit),
                                 units=json.dumps(units, indent=2, sort_keys=True),
+                                test_spec=json.dumps(plan.get("test_spec") or [], indent=2, sort_keys=True),
                                 errors="\n".join("- " + e for e in errors) or "(none: this is the first proposal)")
         out = _ask_model(ctx, d, prompt, label)
         errors = ["the split call returned no usable output"] if out is None else plan_split.validate_split(plan, out, limit)
@@ -77,19 +78,32 @@ def _propose(ctx: Ctx, d: Dict[str, Any], plan: Dict[str, Any], limit: int) -> T
     return None, errors
 
 
+def _stale(proposal: Any) -> bool:
+    """True when a saved proposal has a ticket with no `tests` list (made before test specs were assigned)."""
+    if not isinstance(proposal, dict):
+        return False
+    return any(isinstance(t, dict) and not isinstance(t.get("tests"), list) for t in proposal.get("tickets") or [])
+
+
 def check(ctx: Ctx, d: Dict[str, Any], settle: Settle, save: Save) -> Optional[StageResult]:
     """
     Called by the plan stage after the plan passes validation and before the confirm card. None means the flow
     goes on as one ticket; StageResult("needs_human") means the split card is waiting. A split the human chose
-    is filed and the flow stops (file_and_stop raises FlowStop).
+    is filed and the flow stops (file_and_stop raises FlowStop). A split chosen earlier is filed even when the
+    limit has since changed; a saved proposal without test assignments is dropped and proposed again unless
+    filing has started.
     """
+    st = _state(d)
+    if st.get("choice") == "split" and (st.get("filed") or not _stale(st.get("proposal"))):
+        file_and_stop(ctx, d, save)
     limit = int(ctx.cfg.plan_split_over_units or 0)
     plan = _plan(d)
-    st = _state(d)
     if limit <= 0 or not plan_split.oversize(plan, limit) or st.get("choice") == "continue":
         return None
-    if st.get("choice") == "split":
-        file_and_stop(ctx, d, save)
+    if _stale(st.get("proposal")) and not st.get("filed"):
+        st.pop("proposal", None)
+        st.pop("choice", None)
+        save(d)
     if not isinstance(st.get("proposal"), dict):
         proposal, errors = _propose(ctx, d, plan, limit)
         if proposal is None:
