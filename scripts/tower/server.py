@@ -32,7 +32,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 from urllib.parse import parse_qs, urlsplit
 
 from scripts.flow3 import hold as flow_hold
-from scripts.flow3 import inbox, shutdown
+from scripts.flow3 import inbox
 from scripts.flow3.paths import flow_home
 from scripts.flow3.state import FlowDir
 from scripts.workflow import check_queue
@@ -141,7 +141,7 @@ def _mark_held_tickets(repo: str, rows: List[Dict[str, Any]], flows: List[Dict[s
         if row.get("state") in ("done", "removed") or (issue in done and row.get("state") != "queued"):
             row["held_by"] = []
             continue
-        skipped = shutdown.skip_reason(repo, issue) if isinstance(issue, int) else None
+        skipped = inbox.not_restarted(repo, issue) if isinstance(issue, int) else None
         if skipped is not None:
             row["shutdown_skip"] = skipped
         held = covering(issue)

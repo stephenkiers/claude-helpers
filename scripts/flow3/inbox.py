@@ -22,7 +22,8 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
-from scripts.flow3 import dead_driver, hold, mainsweep, questions, record, reply_state, score, shutdown, state, tickets
+from scripts.flow3 import (agents, dead_driver, hold, mainsweep, paths, questions, record, reply_state, score, shutdown,
+                           state, tickets)
 from scripts.flow3.types import HUMAN_ANSWER
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
@@ -276,6 +277,32 @@ def flow_entry(flow: FlowDir, events: List[Dict[str, Any]], alive: Callable[[Flo
     return row, item_for(flow, row, events, now)
 
 
+def not_restarted(repo: str, issue: int) -> Optional[str]:
+    """Why a flow parked by a shutdown is not being resumed, else None.
+
+    The reason of a skipped entry; or, for a pending entry of a starting record whose flow has no live driver but
+    still has agent records live, how to clear them. Creates no files; an error while checking agents gives None.
+    """
+    skipped = shutdown.skip_reason(repo, issue)
+    if skipped is not None:
+        return skipped
+    try:
+        rec = shutdown.load()
+        if rec is None or rec.phase != "starting":
+            return None
+        entry = next((e for e in rec.entries if (e.repo, e.issue) == (repo, issue)), None)
+        if entry is None or entry.status != "pending":
+            return None
+        flow_path = paths.flow_home() / repo / entry.flow
+        adir = flow_path / "agents"
+        # Agents first: the run lock is probed only for a flow that has some.
+        if not agents.live(adir) or shutdown.driver_live(flow_path):
+            return None
+        return agents.leftover_note(adir) or None
+    except Exception:
+        return None
+
+
 def _held_by(row: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The holds that cover this row's issue, as dicts, plus the wait for Tower after a shutdown; [] for a finished
     flow, and on any error (a hold must never break a status line). Also sets the row's `shutdown_skip` when the
@@ -284,10 +311,10 @@ def _held_by(row: Dict[str, Any]) -> List[Dict[str, Any]]:
         return []
     try:
         repo, issue = str(row["repo"]), int(row["issue"])
-        skipped = shutdown.skip_reason(repo, issue)
+        skipped = not_restarted(repo, issue)
         if skipped is not None:
             row["shutdown_skip"] = skipped
-        out = [h.to_dict() for h in hold.holds_for(repo, issue) if h.scope != hold.SHUTDOWN_SCOPE]
+        out =[h.to_dict() for h in hold.holds_for(repo, issue) if h.scope != hold.SHUTDOWN_SCOPE]
         cover = hold.shutdown_cover(repo, issue)  # a drain, or the wait to be restarted
         if cover is not None:
             out.append(cover[1])
@@ -461,7 +488,7 @@ def _flow_line(row: Dict[str, Any]) -> str:
         if held and not _awaiting_restart(row):  # a flow waiting to restart is not about to hold
             status += " (will hold after this step)"
     elif held:
-        status = _held_label(held, _awaiting_restart(row))
+        status = _held_label(held, _awaiting_restart(row) and row.get("shutdown_skip") is None)
     line = "  %-40s %-10s %-26s $%.2f  %s" % ("%s/%s" % (row["repo"], row["name"]), row["stage"], status, row["cost_usd"],
                                              fmt_secs(row["elapsed_secs"]))
     if row.get("shutdown_skip") is not None:

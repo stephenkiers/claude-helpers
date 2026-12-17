@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from scripts.flow3 import hold as flow_hold
-from scripts.flow3 import inbox, record, shutdown
+from scripts.flow3 import inbox, record
 from scripts.flow3.state import FlowDir
 
 
@@ -153,7 +153,7 @@ def snapshot(repo: str) -> Dict[str, Any]:
             row["held_by"] = []
         issue = row.get("issue")
         if isinstance(issue, int) and row.get("status") != "done":
-            skipped = shutdown.skip_reason(repo, issue)
+            skipped = inbox.not_restarted(repo, issue)
             if skipped is not None:
                 row["shutdown_skip"] = skipped
     for key in ("questions", "merge_gates", "stops"):
@@ -434,7 +434,7 @@ def flow_detail(repo: str, flow: str) -> Dict[str, Any]:
         "pr": pr if isinstance(pr, (str, dict, int)) else None,
         "stages": _stages(events), "journal": _journal(path), "calls": _calls(events),
     }
-    skipped = shutdown.skip_reason(repo, row["issue"]) if row["status"] != "done" else None
+    skipped = inbox.not_restarted(repo, row["issue"]) if row["status"] != "done" else None
     if skipped is not None:
         out["shutdown_skip"] = skipped
     out.update(_checks(path, events))
