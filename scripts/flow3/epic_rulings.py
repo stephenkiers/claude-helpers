@@ -11,10 +11,11 @@ import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, TypedDict, Union, cast
+from typing import Any, Dict, List, Literal, Optional, Sequence, TypedDict, Union, cast
 
-from scripts.flow3 import record, tickets
+from scripts.flow3 import record, split_record, tickets
 from scripts.flow3.context import Ctx
+from scripts.flow3.split_record import InheritedRuling
 from scripts.flow3.state import FlowDir
 from scripts.flow3.types import Answer
 
@@ -118,9 +119,24 @@ def group_doc(repo: str, epic: int) -> Optional[Dict[str, Any]]:
 
 
 def group_of(repo: str, issue: int) -> Optional[Dict[str, Any]]:
-    """The epic group the issue belongs to (see `groups`), or None when no live epic ticket requires it."""
+    """
+    The epic group the issue belongs to (see `groups`). A ticket no live epic requires falls back to its split
+    record: the parent's own epic group when the parent has a live epic owner, else the split group
+    `epic-<parent>` listing the parent and its children. None when neither applies.
+    """
     epic = groups(repo).get(issue)
-    return group_doc(repo, epic) if epic is not None else None
+    if epic is not None:
+        return group_doc(repo, epic)
+    rec = split_record.parent_of(repo, issue) or split_record.read(repo, issue)
+    if rec is None:
+        return None
+    parent = int(rec["parent"])
+    owner = groups(repo).get(parent)
+    if owner is not None:
+        return group_doc(repo, owner)
+    members = [parent] + [int(c["number"]) for c in rec["children"]]
+    return {"repo": repo, "id": "%s%d" % (GROUP_PREFIX, parent), "epic": parent,
+            "tickets": [{"issue": n} for n in members], "split": True}
 
 
 def epic_dir_path(repo: str, group_id: str) -> Path:
@@ -300,6 +316,39 @@ def note_overrule(flow: FlowDir, question_id: str, option_id: str, reason: str,
     row.update(answer=option_id, answer_text=label or option_id, reason=reason, supersedes=str(old.get("id")),
                batch=str(old.get("batch") or ""))
     return add_ruling(repo, gid, cast(Ruling, row))
+
+
+def backfill(repo: str, group_id: str, flow_name: str, issue: int, rows: Sequence[InheritedRuling]) -> int:
+    """
+    Write a split parent's own answers into the group's ledger as `answer` rulings for the child flow.
+    Only rows the human answered or that came from a group or a gap are written (source 'human', 'epic:*' or
+    'gap'). A row whose flow, question_id and answer already has an active ruling is skipped, so a resumed
+    split writes nothing twice. Returns the number of rulings added.
+    """
+    have = {(str(r.get("flow")), str(r.get("question_id")), str(r.get("answer")))
+            for r in active_rulings(read_rulings(repo, group_id))}
+    added = 0
+    for row in rows:
+        source = str(row.get("source") or "")
+        if not (source == "human" or source.startswith("epic:") or source == "gap"):
+            continue
+        key = (flow_name, str(row.get("question_id")), str(row.get("option_id")))
+        if key in have:
+            continue
+        add_ruling(repo, group_id, cast(AnsweredRuling, {
+            "source": "answer", "flow": flow_name, "issue": issue, "question_id": str(row.get("question_id") or ""),
+            "kind": str(row.get("kind") or ""), "themes": [],
+            "question": str(row.get("question") or ""),
+            "options": [{"id": o.get("id"), "label": o.get("label")} for o in row.get("options") or []
+                        if isinstance(o, dict)],
+            "answer": str(row.get("option_id") or ""), "answer_text": str(row.get("answer_text") or ""),
+            # An answer taken from a group carries no reason: the group's own words are not the human's.
+            "reason": "" if source.startswith("epic:") else str(row.get("reason") or ""),
+            "supersedes": "", "batch": "",
+        }))
+        have.add(key)
+        added += 1
+    return added
 
 
 def reusers(doc: Dict[str, Any], ruling_id: str) -> List[Dict[str, Any]]:
