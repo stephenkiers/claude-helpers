@@ -6,13 +6,16 @@ other action ends the loop and is returned to the caller.
 """
 
 import dataclasses
+import json
+import os
 import sys
+import time
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, List, Mapping, NoReturn, Optional, Sequence, Tuple
 
-from scripts.flow3 import agents, checks, codepin, dead_driver, driver, gitops, heal, hold, record
+from scripts.flow3 import agents, checks, codepin, dead_driver, driver, gitops, heal, hold, record, shutdown
 from scripts.flow3.gitops import GitError
 from scripts.flow3.stages import StageFn
 from scripts.flow3.state import FlowDir
@@ -21,7 +24,7 @@ from scripts.flow3.types import (COMMIT_FAILED_STAGE, REFUSED_STAGE, Action, Eve
                                  not_driver_activity)
 # Kept importable here: not_driver_activity builds on it, and ticket_metrics must share the same predicate.
 from scripts.flow3.types import resume_bookkeeping  # noqa: F401
-from scripts.workflow.fsutil import LockHeld, nonblocking_flock
+from scripts.workflow.fsutil import LockHeld, atomic_write_text, nonblocking_flock
 
 __all__ = ["StageFn", "ResumeRefused", "resume_refusal", "run_flow", "resume_command", "protected_commit_refusal",
            "merge_command_refusal", "commit_precheck", "DEAD_DRIVER_MARKER"]
@@ -197,6 +200,9 @@ def _release_command(flow: FlowDir, holds: List[hold.Hold]) -> str:
     repo = flow.path.parent.name
     parts = []
     for h in holds:
+        if h.scope == hold.SHUTDOWN_SCOPE:
+            parts.append("python3 -m scripts.flow3 shutdown --cancel")
+            continue
         where = "--whole-repo" if h.scope == "repo" else (
             "--epic %s" % h.target if h.scope == "epic" else "%s" % h.target)
         parts.append("python3 -m scripts.flow3 release %s --repo %s" % (where, repo))
@@ -731,6 +737,7 @@ def run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
     """
     try:
         with nonblocking_flock(flow.path / ".run.lock"):
+            _write_driver_file(flow)
             code_head = _pin_driver(flow) if pin else ""
             return _run_flow(flow, event, stages, build_ctx, code_head)
     except LockHeld:
@@ -756,6 +763,23 @@ class FlowGone(LookupError):
 
 class FlowBusy(Exception):
     """The flow is being driven by another live process."""
+
+
+def _write_driver_file(flow: FlowDir) -> None:
+    """Leave this process's pid in <flow>/.driver.json, so a shutdown can list it. Written under the run lock; the
+    file outlives the run, so it means nothing unless the lock is held."""
+    atomic_write_text(flow.path / ".driver.json", json.dumps({"pid": os.getpid(), "ts": time.time()}) + "\n")
+
+
+def _record_shutdown_park(flow: FlowDir) -> None:
+    """Record a flow just parked at a stage boundary in the shutdown record, which ignores it unless draining.
+    A failure is reported and never loses the stop."""
+    try:
+        shutdown.add_pending(flow.path.parent.name, int(flow.get("issue") or 0), flow.name)
+    except Exception as exc:
+        message = "Could not record this flow as parked for the shutdown, so it will not be resumed by itself: %s" % exc
+        print("flow3: %s" % message, file=sys.stderr)
+        record.journal(flow, message)
 
 
 def _pin_driver(flow: FlowDir) -> str:
@@ -984,6 +1008,9 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
             record.journal(flow, f"Stopped ({action.stop.cls}) at {action.stop.stage}: {action.stop.reason}")
             flow.event("stop", cls=action.stop.cls, reason=action.stop.reason, stage=action.stop.stage,
                        evidence=action.stop.evidence)
+            if parked_by_hold and action.stop.cls == "held":
+                # Also when a human hold covers the flow too: the shutdown still has to know it parked here.
+                _record_shutdown_park(flow)
             if parked_by_hold and action.stop.cls == "held" and not _holds_now(flow):
                 # The hold was lifted while this stop was being written, and the release saw a flow still running:
                 # carry on here, or nothing would resume it.
