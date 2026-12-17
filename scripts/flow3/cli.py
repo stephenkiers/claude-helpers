@@ -1027,7 +1027,7 @@ def cmd_run(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx
         raise CliError("#%d was not started: %s" % (args.issue, hold.reason_text(stopping)))
     title = _title_for(args, root)
     flow = FlowDir.create(repo, args.issue, title, root)
-    _forget_parked(flow.path.parent.name, args.issue)  # a new run replaces whatever an old shutdown recorded
+    _forget_parked(repo, args.issue)  # a new run replaces whatever an old shutdown recorded
     priority = getattr(args, "priority", None)
     if priority is not None:
         # Written after create: ensure() ignores priority on an existing row, and create may give up on the

@@ -464,9 +464,9 @@ def shutdown_banner() -> List[str]:
         return []
     waiting = sum(1 for e in unresolved if e.status != "skipped")
     if rec.phase == "draining":
-        lines = ["SHUTDOWN: draining since %s; nothing new starts. %d flow(s) parked." % (rec.created, waiting),
-                 "  Nothing starts until `flow3 startup` (after the restart) or `flow3 shutdown --cancel`; "
-                 "starting Tower live alone does not end the shutdown."]
+        lines = ["SHUTDOWN: draining since %s; nothing new starts. %d flow(s) parked. "
+                 "Nothing starts until `flow3 startup` (after the restart) or `flow3 shutdown --cancel`; "
+                 "starting Tower live alone does not end the shutdown." % (rec.created, waiting)]
     elif not waiting:
         lines = ["SHUTDOWN: finished; %d flow(s) not resumed. Dismiss with `flow3 shutdown --cancel`."
                  % len(unresolved)]

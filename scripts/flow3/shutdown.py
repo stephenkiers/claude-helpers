@@ -281,9 +281,9 @@ def _find(repo: str, issue: int) -> Tuple[Optional[Record], Optional[Entry]]:
 
 
 def waiting_entry(repo: str, issue: int) -> Optional[dict]:
-    """A hold-shaped dict for a flow that is waiting to be resumed (pending or sent, phase starting), else None."""
+    """A hold-shaped dict for a flow that is waiting to be resumed (pending or sent, in either phase), else None."""
     record, entry = _find(repo, issue)
-    if record is None or entry is None or record.phase != "starting" or entry.status not in _WAITING_STATUSES:
+    if record is None or entry is None or entry.status not in _WAITING_STATUSES:
         return None
     return {
         "id": record.id,
