@@ -25,6 +25,7 @@ import json
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import asdict
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional, Set, Tuple
 
@@ -476,22 +477,27 @@ def _typed_turns(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], answers:
     """
     Typed words on a synthesis question are read and a follow-up card is raised; the words are removed from `answers`.
     A follow-up answered goes back to its question: a picked option is that answer; go_ahead gives the synthesis the
-    person's words (as the decision) with the plan the reading gave. Changes are saved here.
+    person's words (as the decision) with the plan the reading gave. While a follow-up is unanswered, the other
+    answers are held in d["held_answers"], `answers` is emptied and the stage must wait. Changes are saved here.
     """
     typed: Dict[str, Any] = d.setdefault("typed_words", {})
     by_id = {str(q.get("id")): q for q in qs}
+    held = d.pop("held_answers", None) or {}
     for key, a in list(answers.items()):
         if not a.free_text:
             continue
         del answers[key]
-        card = by_id.get(key)
-        if card is None:
+        # Typed words on a follow-up are read against the question it came from.
+        base = next((b for b, st in typed.items() if str(st.get("qid")) == key), key)
+        if base not in by_id:
             continue  # a beyond-the-ticket card is read by plan_beyond.apply_answers
+        card = dict(by_id[base], id=key)
+        key = base
         reading = questions.read_free_text(ctx, "synthesis", card, a)
         follow = questions.followup_card(card, a, reading)
         typed[key] = {"qid": str(follow["id"]), "words": a.text, "plan_instead": reading["plan_instead"],
                       "read_as": reading["option_id"] if reading["clear"] else ""}
-        questions.raise_card(ctx, "synthesis", follow)
+        questions.raise_card(ctx, "plan", follow)
         record.journal(ctx.flow, "Question %s: your words were not applied; they went back to you as %s."
                        % (key, follow["id"]))
     for base, st in list(typed.items()):
@@ -500,13 +506,18 @@ def _typed_turns(ctx: Ctx, d: Dict[str, Any], qs: List[Dict[str, Any]], answers:
             continue
         del answers[str(st.get("qid"))]
         if fu.option_id == "go_ahead":
-            if not st.get("read_as"):
-                continue  # the words did not decide it: the question is not answered
             answers[base] = Answer(base, "", str(st.get("words") or ""), "human", free_text=True, entry="marked",
                                    reason=str(st.get("plan_instead") or ""))
         else:
             answers[base] = fu
         typed.pop(base, None)
+    merged = {key: Answer(**v) for key, v in held.items()}
+    merged.update(answers)
+    answers.clear()
+    if typed:
+        d["held_answers"] = {key: asdict(a) for key, a in merged.items()}
+    else:
+        answers.update(merged)
     _save(ctx, d)
 
 
@@ -526,6 +537,8 @@ def _keep_draft(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer]) -> bool
     syn = d.get("syn") or {}
     qs = [q for q in syn.get("questions") or [] if isinstance(q, dict)]
     _typed_turns(ctx, d, qs, answers)
+    if "held_answers" in d:
+        return False  # a follow-up card is waiting; the caller returns needs_human
     if not isinstance(syn.get("plan"), dict) or not qs:
         return False
     if len(ctx.flow.get("directions") or []) != d.get("directions_seen"):
@@ -1901,6 +1914,10 @@ def run(ctx: Ctx) -> StageResult:
                 d["beyond_asked"] = asked_now
                 kept = _keep_draft(ctx, d, answers)
                 d["batch_extra"] = []
+                if "held_answers" in d:
+                    d["waiting"] = "questions"
+                    _save(ctx, d)
+                    return StageResult("needs_human")
                 if not kept:
                     _resume(ctx, d, "plan_synthesis_answers", answers=questions.answers_for_prompt(answers))
             continue
@@ -1936,6 +1953,10 @@ def run(ctx: Ctx) -> StageResult:
             _note_answers(d, answers_now)
             kept = _keep_draft(ctx, d, answers_now)
             d["batch_extra"] = []
+            if "held_answers" in d:
+                d["waiting"] = "questions"
+                _save(ctx, d)
+                return StageResult("needs_human")
             if not kept:
                 _resume(ctx, d, "plan_synthesis_answers", answers=questions.answers_for_prompt(answers_now))
             continue
