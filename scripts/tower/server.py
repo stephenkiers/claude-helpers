@@ -744,7 +744,8 @@ class TowerApp:
             group = heals.group_of(repo, detail["issue"])
         except Exception:
             group = None
-        detail["epic_group"] = int(group["epic"]) if group else None
+        # A split group is not an epic: `epic rule` and `epic sweep` cannot act on it, so offer no rule action.
+        detail["epic_group"] = int(group["epic"]) if group and not group.get("split") else None
         detail["requires"] = ticket.get("requires") or []
         detail["required_by"] = required_by  # also for a flow the registry holds no ticket for
         detail["related"] = ticket.get("related") or []
