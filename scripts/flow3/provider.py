@@ -4,7 +4,8 @@ the bare remote that `origin` points at (for tests and sandbox runs); `GithubPro
 
 Layout under the bare remote: flow3/issues/<n>.md (first line `# <title>`, then the body; a line
 `Depends on: #4, #5`; dependency lines are 'Depends on' or 'Blocked by' followed only by issue
-references), flow3/issues/<n>.closed when closed, flow3/prs/<n>.json, and flow3/issues/<n>.comments.json
+references; a line that starts that way but says more is not a dependency, and the worktree stage warns about
+it), flow3/issues/<n>.closed when closed, flow3/prs/<n>.json, and flow3/issues/<n>.comments.json
 (optional: a JSON list of objects with author, association, created, body; association defaults to
 owner; read oldest first by created).
 flow3/issues/<n>.blockedby.json (optional: a JSON list of issue numbers, the native blocked-by links).
@@ -92,8 +93,9 @@ class OpenItem:
 DEPENDS = re.compile(r"^[ \t]*(?:depends[ \t]+on|blocked[ \t]+by)\b[ \t]*:?[ \t]*(#\d+(?:[ \t]*(?:(?:,|and|&)[ \t]*)?#\d+)*)[ \t]*\.?[ \t]*$",
                      re.IGNORECASE)
 _DEPENDS = _DEPENDS_LINE = DEPENDS  # kept as aliases
-# A line that starts with the keyword and names an issue. Used to warn about near misses to DEPENDS.
-_KEYWORD_LINE = re.compile(r"^[ \t]*(?:depends[ \t]+on|blocked[ \t]+by)\b", re.IGNORECASE)
+# A line that starts with the keyword; group 1 is what follows the optional colon. Used to warn about near misses
+# to DEPENDS. Looser about whitespace than DEPENDS (\s, so a non-breaking space is still noticed).
+_KEYWORD_LINE = re.compile(r"^\s*(?:depends\s+on|blocked\s+by)\b\s*:?\s*(.*)$", re.IGNORECASE)
 _FENCE_OPEN = re.compile(r"[ \t]*(`{3,}|~{3,})")
 _FENCE_CLOSE = re.compile(r"[ \t]*(`{3,}|~{3,})[ \t]*")
 
@@ -132,11 +134,20 @@ def dependency_numbers(body: str) -> Tuple[int, ...]:
 def dependency_near_misses(body: str) -> Tuple[str, ...]:
     """Lines outside fences that start with 'Depends on' or 'Blocked by' and name an issue, but are not a whole
     dependency line. They are NOT read as dependencies (see dependency_numbers); they are returned, stripped and
-    in order, so the caller can warn that the line should be tidied."""
+    in order, so the caller can warn that the line should be tidied. A keyword with nothing after it, whose
+    references start the next non-blank line, is returned joined with that line."""
     out: List[str] = []
-    for line in _lines_outside_fences(body):
-        if _KEYWORD_LINE.match(line) and not DEPENDS.fullmatch(line) and re.search(r"#\d+", line):
+    lines = _lines_outside_fences(body)
+    for index, line in enumerate(lines):
+        keyword = _KEYWORD_LINE.match(line)
+        if not keyword or DEPENDS.fullmatch(line):
+            continue
+        if re.search(r"#\d+", line):
             out.append(line.strip())
+        elif not keyword.group(1):
+            following = next((later.strip() for later in lines[index + 1:] if later.strip()), "")
+            if re.match(r"#\d+", following):
+                out.append("%s %s" % (line.strip(), following))
     return tuple(out)
 
 
