@@ -40,6 +40,16 @@ again = epic_rulings.backfill(REPO, "epic-1", "f", 1, [ruling("q1", "first"), ru
 h.test_result("two free-text answers under one id are both added, and not added twice",
               (added, again) == (2, 0), repr((added, again)))
 
+def picked(qid, question):
+    return dict(ruling(qid, "Yes"), question=question, option_id="a", options=[{"id": "a", "label": "Yes"}])
+
+
+added = epic_rulings.backfill(REPO, "epic-2", "f", 2, [picked("q1", "A?"), picked("q1", "B?")])
+added_later = epic_rulings.backfill(REPO, "epic-2", "f", 2, [picked("q1", "C?")])
+again = epic_rulings.backfill(REPO, "epic-2", "f", 2, [picked("q1", "A?"), picked("q1", "B?"), picked("q1", "C?")])
+h.test_result("option answers to different questions under one reused id and option are all added, once",
+              (added, added_later, again) == (2, 1, 0), repr((added, added_later, again)))
+
 # ---- a nested split: writer and readers agree on the group --------------------------------------------------
 G, C, GRANDCHILD = 100, 101, 102
 split_record.write(REPO, {

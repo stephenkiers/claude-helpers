@@ -819,6 +819,8 @@ def _apply_inherit(ctx: Ctx, d: Dict[str, Any], rec: split_record.SplitRecord, c
     d["inherited_text"] = _join_text(*text)
     d["inherited"] = {"parent": parent, "choice": choice, "edited": edited, "rulings": rulings_n,
                       "directions": directions_n, "words": words}
+    if "syn" in d and d["inherited_text"]:
+        d["inherited_late"] = True  # the synthesis wrote its plan without these: run resumes it with them
     record.journal(ctx.flow, journal)
     _save(ctx, d)
 
@@ -2031,7 +2033,8 @@ def run(ctx: Ctx) -> StageResult:
         # The card was answered while the flow was parked: apply the choice before any expert runs.
         d["waiting"] = None
         _inherit_choice(ctx, d, questions.take_answers(ctx, "plan"))
-    inp = dict(inp, directions=_with_inherited(inp["directions"], d))
+    own_directions = inp["directions"]
+    inp = dict(inp, directions=_with_inherited(own_directions, d))
 
     if "chosen" not in d:
         d["chosen"], d["seating"] = _choose(ctx, d, inp)
@@ -2045,6 +2048,7 @@ def run(ctx: Ctx) -> StageResult:
     d.setdefault("q_rounds", 0)
     _clear_stop(ctx, d)
 
+    took_answers = False
     while True:
         waiting = d.get("waiting")
         if waiting:
@@ -2053,6 +2057,7 @@ def run(ctx: Ctx) -> StageResult:
                 return StageResult("needs_human")
             answers = questions.take_answers(ctx, "plan")
             d["waiting"] = None
+            took_answers = True
             if waiting == "audit":
                 _revise(ctx, d, _audit_items(d["audit"])[0], answers)
             elif waiting == "confirm":
@@ -2105,6 +2110,20 @@ def run(ctx: Ctx) -> StageResult:
                 d["batch_extra"] = []
                 if not kept:
                     _resume(ctx, d, "plan_synthesis_answers", answers=questions.answers_for_prompt(answers))
+            continue
+
+        # The guard in _seed_inherited skipped it while a card was pending; with those answers handled, look again.
+        if took_answers:
+            took_answers = False
+            _seed_inherited(ctx, d)
+            if d.get("waiting"):
+                continue
+        if d.get("inherited_late"):
+            inp = dict(inp, directions=_with_inherited(own_directions, d))
+            d.pop("confirmed", None)  # a confirmed plan that now changes is shown again
+            _resume(ctx, d, "plan_synthesis_answers", answers=str(d.get("inherited_text") or ""))
+            d.pop("inherited_late", None)
+            _save(ctx, d)
             continue
 
         syn = d["syn"]

@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Sequence, TypedDict, Union, cast
 
-from scripts.flow3 import record, split_record, tickets
+from scripts.flow3 import plan_split, record, split_record, tickets
 from scripts.flow3.context import Ctx
 from scripts.flow3.split_record import InheritedRuling
 from scripts.flow3.state import FlowDir
@@ -333,27 +333,30 @@ def backfill(repo: str, group_id: str, flow_name: str, issue: int, rows: Sequenc
     """
     Write a split parent's own answers into the group's ledger as `answer` rulings for the child flow.
     Only rows the human answered or that came from a group or a gap are written (source 'human', 'epic:*' or
-    'gap'). A row whose flow, question_id, answer and answer_text already has an active ruling is skipped, so a
+    'gap'). A row whose flow, question_id, question and answer already has an active ruling is skipped, so a
     resumed split writes nothing twice. Returns the number of rulings added.
     """
-    # Keyed by flow, question id and option id. A free-text answer has no option, so it is keyed by its words instead.
+    # Keyed by flow, question id, question and option id. Ids are reused for different questions (#1217), so the
+    # question tells them apart. A free-text answer has no option, so it is keyed by its words instead.
     # The option id is what the ledger row stores, so a reply already written by note_answer (whose text is the
     # human's words, not the option label) matches its inherited copy and is not added twice.
-    def _key(flow: str, question_id: str, option_id: str, text: str) -> tuple:
+    def _key(flow: str, question_id: str, question: str, option_id: str, text: str) -> tuple:
+        if question_id == plan_split.CONFIRM_ID:
+            question = ""  # the inherited row carries a fixed title, not the card's question
         if option_id:
-            return ("option", flow, question_id, option_id)
-        return ("text", flow, question_id, text)
+            return ("option", flow, question_id, question, option_id)
+        return ("text", flow, question_id, question, text)
 
-    have = {_key(str(r.get("flow")), str(r.get("question_id")), str(r.get("answer") or ""),
-                 str(r.get("answer_text") or ""))
+    have = {_key(str(r.get("flow")), str(r.get("question_id")), str(r.get("question") or ""),
+                 str(r.get("answer") or ""), str(r.get("answer_text") or ""))
             for r in active_rulings(read_rulings(repo, group_id))}
     added = 0
     for row in rows:
         source = str(row.get("source") or "")
         if not (source == "human" or source.startswith("epic:") or source == "gap"):
             continue
-        key = _key(flow_name, str(row.get("question_id")), str(row.get("option_id") or ""),
-                   str(row.get("answer_text") or ""))
+        key = _key(flow_name, str(row.get("question_id")), str(row.get("question") or ""),
+                   str(row.get("option_id") or ""), str(row.get("answer_text") or ""))
         if key in have:
             continue
         add_ruling(repo, group_id, cast(AnsweredRuling, {

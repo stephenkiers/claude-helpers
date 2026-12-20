@@ -227,6 +227,26 @@ plan._seed_inherited(ctx, d)
 h.test_result("once the record is written, the next run inherits",
               (d.get("inherited") or {}).get("parent") == PARENT and len(d.get("qa") or []) == 1, repr(d))
 
+# ---- a record readable only after a card was raised is still inherited, and the synthesis hears it ------------
+ctx = make_child(SECTION + "\n## Goal\n\nA thing.\n\nSplit from #%d.\n" % PARENT)
+record_path = tickets.repo_dir(ctx.repo) / "splits" / ("%d.json" % PARENT)
+saved_text = record_path.read_text()
+record_path.write_text("not json")
+script([router()] + experts() + [SYN_ASKS, NO_RULE])
+res = plan.run(ctx)
+h.test_result("with an unreadable record the first run parks on the synthesis card",
+              res.kind == "needs_human" and card_ids(ctx) == ["fresh"] and parent_rows(ctx) == [],
+              repr((res, card_ids(ctx))))
+record_path.write_text(saved_text)
+questions.apply_reply(ctx, "fresh: a")
+script([SYN_DONE, SYN_DONE, AUDIT_PASS])
+res = plan.run(ctx)
+heard = [c["prompt"] for c in invocations("plan_synthesis")]
+audit = invocations("plan_auditor")
+h.test_result("after the card is answered the parent's answer is inherited, and synthesis and auditor hear it",
+              res.kind == "done" and len(parent_rows(ctx)) == 1 and any(ANSWER in p for p in heard)
+              and len(audit) >= 1 and ANSWER in audit[0]["prompt"], repr((res, parent_rows(ctx), len(heard))))
+
 # ---- a gap answer reaches only the ticket it was asked about ------------------------------------------------
 ctx = make_child(SECTION)
 rec = split_record.read(ctx.repo, PARENT)
