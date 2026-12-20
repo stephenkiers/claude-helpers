@@ -10,13 +10,19 @@ Everything here is pure: no I/O, no model call, no provider. steps/plan_split_st
 rest: it asks the plan synthesis for the split, shows the card, files the tickets and stops the original flow.
 """
 
+import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from scripts.flow3.split_record import InheritedRuling
 
 __all__ = ["SPLIT_ID", "MAX_BODY", "DECIDED_HEADING", "oversize", "validate_split", "split_question", "defuse",
            "quote", "inherited_from_log", "ticket_bodies", "decided_section", "gap_ticket", "GAP_PREFIX",
-           "INHERIT_EDIT_ID"]
+           "INHERIT_EDIT_ID", "DEPENDENCY_LINE", "TASK_LINE"]
+
+# What counts as a dependency line in a ticket body. tower/addplan reads bodies with these; defuse quotes by them.
+DEPENDENCY_LINE = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:\[[ xX]\]\s+)?[*_]*(?:requires|blocked\s+by|depends\s+on)\b"
+                             r"[*_]*\s*:?[*_]*\s*(#\d{1,10}.*)$", re.IGNORECASE)
+TASK_LINE = re.compile(r"^\s*[-*+]\s+\[[ xX]\]\s+#(\d{1,10})\b")
 
 SPLIT_ID = "plan-split"
 MAX_BODY = 60000  # GitHub's issue body limit, with room kept for the cut note
@@ -211,18 +217,17 @@ def split_question(plan: Mapping[str, Any], split: Mapping[str, Any], limit: int
 
 def defuse(text: str) -> str:
     """Prefix '> ' to every line that a dependency reader would match, so model- or human-written text in a child
-    body cannot declare a dependency. Matched lines are: tower/addplan.LINE (an optional bullet, checkbox or bold
-    marker, then 'requires', 'blocked by' or 'depends on' and a '#N'; read by addplan.body_requirements),
-    addplan.TASK (a '- [ ] #N' task-list line; read by addplan.task_list_refs), and provider.DEPENDS (read by
-    provider.dependency_numbers). DEPENDS is a subset of _LINE; it is named so the guarantee holds if either changes.
-    Other lines are returned unchanged. Idempotent: a prefixed line starts with '>' and matches none of them."""
+    body cannot declare a dependency. Matched lines are: DEPENDENCY_LINE (read by tower's
+    addplan.body_requirements), TASK_LINE (read by addplan.task_list_refs), and provider.DEPENDS (read by
+    provider.dependency_numbers). DEPENDS is a subset of DEPENDENCY_LINE; it is named so the guarantee holds if
+    either changes. Other lines are returned unchanged. Idempotent: a prefixed line starts with '>' and matches
+    none of them."""
     from scripts.flow3 import provider  # lazy: keeps this module's import graph small
-    from scripts.tower import addplan
 
     lines: List[str] = []
     # splitlines, as the readers do: a lone CR or U+2028 also starts a new line for them.
     for line in str(text).splitlines():
-        hit = addplan.LINE.match(line) or addplan.TASK.match(line) or provider.DEPENDS.match(line)
+        hit = DEPENDENCY_LINE.match(line) or TASK_LINE.match(line) or provider.DEPENDS.match(line)
         lines.append("> " + line if hit else line)
     return "\n".join(lines)
 

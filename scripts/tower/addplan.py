@@ -10,6 +10,8 @@ import re
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from scripts.flow3.plan_split import DEPENDENCY_LINE, TASK_LINE
+
 from . import commands, reader, tickets
 from .paths import repo_dir
 from .store import read_json
@@ -21,11 +23,8 @@ log = logging.getLogger("tower")
 MIN_ISSUE = 1
 MAX_ISSUE = 2147483647
 
-LINE = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:\[[ xX]\]\s+)?[*_]*(?:requires|blocked\s+by|depends\s+on)\b"
-                   r"[*_]*\s*:?[*_]*\s*(#\d{1,10}.*)$", re.IGNORECASE)
 _REF = re.compile(r"(?<![\w/])#(\d{1,10})")  # not owner/repo#5: requirements are same-repo only
 _FENCE = re.compile(r"^\s*(?:```|~~~)")
-TASK = re.compile(r"^\s*[-*+]\s+\[[ xX]\]\s+#(\d{1,10})\b")
 
 
 def provider_for(repo: str) -> Optional[Any]:
@@ -58,7 +57,7 @@ def body_requirements(body: str) -> list[int]:
         if _FENCE.match(line):
             fenced = not fenced
             continue
-        match = None if fenced else LINE.match(line)
+        match = None if fenced else DEPENDENCY_LINE.match(line)
         if match:
             found.update((int(n), None) for n in _REF.findall(match.group(1))
                         if MIN_ISSUE <= int(n) <= MAX_ISSUE)
@@ -73,7 +72,7 @@ def task_list_refs(body: str) -> list[int]:
         if _FENCE.match(line):
             fenced = not fenced
             continue
-        match = None if fenced else TASK.match(line)
+        match = None if fenced else TASK_LINE.match(line)
         if match:
             n = int(match.group(1))
             if MIN_ISSUE <= n <= MAX_ISSUE:
