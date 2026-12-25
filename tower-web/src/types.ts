@@ -108,6 +108,8 @@ export interface QuestionCard {
   outcome?: string;
   risk?: string;
   reversible?: boolean;
+  /** Set when the question was put again on the human's feedback: what the new version changes. */
+  what_changed?: string;
 }
 
 /** What a blocked implement fixer is stuck on (a protected spec test file), for a stop entry. */

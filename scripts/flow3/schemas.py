@@ -608,8 +608,19 @@ VOICE: Schema = _obj(
         ),
         "directions": _arr(_obj({"text": _TEXT, "quote": _STR}, required=["text"])),
         "unplaced": _arr(_STR),  # things said that could not be placed, or contradictions
+        # Words about a card that are not an answer: new context, a concern, or a request to think again (#1359).
+        "feedback": _arr(_obj({"question_id": _TEXT, "text": _TEXT}, required=["question_id", "text"])),
     },
     required=["answers", "directions"],
+)
+
+# One open question put again after the human gave feedback on it (#1359): the whole new question, and what changed.
+REPOSE: Schema = _obj(
+    {
+        "question": QUESTION,
+        "what_changed": _TEXT,  # one or two plain sentences: what the feedback changed in the question
+    },
+    required=["question", "what_changed"],
 )
 
 FINDING_SUMMARY = _obj({"problems": _arr(_obj({"headline": _TEXT, "points": _arr(_TEXT, 1),
@@ -663,6 +674,7 @@ BY_ROLE: Dict[str, Schema] = {
     "card_matcher": CARD_MATCHER,
     "dup_judge": DUP_JUDGE,
     "voice": VOICE,
+    "reposer": REPOSE,
     "pr_text": PR_TEXT,
     "finding_summary": FINDING_SUMMARY,
 }

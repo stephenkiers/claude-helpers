@@ -514,7 +514,7 @@ h.test_result("fast path: an interpretation is saved beside the reply", len(inte
 ctx = fresh_batch()
 spoken = {"answers": [], "directions": [], "unplaced": ["could not tell"]}
 script([{"role": "voice", "output": spoken}])
-res = questions.apply_reply(ctx, "t1: zzz")
+res = questions.apply_reply(ctx, "zzz for the first one")
 h.test_result("an unknown option id is not the fast path", len(invocations("voice")) == 1 and res["complete"] is False
               and res["still_open"] == ["t1", "t2"] and "could not tell" in res["summary"])
 
@@ -1411,4 +1411,39 @@ for kind in ("risk", "purpose"):
     auto_k2, human_k2 = questions.resolve(ctx_k, "review", [q("l2", kind, low_stakes="low severity, in a.py", risk="It can lose data.")])
     h.test_result("low stakes: a %s question is still asked" % kind,
                   "l2" not in auto_k2 and [c.get("id") for c in human_k2] == ["l2"], "%r / %r" % (auto_k2, human_k2))
+# #1232: a line "card: words" closes that card with the words kept verbatim, no model call.
+ctx = fresh_batch()
+script([])
+res = questions.apply_reply(ctx, "t1: Forbid exactly the five, and add a note\nsaying why.")
+batch = questions.open_batch(ctx.flow)
+ans = {c["id"]: c.get("answer") for c in batch["cards"]}
+h.test_result("#1232 a free-text line answers its card verbatim, with no voice call",
+              res["answered"] == ["t1"] and res["still_open"] == ["t2"] and not invocations("voice")
+              and "saying why" in json.dumps(ans["t1"]), "%r / %r" % (res, ans))
+
+# #1232: option picks and free text in one reply.
+ctx = fresh_batch()
+script([])
+res = questions.apply_reply(ctx, "t1: a\nt2: Neither; split it in two.")
+h.test_result("#1232 a pick and a free-text answer in one reply both land",
+              res["answered"] == ["t1", "t2"] and res["complete"] is True and not invocations("voice"), "%r" % (res,))
+
+# #1359: feedback puts the card again with what changed; the card stays open under the same id.
+ctx = fresh_batch()
+new_q = q("t1", "architecture", rec="b")
+script([{"role": "reposer", "output": {"question": new_q, "what_changed": "Now recommends B, since the feedback showed A breaks CI."}}])
+res = questions.apply_reply(ctx, "t1: feedback: option A breaks CI, rethink")
+batch = questions.open_batch(ctx.flow)
+card = [c for c in batch["cards"] if c["id"] == "t1"][0]
+h.test_result("#1359 feedback re-poses the card: same id, still open, what changed recorded",
+              res.get("reposed") == ["t1"] and "t1" in res["still_open"] and card["status"] == "open"
+              and card["recommended"] == "b" and "breaks CI" in card["what_changed"]
+              and len(card["feedback_rounds"]) == 1 and "Put again" in res["summary"], "%r / %r" % (res, card))
+
+# #1359: a failed re-pose keeps the card unchanged and keeps the words.
+ctx = fresh_batch()
+script([{"role": "reposer", "mode": "api_error", "status": 404}])
+res = questions.apply_reply(ctx, "t1: feedback: please look again")
+h.test_result("#1359 a failed re-pose leaves the card open and says so",
+              res.get("reposed") == [] and "t1" in res["still_open"] and "could not be put again" in res["summary"], "%r" % (res,))
 h.summarize_and_exit()
