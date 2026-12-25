@@ -2869,7 +2869,8 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
         cards[cid] = new
         reposed.append(cid)
         record.journal(flow, "Question %s put again on your feedback: %s" % (cid, new["what_changed"]))
-        flow.event("card_reposed", stage=stage, question=cid, round=len(new["feedback_rounds"]))
+        flow.event("card_reposed", stage=stage, question=cid, round=len(new["feedback_rounds"]),
+                   feedback=words[:500], what_changed=str(new["what_changed"])[:500])
     # The plan is written before the batch. Amends are keyed and idempotent, so a repeat writes the same
     # addendum. Drops are worked out again from the scout on a re-run, so a crash between the plan write
     # and the batch save converges on the next run. On re-entry each fact card's addendum is replaced by
