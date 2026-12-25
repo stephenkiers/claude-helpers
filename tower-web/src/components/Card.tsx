@@ -74,7 +74,11 @@ function PickedSummary(props: {
           </span>
           <span className="block">
             <span className="font-semibold">
-              {chosen ? chosen.label : "Your answer"}
+              {chosen
+                ? chosen.label
+                : draft.feedback
+                  ? "Ask again"
+                  : "Your answer"}
             </span>
             {draft.text && <span>: {draft.text}</span>}
           </span>
@@ -228,9 +232,13 @@ export function Card(props: {
   }
 
   const impact = pickImpact(card);
-  const ownPicked = Boolean(draft && !draft.option);
+  const ownPicked = Boolean(draft && !draft.option && !draft.feedback);
+  const feedbackPicked = Boolean(draft?.feedback);
   const ownText =
-    own ?? (ownPicked ? (draft?.text ?? "") : (sentOpen?.text ?? ""));
+    own ??
+    (ownPicked || feedbackPicked
+      ? (draft?.text ?? "")
+      : (sentOpen?.text ?? ""));
   const ownId = `own-answer-${card.id}`;
 
   return (
@@ -246,6 +254,12 @@ export function Card(props: {
           </span>
         ))}
       </h4>
+
+      {card.what_changed && (
+        <p className="text-sm font-medium text-blue-800">
+          Asked again with your feedback. What changed: {card.what_changed}
+        </p>
+      )}
 
       {sentOpen && (
         <p className="text-sm font-medium text-blue-800">
@@ -343,6 +357,16 @@ export function Card(props: {
             buttonClassName={`w-full cursor-pointer rounded-lg px-3 py-2 text-sm font-medium text-white disabled:opacity-50 ${ownPicked ? "bg-green-700" : "bg-blue-600"}`}
             onUse={() => settle({ text: ownText.trim() }, true)}
           />
+          <button
+            type="button"
+            className={`w-full cursor-pointer rounded-lg border px-3 py-2 text-sm font-medium disabled:opacity-50 ${feedbackPicked ? "border-green-700 text-green-800" : "border-slate-400"}`}
+            disabled={disabled || ownText.trim() === ""}
+            onClick={() =>
+              settle({ text: ownText.trim(), feedback: true }, true)
+            }
+          >
+            Ask again with this
+          </button>
         </fieldset>
       </div>
 
