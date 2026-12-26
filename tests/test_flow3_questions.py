@@ -1515,4 +1515,102 @@ questions.apply_reply(ctx, "t1: feedback: option A breaks CI, rethink")
 h.test_result("telemetry: feedback that puts the card again is recorded as reposed, beside the card_reposed event",
               typed_rows(ctx) == [("t1", "own", "option A breaks CI, rethink", "reposed")]
               and [e["question"] for e in ctx.flow.events() if e["kind"] == "card_reposed"] == ["t1"], typed_rows(ctx))
+
+
+# -- #1232: reading typed answers, follow-up and check cards ---------------------------------------------
+def reading(option="", clear=True, **extra):
+    return dict({"option_id": option, "instruction": "do it in two steps", "clear": clear, "heard": "two steps",
+                 "plan_instead": "Split the work in two steps.", "pivot": "", "directions": []}, **extra)
+
+
+def reader_call(**kw):
+    return {"role": "free_text_reader", "output": reading(**kw)}
+
+
+def typed(ctx, words="two steps please"):
+    """t1 answered in words (t2 by a pick), read back from the batch as the step would see it."""
+    questions.apply_reply(ctx, "t1: %s\nt2: b" % words)
+    return next(c for c in questions.open_batch(ctx.flow)["cards"] if c["id"] == "t1")
+
+
+def as_answer(card):
+    raw = card["answer"]
+    return Answer(card["id"], "", raw["text"], "human", verbatim_path=raw.get("verbatim_path") or "")
+
+
+for label, call, gated, want_clear, want_option, want_outcome in (
+        ("a clear option", dict(option="a"), False, True, "a", "read_as:a"),
+        ("clear words with no option", dict(), False, True, "", "read_as:own_words"),
+        ("unclear words", dict(clear=False), False, False, "", "sent_back"),
+        ("an option the card does not have", dict(option="zzz", instruction=""), False, False, "", "sent_back"),
+        ("any words on a gated card", dict(option="a"), True, True, "a", "followup")):
+    ctx = fresh_batch()
+    card = typed(ctx)
+    script([reader_call(**call)])
+    got = questions.read_free_text(ctx, "plan", card, as_answer(card), gated=gated)
+    h.test_result("reader: %s is recorded as %s" % (label, want_outcome),
+                  got["clear"] is want_clear and got["option_id"] == want_option
+                  and typed_rows(ctx) == [("t1", "own", "two steps please", want_outcome)], "%r %r" % (got, typed_rows(ctx)))
+
+ctx = fresh_batch()
+card = typed(ctx)
+follow = questions.followup_card(card, as_answer(card), reading(pivot="This drops the importer."))
+originals = [o["id"] for o in card["options"]]
+h.test_result("follow-up card: quotes the words, says the plan and the pivot, and is always asked",
+              follow["id"] == "t1-words-1" and '"two steps please"' in follow["why"]
+              and "This is what we're going to do instead: Split the work in two steps." in follow["why"]
+              and "This drops the importer." in follow["why"] and follow["must_ask"] is True
+              and follow["no_low_stakes"] is True and [o["id"] for o in follow["options"]] == ["go_ahead"] + originals,
+              repr(follow))
+again = questions.followup_card(follow, as_answer(dict(card, id="t1-words-1")), reading())
+h.test_result("a typed answer on a follow-up makes the next one, with one go_ahead and the same originals",
+              again["id"] == "t1-words-2" and [o["id"] for o in again["options"]] == ["go_ahead"] + originals, repr(again))
+check = questions.clarify_card(card, as_answer(card), reading(clear=False))
+h.test_result("check card: asks whether the reading is what was meant, with yes plus the originals",
+              check["decision"] == "Is this what you meant? I read: two steps"
+              and [o["id"] for o in check["options"]] == ["yes"] + originals and check["must_ask"] is True, repr(check))
+
+ctx = fresh_batch()
+script([])
+reply = "t1: yes please\nt2: b"
+questions.apply_reply(ctx, reply)
+script([reader_call()])
+put = questions.put_back_typed(ctx, "plan", lambda qid: qid == "t1")
+batch = questions.open_batch(ctx.flow)
+h.test_result("put back: the typed card becomes its follow-up in the same batch and the other answer is kept",
+              put is True and [(c["id"], c["status"]) for c in batch["cards"]] == [("t1-words-1", "open"), ("t2", "answered")]
+              and not questions.peek_answers(ctx, "plan"), repr(batch))
+script([])
+res = questions.apply_reply(ctx, reply)
+h.test_result("the same reply sent again neither answers the follow-up nor makes a second one",
+              [c["id"] for c in questions.open_batch(ctx.flow)["cards"]] == ["t1-words-1", "t2"]
+              and "t1-words-1" in res["still_open"] and invocations("free_text_reader") == []
+              and "Already taken" in res["summary"], repr(res))
+questions.apply_reply(ctx, "t1-words-1: go_ahead")
+got = questions.take_answers(ctx, "plan") or {}
+h.test_result("go_ahead comes back under the original question id with the words and the agreed plan",
+              {"t1", "t2"} <= set(got) and "t1-words-1" not in got and got["t1"].option_id == "go_ahead" and got["t1"].words == "yes please"
+              and got["t1"].plan_instead == "Split the work in two steps.", repr(got))
+
+ctx = fresh_batch()
+script([])
+questions.apply_reply(ctx, "t1: two steps\nt2: b")
+h.test_result("put back: a card that is not a gate is left as answered, with no model call",
+              questions.put_back_typed(ctx, "plan", lambda qid: False) is False and invocations() == [])
+script([{"role": "free_text_reader", "mode": "api_error", "status": 404}])
+try:
+    questions.put_back_typed(ctx, "plan", lambda qid: qid == "t1")
+    failed = False
+except FlowStop:
+    failed = True
+card = next(c for c in questions.open_batch(ctx.flow)["cards"] if c["id"] == "t1")
+h.test_result("put back: a failed read is a stop that keeps the typed answer in the batch",
+              failed and card["status"] == "answered" and card["answer"]["text"] == "two steps", repr(card))
+
+shown = questions.answers_for_prompt({"t1": Answer("t1", "", "Do neither", "human")})
+h.test_result("answers_for_prompt labels typed words as the decision",
+              'The person answered in their own words (this is the decision): "Do neither"' in shown, shown)
+shown = questions.answers_for_prompt({"t1": got["t1"]})
+h.test_result("answers_for_prompt shows the agreed plan under the words",
+              '(this is the decision): "yes please"' in shown and "Split the work in two steps." in shown, shown)
 h.summarize_and_exit()

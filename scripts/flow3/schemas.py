@@ -623,6 +623,22 @@ REPOSE: Schema = _obj(
     required=["question", "what_changed"],
 )
 
+# One typed answer read against its card (questions.read_free_text). `option_id` is one of the card's option ids, or ""
+# when the words name none. `clear` says the decision and the path are both plain from the words; `pivot` is set when
+# they change scope beyond the card. `directions` are instructions the words also give, beside the answer.
+READ_FREE_TEXT: Schema = _obj(
+    {
+        "option_id": _STR,
+        "instruction": _STR,  # the path in plain words, as the flow will carry it out
+        "clear": _BOOL,
+        "heard": _STR,  # what the reader understood the person to say
+        "plan_instead": _STR,  # what the flow will do instead, in plain words
+        "pivot": _STR,
+        "directions": _arr(_STR),
+    },
+    required=["option_id", "instruction", "clear", "heard", "plan_instead", "pivot", "directions"],
+)
+
 FINDING_SUMMARY = _obj({"problems": _arr(_obj({"headline": _TEXT, "points": _arr(_TEXT, 1),
                                                "finding_ids": _arr(_TEXT, 1)}), 1)})
 
@@ -675,6 +691,7 @@ BY_ROLE: Dict[str, Schema] = {
     "dup_judge": DUP_JUDGE,
     "voice": VOICE,
     "reposer": REPOSE,
+    "free_text_reader": READ_FREE_TEXT,
     "pr_text": PR_TEXT,
     "finding_summary": FINDING_SUMMARY,
 }
