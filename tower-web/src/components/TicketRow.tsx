@@ -16,6 +16,7 @@ import {
   isPlacedHold,
   type MergeAction,
   type NeedsEntry,
+  type QuestionCard,
   type Receipt as ReceiptData,
   type Similar,
 } from "../types";
@@ -35,6 +36,21 @@ function refusedText(r: ReceiptData): string {
   return r.dry_run
     ? "Recorded only (dry run), nothing was sent."
     : "The reply was not sent.";
+}
+
+/**
+ * The receipt is written before the step reads typed words. When a card that follows up on them has arrived
+ * since, say so instead of "passed on as written".
+ */
+function withFollowUps(r: ReceiptData, cards: QuestionCard[]): ReceiptData {
+  return {
+    ...r,
+    entries: r.entries?.map((e) => {
+      const next = cards.find((c) => c.followup_of === e.question_id);
+      if (e.how !== "own_words" || !next) return e;
+      return { ...e, how: next.open_reason ? "sent_back" : "followup" };
+    }),
+  };
 }
 
 function useReplyFlow(entry: NeedsEntry) {
@@ -423,11 +439,17 @@ export function TicketRow(props: {
   const covering = placed.find((h) => h.scope === "ticket") ?? placed[0];
   const stopping = held?.find((h) => h.scope === "shutdown");
 
-  // A card id never seen before means a new batch: forget the old receipt.
+  // A card id never seen before means a new batch: forget the old receipt, unless every new card follows up
+  // on a card that receipt covers. It then still says what became of the person's words.
   const ids = entry.cards.map((c) => c.id);
   const idsKey = ids.join("\n");
   const inFlight = reply.inFlight;
   const resetReply = reply.reset;
+  const answeredIds = new Set((reply.receipt?.cards ?? []).map((c) => c.card));
+  const followUps = entry.cards
+    .filter((c) => c.followup_of && answeredIds.has(c.followup_of))
+    .map((c) => c.id)
+    .join("\n");
   useEffect(() => {
     const fresh = idsKey
       .split("\n")
@@ -437,8 +459,9 @@ export function TicketRow(props: {
     for (const id of fresh) seen.current.add(id);
     if (firstBatch) return;
     // A reply still waiting for its receipt is not forgotten because new cards arrived.
-    if (!inFlight) resetReply();
-  }, [idsKey, resetReply, inFlight]);
+    const follows = new Set(followUps.split("\n"));
+    if (!inFlight && !fresh.every((id) => follows.has(id))) resetReply();
+  }, [idsKey, followUps, resetReply, inFlight]);
 
   // Hide only the cards a successful receipt reports as settled; cards still open stay answerable.
   const okReceipt = reply.ok ? reply.receipt : undefined;
@@ -589,7 +612,9 @@ export function TicketRow(props: {
                 </div>
               );
             })}
-            {okReceipt && <Receipt receipt={okReceipt} />}
+            {okReceipt && (
+              <Receipt receipt={withFollowUps(okReceipt, entry.cards)} />
+            )}
             <div id={replyDomId} tabIndex={-1} className="scroll-mt-4">
               <ReplyBox
                 entry={entry}

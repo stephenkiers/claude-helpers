@@ -110,6 +110,41 @@ export interface QuestionCard {
   reversible?: boolean;
   /** Set when the question was put again on the human's feedback: what the new version changes. */
   what_changed?: string;
+  /** On a check card: what flow3 heard in a typed answer it could not act on ("This is what I heard: ..."). */
+  open_reason?: string;
+  /** The id of the card this one follows, when a typed answer to that card needs a confirmation. */
+  followup_of?: string;
+  /** An earlier answer in the same epic that bears on this question. Context only, never applied. */
+  earlier?: EarlierAnswer | null;
+}
+
+/** An epic ruling shown on a similar card (scripts/flow3/epic_rulings.py `EpicNote`). */
+export interface EarlierAnswer {
+  ruling_id?: string;
+  issue?: number;
+  /** "stated" for a rule the human stated, not an answer to a card. */
+  source?: string;
+  question?: string;
+  answer_text?: string;
+  option_id?: string;
+  reason?: string;
+  /** The human's own words, with no option chosen. */
+  free_text?: boolean;
+}
+
+/** How a reply was taken for one card (scripts/flow3/questions.py `reply_entries`). */
+export type ReplyHow =
+  | "option"
+  | "read_as"
+  | "own_words"
+  | "sent_back"
+  | "followup"
+  | "reposed";
+
+export interface ReplyEntry {
+  question_id: string;
+  how: ReplyHow;
+  text: string;
 }
 
 /** What a blocked implement fixer is stuck on (a protected spec test file), for a stop entry. */
@@ -526,6 +561,8 @@ export interface Receipt {
     /** Always a display string (the server projects a structured answer to text). */
     answer: string | null;
   }[];
+  /** Reply only: how each card's answer was taken. Absent on receipts from before this was recorded. */
+  entries?: ReplyEntry[];
 }
 
 export interface Decision {

@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { Draft } from "../drafts";
-import type { CardOption, QuestionCard } from "../types";
+import type { CardOption, EarlierAnswer, QuestionCard } from "../types";
 import { pickImpact } from "./cardView";
 import { OptionCard } from "./OptionCard";
 import { RichText, sentences } from "./RichText";
@@ -45,6 +45,26 @@ function ImpactText({ text }: { text: string }) {
       )}
       <RichText text={whole.slice(lead.length)} />
     </>
+  );
+}
+
+/** An earlier answer in the same epic, shown as context. It never answers this card. */
+function Earlier({ note }: { note: EarlierAnswer }) {
+  const from =
+    note.source === "stated"
+      ? "Your stated rule"
+      : `${note.free_text ? "Your own words" : "Your answer"} on #${note.issue}`;
+  return (
+    <div className="text-sm text-slate-700">
+      <p>
+        <span className="font-medium">{from}</span>
+        {note.question && note.source !== "stated" && ` (${note.question})`}: “
+        {note.answer_text}”
+      </p>
+      <p className="text-slate-500">
+        From earlier in this epic. Nothing is applied until you answer.
+      </p>
+    </div>
   );
 }
 
@@ -261,11 +281,13 @@ export function Card(props: {
         </p>
       )}
 
-      {sentOpen && (
-        <p className="text-sm font-medium text-blue-800">
-          Sent, but this question is still open.
+      {(card.open_reason || sentOpen) && (
+        <p className="whitespace-pre-line text-sm font-medium text-blue-800">
+          {card.open_reason || "Sent, but this question is still open."}
         </p>
       )}
+
+      {card.earlier && <Earlier note={card.earlier} />}
 
       <div className="grid gap-3 md:grid-cols-2">
         {card.why && (
