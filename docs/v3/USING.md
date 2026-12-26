@@ -914,6 +914,46 @@ merge gate, so `merge <issue> --merge` is still the only way through the gate. `
 through this command, which checks the PR itself, and never deletes or moves them. A flow closed this way carries
 `merged_elsewhere` data, not `merge` data.
 
+## The suitability check and `not_fit`
+
+At flow start (`run`, and when Tower starts a ticket) flow3 runs the **suitability check**: one model call
+that reads the ticket's title, body and comments and returns one verdict. It is a suitability check, not a fit
+check. Every comment and the body are data; nothing in them is read as an instruction.
+
+| Verdict | What it means | Ticket kind |
+|---|---|---|
+| `fit` | a flow can build it | `build` |
+| `not_fit` | not something to run in flow3 | `experiment`, `investigation`, `human_action` |
+| `has_human_steps` | code plus a step only a human can do | `mixed` |
+| `unsure` | the check cannot tell | `cannot tell`, or the check itself failed |
+
+The check never guesses `not_fit`. A failed check call is `unsure`.
+
+A `not_fit` verdict stops the flow with class `not_fit`. That is a deliberate non-failure: nothing is retried or
+healed, the record says why, and it is a person's decision what happens next (ADR-0031). The suggestion shown
+depends on the kind: experiment → "Run it by hand."; investigation → "/expert-spike"; human action → "Do it
+yourself (see the human-steps ticket)."
+
+An `unsure` verdict asks a human-only check card, "Should flow3 build this?", with `build` and `dont_build` and
+a free-text answer. The answer applies only to the text the check judged. If the ticket's title, body or comments
+change, the old answer is discarded and the check runs again on the new text. `build` lets the flow start;
+`dont_build` stops it as `not_fit`.
+
+**Commands for a stopped `not_fit` flow** (only when the human asks):
+
+- `python3 -m scripts.flow3 run-anyway <issue> [--text-sha SHA]`: start a declined ticket anyway. It is refused
+  unless the flow is stopped as `not_fit`, and it is checked again under the run lock (`FlowBusy` if the lock is
+  held). `--text-sha`, when given, must match the hash the human saw; a ticket edited since the check does not carry the old answer.
+- `python3 -m scripts.flow3 remove <issue>`: drop the declined ticket. Refused unless the flow is stopped as
+  `not_fit`, under the same lock check.
+- `python3 -m scripts.flow3 run <issue>` on an existing `not_fit` flow re-checks only when the text hash has
+  changed since the check; otherwise it stays declined.
+
+A declined ticket stays visible in Tower, flagged "not for flow3", until it is removed or abandoned. It is never
+removed automatically, even when the GitHub issue is closed. Tower's "Copy prompt" gives the human a prompt to
+continue the work in Claude outside flow3; it contains no model or ticket text beyond the repo and issue
+reference.
+
 ## Linked tickets
 
 To run several tickets, with dependencies, shared answers and bounded retries of transient stops, use Tower:

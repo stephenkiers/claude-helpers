@@ -57,6 +57,9 @@ Pass the human's arguments through to the driver as they typed them. The surface
   Examples: `hold 629 --reason "waiting on API review"`, `hold --epic 600 --say "use the v2 schema"`,
   `release --epic 600`, `say --epic 600 use the v2 schema`. Only the human places or lifts a hold; never run
   `hold` or `release` on the human's behalf unless they ask for it.
+- `run-anyway <issue> [--text-sha SHA]`: run a ticket the suitability check declined (stop class `not_fit`). It is refused unless the flow is stopped as `not_fit`. Only when the human asks: the front door never runs anyway on its own. `--text-sha` is the hash the human saw; a ticket edited since the check does not carry the old answer. Tower's "Run anyway" button runs this same command.
+- `remove <issue>`: drop a declined ticket from the queue. Refused unless the flow is stopped as `not_fit`. Only when the human asks; the row is never removed automatically, even when the GitHub issue is closed.
+- `run <issue>` on an existing `not_fit` flow re-checks the ticket only if its text hash has changed. A check card is a question for the human: show it, relay the answer with `answer <issue>`, never choose `build` or `dont_build` for them.
 - `gate <issue>`, `merge <issue> --merge | --send-back NOTES | --stop [NOTES]`
 - `overrule <issue> <question> <option> --reason TEXT`
 - `stop-screen <issue>`, `why <issue> <query>`

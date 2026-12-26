@@ -580,6 +580,46 @@ direction carries that id, so a re-run of the same fan-out (`flow3 say --epic`) 
 def render(name: str, **values: str) -> str     # prompts/flow3/<name>.md with {{key}} placeholders; raises on a missing key or file
 ```
 
+## suitability.py, and the `not_fit` commands
+
+Suitability check (ADR-0031). The model role is `suitability` (`config.py`, `schemas.py`): `ticket_kind` enum
+`build`, `experiment`, `investigation`, `human_action`, `mixed`, `unsure`; `reason`; `steps` (array of strings).
+
+- `derive(raw) -> Judgement`: `Judgement(verdict, ticket_kind, reason, steps, cause)`. Verdict is one of `fit`,
+  `not_fit`, `has_human_steps`, `unsure`. `cause` is `""`, `"model"` or `"check_failed"`. Kind table: build → fit;
+  experiment, investigation, human_action → not_fit; mixed → has_human_steps; unsure → unsure. Never `not_fit` by guess.
+- `judge(ctx, text, truncated, note="") -> Judgement`: limit, budget, held and shutdown stops propagate; any other
+  call failure is `unsure` with cause `check_failed`.
+- `ticket_text(issue, trust_org_members=False) -> (text, truncated)`: title, body, then the comments block from
+  `comments.comments_text(..., tag="ticket")`. `truncated` is true when a comment was capped or a shown comment
+  body exceeds `MAX_COMMENT_CHARS`. Title and body are not capped.
+- `clean_text(s, limit)`, `text_sha(text)`: sha256 hex after CRLF→LF and per-line trailing-whitespace strip.
+  `REASON_MAX=200`, `STEP_MAX=160`, `STEPS_MAX=5`.
+- `copy_prompt(kind, repo, issue)`: `investigation` → `/expert-spike <repo>#<issue>`; never contains model or ticket text.
+- `LOOKS_LIKE`: experiment → "an experiment", investigation → "an investigation", human_action → "a human action".
+
+Flow data `flow.data("suitability")`: `{state, text_sha, verdict, ticket_kind, reason, steps, override_sha}`, where
+`state` is `pending`, `judged`, `overridden` or `declined`. Absent means never checked.
+
+Check card (`steps/worktree.py`): `must_ask: True`, `human_only: True`, options `build` and `dont_build`. On re-entry,
+a current `text_sha` that differs from the record's discards the answer and re-judges. Otherwise `build` →
+`overridden` (`override_sha` = judged `text_sha`); `dont_build` → `declined` and `FlowStop("not_fit")`.
+
+Stop class `not_fit` (`types.py`): in `STOP_CLASSES`; `STOP_BUCKET["not_fit"] == "person"`; in `heals.NEVER_HEALED`;
+`is_broken_merge(..., cls="not_fit")` is False.
+
+CLI (`cli.py`):
+
+- `run-anyway <issue> [--text-sha SHA]`: refused (CliError, non-zero exit, flow unchanged) unless the flow is stopped
+  with class `not_fit`; checked again under the run lock (`FlowBusy` if held).
+- `remove <issue>`: same refusal and lock rule.
+- `run <issue>` on an existing `not_fit` flow re-checks only if the text hash changed.
+
+Tower (`scripts/tower/commands.py`): `KINDS["run_anyway"] = ("issue", "text_sha")`, `KINDS["remove_not_fit"] = ("issue",)`.
+Snapshot (`scripts/tower/needs.py`): `entry["suitability"] = record.not_fit_view(flow)` on not_fit stop items, flow rows
+and Needs You entries, `{}` when the flow has no check record; fields `state, verdict, ticket_kind, looks_like,
+reason, suggestion, copy_prompt, text_sha` (`looks_like` and `suggestion` null when declined).
+
 ## Stages
 
 `steps/<stage>.py` exposes `run(ctx: Ctx) -> StageResult` for `worktree`, `plan`, `spec_tests`,

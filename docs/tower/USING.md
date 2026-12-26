@@ -519,6 +519,24 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
 
 The page can notify you when a new item needs you, if the browser allows notifications.
 
+## Suitability check rows
+
+When flow3 checks a new ticket and it is not something flow3 should run, the ticket gets a row in Needs You
+instead of a build. This is the suitability check (ADR-0031), not a fit check.
+
+- **Not for flow3** (tag "not for flow3", heading "Not something to run in flow3"): the ticket is an experiment,
+  investigation or human action. The row shows "Looks like: <kind>" in the expanded block, with "Why:" and
+  "Try instead:". A declined ticket shows "You chose not to build this" instead.
+- **Copy prompt**: copies a prompt for continuing the work in Claude outside flow3.
+- **Run anyway**: starts the flow anyway (`flow3 run-anyway <issue> --text-sha SHA`). It is offered only while the
+  flow is stopped as `not_fit`, and it uses the hash of the text you saw.
+- **Remove from queue**: drops the row (`flow3 remove <issue>`). Offered only for a stopped `not_fit` flow.
+
+A row stays until you remove it. Tower never removes it automatically, even when the GitHub issue is closed.
+
+When the check cannot tell, the row asks "Should flow3 build this?" with **Build it**, **Don't build it**, or your
+own answer. Your answer applies only to the text the check judged; if the ticket changes, the check runs again.
+
 ## Merge gates
 
 Expanding a merge-gate card shows a recap above the buttons:
