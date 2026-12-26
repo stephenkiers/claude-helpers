@@ -558,6 +558,11 @@ def open_batch(flow: FlowDir) -> Optional[Dict[str, Any]]
 def apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]
 def take_answers(ctx: Ctx, stage: str) -> Dict[str, Answer]
 def answers_for_prompt(answers: Dict[str, Answer]) -> str
+def put_back_typed(ctx: Ctx, stage: str, gated: Callable[[str], bool]) -> bool
+    # Before take_answers at a gate: typed answers to gated questions become follow-up cards. True: wait again.
+def read_free_text(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer, gated: bool = False) -> FreeTextReading
+def followup_card(card: Dict[str, Any], answer: Answer, reading: FreeTextReading) -> Dict[str, Any]
+def clarify_card(card: Dict[str, Any], answer: Answer, reading: FreeTextReading) -> Dict[str, Any]
 def render_md(batch: Dict[str, Any]) -> str
 ```
 
