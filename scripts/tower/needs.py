@@ -9,11 +9,15 @@ Each entry's ``epic`` names the epic tickets requiring it.
 With ``with_entries=True`` the result also has ``entries``: every waiting ticket, sorted, sharing the
 dict objects of ``top`` (the snapshot sends all of them as rows; ``top``/``rest`` keep their cap).
 Merge-gate entries also carry ``head`` (the flow's recorded ship head, or None); other kinds have no ``head`` key.
+
+``waiting_items(snap)`` is the one rule for what waits on the human in a single repo snapshot: one
+(kind, item, flow row) per issue, in visit order. ``queue`` is built on it, and ``waiting_issues(snap)``
+maps each waiting issue to its kind for the ticket rows.
 """
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Optional
 
 from scripts.flow3 import score
 
@@ -39,6 +43,44 @@ def _sort_key(e: dict[str, Any]) -> tuple[int, int, int, int, float]:
 _plain_requires = plain_requires
 
 
+def waiting_items(snap: dict[str, Any]) -> list[tuple[str, dict[str, Any], Optional[dict[str, Any]]]]:
+    """The items of one repo snapshot that wait on the human: (kind, item, flow row or None), one per issue.
+
+    Within one ticket the most actionable kind wins (merge gate, then question, then stop), and the merge gates
+    come newest flow first.
+    """
+    out: list[tuple[str, dict[str, Any], Optional[dict[str, Any]]]] = []
+    seen: set[Any] = set()
+    # A flow stopped as held is parked by a human, not waiting on one: that stop is not Needs You. The one
+    # exception is a held stop that no hold covers any more, which needs a resume. Everything else a held flow
+    # waits on (questions, merge gate, other stops) stays, carrying `held_by`. A flow not restarted after a
+    # shutdown stays listed with its reason (`shutdown_skip`), held or not.
+    flow_rows = {f.get("name"): f for f in snap.get("flows") or [] if isinstance(f, dict)}
+    for key, kind in _KIND_SOURCE:
+        items = snap.get(key) or []
+        if kind == "merge_gate":  # newest flow first: the same (created, flow) key as Orchestrator._flow_for
+            items = sorted(items, key=lambda i: (str(i.get("created") or ""), str(i.get("flow") or "")),
+                           reverse=True)
+        for item in items:
+            issue = item.get("issue")
+            if issue in seen:
+                continue
+            row = flow_rows.get(item.get("flow")) if item.get("flow") is not None else None
+            held_by = (row or {}).get("held_by") or []
+            skipped = (row or {}).get("shutdown_skip")
+            if item.get("cls") == "held" and (row is None or held_by) and skipped is None:
+                continue
+            seen.add(issue)
+            out.append((kind, item, row))
+    return out
+
+
+def waiting_issues(snap: dict[str, Any]) -> dict[int, str]:
+    """Issue -> ``merge_gate`` | ``question`` | ``stop`` for each waiting item of one repo snapshot."""
+    return {item.get("issue"): kind for kind, item, _row in waiting_items(snap)
+            if isinstance(item.get("issue"), int)}
+
+
 def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str, Any]]],
           view: dict[str, Any], now: datetime, top: int = 3, *,
           with_entries: bool = False) -> dict[str, Any]:
@@ -52,48 +94,33 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
         effective = effective_priorities(_plain_requires(rows))  # type: ignore[arg-type]
         epic_by_issue = epic_labels(tickets.get(repo, []))
         best: dict[Any, dict[str, Any]] = {}
-        # A flow stopped as held is parked by a human, not waiting on one: that stop is not Needs You. The one
-        # exception is a held stop that no hold covers any more, which needs a resume. Everything else a held flow
-        # waits on (questions, merge gate, other stops) stays, carrying `held_by`. A flow not restarted after a
-        # shutdown stays listed with its reason (`shutdown_skip`), held or not.
-        flow_rows = {f.get("name"): f for f in snap.get("flows") or [] if isinstance(f, dict)}
-        for key, kind in _KIND_SOURCE:
-            items = snap.get(key) or []
-            if kind == "merge_gate":  # newest flow first: the same (created, flow) key as Orchestrator._flow_for
-                items = sorted(items, key=lambda i: (str(i.get("created") or ""), str(i.get("flow") or "")),
-                               reverse=True)
-            for item in items:
-                issue = item.get("issue")
-                if issue in best:
-                    continue
-                row = flow_rows.get(item.get("flow")) if item.get("flow") is not None else None
-                held_by = (row or {}).get("held_by") or []
-                skipped = (row or {}).get("shutdown_skip")
-                if item.get("cls") == "held" and (row is None or held_by) and skipped is None:
-                    continue
-                priority = prio_by_issue.get(issue, PRIORITY_DEFAULT)
-                parts = score.score_item(item, kind, effective.get(issue, PRIORITY_DEFAULT), now)
-                cards = [c for c in item.get("cards") or [] if c.get("status", "open") == "open"] \
-                    if kind == "question" else []
-                best[issue] = {
-                    "repo": repo, "issue": issue, "kind": kind, "priority": priority, "cards": cards,
-                    "waiting_secs": _waiting(item.get("since"), now), "title": item.get("title"),
-                    "flow": item.get("flow"), "stage": item.get("stage"), "since": item.get("since"),
-                    "reason": item.get("reason"), "epic": epic_by_issue.get(issue),
-                    "cls": item.get("cls"), "evidence": item.get("evidence"),
-                    "blocked": item.get("blocked"), "worktree": item.get("worktree"),
-                    "dirty": item.get("dirty") or [],
-                    "dirty_protected": item.get("dirty_protected") or [],
-                    "git_in_progress": item.get("git_in_progress") or "",
-                    "last_refusal": item.get("last_refusal") or "",
-                    "held_by": held_by,
-                    "score": parts.total, "score_parts": parts.as_dict(),
-                    "last_answer": item.get("last_answer") or "",
-                }
-                if kind == "merge_gate":
-                    best[issue]["head"] = item.get("head")
-                if skipped is not None:
-                    best[issue]["shutdown_skip"] = skipped
+        for kind, item, row in waiting_items(snap):
+            issue = item.get("issue")
+            held_by = (row or {}).get("held_by") or []
+            skipped = (row or {}).get("shutdown_skip")
+            priority = prio_by_issue.get(issue, PRIORITY_DEFAULT)
+            parts = score.score_item(item, kind, effective.get(issue, PRIORITY_DEFAULT), now)
+            cards = [c for c in item.get("cards") or [] if c.get("status", "open") == "open"] \
+                if kind == "question" else []
+            best[issue] = {
+                "repo": repo, "issue": issue, "kind": kind, "priority": priority, "cards": cards,
+                "waiting_secs": _waiting(item.get("since"), now), "title": item.get("title"),
+                "flow": item.get("flow"), "stage": item.get("stage"), "since": item.get("since"),
+                "reason": item.get("reason"), "epic": epic_by_issue.get(issue),
+                "cls": item.get("cls"), "evidence": item.get("evidence"),
+                "blocked": item.get("blocked"), "worktree": item.get("worktree"),
+                "dirty": item.get("dirty") or [],
+                "dirty_protected": item.get("dirty_protected") or [],
+                "git_in_progress": item.get("git_in_progress") or "",
+                "last_refusal": item.get("last_refusal") or "",
+                "held_by": held_by,
+                "score": parts.total, "score_parts": parts.as_dict(),
+                "last_answer": item.get("last_answer") or "",
+            }
+            if kind == "merge_gate":
+                best[issue]["head"] = item.get("head")
+            if skipped is not None:
+                best[issue]["shutdown_skip"] = skipped
         entries.extend(best.values())
     entries.sort(key=_sort_key)
     n = max(0, top)
