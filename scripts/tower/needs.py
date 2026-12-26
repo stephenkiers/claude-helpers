@@ -77,8 +77,12 @@ def waiting_items(snap: dict[str, Any]) -> list[tuple[str, dict[str, Any], Optio
 
 def waiting_issues(snap: dict[str, Any]) -> dict[int, str]:
     """Issue -> ``merge_gate`` | ``question`` | ``stop`` for each waiting item of one repo snapshot."""
-    return {item.get("issue"): kind for kind, item, _row in waiting_items(snap)
-            if isinstance(item.get("issue"), int)}
+    out: dict[int, str] = {}
+    for kind, item, _row in waiting_items(snap):
+        issue = item.get("issue")
+        if isinstance(issue, int):
+            out[issue] = kind
+    return out
 
 
 def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str, Any]]],
@@ -95,7 +99,7 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
         epic_by_issue = epic_labels(tickets.get(repo, []))
         best: dict[Any, dict[str, Any]] = {}
         for kind, item, row in waiting_items(snap):
-            issue = item.get("issue")
+            issue: Any = item.get("issue")
             held_by = (row or {}).get("held_by") or []
             skipped = (row or {}).get("shutdown_skip")
             priority = prio_by_issue.get(issue, PRIORITY_DEFAULT)

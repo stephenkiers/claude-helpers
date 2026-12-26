@@ -478,7 +478,8 @@ class TowerApp:
                 log.warning("tower: ticket read model of %s failed: %s", repo, exc_line(exc))
                 continue
             for row in ticket_rows[repo]:
-                entry = model.get(row.get("issue"))
+                issue = row.get("issue")
+                entry = model.get(issue) if isinstance(issue, int) else None
                 if entry is not None:
                     row.update(entry)
         queue = needs.queue(healed, ticket_rows, view, now, top=ENRICH_LIMIT, with_entries=True)
