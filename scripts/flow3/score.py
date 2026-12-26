@@ -93,6 +93,8 @@ def is_broken_merge(kind: str, stage: object, cls: object) -> bool:
     that died during the merge itself is."""
     if kind != "stop":
         return False
+    if cls == "not_fit":
+        return False
     if cls == "driver-died":
         return stage == "merge"
     if stage not in BROKEN_MERGE_STAGES:
@@ -130,7 +132,10 @@ def score(priority: int, kind: str, arrived_at: Optional[datetime], answered_at:
 
 
 def score_item(item: Mapping[str, Any], kind: str, priority: int, now: datetime) -> ScoreParts:
-    """Score one card as `inbox.item_for` builds it: `since` is the arrival, `last_answer` the answer."""
+    """Score one card as `inbox.item_for` builds it: `since` is the arrival, `last_answer` the answer.
+    A not_fit stop ranks like a question."""
+    if kind == "stop" and item.get("cls") == "not_fit":
+        kind = "question"
     return score(priority, kind, parse_moment(item.get("since")), parse_moment(item.get("last_answer")), now,
                  broken_merge=is_broken_merge(kind, item.get("stage"), item.get("cls")))
 
