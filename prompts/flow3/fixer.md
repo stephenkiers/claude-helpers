@@ -39,6 +39,8 @@ or `needs_answers` if you cannot fix it without a decision (put each question in
 recommendation, and `impact`: one sentence, in business terms, on what the human gains or risks depending on the answer, not what the code does). Put a short plain-words account of what you
 changed in `summary`. Do not run the project's check; the driver runs it.
 
+An answer in the person's own words is the decision. Follow it. If you disagree, doubt it, or cannot tell what it means for your work, do not override or ignore it: return a question (status needs_answers, in `questions`) that quotes their words and says what you would do instead.
+
 Use `blocked` when you cannot fix this from where you are and no amount of further effort would change
 that: the fix needs a shell command run (you have no shell), a change in a file outside your list, a
 change to the environment, or a decision only a person can make. Fill in `blocked`: `reason` is one
