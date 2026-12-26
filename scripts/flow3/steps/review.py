@@ -12,6 +12,8 @@ a stop or a crash) never redoes a finished phase:
 "dedupe", "prior_dedupe" (finding id -> the earlier round's id it repeats), "verified", "triage", "answers_in" (answers taken), "measurements"}. When cards were asked, `current` also holds
 "groups" (card id -> the finding ids its answer covers; a missing map means one card per finding),
 "cards_before_merge" and "cards_after_merge" (counts of cards), and "split" (merged card ids the human split).
+When a reviewer asked something, `current` also holds "reviewer_questions", "reviewer_asked" ("waiting" or "done") and
+"reviewer_answers" (the answers as prompt text, for triage).
 """
 
 import json
@@ -28,7 +30,7 @@ from scripts.flow3 import (config, detach, finding_dedupe, finding_route, flow_r
                            schemas, stakes, tickets, voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3.state import FlowDir
-from scripts.flow3.steps import common, review_merge, review_route
+from scripts.flow3.steps import common, implement, review_merge, review_route, work
 from scripts.flow3.retry import MAX_RESUMABLE_ATTEMPTS, counts_as_attempt
 from scripts.flow3.types import (ABSENT_CALL, ABSENT_NO_OUTPUT, ABSENT_NO_POSITIONS, ABSENT_PROMPT, ABSENT_ROSTER,
                                  ABSENT_SKIPS, ABSENT_WITHDRAWN, AbsentCode, Answer, CallSpec, FlowStop, StageResult,
@@ -330,7 +332,47 @@ def _sweep(ctx: Ctx, lenses: List[Doc], diff: str, files: List[str]) -> Dict[str
     return found
 
 
-def _promote(ctx: Ctx, n: int, lenses: List[Doc], sweep: Dict[str, List[Doc]], diff: str,
+def _collect_questions(cur: Doc, name: str, out: Doc) -> None:
+    """
+    Add the questions in one reviewer's output to `cur["reviewer_questions"]`, renumbered so two reviewers' ids
+    never collide. The same question from a second reviewer is kept once.
+    """
+    held: List[Doc] = cur.setdefault("reviewer_questions", [])
+    seen = {" ".join(str(q.get("question") or "").split()).casefold() for q in held}
+    for raw in work.asked_questions_in(out):
+        text = " ".join(str(raw.get("question") or "").split()).casefold()
+        if text in seen:
+            continue
+        seen.add(text)
+        held.append(dict(questions.strip_driver_fields(raw), id="r%d-q%d" % (int(cur["round"]), len(held) + 1),
+                         context="%s asks: %s" % (name, str(raw.get("context") or raw.get("question") or ""))))
+
+
+def _ask_reviewers_questions(ctx: Ctx, cur: Doc) -> bool:
+    """
+    Put the reviewers' questions to the resolver, once a round, before triage reads the answers. False when cards
+    wait for the human. The reviewers are not called again: their findings stand, and triage weighs the answers.
+    """
+    qs: List[Doc] = cur.get("reviewer_questions") or []
+    state = cur.get("reviewer_asked")
+    if not qs or state == "done":
+        return True
+    if state == "waiting":
+        implement.check_revisit(STAGE, questions.peek_answers(ctx, STAGE))
+        answers = questions.take_answers(ctx, STAGE)
+    else:
+        answers, cards = questions.resolve(ctx, STAGE, qs, repair=implement._local_repair(qs))
+        if cards:
+            cur["reviewer_asked"] = "waiting"
+            _save(ctx.flow, cur, "waiting_questions")
+            return False
+    cur["reviewer_asked"] = "done"
+    cur["reviewer_answers"] = questions.answers_for_prompt(answers)
+    _save(ctx.flow, cur, "verified")
+    return True
+
+
+def _promote(ctx: Ctx, cur: Doc, lenses: List[Doc], sweep: Dict[str, List[Doc]], diff: str,
              files: List[str], small: bool = False, extra: Optional[Dict[str, Callable[[], str]]] = None
              ) -> Tuple[List[Doc], List[str]]:
     """
@@ -339,6 +381,7 @@ def _promote(ctx: Ctx, n: int, lenses: List[Doc], sweep: Dict[str, List[Doc]], d
     findings as they stand, for the verifier to rule on. `extra` maps a reviewer name to a builder of its
     extra prompt text; a builder runs only when that reviewer is in the panel.
     """
+    n = int(cur["round"])
     text, note = _cap_diff(diff)
     names = panel(lenses, sweep, small, FOLLOW_UP_ALWAYS if small and n > 0 else ALWAYS_PROMOTED)
     chosen = [e for e in lenses if str(e["name"]) in names]
@@ -361,6 +404,7 @@ def _promote(ctx: Ctx, n: int, lenses: List[Doc], sweep: Dict[str, List[Doc]], d
     outputs = _call_all(ctx, specs)
     findings: List[Doc] = []
     for e, out in zip(chosen, outputs):
+        _collect_questions(cur, str(e["name"]), out)
         for raw in out.get("findings") or []:
             if not isinstance(raw, dict):
                 continue
@@ -387,7 +431,7 @@ def _promote(ctx: Ctx, n: int, lenses: List[Doc], sweep: Dict[str, List[Doc]], d
     return findings, names
 
 
-def _carl(ctx: Ctx, n: int, findings: List[Doc], diff: str, files: List[str]) -> int:
+def _carl(ctx: Ctx, cur: Doc, findings: List[Doc], diff: str, files: List[str]) -> int:
     """
     Contrarian Carl, after the others, with every finding so far in front of him. His own findings are
     appended (numbered on from the others); a finding he disputes carries his reason in `challenge`, which
@@ -397,12 +441,14 @@ def _carl(ctx: Ctx, n: int, findings: List[Doc], diff: str, files: List[str]) ->
     if entry is None:
         record.journal(ctx.flow, "Contrarian Carl is not in the roster; skipping his pass.")
         return 0
+    n = int(cur["round"])
     text, note = _cap_diff(diff)
     prompt = prompts.render(
         "review_carl", persona=common.persona_text(entry),
         findings=json.dumps([_finding_view(f) for f in findings], indent=2) if findings else "(the others found nothing)",
         files="\n".join(files), diff=text, note=note, directions=voice.directions_text(ctx.flow))
     out = _call_all(ctx, [_spec(ctx, "review_carl", prompt, schemas.REVIEW_CARL, "carl-%d" % n)])[0]
+    _collect_questions(cur, CARL, out)
     by_id = {str(f["id"]): f for f in findings}
     disputed = 0
     for c in out.get("challenges") or []:
@@ -501,6 +547,7 @@ def _fix_review(ctx: Ctx, cur: Doc, prev_fix: Mapping[str, Any], rounds: List[Do
         names.append(SAGE)
     findings: List[Doc] = []
     for name, out in zip(names, _call_all(ctx, specs)):
+        _collect_questions(cur, name, out)
         for raw in out.get("findings") or []:
             if not isinstance(raw, dict):
                 continue
@@ -594,7 +641,7 @@ def _answers_text(ctx: Ctx) -> str:
                                           r.get("answer_text") or r.get("answer") or "") for r in rows) or "(none)"
 
 
-def _triage(ctx: Ctx, n: int, findings: List[Doc], last: bool) -> Doc:
+def _triage(ctx: Ctx, n: int, findings: List[Doc], last: bool, asked: str = "") -> Doc:
     live = [f for f in findings if f.get("status") != "refuted"]
     plan = dict(ctx.flow.data("plan").get("plan") or {})
     goal, plist = principles.load_for(ctx)
@@ -612,7 +659,8 @@ def _triage(ctx: Ctx, n: int, findings: List[Doc], last: bool) -> Doc:
         "triage", goal=str(plan.get("goal") or "(no plan goal recorded)"),
         non_goals="\n".join("- N%d: %s" % (i + 1, g) for i, g in enumerate(plan.get("non_goals") or [])) or "(none)",
         principles=principles.as_text(goal, plist) or "(none recorded)",
-        directions=voice.directions_text(ctx.flow), last_round=last_text, answers=_answers_text(ctx),
+        directions=voice.directions_text(ctx.flow), last_round=last_text,
+        answers=_answers_text(ctx) + ("\n\nWhat the reviewers asked this round, answered:\n\n" + asked if asked else ""),
         interfaces=plan_interfaces.interfaces_text(plan_interfaces.plan_of(ctx)),
         findings=json.dumps(views, indent=2))
     spec = CallSpec(role="triage", prompt=prompt, schema=schemas.TRIAGE, cwd=ctx.worktree, tools=READ_TOOLS,
@@ -1916,13 +1964,14 @@ def run(ctx: Ctx) -> StageResult:
             cur["sweep"] = {} if small and n > 0 else _sweep(ctx, lenses, diff, files)
             _save(flow, cur, "swept")
         if "findings" not in cur:
-            cur["findings"], cur["promoted"] = _promote(ctx, n, lenses, cur["sweep"], diff, files, small,
+            cur["findings"], cur["promoted"] = _promote(ctx, cur, lenses, cur["sweep"], diff, files, small,
                                                         {NICK: lambda: _north_star_extra(ctx, cur)})
             _save(flow, cur, "promoted")
     findings: List[Doc] = cur["findings"]
     if not fix_review and "carl" not in cur \
-            and cur.get("phase") not in ("verified", "triaged", "waiting_answers", "answered", "measured"):
-        cur["carl"] = {"disputed": _carl(ctx, n, findings, diff, files), "ran": True}
+            and cur.get("phase") not in ("verified", "waiting_questions", "triaged", "waiting_answers", "answered",
+                                         "measured"):
+        cur["carl"] = {"disputed": _carl(ctx, cur, findings, diff, files), "ran": True}
         cur["promoted"] = list(cur.get("promoted") or []) + [CARL + CARL_AFTER_SUFFIX]
         _save(flow, cur, "carl")
     if "verified" not in cur:  # duplicates in the round collapse once, before the verifier (finding_dedupe, #1053)
@@ -1934,8 +1983,11 @@ def run(ctx: Ctx) -> StageResult:
         cur["verified"] = True
         _save(flow, cur, "verified")
     by_id = {str(f["id"]): f for f in findings}
+    if "triage" not in cur and not _ask_reviewers_questions(ctx, cur):
+        return StageResult("needs_human")
     if "triage" not in cur:  # kept out of cur until carded, so a stop while filing re-triages; filed records dedupe
-        t = _triage(ctx, n, findings, last) if [f for f in findings if f.get("status") != "refuted"] else {
+        asked = str(cur.get("reviewer_answers") or "")
+        t = _triage(ctx, n, findings, last, asked) if [f for f in findings if f.get("status") != "refuted"] else {
             "doing_it": [], "needs_you": [], "needs_measurement": [], "deferred": [], "gut_check": ""}
         cur["answers"] = {}
         done = review_route.settle(ctx, cur, t, by_id, files, lambda phase: _save(flow, cur, phase))
