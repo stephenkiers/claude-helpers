@@ -31,7 +31,7 @@ os.environ["FLOW3_FAKE_LOG"] = str(LOG)
 from _test_harness import Harness  # noqa: E402
 from flow3_fake_claude import generate  # noqa: E402
 
-from scripts.flow3 import comments, context, heal, plan_interfaces, questions, repoconfig, runner, schemas  # noqa: E402
+from scripts.flow3 import comments, context, heal, plan_interfaces, questions, record, repoconfig, runner, schemas  # noqa: E402
 from scripts.flow3.provider import IssueComment, ProviderError  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import Answer, FlowStop  # noqa: E402
@@ -379,6 +379,10 @@ script([{"role": "voice", "output": {"answers": [
      "confidence": "high"}], "directions": [], "unplaced": []}}])
 res = questions.apply_reply(ctx, "Take the proposal but %s." % CHANGE)
 h.test_result("T9: a spoken accept_changes with change text closes the card", res["answered"] == ["Q1"], repr(res))
+typed = record.read_free_text_rows(ctx.flow)
+h.test_result("T9: the change is kept in the typed-answer record as said, without the proposal, as fact_provided",
+              [r["text"] for r in typed if r["kind"] == "answer" and r["reading"]] == [CHANGE]
+              and typed[-1].get("outcome") == "fact_provided", repr(typed))
 raw_batch = json.loads((ctx.flow.path / "questions.json").read_text())
 got = questions.take_answers(ctx, "spec_tests")
 text = questions.answers_for_prompt(got)
