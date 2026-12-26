@@ -33,7 +33,7 @@ from scripts.flow3 import (comments as issue_comments, config, consensus, entrie
                            principles, prompts, questions, record, schemas, siblings, split_record, voice)
 from scripts.flow3.retry import MAX_RESUMABLE_ATTEMPTS, counts_as_attempt
 from scripts.flow3.context import Ctx
-from scripts.flow3.steps import common, plan_beyond, plan_split_step
+from scripts.flow3.steps import common, plan_beyond, plan_split_step, work
 from scripts.flow3.types import (ABSENT_CALL, ABSENT_CAP, ABSENT_NO_OUTPUT, ABSENT_NO_POSITIONS, ABSENT_PROMPT,
                                  ABSENT_ROSTER, ABSENT_SKIPS, AbsentCode, Answer, CallResult, CallSpec, FlowStop,
                                  StageResult, absent_code, absent_text)
@@ -609,15 +609,33 @@ def _repeat_key(q: Dict[str, Any]) -> str:
     return "%s\n%s" % (q.get("id"), _norm_text(q.get("question")))
 
 
+def _own_words(a: Dict[str, Any]) -> bool:
+    """True when a recorded answer (a `qa` row) is the person's own words, with no option chosen."""
+    return a.get("source") == "human" and not a.get("option") and bool(_norm_text(a.get("answer")))
+
+
+def _doubts_words(a: Dict[str, Any], q: Dict[str, Any]) -> bool:
+    """
+    True when q quotes the typed answer `a`, words the answered question did not already hold: the synthesis doubts
+    that answer, as its prompt tells it to, and the person must see the doubt.
+    """
+    if not _own_words(a):
+        return False
+    words = re.compile(r"(?<!\w)%s(?!\w)" % re.escape(_norm_text(a.get("answer"))), re.IGNORECASE)
+    text = _norm_text("%s\n%s" % (q.get("question") or "", q.get("context") or ""))
+    return bool(words.search(text)) and not words.search(_norm_text(a.get("question")))
+
+
 def _is_repeat(d: Dict[str, Any], q: Dict[str, Any], answered: Dict[str, Dict[str, Any]]) -> bool:
     """
     True when q is a question already answered: the same id and the same question text, or the same content
     (_fingerprint) as a question whose rebuttal round rewrote it into the card that was answered. Ids are
     free-form model output (a generic "q1", or an id reused after a confirm revision), so an answered id asking
-    something else is a new question and is asked as one (#1217).
+    something else is a new question and is asked as one (#1217). So is a doubt about an answer in the person's own
+    words, even under the old question's text (_doubts_words).
     """
     a = answered.get(str(q.get("id")))
-    if a is None or not _norm_text(a.get("question")):
+    if a is None or not _norm_text(a.get("question")) or _doubts_words(a, q):
         return False
     asked = _norm_text(a.get("question"))
     if asked == _norm_text(q.get("question")):
@@ -631,6 +649,14 @@ def _reused_text(ids: List[str], answered: Dict[str, Dict[str, Any]]) -> str:
     blocks: List[str] = []
     for qid in ids:
         a = answered[qid]
+        if _own_words(a):
+            blocks.append("\n".join([
+                "Question %s (already answered earlier, in the person's own words; follow them, and ask again only to "
+                "doubt them, in a question that quotes them)" % qid,
+                '  The person answered in their own words (this is the decision): "%s"' % a.get("answer", ""),
+                "  Decided by: %s" % a.get("by", ""),
+            ] + (["  Reading: %s" % a["reason"]] if a.get("reason") else [])))
+            continue
         blocks.append("\n".join([
             "Question %s (already answered earlier; do not ask it again)" % qid,
             "  Chosen option: %s" % (a.get("option") or "(not recorded)"),
@@ -2163,10 +2189,10 @@ def run(ctx: Ctx) -> StageResult:
             if qs and d["q_rounds"] >= limit:
                 d["stopped_on"] = STOP_ROUNDS
                 _save(ctx, d)
-                raise FlowStop("runner", "the plan synthesis still needs answers after %d question rounds. A plain "
-                               "resume asks its new questions anyway, as one more round; to steer the plan "
-                               "first, say what you want and then resume" % d["q_rounds"],
-                               tried=["answered %d batches of questions" % d["q_rounds"]])
+                raise FlowStop("runner", "the plan synthesis still needs answers after %d question rounds. Still open: "
+                               "%s. A plain resume asks its new questions anyway, as one more round; to steer the plan "
+                               "first, say what you want and then resume" % (d["q_rounds"], work.named_questions(qs)),
+                               tried=["answered %d batches of questions" % d["q_rounds"]], resumable=True)
             if qs:
                 qs = _deliberate(ctx, d, qs, inp)
                 d["q_rounds"] += 1

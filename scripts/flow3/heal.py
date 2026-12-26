@@ -1546,7 +1546,10 @@ _ASK_TEXT = (
     "product does, do not guess. Return status `needs_answers` and put each such decision in `questions`, with "
     "a question, the context, at least two options (each with an id, a label and a consequence), your "
     "recommended option id, and `impact`: one sentence, in business terms, on what the human gains or risks. "
-    "Resolve everything else yourself without asking.")
+    "Resolve everything else yourself without asking.\n"
+    "An answer in the person's own words is the decision. Follow it. If you disagree, doubt it, or cannot tell what "
+    "it means for your work, do not override or ignore it: return a question (status needs_answers, in `questions`) "
+    "that quotes their words and says what you would do instead.")
 
 
 def sync_base(ctx: Ctx, red_before: bool = False, decisions: Optional[str] = None) -> bool:
@@ -1579,7 +1582,8 @@ def sync_base(ctx: Ctx, red_before: bool = False, decisions: Optional[str] = Non
     if decisions is not None:
         prompt += _ASK_TEXT
         if decisions:
-            prompt += "\nThe human has already decided these; follow them and do not ask again:\n" + decisions
+            prompt += ("\nThe human has already decided these. Follow them, and ask about one again only to doubt an "
+                       "answer in their own words:\n" + decisions)
     rspec = CallSpec(role="conflict_resolver", prompt=prompt, schema=schemas.CONFLICT_RESOLVER, cwd=wt,
                      tools=("Read", "Edit", "Grep", "Glob"), allowed_tools=("Read", "Edit", "Grep", "Glob"),
                      writes=True, label="base-stale")

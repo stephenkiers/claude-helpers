@@ -34,6 +34,8 @@ Return only the structured output: `findings`, a list of `{id, lens, file, line,
 detail, suggestion}` (any short unique `id`; the driver renumbers them; `lens` is your own name), and
 `challenges`, a list of `{finding_id, why}`.
 
+An answer in the person's own words is the decision. Follow it. If you disagree, doubt it, or cannot tell what it means for your work, do not override or ignore it: return a question (status needs_answers, in `questions`) that quotes their words and says what you would do instead. Each question needs an `id`, `question`, `context`, `options` (each with an id, a label and a consequence), `recommended`, `kind`, `reversible` and `impact`: one sentence, in business terms, on what the human gains or risks. Still return every finding you have, and when your doubt would change the code, report that as a finding too, so the answer can be acted on. With nothing to ask, leave `status` and `questions` out.
+
 ## What the others found
 
 {{findings}}
