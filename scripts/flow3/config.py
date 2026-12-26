@@ -18,6 +18,8 @@ MODELS: Dict[str, str] = {
     "plan_synthesis": "opus",
     # Resumes the synthesis session to split an oversized plan, so it runs on the synthesis model (#944).
     "plan_split": "opus",
+    # Reads only the composed split ticket texts (fresh session); a gap check, not a plan judgement.
+    "plan_split_ready": "sonnet",
     "plan_auditor": "sonnet",
     "plan_rebuttal": "sonnet",
     "plan_stances": "sonnet",
@@ -46,6 +48,7 @@ MODELS: Dict[str, str] = {
     "north_star_scout": "haiku",
     "proposer": "sonnet",
     "voice": "sonnet",
+    "reposer": "sonnet",
     "pr_text": "haiku",
     "finding_summary": "sonnet",
 }
@@ -60,6 +63,7 @@ LIMITS: Dict[str, Tuple[int, int]] = {
     "plan_carl": (30, 900),
     "plan_synthesis": (30, 1200),
     "plan_split": (10, 600),
+    "plan_split_ready": (10, 600),
     "plan_auditor": (25, 900),
     # one expert, all of that expert's split questions, per call; a judgement call with no tool use expected.
     "plan_rebuttal": (8, 600),
@@ -90,6 +94,7 @@ LIMITS: Dict[str, Tuple[int, int]] = {
     "north_star_scout": (30, 600),
     "proposer": (15, 300),
     "voice": (6, 300),
+    "reposer": (20, 600),
     "pr_text": (6, 180),
     "finding_summary": (6, 180),
 }

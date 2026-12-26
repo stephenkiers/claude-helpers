@@ -135,6 +135,8 @@ def suite_env(tmp_home):
         "CLAUDE_TESTS_ISOLATED": "1",
         # Queue off in suites; forced, so an ambient shell value cannot leak in.
         "CLAUDE_CHECK_MAX_CONCURRENT": "0",
+        # No suite holds the real machine awake; a suite that tests the hold sets this itself.
+        "CLAUDE_CAFFEINATE": "0",
         "CLAUDE_CHECK_QUEUE_DIR": str(Path(tmp_home) / "check-queue"),
         "FLOW3_CONFIG_HOME": str(Path(tmp_home) / ".claude" / "claude-helpers"),
         "TMPDIR": str(suite_tmpdir(tmp_home)),

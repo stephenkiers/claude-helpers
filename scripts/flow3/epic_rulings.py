@@ -11,10 +11,11 @@ import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, TypedDict, Union, cast
+from typing import Any, Dict, List, Literal, Optional, Sequence, TypedDict, Union, cast
 
-from scripts.flow3 import record, tickets
+from scripts.flow3 import plan_split, record, split_record, tickets
 from scripts.flow3.context import Ctx
+from scripts.flow3.split_record import InheritedRuling
 from scripts.flow3.state import FlowDir
 from scripts.flow3.types import Answer
 
@@ -117,10 +118,36 @@ def group_doc(repo: str, epic: int) -> Optional[Dict[str, Any]]:
             "tickets": [{"issue": n} for n in members]}
 
 
+def split_group_id(repo: str, issue: int) -> str:
+    """
+    The group a split of `issue` writes its rulings to, and the group its children resolve to with group_of: the
+    live epic that owns the issue, else the split group `epic-<issue>`. Writer and readers both use this rule.
+    """
+    owner = groups(repo).get(issue)
+    return "%s%d" % (GROUP_PREFIX, owner if owner is not None else issue)
+
+
 def group_of(repo: str, issue: int) -> Optional[Dict[str, Any]]:
-    """The epic group the issue belongs to (see `groups`), or None when no live epic ticket requires it."""
+    """
+    The epic group the issue belongs to (see `groups`). A ticket no live epic requires falls back to its split
+    record: the parent's own epic group when the parent has a live epic owner, else the split group the record
+    names (`group_id`, which split_group_id gives: `epic-<parent>` for a parent with no live epic), listing the
+    parent and its children. None when neither applies.
+    """
     epic = groups(repo).get(issue)
-    return group_doc(repo, epic) if epic is not None else None
+    if epic is not None:
+        return group_doc(repo, epic)
+    rec = split_record.parent_of(repo, issue) or split_record.read(repo, issue)
+    if rec is None:
+        return None
+    parent = int(rec["parent"])
+    owner = groups(repo).get(parent)
+    if owner is not None:
+        return group_doc(repo, owner)
+    members = [parent] + [int(c["number"]) for c in rec["children"]]
+    group_id = str(rec.get("group_id") or "%s%d" % (GROUP_PREFIX, parent))
+    return {"repo": repo, "id": group_id, "epic": parent,
+            "tickets": [{"issue": n} for n in members], "split": True}
 
 
 def epic_dir_path(repo: str, group_id: str) -> Path:
@@ -302,6 +329,52 @@ def note_overrule(flow: FlowDir, question_id: str, option_id: str, reason: str,
     return add_ruling(repo, gid, cast(Ruling, row))
 
 
+def backfill(repo: str, group_id: str, flow_name: str, issue: int, rows: Sequence[InheritedRuling]) -> int:
+    """
+    Write a split parent's own answers into the group's ledger as `answer` rulings for the child flow.
+    Only rows the human answered or that came from a group or a gap are written (source 'human', 'epic:*' or
+    'gap'). A row whose flow, question_id, question and answer already has an active ruling is skipped, so a
+    resumed split writes nothing twice. Returns the number of rulings added.
+    """
+    # Keyed by flow, question id, question and option id. Ids are reused for different questions (#1217), so the
+    # question tells them apart. A free-text answer has no option, so it is keyed by its words instead.
+    # The option id is what the ledger row stores, so a reply already written by note_answer (whose text is the
+    # human's words, not the option label) matches its inherited copy and is not added twice.
+    def _key(flow: str, question_id: str, question: str, option_id: str, text: str) -> tuple:
+        if question_id == plan_split.CONFIRM_ID:
+            question = ""  # the inherited row carries a fixed title, not the card's question
+        if option_id:
+            return ("option", flow, question_id, question, option_id)
+        return ("text", flow, question_id, question, text)
+
+    have = {_key(str(r.get("flow")), str(r.get("question_id")), str(r.get("question") or ""),
+                 str(r.get("answer") or ""), str(r.get("answer_text") or ""))
+            for r in active_rulings(read_rulings(repo, group_id))}
+    added = 0
+    for row in rows:
+        source = str(row.get("source") or "")
+        if not (source == "human" or source.startswith("epic:") or source == "gap"):
+            continue
+        key = _key(flow_name, str(row.get("question_id")), str(row.get("question") or ""),
+                   str(row.get("option_id") or ""), str(row.get("answer_text") or ""))
+        if key in have:
+            continue
+        add_ruling(repo, group_id, cast(AnsweredRuling, {
+            "source": "answer", "flow": flow_name, "issue": issue, "question_id": str(row.get("question_id") or ""),
+            "kind": str(row.get("kind") or ""), "themes": [],
+            "question": str(row.get("question") or ""),
+            "options": [{"id": o.get("id"), "label": o.get("label")} for o in row.get("options") or []
+                        if isinstance(o, dict)],
+            "answer": str(row.get("option_id") or ""), "answer_text": str(row.get("answer_text") or ""),
+            # An answer taken from a group carries no reason: the group's own words are not the human's.
+            "reason": "" if source.startswith("epic:") else str(row.get("reason") or ""),
+            "supersedes": "", "batch": "",
+        }))
+        have.add(key)
+        added += 1
+    return added
+
+
 def reusers(doc: Dict[str, Any], ruling_id: str) -> List[Dict[str, Any]]:
     """
     The answers in the group's tickets that were taken from ruling `ruling_id` (source `epic`), each as
@@ -310,15 +383,25 @@ def reusers(doc: Dict[str, Any], ruling_id: str) -> List[Dict[str, Any]]:
     """
     out: List[Dict[str, Any]] = []
     repo = str(doc["repo"])
-    # Get all issues the epic requires, not just the open ones
-    rows = tickets.load(repo)
     epic_number = int(doc.get("epic") or 0)
-    epic_row = next((r for r in rows if r.get("issue") == epic_number), None)
-    if epic_row is None:
-        # Fallback to doc["tickets"] if epic row not found
+    if doc.get("split"):
+        # A split group's members are its parent and children, listed in the doc (its parent has no epic row to require).
         issues = [int(t["issue"]) for t in doc.get("tickets") or []]
     else:
-        issues = tickets.requires_of(epic_row)
+        # Get all issues the epic requires, not just the open ones
+        rows = tickets.load(repo)
+        epic_row = next((r for r in rows if r.get("issue") == epic_number), None)
+        if epic_row is None:
+            # Fallback to doc["tickets"] if epic row not found
+            issues = [int(t["issue"]) for t in doc.get("tickets") or []]
+        else:
+            issues = tickets.requires_of(epic_row)
+        # A split parent that a live epic owns: the children it was split into are in the epic's group too.
+        owned = {n for n, owner in groups(repo).items() if owner == epic_number}
+        for rec in split_record.all_records(repo):
+            if int(rec["parent"]) in owned:
+                issues = list(issues) + [int(c["number"]) for c in rec["children"]]
+    issues = list(dict.fromkeys(int(n) for n in issues))
 
     for issue in issues:
         flow = FlowDir.find(repo, issue)

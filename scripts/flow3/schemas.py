@@ -230,9 +230,21 @@ PLAN_SYNTHESIS: Schema = _obj(
 # scripts/flow3/plan_split.validate_split checks what the schema cannot (coverage, order, size).
 PLAN_SPLIT: Schema = _obj(
     {
-        "tickets": _arr(_obj({"title": _TEXT, "summary": _STR, "units": _arr(_TEXT, 1), "after": _arr(_INT)}), 2),
+        # `tests`: the plan's test_spec ids this ticket proves (optional, so saved proposals made before it still load).
+        "tickets": _arr(_obj({"title": _TEXT, "summary": _STR, "units": _arr(_TEXT, 1), "after": _arr(_INT),
+                              "tests": _arr(_TEXT)},
+                             required=["title", "summary", "units", "after"]), 2),
         "why": _STR,
     },
+)
+
+# The readiness check on composed split tickets (plan_split_ready): one gap per ticket a human must fill.
+# `ticket` is the 0-based index in the list the check was given; `question` is the standard plan question card.
+PLAN_SPLIT_READY: Schema = _obj(
+    {
+        "gaps": _arr(_obj({"ticket": _INT, "question": QUESTION})),
+    },
+    required=["gaps"],
 )
 
 # The rebuttal round: each expert's position after reading the others' views on one question.
@@ -596,8 +608,19 @@ VOICE: Schema = _obj(
         ),
         "directions": _arr(_obj({"text": _TEXT, "quote": _STR}, required=["text"])),
         "unplaced": _arr(_STR),  # things said that could not be placed, or contradictions
+        # Words about a card that are not an answer: new context, a concern, or a request to think again (#1359).
+        "feedback": _arr(_obj({"question_id": _TEXT, "text": _TEXT}, required=["question_id", "text"])),
     },
     required=["answers", "directions"],
+)
+
+# One open question put again after the human gave feedback on it (#1359): the whole new question, and what changed.
+REPOSE: Schema = _obj(
+    {
+        "question": QUESTION,
+        "what_changed": _TEXT,  # one or two plain sentences: what the feedback changed in the question
+    },
+    required=["question", "what_changed"],
 )
 
 FINDING_SUMMARY = _obj({"problems": _arr(_obj({"headline": _TEXT, "points": _arr(_TEXT, 1),
@@ -623,6 +646,7 @@ BY_ROLE: Dict[str, Schema] = {
     "plan_carl": PLAN_EXPERT,
     "plan_synthesis": PLAN_SYNTHESIS,
     "plan_split": PLAN_SPLIT,
+    "plan_split_ready": PLAN_SPLIT_READY,
     "plan_auditor": PLAN_AUDIT,
     "plan_rebuttal": PLAN_REBUTTAL,
     "plan_stances": PANEL_STANCES,
@@ -650,6 +674,7 @@ BY_ROLE: Dict[str, Schema] = {
     "card_matcher": CARD_MATCHER,
     "dup_judge": DUP_JUDGE,
     "voice": VOICE,
+    "reposer": REPOSE,
     "pr_text": PR_TEXT,
     "finding_summary": FINDING_SUMMARY,
 }

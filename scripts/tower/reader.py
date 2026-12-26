@@ -405,6 +405,43 @@ def _questions(flow_path: Path, flow_name: str, repo: str) -> Dict[str, List[Dic
     return {"open_questions": open_cards, "answered_questions": answered[-100:]}
 
 
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _split_plan(fd: FlowDir) -> Optional[Dict[str, Any]]:
+    """The plan stage's ``split`` dict, or None when absent or unreadable. Never reads stop.json."""
+    try:
+        split = fd.data("plan").get("split")
+    except Exception:
+        return None
+    return split if isinstance(split, dict) else None
+
+
+def _split_children(split: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Filed children as {number, title, depends_on}; depends_on is None when the record has no list (legacy)."""
+    if split is None:
+        return []
+    filed = split.get("filed")
+    if not isinstance(filed, list):
+        return []
+    out: List[Dict[str, Any]] = []
+    for rec in filed:
+        if not isinstance(rec, dict) or not _is_int(rec.get("number")):
+            continue
+        deps = rec.get("depends_on")
+        depends_on = [d for d in deps if _is_int(d)] if isinstance(deps, list) else None
+        out.append({"number": rec["number"], "title": str(rec.get("title") or ""), "depends_on": depends_on})
+    return out
+
+
+def _split_complete(split: Optional[Dict[str, Any]]) -> Optional[bool]:
+    """True/False once a split was chosen (done flag), None when no split was chosen."""
+    if split is None or split.get("choice") != "split":
+        return None
+    return bool(split.get("done"))
+
+
 def flow_detail(repo: str, flow: str) -> Dict[str, Any]:
     """Everything the flow-detail view shows for one flow, read-only. Raises FlowDetailError.
 
@@ -440,6 +477,9 @@ def flow_detail(repo: str, flow: str) -> Dict[str, Any]:
     out.update(_checks(path, events))
     out.update(_heals_stops(events))
     out.update(_questions(path, flow, repo))
+    split = _split_plan(fd)
+    out["split_children"] = _split_children(split)
+    out["split_complete"] = _split_complete(split)
     stop = record.read_stop(fd) if row["status"] == "stopped" else None
     if isinstance(stop, dict):
         stop = dict(stop)

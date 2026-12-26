@@ -30,6 +30,7 @@ direction. Anything else said beside it is read as usual.
   - `confidence`: `high` only when the reply plainly answers that card. Otherwise `low`.
 - `directions`: anything said that is not an answer to a card (an instruction about how the work
   should go, a preference, a correction). `text` states it as an instruction; `quote` is their words.
+- `feedback`: a remark that doubts, challenges or adds facts to one card's question without answering it ("I want to hear from all the experts", "that assumes X, which is wrong"). `question_id` is the card; `text` is their words, quoted. Such a remark is not an answer and not a direction: the question will be put again.
 - `unplaced`: things said that you could not place against a card, and any contradictions (the
   person said two different things about the same card). Describe each in one line.
 

@@ -18,3 +18,6 @@ decision that a human must make, in which case return `status: "needs_answers"` 
 questions, each complete (`id`, `question`, `context`, `options` with `consequence`, `recommended`,
 `kind`, `reversible`, `expert_views`, `themes`, `impact`: one sentence, in business terms, on what the human gains or risks depending on the answer, not what the code does; `risk` for risks). Do not ask again what was just
 answered.
+
+An answer with no option chosen is the human's own decision, in their words. Follow it as written. If it
+leaves something open, ask that as a new question; do not guess.

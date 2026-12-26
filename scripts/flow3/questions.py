@@ -1745,6 +1745,8 @@ def source_label(source: str) -> str:
     """Human-readable label for an answer source. "consensus" renders as "the panel"; all others unchanged."""
     if source == "consensus":
         return "the panel"
+    if source == "parent":
+        return "your answer on the parent ticket"
     if source.startswith("reused:"):
         return "your earlier answer in this flow (%s)" % source[len("reused:"):]
     return source
@@ -2518,6 +2520,205 @@ def _interpret_items(out: Dict[str, Any], cards: Dict[str, Dict[str, Any]]) -> T
     return placed, unplaced
 
 
+# -- words addressed to a card (#1232, #1359) -------------------------------------------------
+
+# A reply line that opens with an open card's id: `<card-id>: <words>`. Lines after it, up to a blank line or the
+# next card's line, belong to the same card.
+_CARD_HEAD = re.compile(r"^\s*([^\s:=]+)\s*[:=]\s*(.*)$")
+# `<card-id>: feedback: <words>`: words about the card that are not an answer to it.
+_FEEDBACK_BODY = re.compile(r"^feedback\s*:\s*(.*)$", re.IGNORECASE | re.DOTALL)
+# `<option-id> — <words>`: what Tower sends for a pick with details typed on it.
+_OPTION_WORDS = re.compile(r"^(\S+)\s+\u2014\s+(.+)$", re.DOTALL)
+# How many times one question is put again on the human's feedback before the card asks for a decision.
+REPOSE_CAP: Final = 3
+
+
+@dataclasses.dataclass
+class Addressed:
+    """What a reply said to cards by id, with no model call: free-text answers, feedback, and the rest of the reply."""
+    answers: Dict[str, Dict[str, str]] = dataclasses.field(default_factory=dict)
+    feedback: Dict[str, str] = dataclasses.field(default_factory=dict)
+    unplaced: List[str] = dataclasses.field(default_factory=list)
+    rest: str = ""
+
+
+def _address(text: str, cards: Dict[str, Dict[str, Any]]) -> Addressed:
+    """
+    Take out of `text` every `<open-card-id>: <words>` block that is not a bare option pick. The words are the card's
+    answer (option "" and the text verbatim; a leading `<option-id> \u2014 ` picks that option), or its feedback when they
+    start with `feedback:`. Bare picks, `approve-panel` lines and every other line stay in `rest`, in order.
+    A card addressed twice, or a card that cannot take free text, gets an `unplaced` note and stays open.
+    """
+    out = Addressed()
+    kept: List[str] = []
+    current: Optional[Tuple[str, List[str], List[str]]] = None  # (card id, raw lines, body lines)
+    seen: Dict[str, int] = {}
+    blocks: List[Tuple[str, List[str], List[str]]] = []
+
+    def close() -> None:
+        nonlocal current
+        if current is not None:
+            blocks.append(current)
+            current = None
+
+    for raw in text.splitlines():
+        if not raw.strip():
+            close()
+            kept.append(raw)
+            continue
+        head = _CARD_HEAD.match(raw)
+        if _group_line(raw, cards):
+            close()
+            kept.append(raw)
+        elif head and head.group(1) in cards:
+            close()
+            first = head.group(2).strip()
+            if first and len(first.split()) == 1 and not first.lower().startswith("feedback:"):
+                kept.append(raw)  # one token: a pick (or a mistyped one); the pick path reads it, as before
+            else:
+                current = (head.group(1), [raw], [head.group(2)])
+        elif current is not None:
+            current[1].append(raw)
+            current[2].append(raw.strip())
+        else:
+            kept.append(raw)
+    close()
+
+    placed_at: List[Tuple[str, List[str], str]] = []
+    for cid, raw_lines, body_lines in blocks:
+        body = "\n".join(body_lines).strip()
+        options = [str(o["id"]) for o in cards[cid].get("options") or []]
+        if not body or body in options:
+            kept.extend(raw_lines)  # empty, or a bare pick: the pick path reads it
+            continue
+        placed_at.append((cid, raw_lines, body))
+        seen[cid] = seen.get(cid, 0) + 1
+    for cid, raw_lines, body in placed_at:
+        card = cards[cid]
+        if seen[cid] > 1:
+            note = "%s: the reply says more than one thing to it; send one answer or one piece of feedback" % cid
+            if note not in out.unplaced:
+                out.unplaced.append(note)
+            continue
+        fb = _FEEDBACK_BODY.match(body)
+        if fb:
+            words = fb.group(1).strip()
+            if not words:
+                out.unplaced.append("%s: feedback with no words" % cid)
+            else:
+                out.feedback[cid] = words
+            continue
+        options = [str(o["id"]) for o in card.get("options") or []]
+        withwords = _OPTION_WORDS.match(body)
+        if withwords and withwords.group(1) in options:
+            out.answers[cid] = {"option_id": withwords.group(1), "text": withwords.group(2).strip(), "reason": ""}
+            continue
+        if is_merged(card):
+            out.unplaced.append("%s: this card covers several findings, so pick one of its options (or split it); "
+                                "words alone cannot answer it" % cid)
+            continue
+        if card.get("from_fact"):
+            via = next((o for o in ("provide", "accept_changes") if o in options), "")
+            if not via:
+                out.unplaced.append("%s: pick one of its options; words alone cannot answer it" % cid)
+                continue
+            out.answers[cid] = {"option_id": via, "text": body, "reason": ""}
+            continue
+        out.answers[cid] = {"option_id": "", "text": body, "reason": ""}
+    out.rest = "\n".join(kept)
+    return out
+
+
+def _can_repose(card: Mapping[str, Any]) -> str:
+    """"" when feedback may put this card again, else why it may not."""
+    if is_merged(card):
+        return "this card covers several findings; pick an option or split it"
+    if card.get("from_fact"):
+        return "this is a proposal for a name or shape; answer it with your changes in words"
+    if any(o.get("id") == SPLIT_OPTION for o in card.get("options") or []):
+        return "this card offers a split; answer it"
+    if len(card.get("feedback_rounds") or []) >= REPOSE_CAP:
+        return ("it has been put again %d times on your feedback; pick an option, or answer in your own words"
+                % REPOSE_CAP)
+    return ""
+
+
+def _prompt_card(card: Mapping[str, Any]) -> Dict[str, Any]:
+    """The card as the reposer reads it: what the human saw, without the driver's bookkeeping."""
+    return {
+        "id": card.get("id"), "question": card.get("decision"), "context": card.get("why"), "kind": card.get("kind"),
+        "options": [{k: o.get(k) for k in ("id", "label", "consequence", "impact", "risk") if o.get(k)}
+                    for o in card.get("options") or []],
+        "recommended": card.get("recommended"), "risk": card.get("risk"), "impact": card.get("impact"),
+        "expert_views": [{"expert": e.get("who"), "favours": e.get("favours"), "why": e.get("why")}
+                         for e in card.get("experts") or []],
+    }
+
+
+def _repose(ctx: Ctx, card: Dict[str, Any], feedback: str, rel: str) -> Tuple[Optional[Dict[str, Any]], str]:
+    """
+    Put an open card again with the human's feedback (#1359). Returns (the new card, "") or (None, why not).
+    The new card has the same id and stage, so the step that asked finds its answer where it expects it. It is
+    never answered by a principle, a ruling or the panel: the human asked to be asked again. Only a runner stop
+    (the model gave nothing usable) becomes "why not"; a budget, limit, permission or kill stop still stops the flow.
+    """
+    why_not = _can_repose(card)
+    if why_not:
+        return None, why_not
+    stage = str(card.get("stage") or "")
+    rounds = [r for r in card.get("feedback_rounds") or [] if isinstance(r, dict)]
+    raw = str(ctx.flow.get("worktree") or "")
+    cwd = Path(raw) if raw and Path(raw).is_dir() else ctx.repo_root
+    prompt = prompts.render(
+        "reposer", card=json.dumps(_prompt_card(card), indent=2, sort_keys=True),
+        rounds="\n".join("%d. %s (then: %s)" % (n, r.get("text", ""), r.get("what_changed", ""))
+                         for n, r in enumerate(rounds, 1)) or "(none)",
+        feedback=feedback)
+    spec = CallSpec(role="reposer", prompt=prompt, schema=schemas.REPOSE, cwd=cwd, tools=FACT_TOOLS,
+                    allowed_tools=FACT_TOOLS, label=str(card.get("id") or ""))
+    try:
+        out = _call(ctx, spec).output or {}
+    except FlowStop as exc:
+        if exc.cls != "runner":
+            raise
+        return None, exc.reason
+    question = out.get("question")
+    changed = str(out.get("what_changed") or "").strip()
+    if not isinstance(question, dict) or not changed:
+        return None, "the reposer returned no new question"
+    question = strip_driver_fields(question)
+    question["id"] = card["id"]
+    question["kind"] = card.get("kind") or question.get("kind")
+    if card.get("reversible") is False:
+        question["reversible"] = False
+    if card.get("must_ask"):
+        question["must_ask"] = True
+    new = build_card(ctx, stage, question, bearing=list((card.get("before") or {}).get("principles") or []),
+                     revisit=card.get("revisit"), purpose=str((card.get("ticket") or {}).get("purpose") or ""))
+    for key in ("glossary", "unit", "earlier", "epic_checked", "covers"):
+        if key in card:
+            new[key] = card[key]
+    new["what_changed"] = changed
+    new["feedback_rounds"] = rounds + [{
+        "ts": _now(), "text": feedback, "verbatim": rel, "what_changed": changed,
+        "was": {"decision": card.get("decision"), "why": card.get("why"), "recommended": card.get("recommended"),
+                "options": [{"id": o.get("id"), "label": o.get("label")} for o in card.get("options") or []]}}]
+    missing = card_missing(new)
+    if missing:
+        return None, "the new version lacks: %s" % ", ".join(missing)
+    return new, ""
+
+
+def _interpret_feedback(out: Mapping[str, Any], cards: Mapping[str, Any]) -> Dict[str, str]:
+    """Feedback the voice call found in a plain-language reply, by open card id (an unknown id is dropped)."""
+    found: Dict[str, str] = {}
+    for item in out.get("feedback") or []:
+        if isinstance(item, dict) and str(item.get("question_id")) in cards and str(item.get("text") or "").strip():
+            cid = str(item["question_id"])
+            found[cid] = (found[cid] + "\n" if cid in found else "") + str(item["text"]).strip()
+    return found
+
+
 def apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     """
     Take the human's reply. It is saved verbatim first. Confident answers close their cards;
@@ -2551,7 +2752,14 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     notes: List[str] = []
     grouped: Set[str] = set()
     group_approved: List[str] = []
-    fast = _fast_path(text, cards)
+    # Words addressed to a card by id are that card's answer, or its feedback: no model call, and the rest of the
+    # reply (bare picks, `approve-panel`, loose words) is read as before (#1232, #1359).
+    addressed = _address(text, cards)
+    owned = set(addressed.answers) | set(addressed.feedback)
+    unplaced.extend(addressed.unplaced)
+    pick_text = addressed.rest if owned or addressed.unplaced else text
+    pick_cards = {cid: c for cid, c in cards.items() if cid not in owned}
+    fast = _fast_path(pick_text, pick_cards)
     placed: Dict[str, Dict[str, Any]]
     if fast is not None:
         picks = dict(fast.picks)
@@ -2563,7 +2771,7 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
                          % ", ".join(fast.unknown_excluded))
         elif fast.group:
             for cid in agreed:
-                if cid in fast.excluded or cid in picks:
+                if cid in fast.excluded or cid in picks or cid in owned:
                     continue
                 picks[cid] = _pick_of(cards[cid])
                 grouped.add(cid)
@@ -2583,17 +2791,39 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     else:
         # A correctly written group line is a command, not words, so only that whole line is kept from the
         # interpreter. Everything else reaches it exactly as written; what it may answer is limited below.
-        interp_text = "\n".join(ln for ln in text.splitlines() if not _group_line(ln, cards))
-        if interp_text.strip():
-            out = voice.interpret(ctx, interp_text, list(cards.values()))
+        interp_text = "\n".join(ln for ln in pick_text.splitlines() if not _group_line(ln, cards))
+        if interp_text.strip() and pick_cards:
+            out = voice.interpret(ctx, interp_text, list(pick_cards.values()))
         else:
             out = {"fast_path": False, "directions": [], "unplaced": [], "answers": []}
         record.save_interpretation(flow, rel, out)
-        placed, unplaced = _interpret_items(out, cards)
+        placed, voiced = _interpret_items(out, pick_cards)
+        unplaced.extend(voiced)
         directions = [str(d.get("text")) for d in out.get("directions") or [] if isinstance(d, dict) and d.get("text")]
+        for cid, words in _interpret_feedback(out, pick_cards).items():
+            if cid in placed:
+                unplaced.append("%s: the reply both answers and gives feedback on it; send one" % cid)
+                del placed[cid]
+            else:
+                addressed.feedback[cid] = words
         if _GROUP_MENTION.search(text):
             _hold_back_panel_picks(text, cards, placed, unplaced)
             notes.append(_group_not_applied_note(text, cards))
+    for cid, a in addressed.answers.items():
+        if cid in placed:
+            unplaced.append("%s: the reply answers it twice; send one answer" % cid)
+            del placed[cid]
+        else:
+            placed[cid] = dict(a)
+    for cid in list(addressed.feedback):
+        if cid in placed:
+            unplaced.append("%s: the reply both answers and gives feedback on it; send one" % cid)
+            del placed[cid]
+    if addressed.answers or addressed.feedback or addressed.unplaced:
+        saved: Dict[str, Any] = dict(interp) if fast is not None else dict(out)
+        saved["addressed"] = {"answers": sorted(addressed.answers), "feedback": sorted(addressed.feedback)}
+        saved["unplaced"] = list(saved.get("unplaced") or []) + list(addressed.unplaced)
+        record.save_interpretation(flow, rel, saved)
 
     _settle_fact_choices(cards, placed, unplaced)
     answered: List[str] = []
@@ -2623,6 +2853,24 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     for d in directions:
         voice.say(flow, d, source="reply")
         record.journal(flow, "Direction from you: %s" % d)
+    # Feedback on a card puts that question again, changed by what was said (#1359). The same id keeps the step's
+    # answer slot; the card stays open. Words that could not be used are still kept, as a direction.
+    reposed: List[str] = []
+    for cid, words in addressed.feedback.items():
+        if cid in placed or cards[cid].get("status") != "open":
+            continue
+        new, why = _repose(ctx, cards[cid], words, rel)
+        if new is None:
+            unplaced.append("%s: your feedback is saved, but the question could not be put again: %s" % (cid, why))
+            voice.say(flow, "Feedback on question %s: %s" % (cid, words), source="reply")
+            record.journal(flow, "Feedback on %s kept as a direction; the question was not put again: %s" % (cid, why))
+            continue
+        batch["cards"] = [new if str(c.get("id")) == cid else c for c in batch["cards"]]
+        cards[cid] = new
+        reposed.append(cid)
+        record.journal(flow, "Question %s put again on your feedback: %s" % (cid, new["what_changed"]))
+        flow.event("card_reposed", stage=stage, question=cid, round=len(new["feedback_rounds"]),
+                   feedback=words[:500], what_changed=str(new["what_changed"])[:500])
     # The plan is written before the batch. Amends are keyed and idempotent, so a repeat writes the same
     # addendum. Drops are worked out again from the scout on a re-run, so a crash between the plan write
     # and the batch save converges on the next run. On re-entry each fact card's addendum is replaced by
@@ -2668,11 +2916,14 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     elif group_nothing:
         lines.append("approve-panel: every card the panel agreed on was excluded or answered on its own line; "
                      "nothing else to approve.")
+    for cid in reposed:
+        lines.append("Put again on your feedback: %s. What changed: %s" % (cid, cards[cid]["what_changed"]))
     for cid in still_open:
-        lines.append("Still open: %s" % cid)
+        if cid not in reposed:
+            lines.append("Still open: %s" % cid)
     if not lines:
         lines.append("Nothing in the reply could be placed.")
-    return {"answered": answered, "still_open": still_open, "directions": directions,
+    return {"answered": answered, "still_open": still_open, "directions": directions, "reposed": reposed,
             "summary": "\n".join(lines), "complete": not still_open}
 
 

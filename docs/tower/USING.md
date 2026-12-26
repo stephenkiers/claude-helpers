@@ -254,7 +254,10 @@ and reused answers that you did not overrule.
 - **Rulings.** The ledger is `$FLOW3_HOME/<repo>/epics/epic-<N>/rulings.jsonl`, append-only. A row is
   written when you answer a card in a ticket of the group (`source: answer`) and when you state a rule
   (`source: stated`). Rows carry the question, the options offered, the option you chose, your words, the
-  ticket and the batch of questions. An answer is never reused outside its epic. A line that is not JSON, or
+  ticket and the batch of questions. An answer is never reused outside its epic, except within a split: the children of a split share the parent's rulings
+  group (the parent's epic group, or `epic-<parent>` when no live epic owns it), so an answer given in one child can be
+  reused in a sibling. The parent's own answers are written there too, and the matcher reads them like any group
+  ruling. A line that is not JSON, or
   a row with no valid ruling id or source, is skipped and named on stderr; its id is not given to a later
   ruling.
 - **Overruling.** Question ids repeat from one batch to the next, so an overrule is tied to the answer it
@@ -437,7 +440,7 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   stops, then fewest open cards, then longest waiting. An answer is a reply, an answer, a merge, a send back or a
   resume you started; Tower's own automatic resumes (`resume --auto`) do not count. Nothing is sent until **Send reply**, which
   sends every pick and anything you typed or dictated as one reply. A card your words contradict stays open, and
-  you can send with some cards unanswered. A reply shows its receipt (each card's state before and after, and the
+  you can send with some cards unanswered. **Write my own answer** closes the card with your words kept verbatim (`<id>: <words>`). **Ask again with this** (`<id>: feedback: <words>`) does not answer: the question is put again, with the same id, rewritten and re-judged in light of your words, and says what changed; it stays open (three rounds per card, then answer it). A reply shows its receipt (each card's state before and after, and the
   answer recorded)
   when the orchestrator has run it. After sending, picks are cleared only for cards the receipt says were
   answered; words on cards still open are kept, and the card says it was sent but left open. Merge gates offer
