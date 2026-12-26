@@ -172,7 +172,7 @@ match by number or title. The tickets an epic requires share answers (see
 Each ticket row's `epic_links` lists the open epics that require it. Each link gives the epic's `issue`
 and `title`, and `siblings`, the epic's other tickets. An epic's own `ticket_state` is worked out from
 its members (the tickets it requires, following nested epics): `running` when any member is launched, has a
-live flow, is finished (done, or met outside Tower), and `not_started` when no member has started. An epic
+live flow, or is finished (done, or met outside Tower), and `not_started` when no member has started. An epic
 becomes `ready_to_close` once the orchestrator has marked it so, which it does on a tick after every
 requirement is met; until then it shows `running`.
 
