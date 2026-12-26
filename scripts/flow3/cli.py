@@ -2282,28 +2282,36 @@ def cmd_run_anyway(args: Any) -> int:
     Run a ticket that flow3 stopped as not for flow3, because the person says so. Records an override bound to the
     text that was judged (the record's text_sha, which --text-sha must match when given), journals it, and resumes
     detached, as `run --detach` does. It lifts nothing else: holds, dependencies, budget and shutdown stay as they are.
-    Refused unless the flow is a stopped not_fit flow, checked again under the run lock.
+    Refused unless the flow is a stopped not_fit flow, checked again under the run lock. Sent again while the
+    driver it launched is still starting, it launches nothing; a launch whose process has died can be retried.
     """
     flow = _find(args, args.issue)
     _refuse_unless_not_fit(flow)
     given = str(args.text_sha or "")
     try:
-        with nonblocking_flock(flow.path / ".run.lock"):
-            _refuse_unless_not_fit(flow)
-            rec = suitability.read(flow) or {}
-            judged = str(rec.get("text_sha") or "")
-            if given and given != judged:
-                raise CliError("#%d's ticket text changed since it was checked, so this run anyway was refused; run "
-                               "`%s run %d` to check the new text" % (args.issue, DRIVER, args.issue))
-            label = "declined" if rec.get("state") == "declined" else str(rec.get("ticket_kind") or "declined")
-            suitability.write(flow, dict(rec, state="overridden", override_sha=judged))
-            record.journal(flow, "Checked: %s; run anyway by you." % label)
-            record.human_answer(flow, "run_anyway")
+        # Held until the launch is recorded, so two calls at once cannot both launch. The run lock cannot do
+        # this: the detached driver needs it.
+        with nonblocking_flock(flow.path / ".run-anyway.lock"):
+            with nonblocking_flock(flow.path / ".run.lock"):
+                _refuse_unless_not_fit(flow)
+                rec = suitability.read(flow) or {}
+                judged = str(rec.get("text_sha") or "")
+                if given and given != judged:
+                    raise CliError("#%d's ticket text changed since it was checked, so this run anyway was refused; "
+                                   "run `%s run %d` to check the new text" % (args.issue, DRIVER, args.issue))
+                if (rec.get("state") == "overridden" and _resume_just_launched(flow)
+                        and watch._launch_pending(flow)):
+                    print("%s: already starting; nothing more was launched." % flow.name)
+                    return 0
+                label = "declined" if rec.get("state") == "declined" else str(rec.get("ticket_kind") or "declined")
+                suitability.write(flow, dict(rec, state="overridden", override_sha=judged))
+                record.journal(flow, "Checked: %s; run anyway by you." % label)
+                record.human_answer(flow, "run_anyway")
+            # The run lock is released before the detached driver takes it.
+            with _flow_priority(flow):
+                return _detach(flow, ["resume"])
     except LockHeld:
         raise FlowBusy("another process is already running %s" % flow.name) from None
-    # The lock is released before the detached driver takes it.
-    with _flow_priority(flow):
-        return _detach(flow, ["resume"])
 
 
 def cmd_remove(args: Any) -> int:
