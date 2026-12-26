@@ -101,6 +101,8 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
                     "held_by": held_by,
                     "score": parts.total, "score_parts": parts.as_dict(),
                     "last_answer": item.get("last_answer") or "",
+                    # The check's view on a "not for flow3" stop; {} for any other item (see record.not_fit_view).
+                    "suitability": item.get("suitability") or {},
                 }
                 if kind == "merge_gate":
                     best[issue]["head"] = item.get("head")
