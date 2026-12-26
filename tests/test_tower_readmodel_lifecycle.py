@@ -76,7 +76,7 @@ def test_open_epic_follows_its_members():
         ("no member started", [epic(10, 1, 2), row(1), row(2, "launch_failed")], [], {10: "not_started"}),
         ("member running", [epic(10, 1, 2), row(1, "launched"), row(2)], [], {10: "running"}),
         ("member has a live flow", [epic(10, 1), row(1)], [flow(1, "running")], {10: "running"}),
-        ("member done", [epic(10, 1, 2, met=(1,)), row(1, "done"), row(2)], [], {10: "running"}),
+        ("member done", [epic(10, 1, 2), row(1, "done"), row(2)], [], {10: "running"}),
         ("member finished outside Tower", [epic(10, 1, 2, met=(1,)), row(1), row(2)], [], {10: "running"}),
         ("unqueued member finished outside Tower", [epic(10, 7, met=(7,))], [], {10: "running"}),
         ("nested, not started", [epic(20, 10), epic(10, 1), row(1)], [], {20: "not_started", 10: "not_started"}),
