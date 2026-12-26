@@ -41,6 +41,8 @@ Rules:
   words make it general.
 - Two rulings that point to different options: answer `low` and say so.
 - The earlier answer's reason matters. If the reason would not hold here, answer `low`.
+- A ruling marked `free_text` is the person's own words with no option chosen. It is context only: answer
+  `low` at most, with `option_id` empty, even when the words seem to match an option.
 - Never choose an option because it is recommended or seems best. You are only reporting what the
   person already decided.
 
