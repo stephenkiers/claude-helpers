@@ -67,7 +67,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
 
-from scripts.flow3 import agents, hold, shutdown
+from scripts.flow3 import agents, hold, questions, shutdown
 from scripts.flow3.state import FlowDir
 from scripts.flow3.tickets import occupies_slot
 from scripts.workflow import check_queue
@@ -409,16 +409,21 @@ class Orchestrator:
             return None if refresh else self._flow_for(issue, refresh=True)
         return max(rows, key=lambda f: (str(f.get("created") or ""), str(f.get("name") or "")))
 
+    def _flow_path(self, issue: int, refresh: bool = False) -> Optional[Path]:
+        """The directory of the issue's newest flow; None when it has none, or its name is not a plain one."""
+        flow = self._flow_for(issue, refresh=refresh)
+        name = str(flow.get("name") or "") if flow is not None else ""
+        if not name or "/" in name or name in (".", ".."):
+            return None
+        return reader._home() / self.repo / name
+
     def _questions(self, issue: int, refresh: bool = False) -> list[dict[str, Any]]:
         """The cards of the issue's questions.json (read-only); [] when there is none."""
-        flow = self._flow_for(issue, refresh=refresh)
-        if flow is None:
-            return []
-        name = str(flow.get("name") or "")
-        if not name or "/" in name or name in (".", ".."):
+        path = self._flow_path(issue, refresh=refresh)
+        if path is None:
             return []
         try:
-            batch = read_json(reader._home() / self.repo / name / "questions.json", None)
+            batch = read_json(path / "questions.json", None)
         except OSError:
             return []
         if not isinstance(batch, dict):
@@ -432,7 +437,8 @@ class Orchestrator:
         return {"ok": err is None, "error": err, "gateway": _jsonable(res)}
 
     def _receipt(self, cid: str, kind: str, issue: int, out: dict[str, Any],
-                 cards: Optional[list[dict[str, Any]]] = None, output: str = "") -> None:
+                 cards: Optional[list[dict[str, Any]]] = None, output: str = "",
+                 entries: Optional[list[dict[str, str]]] = None) -> None:
         raw = out.get("gateway")
         gw: dict[str, Any] = raw if isinstance(raw, dict) else {}
         status, detail = commands.status_of_result(out)
@@ -440,7 +446,8 @@ class Orchestrator:
                           {"command": cid, "kind": kind, "issue": issue, "status": status,
                            "ok": bool(out.get("ok")), "error": detail if status == "error" else None,
                            "dry_run": bool(gw.get("dry_run")), "cards": cards or [],
-                           **({"output": output} if output else {})})
+                           **({"output": output} if output else {}),
+                           **({"entries": entries} if entries else {})})
         out["receipt"] = cid
 
     def _reply(self, cid: str, issue: int, text: str, priority: int) -> dict[str, Any]:
@@ -449,7 +456,8 @@ class Orchestrator:
             out = self._gw(self.gateway.reply, self.repo, issue, text, priority=priority)
         except Exception as exc:  # the receipt is still written, so the human sees what happened
             out = {"ok": False, "error": _one_line(exc)}
-        after = {str(c.get("id")): c for c in self._questions(issue, refresh=True)}
+        current = self._questions(issue, refresh=True)
+        after = {str(c.get("id")): c for c in current}
         cards = []
         for c in before:
             now = after.get(str(c.get("id")), {})
@@ -458,8 +466,21 @@ class Orchestrator:
             cards.append({"card": c.get("id"), "question": question, "before": "open",
                           "after": "answered" if answered else "open",
                           "answer": _answer_text(now.get("answer")) if answered else ""})
-        self._receipt(cid, "reply", issue, out, cards)
+        self._receipt(cid, "reply", issue, out, cards, entries=self._reply_entries(issue, before, current))
         return out
+
+    def _reply_entries(self, issue: int, before: list[dict[str, Any]],
+                       after: list[dict[str, Any]]) -> list[dict[str, str]]:
+        """How each card's answer was taken (questions.reply_entries). [] when it cannot be worked out: the receipt
+        is written either way."""
+        path = self._flow_path(issue)
+        if path is None:
+            return []
+        try:
+            return questions.reply_entries(FlowDir(path), before, after)
+        except Exception as exc:
+            log.warning("could not say how the reply to #%s was taken: %s", issue, _one_line(exc))
+            return []
 
     def _check_merge(self, p: dict[str, Any]) -> None:
         """Refuse a merge decision that no longer matches the flow it was made for.
