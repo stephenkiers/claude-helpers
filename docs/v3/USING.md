@@ -616,6 +616,16 @@ does the same for one flow, and is the safe way to answer one flow (`reply` is g
 gives a direction without answering a card. Directions are binding for the stages after them.
 A line `<card-id>: <words>` answers that card in your own words, kept verbatim, with no model call (a single word is read as an option pick, and a mistyped one is left unplaced, as before; `<option-id> — <words>` picks it with a note). A line `<card-id>: feedback: <words>` (or plain-language doubt the reader recognises as feedback) is not an answer: a `reposer` call rewrites that question in light of your words, with every expert speaking again and a `what_changed` line, and the card stays open under the same id. At most 3 rounds per card; merged, split and from-fact cards cannot be put again. If the call fails the words are kept as a direction and the card stays as it was. Every typed or dictated answer, feedback and unplaced remark is also kept for analysis in the flow's `free_text_answers.jsonl`; sending the same reply again adds no duplicate rows.
 
+**Typed words at a gate grant nothing.** On the fix gate, the implement cards (a test edit, a judged test, a blocked
+worker), the split card, a beyond-ticket card and a question asked beside a draft plan, `<card-id>: <words>` releases
+no file, applies no edit, files no issue and keeps no draft, even when the words are "yes". When every card is answered, one
+`free_text_reader` call reads the words, and a follow-up card `<card-id>-words-1` takes the card's place. It quotes
+you, says "This is what we're going to do instead: ...", points out any bigger change, and offers `go_ahead` beside the
+original options. `go_ahead` does what the card says and gives your exact words and the agreed plan to the later
+steps; when your words were read as one of the options, it picks that option, and the card says so. An original
+option picked there counts as the answer to the first card, and more words make the next follow-up. Everywhere else
+your words reach the step as the decision.
+
 A reply is saved before it is read. If the reading call does not finish (a usage limit, for example), `answer` and
 `reply` say the reply was saved but not read, journal it, and leave the flow parked; send it again. While a flow is
 still parked after a reply, its inbox item says why: the reply has not been read (a reading call still running shows the same note), or which questions it left open and
