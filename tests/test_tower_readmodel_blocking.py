@@ -45,8 +45,8 @@ def row(issue: int, state: str = "queued", requires: tuple = (), met: tuple = ()
             "epic": None, "held_by": []}
 
 
-def flow(issue: int, status: str) -> dict:
-    return {"name": f"{issue}-flow", "repo": "r", "issue": issue, "status": status, "stage": "implement",
+def flow(issue: int, status: str, stage: str = "implement") -> dict:
+    return {"name": f"{issue}-flow", "repo": "r", "issue": issue, "status": status, "stage": stage,
             "created": "2026-01-01T00:00:00+00:00"}
 
 
@@ -86,6 +86,10 @@ def test_launch_failed_needs_you():
     live = readmodel.ticket_read_model([row(1, "launch_failed")], [flow(1, "running")], {})[1]
     if (live["needs_you"], live["needs_you_kind"]) != (False, None):
         raise AssertionError("launch_failed with a live flow should not need you")
+    done = readmodel.ticket_read_model([row(1, "launch_failed")], [flow(1, "done", "done")], {})[1]
+    if (done["ticket_state"], done["needs_you"], done["needs_you_kind"]) != ("done", False, None):
+        raise AssertionError(f"launch_failed with a finished flow: got {done['ticket_state']}, "
+                             f"{done['needs_you']}, {done['needs_you_kind']}")
 
 
 def test_blocking_table():

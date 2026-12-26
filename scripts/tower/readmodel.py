@@ -129,9 +129,9 @@ def ticket_read_model(rows: list[dict[str, Any]], flows: list[dict[str, Any]],
             return _NEEDS_YOU_KIND.get(waiting[issue])
         if row.get("kind") == "epic" and row.get("state") == "ready_to_close":
             return "information"
-        # A failed launch stays failed until a human requeues it, so it needs them, unless a flow is live.
+        # A failed launch stays failed until a human requeues it, so it needs them, unless a flow is live or already finished.
         live = any(f.get("status") not in ("done", "unreadable") for f in flows_of.get(issue, []))
-        if row.get("state") == "launch_failed" and not live:
+        if row.get("state") == "launch_failed" and not live and ticket_state[issue] != "done":
             return "problem"
         return None
 
