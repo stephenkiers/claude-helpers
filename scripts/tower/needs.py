@@ -20,8 +20,9 @@ from datetime import datetime
 from typing import Any, Optional
 
 from scripts.flow3 import score
+from scripts.flow3.tickets import plain_requires
 
-from .tickets import PRIORITY_DEFAULT, effective_priorities, epic_labels, plain_requires, read_priority
+from .tickets import PRIORITY_DEFAULT, effective_priorities, epic_labels, read_priority
 from .util import parse_iso
 
 # Within one ticket the most actionable item wins.
@@ -38,9 +39,6 @@ def _waiting(since: Any, now: datetime) -> float:
 
 def _sort_key(e: dict[str, Any]) -> tuple[int, int, int, int, float]:
     return score.order_key(e["score"], e["kind"], len(e["cards"]), e["waiting_secs"])
-
-
-_plain_requires = plain_requires
 
 
 def waiting_items(snap: dict[str, Any]) -> list[tuple[str, dict[str, Any], Optional[dict[str, Any]]]]:
@@ -95,7 +93,7 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
             continue  # a hidden repo is never shown or counted, stops and priority 100 included
         rows = [t for t in tickets.get(repo, []) if isinstance(t, dict)]
         prio_by_issue = {t.get("issue"): read_priority(t.get("priority")) for t in rows}
-        effective = effective_priorities(_plain_requires(rows))  # type: ignore[arg-type]
+        effective = effective_priorities(plain_requires(rows))  # type: ignore[arg-type]
         epic_by_issue = epic_labels(tickets.get(repo, []))
         best: dict[Any, dict[str, Any]] = {}
         for kind, item, row in waiting_items(snap):
