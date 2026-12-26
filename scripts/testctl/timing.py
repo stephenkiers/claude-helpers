@@ -187,8 +187,8 @@ class _Interrupts:
                     previous[sig] = signal.signal(sig, self.handler)
             yield
         finally:
-            for sig, old in previous.items():
-                signal.signal(sig, old)
+            for number, old in previous.items():
+                signal.signal(number, old)
 
 
 def _wait_rusage(proc: "subprocess.Popen[bytes]", deadline: Optional[float]) -> Optional[Tuple[int, float]]:
