@@ -512,6 +512,21 @@ def _resume(ctx: Ctx, d: Dict[str, Any], template: str, **values: str) -> None:
     _take(ctx, d, result, "plan synthesis")
 
 
+def _is_gate(d: Dict[str, Any], waiting: str, qid: str) -> bool:
+    """
+    True when an answer to this card would grant something, so words typed on it come back as a follow-up card
+    (#1232): the split card, a finding beyond the ticket, and a synthesis question that decides whether the draft
+    plan written beside it is kept. Any other plan question takes the words as they are.
+    """
+    if waiting == "split":
+        return qid == plan_split.SPLIT_ID
+    if waiting != "synthesis":
+        return False
+    syn = d.get("syn") or {}
+    asked = {str(q.get("id")) for q in syn.get("questions") or [] if isinstance(q, dict)}
+    return qid.startswith("beyond-") or (isinstance(syn.get("plan"), dict) and qid in asked)
+
+
 def _keep_draft(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer]) -> bool:
     """
     Keep the draft plan the synthesis returned beside its questions, when the answers change nothing in
@@ -558,8 +573,9 @@ def _note_answers(d: Dict[str, Any], answers: Dict[str, Answer]) -> None:
             who = consensus.panel_label(a.consensus_experts)
         else:
             who = questions.source_label(a.source)
+        reason = "; ".join(x for x in (a.reason, "agreed plan: %s" % a.plan_instead if a.plan_instead else "") if x)
         d.setdefault("qa", []).append({"id": qid, "question": asked.get(qid, ""), "answer": a.text,
-                                       "by": who, "reason": a.reason, "source": a.source, "option": a.option_id})
+                                       "by": who, "reason": reason, "source": a.source, "option": a.option_id})
 
 
 def _qa_text(d: Dict[str, Any]) -> str:
@@ -2055,6 +2071,8 @@ def run(ctx: Ctx) -> StageResult:
             batch = questions.open_batch(ctx.flow)
             if batch is not None and any(c.get("status") == "open" for c in batch.get("cards") or []):
                 return StageResult("needs_human")
+            if questions.put_back_typed(ctx, "plan", lambda qid: _is_gate(d, str(waiting), qid)):
+                return StageResult("needs_human")
             answers = questions.take_answers(ctx, "plan")
             d["waiting"] = None
             took_answers = True
@@ -2090,7 +2108,11 @@ def run(ctx: Ctx) -> StageResult:
                                              "confirm question is asked again: %s" % (hint, hint))
                     _save(ctx, d)
             elif waiting == "split":
-                plan_split_step.take_answer(ctx, d, answers, lambda dd: _save(ctx, dd))
+                if plan_split_step.take_answer(ctx, d, answers, lambda dd: _save(ctx, dd)):
+                    _note_answers(d, answers)
+                    d["validation_sent"] = False  # the plan is new, and an oversized one is offered a split again
+                    d.pop("confirmed", None)
+                    _resume(ctx, d, "plan_synthesis_answers", answers=questions.answers_for_prompt(answers))
             elif waiting == "split_ready":
                 plan_split_step.take_ready_answers(ctx, d, answers, lambda dd: _save(ctx, dd))
             elif waiting == "inherit_edit":
