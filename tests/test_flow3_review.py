@@ -1979,4 +1979,98 @@ h.test_result("#1117 F8: with no merge base a scope-less deferral is own_change 
               all(i.get("scope") == "own_change" for i in d0.get("deferred", []) + d0.get("needs_you", []))
               and "merge base is missing" in (box.flow.path / "journal.md").read_text(), str(d0))
 
+# ---- #1386: typed words on a review card are read; fix and defer are followed, filing asks first ----
+
+
+def typed_reader(option: str = "", clear: bool = True) -> Dict[str, Any]:
+    return {"role": "free_text_reader", "output": {
+        "option_id": option, "instruction": "INSTR-" + (option or "none"), "clear": clear, "heard": "heard",
+        "plan_instead": "", "pivot": "", "directions": []}}
+
+
+def typed_box(filing: str = "file_it") -> Box:
+    b = Box()
+    b.commit("src/a.py", "x = 1\n")
+    script(scouts({"Uncle Bob": [{"note": "n"}]})
+           + [reviewer("Uncle Bob", [finding("first thing", "medium")]), verdicts({"r0-1": "confirmed"}),
+              triage(needs_you=[question("r0-1", options=[
+                  {"id": "fix", "label": "Fix it", "consequence": "The code changes"},
+                  {"id": filing, "label": "File an issue", "consequence": "An issue is filed"},
+                  {"id": "leave", "label": "Leave as-is", "consequence": "The defect stays"}])])])
+    res = review.run(b.ctx)
+    assert res.kind == "needs_human", res
+    return b
+
+
+def open_cards(b: Box) -> Dict[str, Dict[str, Any]]:
+    return {c["id"]: c for c in (questions.open_batch(b.flow) or {}).get("cards", [])}
+
+
+box = typed_box()
+questions.apply_reply(box.ctx, "r0-1: please fix it but keep the old name working")
+script([typed_reader("fix")])
+res = review.run(box.ctx)
+t = data(box)["rounds"][0]["triage"] if data(box).get("rounds") else {}
+fix = (t.get("doing_it") or [{}])[0]
+h.test_result("#1386: typed words that clearly say fix go to the fixers with the words and the reading",
+              res.kind == "done" and [i["finding_id"] for i in t.get("doing_it", [])] == ["r0-1"]
+              and "keep the old name working" in fix.get("fix", "") and "Read from your words: INSTR-fix" in fix.get("fix", "")
+              and t.get("needs_you") == [] and len(invocations("free_text_reader")) == 1, str(res) + str(t))
+
+box = typed_box()
+questions.apply_reply(box.ctx, "r0-1: not now, it can wait")
+script([typed_reader("leave")])
+res = review.run(box.ctx)
+t = data(box)["rounds"][0]["triage"] if data(box).get("rounds") else {}
+h.test_result("#1386: typed words that clearly defer leave the finding deferred, quoting the words",
+              res.kind == "done" and [i["finding_id"] for i in t.get("deferred", [])] == ["r0-1"]
+              and "you answered: not now, it can wait" in t["deferred"][0].get("reason", "") and t.get("doing_it") == [],
+              str(res) + str(t))
+
+for opt in ("file_it", "file_start"):
+    box = typed_box(opt)
+    filed: List[Tuple[str, str]] = []
+    box.ctx.provider.create_issue = lambda title, body: (filed.append((title, body)) or 91)  # type: ignore[method-assign]
+    before = issue_files(box)
+    questions.apply_reply(box.ctx, "r0-1: make a ticket for this one")
+    script([typed_reader(opt)])
+    res = review.run(box.ctx)
+    cards = open_cards(box)
+    fu = cards.get("r0-1-words-1", {})
+    h.test_result("#1386: typed words read as %s file nothing and raise a follow-up card quoting the words" % opt,
+                  res.kind == "needs_human" and filed == [] and issue_files(box) == before and list(cards) == ["r0-1-words-1"]
+                  and "make a ticket for this one" in json.dumps(fu) and fu["options"][0]["id"] == questions.GO_AHEAD
+                  and not data(box).get("rounds"), str(res) + json.dumps(cards)[:600])
+
+for label, call in (("unclear words", typed_reader("fix", clear=False)), ("words naming no option", typed_reader())):
+    box = typed_box()
+    questions.apply_reply(box.ctx, "r0-1: hmm, maybe?")
+    script([call])
+    res = review.run(box.ctx)
+    cards = open_cards(box)
+    chk = cards.get("r0-1-words-1", {})
+    h.test_result("#1386: %s on a review card raise the check card and the finding stays open" % label,
+                  res.kind == "needs_human" and list(cards) == ["r0-1-words-1"]
+                  and str(chk.get("decision", "")).startswith("Is this what you meant?")
+                  and not data(box).get("rounds") and data(box)["phase"] == "waiting_answers", str(res) + str(chk)[:400])
+
+_real_visibility = review_route.repo_visibility
+review_route.repo_visibility = lambda c: "public"  # type: ignore[misc]
+try:
+    box = sec_round()
+    res = review.run(box.ctx)
+    before = issue_files(box)
+    questions.apply_reply(box.ctx, "r0-1: just fix it")
+    script([typed_reader("fix")])
+    res = review.run(box.ctx)
+    cards = open_cards(box)
+    chk = cards.get("r0-1-words-1", {})
+    h.test_result("#1386: typed words on a private security finding always get the check card, even a clear fix",
+                  res.kind == "needs_human" and list(cards) == ["r0-1-words-1"] and issue_files(box) == before
+                  and str(chk.get("decision", "")).startswith("Is this what you meant?")
+                  and not data(box).get("rounds"), str(res) + str(chk)[:400])
+finally:
+    review_route.repo_visibility = _real_visibility
+
+
 h.summarize_and_exit()
