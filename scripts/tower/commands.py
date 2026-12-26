@@ -70,6 +70,8 @@ KINDS: dict[str, tuple[str, ...]] = {
     "make_rule": ("issue", "epic", "text"),
     "hold": ("scope",),
     "release": ("scope",),
+    "run_anyway": ("issue", "text_sha"),
+    "remove_not_fit": ("issue",),
 }
 
 REQUIRE_SOURCES = ("github-link", "body", "sub-issue", "task-list")
@@ -90,6 +92,7 @@ _HOLD_SCOPES = ("ticket", "epic", "repo")
 _HOLD_CONTROL_RE = re.compile(r"[\x00-\x09\x0b-\x1f\x7f]")  # a hold reason or say line may span lines
 HOLD_TEXT_MAX = 2000
 _HEAD_RE = re.compile(r"^[0-9a-f]{7,64}$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")  # a suitability text hash: sha256 hex, lowercase
 _last_ts = [0]
 _ts_lock = threading.Lock()
 
@@ -207,6 +210,10 @@ def validate(kind: Any, payload: Any) -> None:
             if not isinstance(text, str) or len(text) > HOLD_TEXT_MAX or _HOLD_CONTROL_RE.search(text):
                 raise ValueError("hold: %s must be at most %d characters with no control characters other "
                                  "than newline" % (key, HOLD_TEXT_MAX))
+    if kind == "run_anyway":
+        sha = payload["text_sha"]
+        if not isinstance(sha, str) or not _SHA256_RE.fullmatch(sha):
+            raise ValueError("run_anyway: text_sha must be 64 lowercase hex characters")
     if kind == "pause" and not isinstance(payload["paused"], bool):
         raise ValueError("pause: paused must be a boolean")
     if kind == "retire_precedent":
