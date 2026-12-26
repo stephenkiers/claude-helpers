@@ -342,6 +342,22 @@ stop = stop_of(lambda: plan.run(ctx))
 h.test_result("plan.run: split picked on the follow-up files the tickets like the original card's answer",
               stop is not None and stop.cls == "split" and len(ctx.provider.sub_issues(ctx.issue)) == 3, repr(stop))
 
+ctx = make_ctx()
+script(plan_run_calls(), default={"output": {"advice": ["x"]}})
+plan.run(ctx)
+script([read_words("Drop the last two units and keep one ticket.")])
+questions.apply_reply(ctx, "%s: only do the first half" % plan_split.SPLIT_ID)
+plan.run(ctx)
+questions.apply_reply(ctx, "%s-words-1: go_ahead" % plan_split.SPLIT_ID)
+script([{"role": "plan_synthesis", "mode": "api_error", "status": 404}])  # enough to see what it was asked
+stop_of(lambda: plan.run(ctx))
+syn = invocations("plan_synthesis")
+h.test_result("plan.run: go_ahead on the person's own plan splits nothing and revises the plan with their words",
+              len(syn) == 1 and "only do the first half" in syn[0]["prompt"]
+              and "Drop the last two units and keep one ticket." in syn[0]["prompt"]
+              and not ctx.flow.data("plan")["split"].get("choice") and ctx.provider.sub_issues(ctx.issue) == [],
+              repr(invocations()))
+
 # ---- an invalid proposal twice: no card, the flow goes on -------------------------------------------
 ctx = make_ctx()
 script([split_call(BAD_SPLIT, "split"), split_call(BAD_SPLIT, "split-repair")])
