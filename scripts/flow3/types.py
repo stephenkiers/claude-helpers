@@ -203,6 +203,10 @@ class CallResult:
     # True when stdout held a parseable event array with a result event.
     parsed: bool = False
     schema_errors: Tuple[str, ...] = ()
+    wall_ms: int = 0  # launch to exit, sleep included (duration_ms is what the model reports)
+    slept_ms: int = 0
+    slot_wait_ms: int = 0
+    api_retries: int = 0
     call_dir: Optional[str] = None
 
 

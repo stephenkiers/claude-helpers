@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from typing import IO, Any, Dict, List, Mapping, Optional, Protocol, Tuple
 
-from scripts.flow3 import agents, config, queue_score, schemas, score, tickets
+from scripts.flow3 import awake, agents, config, queue_score, schemas, score, tickets
 from scripts.flow3.paths import flow_home
 from scripts.flow3.types import CallResult, CallSpec, epoch_or_none
 
@@ -578,13 +578,14 @@ def _launch(argv: List[str], spec: CallSpec, timeout: int,
     env["FLOW3_ROLE"] = spec.role
     env["FLOW3_LABEL"] = spec.label
     started = time.time()
+    started_awake = time.monotonic()  # stops while the machine sleeps, unlike time.time()
     try:
         proc = subprocess.Popen(
             argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             cwd=str(spec.cwd), env=env, text=True, start_new_session=True)
     except OSError as exc:
         return {"stdout": "", "stderr": "could not launch %s: %s" % (argv[0], exc), "code": 127,
-                "timed_out": False, "wall_ms": 0}
+                "timed_out": False, "wall_ms": 0, "slept_ms": 0}
     timed_out = False
     try:
         if agents_dir is not None:
@@ -608,8 +609,11 @@ def _launch(argv: List[str], spec: CallSpec, timeout: int,
         # agents.stop_all can still find it.
         if agents_dir is not None and proc.poll() is not None:
             agents.forget(agents_dir, proc.pid)
+    wall = time.time() - started
+    slept_ms = awake.slept_ms(wall, time.monotonic() - started_awake)
     return {"stdout": out or "", "stderr": err or "", "code": proc.returncode,
-            "timed_out": timed_out, "wall_ms": int((time.time() - started) * 1000)}
+            "timed_out": timed_out, "wall_ms": int(wall * 1000),
+            "slept_ms": slept_ms}
 
 
 def _to_int(value: Any, default: int = 0) -> int:
@@ -646,7 +650,9 @@ def run(spec: CallSpec, flow: Optional[CallSink] = None,
         _sleep(wait)
     flow_path = getattr(flow, "path", None) if flow is not None else None
     agents_dir = Path(flow_path) / "agents" if flow_path is not None else None
+    asked = time.time()
     slot = _take_slot(flow)
+    slot_wait_ms = int((time.time() - asked) * 1000)
     try:
         launched = _launch(argv, spec, timeout, agents_dir)
     finally:
@@ -692,7 +698,10 @@ def run(spec: CallSpec, flow: Optional[CallSink] = None,
         permission_denials=tuple(d for d in denials if isinstance(d, dict)) if isinstance(denials, list) else (),
         rate_limit=info, result_text=result_text if isinstance(result_text, str) else "",
         stderr=launched["stderr"], timed_out=launched["timed_out"], parsed=event is not None,
-        schema_errors=tuple(errors))
+        schema_errors=tuple(errors),
+        wall_ms=launched["wall_ms"], slept_ms=launched["slept_ms"], slot_wait_ms=slot_wait_ms,
+        api_retries=sum(1 for e in _events(stdout)
+                        if e.get("type") == "system" and e.get("subtype") == "api_retry"))
 
     if flow is not None:
         result = _record(flow, spec, argv, stdout, structured, result)
@@ -715,12 +724,13 @@ def _record(flow: CallSink, spec: CallSpec, argv: List[str], stdout: str, struct
     meta: Dict[str, Any] = {"label": spec.label}
     for name in ("ok", "role", "model", "session_id", "exit_code", "subtype", "is_error",
                  "terminal_reason", "api_error_status", "num_turns", "cost_usd", "duration_ms",
-                 "timed_out", "parsed"):
+                 "timed_out", "parsed", "wall_ms", "slept_ms", "slot_wait_ms", "api_retries"):
         meta[name] = getattr(result, name)
     meta["schema_errors"] = list(result.schema_errors)
     (call_dir / "meta.json").write_text(json.dumps(meta, indent=2))
     flow.event("call", role=spec.role, label=spec.label, model=result.model, cost_usd=result.cost_usd,
                duration_ms=result.duration_ms, num_turns=result.num_turns, ok=result.ok,
                subtype=result.subtype, session_id=result.session_id, call_dir=call_dir.name,
-               parsed=result.parsed, timed_out=result.timed_out)
+               parsed=result.parsed, timed_out=result.timed_out, wall_ms=result.wall_ms,
+               slept_ms=result.slept_ms, slot_wait_ms=result.slot_wait_ms, api_retries=result.api_retries)
     return CallResult(**{**result.__dict__, "call_dir": call_dir.name})

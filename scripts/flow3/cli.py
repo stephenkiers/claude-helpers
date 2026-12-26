@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
-from scripts.flow3 import detach, driver as driver_mod, engine, epic, hold, inbox, record, repoconfig, voice
+from scripts.flow3 import awake, detach, driver as driver_mod, engine, epic, hold, inbox, record, repoconfig, voice
 from scripts.flow3 import mainsweep, mustdo, principles, questions, scratch, ticket_metrics, tickets, tower_view, watch
 from scripts.flow3 import agents, shutdown
 from scripts.flow3 import profile as profile_mod
@@ -2536,6 +2536,8 @@ def main(argv: Optional[List[str]] = None,
         cmd = args.command
         if cmd is None:
             raise CliError("no command given (try `%s --help`)" % DRIVER)
+        if cmd in awake.HOLDING_COMMANDS:
+            awake.hold()
         if cmd == "init":
             return cmd_init(args)
         if cmd == "doctor":
