@@ -45,8 +45,9 @@ def not_fit_flow(issue: int, state: str) -> FlowDir:
     flow.set_data("suitability", {
         "state": state, "text_sha": hashlib.sha256(b"Look into it.").hexdigest(), "verdict": "not_fit",
         "ticket_kind": "investigation", "reason": "It only asks to look.", "steps": [], "override_sha": ""})
-    flow.set_flow_state(FlowState(stage="worktree", status="stopped", stop=make_stop(
-        "not_fit", "It only asks to look.", "worktree", "python3 -m scripts.flow3 run-anyway %d" % issue)))
+    stop = make_stop("not_fit", "It only asks to look.", "worktree", "python3 -m scripts.flow3 run-anyway %d" % issue)
+    flow.set_flow_state(FlowState(stage="worktree", status="stopped", stop=stop))
+    record.write_stop(flow, stop)
     return flow
 
 
