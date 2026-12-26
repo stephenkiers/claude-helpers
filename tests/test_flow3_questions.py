@@ -1446,4 +1446,73 @@ script([{"role": "reposer", "mode": "api_error", "status": 404}])
 res = questions.apply_reply(ctx, "t1: feedback: please look again")
 h.test_result("#1359 a failed re-pose leaves the card open and says so",
               res.get("reposed") == [] and "t1" in res["still_open"] and "could not be put again" in res["summary"], "%r" % (res,))
+
+
+def typed_rows(c):
+    """The telemetry rows as (card, entry, text, outcome or None), in the order written."""
+    rows = record.read_free_text_rows(c.flow)
+    outcomes = {r["key"]: r["outcome"] for r in rows if r["kind"] == "outcome"}
+    return [(r["question_id"], r["entry"], r["text"], outcomes.get(r["key"])) for r in rows if r["kind"] == "answer"]
+
+
+h.test_result("telemetry: feedback that could not be used is kept as unplaced",
+              typed_rows(ctx) == [("t1", "own", "please look again", "unplaced")], typed_rows(ctx))
+
+# Telemetry: words typed on a card, words that pick an option, and a bare pick (which is not a typed answer).
+ctx = fresh_batch()
+script([])
+reply = "t1: a \u2014 but keep it small\nt2: b"
+questions.apply_reply(ctx, reply)
+row = record.read_free_text_rows(ctx.flow)[0]
+h.test_result("telemetry: words on a pick are kept with what they were read as; a bare pick is not",
+              typed_rows(ctx) == [("t1", "own", "but keep it small", "read_as:a")]
+              and row["reading"] == {"option_id": "a"} and row["stage"] == "plan"
+              and (ctx.flow.path / row["human"]).read_text() == reply, typed_rows(ctx))
+
+# Telemetry: resending a reply adds nothing, even though its answered card is closed and the rest is read by a model.
+ctx = fresh_batch()
+script([])
+questions.apply_reply(ctx, "t1: Neither; split it in two.")
+first = typed_rows(ctx)
+script([{"role": "voice", "output": {"answers": [], "directions": [], "unplaced": ["t1 is not open"]}}])
+questions.apply_reply(ctx, "t1: Neither; split it in two.")
+h.test_result("telemetry: the same reply sent again adds no row",
+              first == [("t1", "own", "Neither; split it in two.", None)] and typed_rows(ctx) == first
+              and len(invocations("voice")) == 1, typed_rows(ctx))
+
+# Telemetry: a dictated reply, split by the voice call; one part answers a card and one part has no place.
+ctx = fresh_batch()
+spoken = {"answers": [{"question_id": "t1", "option_id": "", "answer": "Do neither", "reason_quote": "two jobs",
+                       "confidence": "high"},
+                      {"question_id": "t2", "option_id": "a", "answer": "Maybe A", "confidence": "low"}],
+          "directions": [], "unplaced": ["something about colours"]}
+script([{"role": "voice", "output": spoken}] * 2)
+reply = "neither for the first, two jobs. the other, A maybe. and colours"
+questions.apply_reply(ctx, reply)
+first = typed_rows(ctx)
+h.test_result("telemetry: a split answer and each unplaced item are kept",
+              sorted(first) == [("", "split", reply, "unplaced"), ("t1", "split", "Do neither", None),
+                                ("t2", "split", reply, "unplaced")], first)
+rows = [r for r in record.read_free_text_rows(ctx.flow) if r["kind"] == "answer"]
+h.test_result("telemetry: the voice reading is stored as data, and an unplaced row says why",
+              [r["reading"] for r in rows if r["question_id"] == "t1"]
+              == [{"option_id": "", "answer": "Do neither", "reason_quote": "two jobs"}]
+              and [r["note"] for r in rows if r["question_id"] == ""] == ["something about colours"], rows)
+questions.apply_reply(ctx, reply)
+h.test_result("telemetry: the same dictated reply sent again adds no row", typed_rows(ctx) == first, typed_rows(ctx))
+
+# Telemetry: words addressed to a card that could not be used are kept as typed, not as the driver's note.
+ctx = fresh_batch()
+script([])
+questions.apply_reply(ctx, "t1: use the first way\nt1: no, use the second way")
+h.test_result("telemetry: two answers to one card keep both sets of words",
+              typed_rows(ctx) == [("t1", "own", "use the first way\nno, use the second way", "unplaced")], typed_rows(ctx))
+
+# Telemetry: feedback that puts the question again.
+ctx = fresh_batch()
+script([{"role": "reposer", "output": {"question": q("t1", "architecture", rec="b"), "what_changed": "Now B."}}])
+questions.apply_reply(ctx, "t1: feedback: option A breaks CI, rethink")
+h.test_result("telemetry: feedback that puts the card again is recorded as reposed, beside the card_reposed event",
+              typed_rows(ctx) == [("t1", "own", "option A breaks CI, rethink", "reposed")]
+              and [e["question"] for e in ctx.flow.events() if e["kind"] == "card_reposed"] == ["t1"], typed_rows(ctx))
 h.summarize_and_exit()

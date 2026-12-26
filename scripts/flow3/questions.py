@@ -32,7 +32,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import AbstractSet, Any, Callable, Dict, Final, FrozenSet, Iterable, Iterator, List, Literal, Mapping, Optional, Set, Tuple, TypedDict, cast
+from typing import AbstractSet, Any, Callable, Dict, Final, FrozenSet, Iterable, Iterator, List, Literal, Mapping, Optional, Sequence, Set, Tuple, TypedDict, cast
 
 from scripts.flow3 import (consensus, finding_route, flow_rulings, gitops, panel_decided, plan_interfaces, principles,
                            prompts, record, repoconfig, runner, schemas, stakes, voice)
@@ -2539,6 +2539,7 @@ class Addressed:
     answers: Dict[str, Dict[str, str]] = dataclasses.field(default_factory=dict)
     feedback: Dict[str, str] = dataclasses.field(default_factory=dict)
     unplaced: List[str] = dataclasses.field(default_factory=list)
+    unused: Dict[str, str] = dataclasses.field(default_factory=dict)  # the words behind each card's `unplaced` note
     rest: str = ""
 
 
@@ -2599,6 +2600,7 @@ def _address(text: str, cards: Dict[str, Dict[str, Any]]) -> Addressed:
             note = "%s: the reply says more than one thing to it; send one answer or one piece of feedback" % cid
             if note not in out.unplaced:
                 out.unplaced.append(note)
+            out.unused[cid] = out.unused[cid] + "\n" + body if cid in out.unused else body
             continue
         fb = _FEEDBACK_BODY.match(body)
         if fb:
@@ -2616,11 +2618,13 @@ def _address(text: str, cards: Dict[str, Dict[str, Any]]) -> Addressed:
         if is_merged(card):
             out.unplaced.append("%s: this card covers several findings, so pick one of its options (or split it); "
                                 "words alone cannot answer it" % cid)
+            out.unused[cid] = body
             continue
         if card.get("from_fact"):
             via = next((o for o in ("provide", "accept_changes") if o in options), "")
             if not via:
                 out.unplaced.append("%s: pick one of its options; words alone cannot answer it" % cid)
+                out.unused[cid] = body
                 continue
             out.answers[cid] = {"option_id": via, "text": body, "reason": ""}
             continue
@@ -2717,6 +2721,56 @@ def _interpret_feedback(out: Mapping[str, Any], cards: Mapping[str, Any]) -> Dic
             cid = str(item["question_id"])
             found[cid] = (found[cid] + "\n" if cid in found else "") + str(item["text"]).strip()
     return found
+
+
+def _note_typed_answers(flow: FlowDir, stage: str, batch_id: str, rel: str, own: Mapping[str, Any],
+                        cards: Mapping[str, Mapping[str, Any]], placed: Mapping[str, Mapping[str, Any]]) -> None:
+    """
+    Keep each answer given in words (record.note_free_text). Call it before _settle_fact_choices, which rewrites the
+    text. `own` holds the cards addressed by id. A pick with no words of its own is not a typed answer. An answer
+    with no option has no reading and no outcome yet; what it was read as is recorded by whoever reads it.
+    """
+    for cid, p in placed.items():
+        oid = str(p.get("option_id") or "")
+        fact = bool(cards[cid].get("from_fact")) and oid in _AMEND_OPTIONS and oid != "accept"
+        if cid not in own and oid and not (fact and p["text"].strip() not in ("", _pick_label(cards[cid], oid))):
+            continue
+        reading: Dict[str, Any] = {}
+        if cid not in own:
+            reading = {"option_id": oid, "answer": p["text"], "reason_quote": p["reason"]}
+        elif oid:
+            reading = {"option_id": oid}
+        key = record.note_free_text(flow, {
+            "stage": stage, "batch": batch_id, "question_id": cid, "entry": "own" if cid in own else "split",
+            "text": p["text"], "human": rel, "reading": reading, "confidence": "high" if reading else None})
+        if fact:
+            record.note_free_text_outcome(flow, key, "fact_provided")
+        elif oid:
+            record.note_free_text_outcome(flow, key, "read_as:%s" % oid)
+
+
+def _note_unplaced(flow: FlowDir, stage: str, batch_id: str, rel: str, text: str, unused: Mapping[str, str],
+                   cards: Mapping[str, Any], unplaced: Sequence[str]) -> None:
+    """
+    Keep the words nothing could be done with. A row's text is what was said to that card, or the whole reply when
+    only the voice call knows which part it meant; its `note` says why. Items with the same card and words share a
+    row. A reply sent again adds none: by then its answered cards are closed, so it can be read differently.
+    """
+    for row in record.read_free_text_rows(flow):
+        if row.get("batch") == batch_id and row.get("human") not in ("", rel):
+            earlier = flow.path / str(row["human"])
+            if earlier.is_file() and earlier.read_bytes() == text.encode("utf-8"):
+                return
+    notes: Dict[Tuple[str, str], List[str]] = {}
+    for item in unplaced:
+        head = item.split(":", 1)[0]
+        cid = head if head in cards else ""
+        notes.setdefault((cid, unused.get(cid) or text), []).append(item)
+    for (cid, words), why in notes.items():
+        key = record.note_free_text(flow, {
+            "stage": stage, "batch": batch_id, "question_id": cid, "entry": "own" if cid in unused else "split",
+            "text": words, "human": rel, "note": "\n".join(why)})
+        record.note_free_text_outcome(flow, key, "unplaced")
 
 
 def apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
@@ -2825,11 +2879,13 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
         saved["unplaced"] = list(saved.get("unplaced") or []) + list(addressed.unplaced)
         record.save_interpretation(flow, rel, saved)
 
-    _settle_fact_choices(cards, placed, unplaced)
-    answered: List[str] = []
     stage = str(batch.get("stage") or "")
-    amend: List[Tuple[Dict[str, Any], Answer]] = []
     batch_id = _batch_id(batch)
+    _note_typed_answers(flow, stage, batch_id, rel, addressed.answers, cards, placed)
+    _settle_fact_choices(cards, placed, unplaced)
+    _note_unplaced(flow, stage, batch_id, rel, text, addressed.unused, cards, unplaced)
+    answered: List[str] = []
+    amend: List[Tuple[Dict[str, Any], Answer]] = []
     for cid, p in placed.items():
         card = cards[cid]
         answer = Answer(cid, p["option_id"], p["text"], "human", reason=p["reason"], verbatim_path=rel,
@@ -2859,7 +2915,11 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     for cid, words in addressed.feedback.items():
         if cid in placed or cards[cid].get("status") != "open":
             continue
+        key = record.note_free_text(flow, {  # before the call, which can stop the flow
+            "stage": stage, "batch": batch_id, "question_id": cid, "entry": "own" if cid in owned else "split",
+            "text": words, "human": rel, "note": "feedback"})
         new, why = _repose(ctx, cards[cid], words, rel)
+        record.note_free_text_outcome(flow, key, "unplaced" if new is None else "reposed")
         if new is None:
             unplaced.append("%s: your feedback is saved, but the question could not be put again: %s" % (cid, why))
             voice.say(flow, "Feedback on question %s: %s" % (cid, words), source="reply")
