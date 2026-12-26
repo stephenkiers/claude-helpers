@@ -15,7 +15,9 @@ export type CommandKind =
   | "retire_precedent"
   | "make_rule"
   | "hold"
-  | "release";
+  | "release"
+  | "run_anyway"
+  | "remove_not_fit";
 
 export type HoldScope = "ticket" | "epic" | "repo";
 
@@ -38,6 +40,36 @@ export type PlacedHold = Hold & { scope: HoldScope };
 
 export function isPlacedHold(hold: Hold): hold is PlacedHold {
   return hold.scope !== "shutdown";
+}
+
+/**
+ * Why flow3 did not run a ticket (scripts/flow3/suitability.py, scripts/tower/needs.py
+ * `suitability`). Judged: the check found it not fit to run. Declined: the human chose not to
+ * build it when asked. Only a not_fit stop carries one.
+ */
+export type Suitability =
+  | {
+      state: "judged";
+      verdict: "not_fit";
+      ticket_kind: "experiment" | "investigation" | "human_action";
+      looks_like: string;
+      reason: string;
+      suggestion: string;
+      copy_prompt: string;
+      text_sha: string;
+    }
+  | {
+      state: "declined";
+      reason: string;
+      copy_prompt: string;
+      text_sha: string;
+    };
+
+/** True when an entry is a ticket flow3 should not run (a not_fit stop). */
+export function isNotFit(
+  entry: { suitability?: Suitability | null } | null | undefined,
+): entry is { suitability: Suitability } {
+  return !!entry && !!entry.suitability;
 }
 
 /** A whole number 0-100 (scripts/flow3/tickets.py); higher runs first. */
@@ -170,6 +202,8 @@ export interface NeedsEntry {
   };
   /** When the human last answered this ticket before the card arrived (ISO time), or empty. */
   last_answer?: string;
+  /** Set on a not_fit stop entry: why flow3 will not run it. */
+  suitability?: Suitability | null;
 }
 
 /** GET /api/merge-gate, from scripts/tower/mergecard.py `build`. */
@@ -248,6 +282,8 @@ export interface ReadableFlowRow {
   held_by?: Hold[];
   /** Why the flow was not restarted after a shutdown. */
   shutdown_skip?: string;
+  /** Set on a not_fit stopped flow: why flow3 will not run it. */
+  suitability?: Suitability | null;
 }
 
 /** A flow whose state could not be read (reader.py `_unreadable`): no issue, title or stage. */
@@ -346,6 +382,9 @@ export interface CommandPayloads {
     say?: string;
   };
   release: { scope: HoldScope; target?: number };
+  /** Run a not_fit ticket anyway; `text_sha` is the judged text it was checked on. */
+  run_anyway: { issue: number; text_sha: string };
+  remove_not_fit: { issue: number };
 }
 
 /** GET /api/hold-preview: what a hold would cover, and any hold already in place. */
@@ -495,6 +534,8 @@ export interface TicketRow {
   held_by?: Hold[];
   /** Why the ticket's flow was not restarted after a shutdown. */
   shutdown_skip?: string;
+  /** Set on a ticket flow3 should not run (a not_fit stop). */
+  suitability?: Suitability | null;
 }
 
 export interface TimelineRow {
@@ -749,6 +790,7 @@ export interface FlowDetail {
     dirty_protected?: string[] | null;
     git_in_progress?: string | null;
     last_refusal?: string | null;
+    suitability?: Suitability | null;
   } | null;
   open_questions: {
     id: string;

@@ -13,15 +13,18 @@ import {
 import { sanitizeId, ticketDomId, useJump } from "../focus";
 import {
   type Hold,
+  isNotFit,
   isPlacedHold,
   type MergeAction,
   type NeedsEntry,
   type Receipt as ReceiptData,
   type Similar,
+  type Suitability,
 } from "../types";
 import { COMMAND_POLL_MS, isTerminal, useCommand } from "../useCommand";
 import { Card } from "./Card";
 import { CommandState } from "./CommandState";
+import { CopyFlowCommand } from "./CopyFlowCommand";
 import { HoldControl } from "./HoldControl";
 import { MergeRecapPanel, useMergeRecap } from "./MergeRecapPanel";
 import { Receipt } from "./Receipt";
@@ -381,6 +384,113 @@ function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
   );
 }
 
+/** Plain text for a model's words: control characters and runs of spaces to one space, capped. */
+function plainLine(s: string, max: number): string {
+  const one = s
+    .replace(/\p{Cc}+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return one.length > max ? `${one.slice(0, max - 1)}…` : one;
+}
+
+const REASON_MAX = 200;
+
+/** The collapsed tag of a not_fit ticket: what it looks like, or that the human declined it. */
+export function NotFitTag({ suitability }: { suitability: Suitability }) {
+  return (
+    <p className="flex flex-wrap items-center gap-2 text-sm">
+      <span className="rounded bg-slate-200 px-1 text-xs text-slate-800">
+        not for flow3
+      </span>
+      <span>
+        {suitability.state === "judged"
+          ? `Looks like ${plainLine(suitability.looks_like, 80)}`
+          : "You chose not to build this"}
+      </span>
+    </p>
+  );
+}
+
+/**
+ * The expanded block of a not_fit ticket: why flow3 will not run it, a copyable prompt built in
+ * code, and the two ways on. No Resume: a not_fit stop is answered by Run anyway or Remove.
+ */
+export function NotFitBlock(props: {
+  repo: string;
+  issue: number;
+  suitability: Suitability;
+  disabled?: boolean;
+}) {
+  const { repo, issue, suitability, disabled } = props;
+  const runCmd = useCommand(repo);
+  const removeCmd = useCommand(repo);
+  const busy = runCmd.busy || removeCmd.busy;
+  return (
+    <div className="space-y-2 text-sm">
+      <h4 className="font-semibold">Not something to run in flow3</h4>
+      {suitability.state === "judged" ? (
+        <>
+          <p>Looks like: {plainLine(suitability.looks_like, 80)}</p>
+          <p>
+            <span className="font-medium">Why:</span>{" "}
+            {plainLine(suitability.reason, REASON_MAX)}
+          </p>
+          <p>
+            <span className="font-medium">Try instead:</span>{" "}
+            {plainLine(suitability.suggestion, 80)}
+          </p>
+        </>
+      ) : (
+        <>
+          <p>You chose not to build this</p>
+          <p>
+            <span className="font-medium">Why:</span>{" "}
+            {plainLine(suitability.reason, REASON_MAX)}
+          </p>
+        </>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <CopyFlowCommand
+          command={suitability.copy_prompt}
+          label="Copy prompt"
+          text="Copy prompt"
+          className="rounded border border-slate-400 px-3 py-1 disabled:opacity-50"
+        />
+        <button
+          type="button"
+          className="rounded bg-blue-600 px-3 py-1 text-white disabled:opacity-50"
+          disabled={disabled || busy}
+          onClick={() =>
+            runCmd.send({
+              kind: "run_anyway",
+              payload: { issue, text_sha: suitability.text_sha },
+            })
+          }
+        >
+          Run anyway
+        </button>
+        <button
+          type="button"
+          className="rounded border border-red-500 px-3 py-1 text-red-700 disabled:opacity-50"
+          disabled={disabled || busy}
+          onClick={() =>
+            removeCmd.send({ kind: "remove_not_fit", payload: { issue } })
+          }
+        >
+          Remove from queue
+        </button>
+      </div>
+      <p className="text-xs text-slate-500">
+        Edited the ticket? Remove it and add it again to check it again.
+      </p>
+      <CommandState
+        phase={runCmd.phase !== "idle" ? runCmd.phase : removeCmd.phase}
+        error={runCmd.error ?? removeCmd.error}
+      />
+    </div>
+  );
+}
+
 export function TicketRow(props: {
   entry: NeedsEntry;
   worktree: string | null;
@@ -542,6 +652,9 @@ export function TicketRow(props: {
           Not restarted after shutdown: {entry.shutdown_skip}
         </p>
       ) : null}
+      {isNotFit(entry) && !expanded ? (
+        <NotFitTag suitability={entry.suitability} />
+      ) : null}
       <section
         id={bodyId}
         aria-labelledby={titleId}
@@ -628,7 +741,17 @@ export function TicketRow(props: {
             <MergeGate entry={entry} expanded={expanded} disabled={readOnly} />
           </>
         )}
-        {entry.kind === "stop" && <StopBox entry={entry} disabled={readOnly} />}
+        {entry.kind === "stop" &&
+          (isNotFit(entry) ? (
+            <NotFitBlock
+              repo={entry.repo}
+              issue={entry.issue}
+              suitability={entry.suitability}
+              disabled={readOnly}
+            />
+          ) : (
+            <StopBox entry={entry} disabled={readOnly} />
+          ))}
       </section>
     </article>
   );

@@ -2,9 +2,11 @@ import { useState } from "react";
 import { formatDuration } from "../time";
 import {
   type Hold,
+  isNotFit,
   isPlacedHold,
   type Priority,
   type RequirementLink,
+  type Suitability,
 } from "../types";
 import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
@@ -35,6 +37,8 @@ export interface BoardItem {
   shutdownSkip?: string;
   /** A stopped flow's stop class; "held" means it parked on a hold. */
   stopCls?: string;
+  /** Set on a ticket flow3 should not run (a not_fit stop); shown neutrally, not as stopped. */
+  suitability?: Suitability | null;
 }
 
 /**
@@ -127,7 +131,16 @@ export function TicketCard({
             Not restarted: {item.shutdownSkip}
           </span>
         ) : null}
+        {isNotFit(item) ? (
+          <span
+            data-testid={`not-fit-${id}`}
+            className="rounded bg-slate-200 px-1 text-slate-800"
+          >
+            not for flow3
+          </span>
+        ) : null}
         {!isHeld(item) &&
+        !isNotFit(item) &&
         (item.status === "stopped" ||
           item.status === "merge_gate" ||
           item.status === "waiting_human") ? (
