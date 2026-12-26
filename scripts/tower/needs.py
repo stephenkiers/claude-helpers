@@ -17,7 +17,7 @@ from typing import Any
 
 from scripts.flow3 import score
 
-from .tickets import PRIORITY_DEFAULT, effective_priorities, epic_labels, read_priority
+from .tickets import PRIORITY_DEFAULT, effective_priorities, epic_labels, plain_requires, read_priority
 from .util import parse_iso
 
 # Within one ticket the most actionable item wins.
@@ -36,19 +36,7 @@ def _sort_key(e: dict[str, Any]) -> tuple[int, int, int, int, float]:
     return score.order_key(e["score"], e["kind"], len(e["cards"]), e["waiting_secs"])
 
 
-def _plain_requires(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Rows whose ``requires`` is a list of ints. The server's linked rows carry ``requires`` as dicts
-    (``{"issue", "met", ...}``), which ``effective_priorities`` would otherwise silently ignore."""
-    out: list[dict[str, Any]] = []
-    for row in rows:
-        req = row.get("requires") if isinstance(row, dict) else None
-        if not isinstance(req, list):
-            out.append(row)
-            continue
-        plain = [r["issue"] for r in req if isinstance(r, dict) and isinstance(r.get("issue"), int)]
-        plain += [r for r in req if isinstance(r, int) and not isinstance(r, bool)]
-        out.append({**row, "requires": plain})
-    return out
+_plain_requires = plain_requires
 
 
 def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str, Any]]],
