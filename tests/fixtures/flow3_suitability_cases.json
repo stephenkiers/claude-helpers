@@ -1,0 +1,6 @@
+[
+  {"text": "Make it better", "verdict": "unsure", "ticket_kind": null, "steps": 0},
+  {"text": "Find out why the build is slow and fix it", "verdict": "fit", "ticket_kind": "build", "steps": 0},
+  {"text": "Update the README install section\n\nThe install steps still mention the old Python version. Change the docs to say Python 3.11 and fix the broken link to the setup guide.", "verdict": "fit", "ticket_kind": "build", "steps": 0},
+  {"text": "Login fails with a 500 error after password reset\n\nSteps: reset the password, then log in with the new one. The server returns 500. Expected: the login succeeds.", "verdict": "fit", "ticket_kind": "build", "steps": 0}
+]
