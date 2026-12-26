@@ -11,7 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import suitability  # noqa: E402
+from scripts.flow3 import comments, suitability  # noqa: E402
+from scripts.flow3.provider import Issue, IssueComment  # noqa: E402
 
 h = Harness("flow3 suitability text")
 
@@ -65,5 +66,48 @@ for name, changed in [
     ("leading whitespace", TEXT.replace("The body.", "  The body.")),
 ]:
     h.test_result("text_sha: changes with the " + name, suitability.text_sha(changed) != base)
+
+
+# ticket_text: what gets fingerprinted and judged
+def comment(body: str, association: str = "owner") -> IssueComment:
+    return IssueComment(author="alice", association=association, created="2026-01-01", body=body)
+
+
+def issue(title: str = "Title", body: str = "The body.", said: tuple = ()) -> Issue:
+    return Issue(number=42, title=title, body=body, state="open", depends_on=(), comments=said)
+
+
+MEMBER, OUTSIDER = comment("a member comment"), comment("an outsider comment", "none")
+ticket = issue(said=(MEMBER, OUTSIDER, comment("an org comment", "member")))
+for trust in (False, True):
+    want_text = "Title\n\nThe body.\n\n" + comments.comments_text(ticket.comments, trust, tag="ticket")
+    got_pair = suitability.ticket_text(ticket, trust)
+    h.test_result("ticket_text: layout, trust_org_members=%s" % trust, got_pair == (want_text, False),
+                  "got %r" % (got_pair,))
+
+
+def sha(changed: Issue) -> str:
+    return suitability.text_sha(suitability.ticket_text(changed)[0])
+
+
+base = sha(issue(said=(MEMBER, OUTSIDER)))
+for name, changed_issue in [
+    ("title", issue(title="Other title", said=(MEMBER, OUTSIDER))),
+    ("body", issue(body="The new body.", said=(MEMBER, OUTSIDER))),
+    ("member comment", issue(said=(comment("edited"), OUTSIDER))),
+    ("outsider comment", issue(said=(MEMBER, comment("edited", "none")))),
+    ("added comment", issue(said=(MEMBER, OUTSIDER, comment("one more", "none")))),
+]:
+    h.test_result("ticket fingerprint: changes with the " + name, sha(changed_issue) != base)
+
+for name, changed_issue, truncated in [
+    ("too many member comments", issue(said=(MEMBER,) * (comments.MAX_COMMENTS + 1)), True),
+    ("too many outsider comments", issue(said=(OUTSIDER,) * (comments.MAX_COMMENTS + 1)), True),
+    ("a comment over the limit", issue(said=(comment("x" * (comments.MAX_COMMENT_CHARS + 1)),)), True),
+    ("a comment at the limit", issue(said=(comment("x" * comments.MAX_COMMENT_CHARS),)), False),
+    ("long title and body", issue(title="t" * 40000, body="b" * 40000), False),
+]:
+    got_flag = suitability.ticket_text(changed_issue)[1]
+    h.test_result("ticket_text: truncated for " + name, got_flag is truncated, "got %r" % got_flag)
 
 h.summarize_and_exit()
