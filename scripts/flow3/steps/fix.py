@@ -427,16 +427,20 @@ class _Stage:
         prompt = self.prompt(unit)
         message = "flow3 #%d fix %s: %s" % (ctx.issue, uid, ", ".join(unit["ids"]) or "notes from the merge gate")
         pend = p["pending"]
-        if pend.get("unit") == uid:
+        if pend.get("unit") == uid and pend.get("questions"):
+            # The last run stopped at the question-round cap with these still open: ask them, on a fresh budget.
+            u["asked"] = 0
+            result = work.held_result("fixer", pend.get("session"), pend["questions"])
+        elif pend.get("unit") == uid:
             implement_stage.check_revisit(STAGE, questions.peek_answers(ctx, STAGE))
             answers = questions.take_answers(ctx, STAGE)
-            result, blocked = work.guard_blocked(
+            answered, blocked = work.guard_blocked(
                 work.resume_worker, ctx, "fixer", pend.get("session"), prompt,
                 questions.answers_for_prompt(answers), unit["files"], message, "unit-%s-answers" % uid,
                 done_when=lambda: work.unit_files_touched(ctx, unit["files"], str(u.get("base") or "")))
             if blocked:
                 raise blocked
-            result = cast(CallResult, result)
+            result = cast(CallResult, answered)
             p["pending"] = {}
         else:
             u["base"] = gitops.head_sha(self.wt)
@@ -444,10 +448,12 @@ class _Stage:
             result = work.run_unit_checked(ctx, unit, "fixer", prompt, message, check=False)[0]
         while work.needs_answers(result):
             u["asked"] += 1
+            qs = work.asked_questions(result)
             if u["asked"] > MAX_QUESTION_ROUNDS:
-                raise FlowStop("implement", "the fix for %s kept asking questions instead of finishing" % uid,
-                               tried=["answered %d rounds of questions" % (u["asked"] - 1)])
-            qs = [q for q in (result.output or {}).get("questions") or [] if isinstance(q, dict)]
+                p["pending"] = {"unit": uid, "session": result.session_id, "questions": qs}
+                self.save()
+                raise work.question_cap_stop("implement", "the fix for %s kept asking questions instead of finishing"
+                                             % uid, qs, u["asked"] - 1)
             auto, cards = questions.resolve(ctx, STAGE, qs, owner={
                 "unit": uid, "files": [str(f) for f in unit["files"]], "unit_ids": [uid]}, propose=True,
                 repair=implement_stage.worker_repair(ctx, "fixer", result.session_id, prompt,
@@ -457,6 +463,7 @@ class _Stage:
                 p["phase"] = "waiting_unit"
                 self.save()
                 return None
+            p["pending"] = {}
             result_new, blocked = work.guard_blocked(
                 work.resume_worker, ctx, "fixer", result.session_id, prompt,
                 questions.answers_for_prompt(auto), unit["files"], message, "unit-%s-answers" % uid,

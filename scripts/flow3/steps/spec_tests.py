@@ -221,7 +221,12 @@ def _author_file(ctx: Ctx, plan: Dict[str, Any], i: int, f: str, state: Dict[str
     state["partial"] = f
     _save(ctx, state)
 
-    if state.get("phase") == "waiting" and state.get("file") == f:
+    if state.get("phase") == "capped" and state.get("file") == f:
+        # The last run stopped at the question-round cap with these still open: ask them, on a fresh budget. The
+        # held questions stay saved until they are asked or answered, so a crash here loses none.
+        state["rounds"] = 0
+        result = work.held_result("test_author", state.get("session"), state.get("questions") or [])
+    elif state.get("phase") == "waiting" and state.get("file") == f:
         answers = questions.take_answers(ctx, STAGE)
         state["untested"] = _add_untested(list(state.get("untested") or []), answers)
         result = work.resume_worker(ctx, "test_author", state.get("session"), prompt,
@@ -242,20 +247,24 @@ def _author_file(ctx: Ctx, plan: Dict[str, Any], i: int, f: str, state: Dict[str
     while result is not None and work.needs_answers(result):
         state["rounds"] = int(state.get("rounds") or 0) + 1
         _save(ctx, state)
+        qs = work.asked_questions(result)
         if state["rounds"] > MAX_QUESTION_ROUNDS:
-            raise FlowStop("implement", "the test author kept asking questions instead of writing tests",
-                           tried=["answered %d rounds of questions" % (state["rounds"] - 1)])
-        qs = [q for q in (result.output or {}).get("questions") or [] if isinstance(q, dict)]
+            state.update(phase="capped", file=f, session=result.session_id, questions=qs)
+            _save(ctx, state)
+            raise work.question_cap_stop("implement", "the test author kept asking questions instead of writing tests",
+                                         qs, state["rounds"] - 1)
         auto, cards = questions.resolve(
             ctx, STAGE, qs, propose=True,
             repair=implement.worker_repair(ctx, "test_author", result.session_id, prompt, [f], message,
                                            "spec-tests-repair"))
         state["untested"] = _add_untested(list(state.get("untested") or []), auto)
-        _save(ctx, state)
+        for key in ("phase", "file", "session", "questions"):
+            state.pop(key, None)
         if cards:
             state.update(phase="waiting", file=f, session=result.session_id)
             _save(ctx, state)
             return StageResult("needs_human", {})
+        # Not saved until the worker returns: a stop in between asks any held questions again, and loses none.
         result = work.resume_worker(ctx, "test_author", result.session_id, prompt,
                                     questions.answers_for_prompt(auto), [f], message, "spec-tests-answers",
                                     done_when=written)
