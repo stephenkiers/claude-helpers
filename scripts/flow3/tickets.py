@@ -803,21 +803,65 @@ def priority_of(repo: str, issue: int) -> Priority:
     return PRIORITY_DEFAULT
 
 
-def effective_priorities(rows: Iterable[Ticket]) -> dict[int, Priority]:
-    """{issue: priority} where a ticket's priority is at least the highest priority of any live (not done,
-    not removed) ticket that requires it, directly or through a chain of live tickets. Pure, never stored.
+def plain_requires(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rows whose ``requires`` is a list of ints. The server's linked rows carry ``requires`` as dicts
+    (``{"issue", "met", ...}``), which ``effective_priorities`` would otherwise silently ignore."""
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        req = row.get("requires") if isinstance(row, dict) else None
+        if not isinstance(req, list):
+            out.append(row)
+            continue
+        plain = [r["issue"] for r in req if isinstance(r, dict) and isinstance(r.get("issue"), int)]
+        plain += [r for r in req if isinstance(r, int) and not isinstance(r, bool)]
+        out.append({**row, "requires": plain})
+    return out
+
+
+def priority_origins(rows: Iterable[Ticket]) -> dict[int, tuple[Priority, list[int]]]:
+    """{issue: (effective priority, sorted inherited_from)}. Pure, never stored.
+
+    A ticket's effective priority is at least the highest own priority of any live (not done, not removed)
+    ticket that requires it, directly or through a chain of live tickets. ``inherited_from`` lists the live
+    tickets whose own priority raised it: empty when nothing raised it (effective equals its own priority).
     """
     rows = list(rows)
-    best = {r["issue"]: read_priority(r.get("priority")) for r in rows}
-    live = {r["issue"]: requires_of(r) for r in rows if r.get("state") not in ("done", "removed")}
+    live_ids = {r["issue"] for r in rows if r.get("state") not in ("done", "removed")}
+    own = {r["issue"]: read_priority(r.get("priority")) for r in rows}
+    best: dict[int, int] = dict(own)
+    origins: dict[int, set[int]] = {
+        r["issue"]: ({r["issue"]} if r["issue"] in live_ids else set()) for r in rows
+    }
+    live = {r["issue"]: requires_of(r) for r in rows if r["issue"] in live_ids}
     todo = list(live)
     while todo:
         issue = todo.pop()
         for dep in live.get(issue, []):
-            if dep in best and best[issue] > best[dep]:
+            if dep not in best:
+                continue
+            if best[issue] > best[dep]:
                 best[dep] = best[issue]
+                origins[dep] = set(origins[issue])
                 todo.append(dep)
-    return best
+            elif best[issue] == best[dep]:
+                merged = origins[dep] | origins[issue]
+                if merged != origins[dep]:
+                    origins[dep] = merged
+                    todo.append(dep)
+    out: dict[int, tuple[Priority, list[int]]] = {}
+    for issue, prio in best.items():
+        if prio == own[issue]:
+            out[issue] = (Priority(prio), [])
+        else:
+            out[issue] = (Priority(prio), sorted(origins[issue] - {issue}))
+    return out
+
+
+def effective_priorities(rows: Iterable[Ticket]) -> dict[int, Priority]:
+    """{issue: priority} where a ticket's priority is at least the highest priority of any live (not done,
+    not removed) ticket that requires it, directly or through a chain of live tickets. Pure, never stored.
+    """
+    return {issue: prio for issue, (prio, _) in priority_origins(rows).items()}
 
 
 def occupies_slot(row: dict[str, Any]) -> bool:
@@ -1116,6 +1160,8 @@ __all__ = [
     "remove",
     "priority_of",
     "effective_priorities",
+    "priority_origins",
+    "plain_requires",
     "occupies_slot",
     "next_to_launch",
     "requirement_status",

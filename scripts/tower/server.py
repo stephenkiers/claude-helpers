@@ -37,8 +37,8 @@ from scripts.flow3.paths import flow_home
 from scripts.flow3.state import FlowDir
 from scripts.workflow import check_queue
 
-from . import (addplan, colors, commands, disk, heals, issue_links, lineup, needs, orchestrator, precedents, reader, refs,
-               tickets, timeline, timings)
+from . import (addplan, colors, commands, disk, heals, issue_links, lineup, needs, orchestrator, precedents, readmodel,
+               reader, refs, tickets, timeline, timings)
 from .paths import repo_dir, tower_home
 from .store import LockBusy, atomic_write_json, locked, read_json
 from .supervisor import SupervisorError
@@ -464,6 +464,24 @@ class TowerApp:
                 status = str(row.get("status") or "")
                 by_status[status] = by_status.get(status, 0) + 1
         healed = {repo: heals.overlay(repo, snap, now) for repo, snap in snaps.items()}  # never raises
+        # Ticket read model (readmodel.ticket_read_model): the fields each ticket row carries for the board and the
+        # Needs you page (registry_state, ticket_state, needs_you, held, blocked, blocking, priority_reason, ...).
+        # Each repo's model is computed whole from the same healed snapshot needs.queue reads (one rule, one input),
+        # and only then copied onto its rows; a failing repo keeps today's keys. Hidden repos (`view`) still get values.
+        for repo in repos:
+            if repo in repo_errors:
+                continue
+            try:
+                waiting = needs.waiting_issues(healed[repo])
+                model = readmodel.ticket_read_model(ticket_rows[repo], flows[repo], waiting)
+            except Exception as exc:
+                log.warning("tower: ticket read model of %s failed: %s", repo, exc_line(exc))
+                continue
+            for row in ticket_rows[repo]:
+                issue = row.get("issue")
+                entry = model.get(issue) if isinstance(issue, int) else None
+                if entry is not None:
+                    row.update(entry)
         queue = needs.queue(healed, ticket_rows, view, now, top=ENRICH_LIMIT, with_entries=True)
         for index, entry in enumerate(queue.get("entries") or []):
             repo = entry.get("repo")

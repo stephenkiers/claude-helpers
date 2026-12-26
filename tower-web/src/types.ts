@@ -473,6 +473,32 @@ export interface AddPlan {
   incomplete?: boolean;
 }
 
+/** The lifecycle Tower shows for a ticket (scripts/tower/readmodel.py `ticket_state`). */
+export type TicketState = "not_started" | "running" | "done" | "ready_to_close";
+
+/** Why a ticket needs a human (scripts/tower/readmodel.py `needs_you_kind`). */
+export type NeedsYouKind = "decision" | "problem" | "merge" | "information";
+
+/**
+ * A ticket's priority and where any inherited part comes from (scripts/tower/readmodel.py).
+ * `own` is the stored number; `effective` is the launch priority after inheritance;
+ * `inherited_from` lists only the unfinished tickets (epics included), direct or through a chain, whose own
+ * priority raised this one; ties are all listed, and the list is empty when nothing raised it. It is not a
+ * list of every ticket that requires this one (see `required_by`).
+ */
+export interface PriorityReason {
+  own: number;
+  effective: number;
+  inherited_from: number[];
+}
+
+/** An open epic this ticket belongs to, with the epic's other tickets (scripts/tower/readmodel.py). */
+export interface EpicLink {
+  issue: number;
+  title: string;
+  siblings: number[];
+}
+
 export interface TicketRow {
   issue: number;
   title: string;
@@ -489,8 +515,47 @@ export interface TicketRow {
   /** "epic" for a ticket that requires others and never runs a flow. */
   kind?: "epic" | null;
   added: string;
-  /** "queued", "launched", "launch_failed", "ready_to_close", ... */
+  /**
+   * "queued", "launched", "launch_failed", "ready_to_close", ... Mirrors `registry_state` for existing
+   * readers only. New code reads `registry_state` or `ticket_state`. The follow-up ticket to #1297
+   * moves every reader and removes `state`.
+   */
   state: string;
+  /** The registry's own state value (today's registry values); absent when the read model failed. */
+  registry_state?: string;
+  /** The lifecycle Tower shows; null when unknown; absent when the read model failed. */
+  ticket_state?: TicketState | null;
+  /**
+   * The stage of the newest matching flow (a done flow for a done ticket, otherwise a readable, unfinished
+   * one), or null when there is none.
+   */
+  stage?: string | null;
+  /**
+   * True when a human is needed on this ticket. A launch_failed ticket with no live flow counts (as a
+   * `problem`), since Tower does not launch it again until a human requeues it.
+   */
+  needs_you?: boolean;
+  /** Why a human is needed, when `needs_you` is true; null otherwise. */
+  needs_you_kind?: NeedsYouKind | null;
+  /**
+   * True when a placed hold (ticket, epic or repo) covers this ticket. A shutdown hold does not count,
+   * although it appears in `held_by`.
+   */
+  held?: boolean;
+  /**
+   * True when an unmet requirement blocks this ticket and it is not done or removed; takes precedence
+   * when displayed.
+   */
+  blocked?: boolean;
+  /**
+   * True when this ticket is an unmet requirement of another unfinished ticket and is not itself blocked:
+   * always false when `blocked` is true.
+   */
+  blocking?: boolean;
+  /** Priority with its inheritance source. */
+  priority_reason?: PriorityReason;
+  /** Open epics this ticket belongs to, with their sibling tickets. */
+  epic_links?: EpicLink[];
   attempts?: number;
   last_error?: string;
   /** The holds covering this ticket; empty when none or when it is finished. */
