@@ -49,7 +49,7 @@ MAX_PARALLEL = 4
 NEVER_BY_PRINCIPLE = stakes.NEVER_LOW  # one list (#1117 F29): never settled by a principle or on stakes
 # Keys only the driver sets on a question (never taken from model output); see strip_driver_fields.
 DRIVER_OWNED_FIELDS = ("must_ask", "panel", "low_stakes", "basis_verified", "no_low_stakes", "no_merge",
-                       "private_security")
+                       "private_security", "open_reason", "followup_of")
 # The review step adds this option to a merged card (one covering several findings). Choosing it re-asks the
 # covered findings one by one; it is not a decision and is never written to the principles ledger.
 SPLIT_OPTION = "split"
@@ -2304,8 +2304,9 @@ def _render_card(card: Dict[str, Any], shared_risks: Optional[Set[str]] = None) 
                         str(pick.get("reason") or "").strip().rstrip(".")))
     earlier = card.get("earlier")
     if earlier:
+        whose = "your own words on" if earlier.get("free_text") else "your answer on"
         where = "your stated rule" if earlier.get("source") == "stated" else (
-            "your answer on #%s to \"%s\"" % (earlier.get("issue"), earlier.get("question")))
+            "%s #%s to \"%s\"" % (whose, earlier.get("issue"), earlier.get("question")))
         points = " It points to option `%s` here." % earlier["option_id"] if earlier.get("option_id") else ""
         lines += ["", "**You answered something like this earlier in this epic** (%s, %s): \"%s\".%s %s "
                   "Nothing is applied until you answer."
@@ -3307,8 +3308,9 @@ def _words_card(card: Dict[str, Any], answer: Answer, reading: FreeTextReading, 
                followup={"root": root, "n": n, "of": str(card.get("id") or ""), "added": first["id"],
                          "asked": str(before.get("asked") or card.get("decision") or ""),
                          "words": answer.text, "human": answer.verbatim_path, "read_as": reading["option_id"],
-                         "plan_instead": plan, "asked_why": str(before.get("asked_why") or card.get("why") or "")})
-    for key in ("consensus_eval", "feedback_rounds", "what_changed", "low_stakes", "epic_checked", "epic_tries"):
+                         "plan_instead": plan, "asked_why": str(before.get("asked_why") or card.get("why") or "")},
+               followup_of=str(card.get("id") or ""))
+    for key in ("open_reason", "consensus_eval", "feedback_rounds", "what_changed", "low_stakes", "epic_checked", "epic_tries"):
         new.pop(key, None)
     return new
 
@@ -3351,6 +3353,7 @@ def clarify_card(card: Dict[str, Any], answer: Answer, reading: FreeTextReading)
     new = _words_card(card, answer, reading,
                       {"id": _CLARIFY_YES, "label": "Yes, that is what I meant", "consequence": plan}, plan)
     new["decision"] = "Is this what you meant? I read: %s" % heard
+    new["open_reason"] = "This is what I heard: %s" % heard
     new["why"] = 'You answered in your own words: "%s"' % answer.text
     if new["followup"]["asked_why"]:
         new["why"] += "\n\nWhat was asked: %s" % new["followup"]["asked_why"]
@@ -3431,6 +3434,57 @@ def settle_typed(ctx: Ctx, stage: str, decide: Callable[[Dict[str, Any], FreeTex
                                      "whether this is what you meant: %s" % (cid, card["id"], card["decision"]))
             ctx.flow.event("typed_answer_sent_back", stage=stage, question=cid, card=card["id"])
     return bool(new)
+
+
+def _reply_entry(rows: Sequence[Mapping[str, Any]], card: Mapping[str, Any], now: Optional[Mapping[str, Any]],
+                 successor: Optional[Mapping[str, Any]]) -> Optional[Tuple[str, str]]:
+    """How one card's answer was taken and the person's words for it; None when the reply did not touch the card."""
+    cid = str(card.get("id") or "")
+    if now is None:
+        if successor is None:
+            return None
+        made = successor.get("followup") or {}
+        return ("sent_back" if successor.get("open_reason") else "followup"), str(made.get("words") or "")
+    if now.get("status") != "answered":
+        rounds = now.get("feedback_rounds") or []
+        if len(rounds) <= len(card.get("feedback_rounds") or []):
+            return None
+        return "reposed", str(rounds[-1].get("text") or "")
+    answer = now.get("answer") or {}
+    text, reason = str(answer.get("text") or ""), str(answer.get("reason") or "")
+    if not answer.get("option_id"):
+        return "own_words", text
+    # Only words a model read are "read as" an option: `a - but keep it small` names its option itself.
+    read_keys = {r.get("key") for r in rows if r.get("kind") == "outcome" and r.get("reading")}
+    for row in reversed(rows):
+        if row.get("kind") == "answer" and row.get("question_id") == cid \
+                and row.get("human") == answer.get("verbatim_path") \
+                and (row.get("entry") == "split" or row.get("key") in read_keys):
+            return "read_as", str(row.get("text") or "")
+    if reason and not answer.get("in_group"):
+        return "read_as", reason  # the voice call's quote of the words it read as this option
+    return "option", text
+
+
+def reply_entries(flow: FlowDir, before: Sequence[Mapping[str, Any]],
+                  after: Sequence[Mapping[str, Any]]) -> List[Dict[str, str]]:
+    """
+    What a reply did to each card that was open `before` it, as {question_id, how, text}, for Tower's receipt. `how`
+    is `option` (an option was picked), `read_as` (words read as an option), `own_words` (words passed on with no
+    option; the step reads them later), `sent_back` (a check card asks if the words were heard right), `followup`
+    (a follow-up card asks before acting on them) or `reposed` (asked again with the feedback). `text` is what the
+    person said, or the picked option's label. Cards the reply did not touch have no entry. Reads files, writes none.
+    """
+    rows = record.read_free_text_rows(flow)
+    current = {str(c.get("id")): c for c in after}
+    successors = {str(c["followup_of"]): c for c in after if c.get("followup_of")}
+    entries: List[Dict[str, str]] = []
+    for card in before:
+        cid = str(card.get("id") or "")
+        taken = _reply_entry(rows, card, current.get(cid), successors.get(cid))
+        if taken is not None:
+            entries.append({"question_id": cid, "how": taken[0], "text": taken[1]})
+    return entries
 
 
 def put_back_typed(ctx: Ctx, stage: str, gated: Callable[[str], bool]) -> bool:

@@ -1569,6 +1569,13 @@ check = questions.clarify_card(card, as_answer(card), reading(clear=False))
 h.test_result("check card: asks whether the reading is what was meant, with yes plus the originals",
               check["decision"] == "Is this what you meant? I read: two steps"
               and [o["id"] for o in check["options"]] == ["yes"] + originals and check["must_ask"] is True, repr(check))
+after_check = questions.followup_card(check, as_answer(dict(card, id="t1-words-1")), reading())
+h.test_result("Tower's fields: both cards name the card they came from; only a check card says what was heard",
+              (follow["followup_of"], follow.get("open_reason")) == ("t1", None)
+              and (check["followup_of"], check["open_reason"]) == ("t1", "This is what I heard: two steps")
+              and (after_check["followup_of"], after_check.get("open_reason")) == ("t1-words-1", None), repr(after_check))
+h.test_result("Tower's fields are the driver's: a model cannot set them",
+              not {"open_reason", "followup_of"} & set(questions.strip_driver_fields(check)))
 
 ctx = fresh_batch()
 script([])
@@ -1606,6 +1613,51 @@ except FlowStop:
 card = next(c for c in questions.open_batch(ctx.flow)["cards"] if c["id"] == "t1")
 h.test_result("put back: a failed read is a stop that keeps the typed answer in the batch",
               failed and card["status"] == "answered" and card["answer"]["text"] == "two steps", repr(card))
+
+
+# How a reply was taken, card by card, for Tower's receipt.
+def entries(reply, calls=(), then=None):
+    """reply_entries for one reply to a fresh t1/t2 batch, as {card: (how, text)}. `then(ctx)` runs after it."""
+    c = fresh_batch()
+    before = copy.deepcopy(questions.open_batch(c.flow)["cards"])
+    script(list(calls))
+    questions.apply_reply(c, reply)
+    if then is not None:
+        then(c)
+    got = questions.reply_entries(c.flow, before, questions.open_batch(c.flow)["cards"])
+    return {e["question_id"]: (e["how"], e["text"]) for e in got}
+
+
+def step_reads(action):
+    """The step reading t1's typed answer: `action` is what it decides (questions.FOLLOW, CLARIFY, FOLLOWUP)."""
+    def run(c):
+        script([reader_call(option="a", clear=action != questions.CLARIFY)])
+        questions.settle_typed(c, "plan", lambda card, r: (action, "a" if action == questions.FOLLOW else ""))
+    return run
+
+
+label_b = next(o["label"] for o in follow["options"] if o["id"] == "b")
+voice_reply = {"role": "voice", "output": {
+    "answers": [{"question_id": "t1", "option_id": "b", "answer": label_b, "reason_quote": "the second one for colours",
+                 "confidence": "high"}], "directions": [], "unplaced": []}}
+repose_reply = {"role": "reposer", "output": {"question": q("t1", "architecture", rec="b"), "what_changed": "Now B."}}
+for label, taken, wanted in (
+        ("a bare pick, and an untouched card", entries("t1: b"), {"t1": ("option", label_b)}),
+        ("typed words nobody has read yet", entries("t1: two steps\nt2: b"),
+         {"t1": ("own_words", "two steps"), "t2": ("option", label_b)}),
+        ("typed words read clearly as an option", entries("t1: the first\nt2: b", then=step_reads(questions.FOLLOW)),
+         {"t1": ("read_as", "the first"), "t2": ("option", label_b)}),
+        ("typed words sent back", entries("t1: hmm, maybe\nt2: b", then=step_reads(questions.CLARIFY)),
+         {"t1": ("sent_back", "hmm, maybe"), "t2": ("option", label_b)}),
+        ("typed words at a gate", entries("t1: yes please\nt2: b", then=step_reads(questions.FOLLOWUP)),
+         {"t1": ("followup", "yes please"), "t2": ("option", label_b)}),
+        ("feedback", entries("t1: feedback: think again", [repose_reply]), {"t1": ("reposed", "think again")}),
+        ("a dictated pick", entries("I would take the second one for colours", [voice_reply]),
+         {"t1": ("read_as", "the second one for colours")})):
+    h.test_result("reply entries: %s" % label, taken == wanted, "%r, wanted %r" % (taken, wanted))
+picked_words = entries("t1: a \u2014 but keep it small")
+h.test_result("reply entries: a named option with a remark is a pick, and keeps the remark",
+              picked_words["t1"][0] == "option" and "but keep it small" in picked_words["t1"][1], repr(picked_words))
 
 shown = questions.answers_for_prompt({"t1": Answer("t1", "", "Do neither", "human")})
 h.test_result("answers_for_prompt labels typed words as the decision",
