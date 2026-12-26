@@ -725,6 +725,31 @@ card_x5 = (open_cards(repo_x5, 1) or [{}])[0]
 h.test_result("a free-text ruling matched with high confidence leaves the card open with the ruling as a note",
               (card_x5.get("earlier") or {}).get("ruling_id") == free_x5 and len(open_cards(repo_x5, 2)) == 1
               and LAUNCHED == [] and not any("answered" in ln for ln in lines_x5), "%s %s" % (card_x5.get("earlier"), lines_x5))
+note_x5 = card_x5.get("earlier") or {}
+shown_x5 = "\n".join(questions.render_card(card_x5))
+h.test_result("the note is marked as the person's own words and names no option, though the matcher named one",
+              note_x5.get("free_text") is True and not note_x5.get("option_id")
+              and note_x5.get("answer_text") == "Use timber everywhere", str(note_x5))
+h.test_result("the card shows them as own words on the other ticket, pointing to no option",
+              "your own words on #3" in shown_x5 and "Use timber everywhere" in shown_x5
+              and "It points to option" not in shown_x5, shown_x5)
+prompts_x5 = [c["prompt"] for c in matcher_calls()]
+h.test_result("the matcher is told the ruling is context, not an answer",
+              len(prompts_x5) == 2 and all('"free_text": true' in p and "context only" in p for p in prompts_x5), str(prompts_x5)[-900:])
+
+# The same from a typed answer: the words reach the ledger as typed, and a later overrule that picks an option
+# makes the ruling an ordinary one.
+repo_y5, gid_y5, doc_y5 = _parked_pair("free-text-typed")
+call(["answer", "2", "--repo", repo_y5], stdin="q2: timber, but only indoors\n")
+typed_y5 = epic.read_rulings(repo_y5, gid_y5)[-1]
+h.test_result("a typed answer is kept in the ledger as the person's own words with no option",
+              typed_y5.get("free_text") is True and typed_y5.get("answer") == ""
+              and typed_y5.get("answer_text") == "timber, but only indoors", str(typed_y5))
+rc_y5, out_y5, err_y5 = call(["overrule", "2", "q2", "brick", "--repo", repo_y5, "--reason", "damp site"])
+over_y5 = epic.read_rulings(repo_y5, gid_y5)[-1]
+h.test_result("overruling it with an option drops the own-words mark",
+              rc_y5 == 0 and over_y5.get("answer") == "brick" and "free_text" not in over_y5,
+              "%s %s %s" % (over_y5, out_y5, err_y5))
 wood_x5 = {"id": "wood", "label": "Wood", "consequence": ""}
 h.test_result("only a ruling with a chosen option that agrees may answer a question outright",
               not em._may_apply("architecture", _answered_row("f", 3, "q", "b", answer="", options=False), wood_x5)

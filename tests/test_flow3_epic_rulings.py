@@ -49,6 +49,9 @@ added_later = epic_rulings.backfill(REPO, "epic-2", "f", 2, [picked("q1", "C?")]
 again = epic_rulings.backfill(REPO, "epic-2", "f", 2, [picked("q1", "A?"), picked("q1", "B?"), picked("q1", "C?")])
 h.test_result("option answers to different questions under one reused id and option are all added, once",
               (added, added_later, again) == (2, 1, 0), repr((added, added_later, again)))
+marks = [[r.get("free_text") for r in epic_rulings.read_rulings(REPO, g)] for g in ("epic-1", "epic-2")]
+h.test_result("backfilled answers with no option are marked as the person's own words, picked ones are not",
+              marks == [[True, True], [None, None, None]], repr(marks))
 
 # ---- a nested split: writer and readers agree on the group --------------------------------------------------
 G, C, GRANDCHILD = 100, 101, 102

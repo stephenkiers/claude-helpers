@@ -1708,3 +1708,58 @@ test("searching urgent or priority:urgent does not match an entry by its priorit
   fireEvent.change(searchbox, { target: { value: "parser" } });
   expect(rowOrder()).toEqual(["ticket-alpha-1"]);
 });
+
+describe("a ticket you sent for that comes back about your words", () => {
+  const followed = {
+    "a check card": {
+      followup_of: "q1",
+      open_reason: "This is what I heard: x",
+    },
+    "a follow-up card": { followup_of: "q1" },
+  };
+  // Ticket 12 is ranked last by the server, and its reply is on its way.
+  const step = (twelve: NeedsEntry | null, status = "ok") => {
+    const list = [entry({ issue: 1 }), entry({ issue: 2 })];
+    if (twelve) list.push(twelve);
+    return ui(
+      snap(list, {
+        needs: { top: list, rest: {}, entries: list },
+        commands: { alpha: [record({ status })] },
+      } as Partial<Snapshot>),
+    );
+  };
+  const TOP = ["ticket-alpha-12", "ticket-alpha-1", "ticket-alpha-2"];
+  const RANKED = ["ticket-alpha-1", "ticket-alpha-2", "ticket-alpha-12"];
+
+  test.each(Object.entries(followed))(
+    "%s moves it to the top, whether or not it left the list",
+    (_, over) => {
+      const back = entry({ cards: [card("q1-words-1", over)] });
+      const left = render(step(entry(), "running"));
+      left.rerender(step(null));
+      left.rerender(step(back));
+      expect(rowOrder()).toEqual(TOP);
+      left.unmount();
+
+      const stayed = render(step(entry(), "running"));
+      stayed.rerender(step(back));
+      expect(rowOrder()).toEqual(TOP);
+    },
+  );
+
+  test("an ordinary new question brings it back at its ranked place", () => {
+    const { rerender } = render(step(entry(), "running"));
+    rerender(step(null));
+    rerender(step(entry({ cards: [card("q2")] })));
+    expect(rowOrder()).toEqual(RANKED);
+  });
+
+  test("a follow-up on a ticket you did not send for here is not moved", () => {
+    const list = [entry({ issue: 1 })];
+    const { rerender } = render(ui(snap(list)));
+    rerender(
+      ui(snap([entry({ cards: [card("w", { followup_of: "q1" })] }), ...list])),
+    );
+    expect(rowOrder()).toEqual(["ticket-alpha-1", "ticket-alpha-12"]);
+  });
+});

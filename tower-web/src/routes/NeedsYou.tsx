@@ -80,12 +80,20 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   // paints a frame with the stale order.
   const [storedOrder, setStoredOrder] = useState<string[]>(() => serverKeys);
   const returning = useRef<Set<string>>(new Set());
+  // Tickets asking about the words the reader typed: they go to the top when they come back.
+  const sentBack = new Set(
+    serverList
+      .filter((e) => e.cards.some((c) => c.open_reason || c.followup_of))
+      .map(keyOf),
+  );
+  const comeBack = (list: string[], key: string) =>
+    sentBack.has(key)
+      ? [key, ...list.filter((k) => k !== key)]
+      : insertAtRank(list, key, serverKeys);
   const fresh = serverKeys.filter((k) => !storedOrder.includes(k));
   let order = storedOrder;
   for (const k of fresh) {
-    order = returning.current.has(k)
-      ? insertAtRank(order, k, serverKeys)
-      : [...order, k];
+    order = returning.current.has(k) ? comeBack(order, k) : [...order, k];
   }
   if (fresh.length > 0) setStoredOrder(order);
   // The last entry seen per key, so a row that left the snapshot stays in place (read-only) until Re-sort.
@@ -138,7 +146,7 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
       opened.current.delete(key);
     }
     let next = order.filter((k) => !drop.includes(k));
-    for (const key of rerank) next = insertAtRank(next, key, serverKeys);
+    for (const key of rerank) next = comeBack(next, key);
     setStoredOrder(next);
   });
 
