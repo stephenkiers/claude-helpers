@@ -119,6 +119,7 @@ test("an expanded investigation row explains itself and offers a way on", async 
     investigation.reason,
     "Try instead:",
     "/expert-spike",
+    "Edit the ticket, then run it again to re-check.",
   ]) {
     expect(row).toHaveTextContent(words);
   }
