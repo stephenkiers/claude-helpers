@@ -261,6 +261,10 @@ def write_step_record(flow: FlowDir, stage: str, sections: List[Tuple[str, str]]
     # steps/<nn>-<stage>.md (nn = position in STAGES, from 01). A second call for the same stage appends.
 def save_human(flow: FlowDir, text: str, kind: str = "reply") -> str # writes human/<ts>-<kind>.md verbatim, returns the relative path
 def save_interpretation(flow: FlowDir, human_rel: str, interpretation: Dict[str, Any]) -> None
+def note_free_text(flow: FlowDir, row: Dict[str, Any]) -> str        # one `answer` row in free_text_answers.jsonl; returns its key; a repeat adds nothing
+def note_free_text_outcome(flow: FlowDir, key: str, outcome: str) -> None
+    # one `outcome` row per key: read_as:<option>, sent_back, followup, fact_provided, context_only, unplaced or reposed
+def read_free_text_rows(flow: FlowDir) -> List[Dict[str, Any]]       # both kinds, oldest first, joined by `key`
 def write_decision(flow: FlowDir, card: Dict[str, Any], answer: Answer, stage: str) -> str
     # decisions/<question id>.json (card, answer, stage, ts, "downstream": ""). Returns the relative path.
 def note_downstream(flow: FlowDir, question_id: str, text: str) -> None
