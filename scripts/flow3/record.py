@@ -4,6 +4,7 @@ output paths, and the stop screen. Everything here is written by the driver, nev
 """
 
 import dataclasses
+import hashlib
 import json
 import re
 import shlex
@@ -110,6 +111,70 @@ def save_interpretation(flow: FlowDir, human_rel: str, interpretation: Dict[str,
     src = flow.path / human_rel
     target = src.with_name(src.stem + ".interpretation.json")
     atomic_write_text(target, json.dumps(interpretation, indent=2, sort_keys=True) + "\n")
+
+
+# -- free-text telemetry ---------------------------------------------------------------------
+
+FREE_TEXT_FILE = "free_text_answers.jsonl"
+# The outcomes a free-text answer can have; `read_as:<option>` is the one that carries a value.
+FREE_TEXT_OUTCOMES = ("sent_back", "followup", "fact_provided", "context_only", "unplaced", "reposed")
+_READ_AS = "read_as:"
+
+
+def read_free_text_rows(flow: FlowDir) -> List[Dict[str, Any]]:
+    """
+    Every row of free_text_answers.jsonl, oldest first; [] when nothing was typed. A row's `kind` is `answer` or
+    `outcome`, and the two are joined by `key`. A line that is not a JSON object (a torn write) is skipped.
+    """
+    try:
+        text = (flow.path / FREE_TEXT_FILE).read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return []
+    rows: List[Dict[str, Any]] = []
+    for line in text.splitlines():
+        try:
+            doc = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(doc, dict):
+            rows.append(doc)
+    return rows
+
+
+def _append_free_text(flow: FlowDir, doc: Dict[str, Any]) -> None:
+    """Append `doc` unless a row of the same kind and key is on file. Checked and written under the flow lock."""
+    with flow._locked():
+        if any(r.get("kind") == doc["kind"] and r.get("key") == doc["key"] for r in read_free_text_rows(flow)):
+            return
+        _append(flow.path / FREE_TEXT_FILE, json.dumps(doc, sort_keys=True) + "\n")
+
+
+def note_free_text(flow: FlowDir, row: Dict[str, Any]) -> str:
+    """
+    Keep one typed or dictated answer for analysis. `row` carries stage, batch, question_id ('' when no card was
+    meant), entry (`own` for `<id>: words`, `split` for words the voice call took out of a reply), text, human (the
+    saved reply file), and optionally reading (structured data, stored as given), confidence, and note (why the
+    words could not be placed). Returns the row's key, a hash of batch, question_id and text; a second call for the
+    same key appends nothing.
+    """
+    batch, qid, text = (str(row.get(k) or "") for k in ("batch", "question_id", "text"))
+    key = hashlib.sha256(json.dumps([batch, qid, text]).encode("utf-8")).hexdigest()[:16]
+    _append_free_text(flow, {
+        "kind": "answer", "key": key, "ts": _now().isoformat(), "stage": str(row.get("stage") or ""),
+        "batch": batch, "question_id": qid, "entry": str(row.get("entry") or ""), "text": text,
+        "human": str(row.get("human") or ""), "reading": row.get("reading") or None,
+        "confidence": row.get("confidence") or None, "note": str(row.get("note") or "")})
+    return key
+
+
+def note_free_text_outcome(flow: FlowDir, key: str, outcome: str) -> None:
+    """
+    Append what became of a kept answer: `read_as:<option>` or one of FREE_TEXT_OUTCOMES (ValueError otherwise).
+    Only the first outcome for a key is written.
+    """
+    if outcome not in FREE_TEXT_OUTCOMES and not (outcome.startswith(_READ_AS) and outcome != _READ_AS):
+        raise ValueError("unknown free-text outcome %r" % outcome)
+    _append_free_text(flow, {"kind": "outcome", "key": key, "ts": _now().isoformat(), "outcome": outcome})
 
 
 # -- decisions -------------------------------------------------------------------------------
