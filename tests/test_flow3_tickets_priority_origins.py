@@ -49,6 +49,9 @@ CASES = [
     ("a ticket already at the top priority has an empty list",
      [row(1, 90, 2), row(2, 90)],
      {1: (90, []), 2: (90, [])}),
+    ("tied requirers merged past a ticket that itself requires another reach that ticket's origins too",
+     [row(5, 90, 2), row(4, 90, 2), row(2, 10, 3), row(3, 10)],
+     {2: (90, [4, 5]), 3: (90, [4, 5]), 4: (90, []), 5: (90, [])}),
 ]
 
 for name, rows, expected in CASES:
