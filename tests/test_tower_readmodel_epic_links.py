@@ -48,6 +48,11 @@ def test_epic_links_table():
         ("one removed epic and one live",
          [row(10, "removed", requires=(1, 2), kind="epic"), row(11, requires=(1, 3), kind="epic"), *members],
          {1: [link(11, 3)], 2: []}),
+        ("only in a done epic", [row(10, "done", requires=(1, 2), kind="epic"), *members],
+         {1: [], 2: [], 3: []}),
+        ("a ready_to_close epic is still linked",
+         [row(10, "ready_to_close", requires=(1, 2), kind="epic"), *members],
+         {1: [link(10, 2)], 2: [link(10, 1)], 3: []}),
     ]
     wrong = []
     for label, rows, want in cases:

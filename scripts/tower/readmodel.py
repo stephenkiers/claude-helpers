@@ -12,10 +12,14 @@ from typing import Any, Literal, Mapping, Optional, TypedDict
 from scripts.flow3.tickets import plain_requires, priority_origins, read_priority
 
 
+TicketState = Literal["not_started", "running", "done", "ready_to_close"]
+NeedsYouKind = Literal["decision", "problem", "merge", "information"]
+
+
 class PriorityReason(TypedDict):
     own: int
     effective: int
-    inherited_from: list[int]  # keys from the ticket
+    inherited_from: list[int]  # issues of the live tickets whose own priority raised this one; empty when none did
 
 
 class EpicLink(TypedDict):
@@ -26,10 +30,10 @@ class EpicLink(TypedDict):
 
 class TicketReadModel(TypedDict):
     registry_state: Optional[str]
-    ticket_state: Optional[Literal["not_started", "running", "done", "ready_to_close"]]
+    ticket_state: Optional[TicketState]
     stage: Optional[str]
     needs_you: bool
-    needs_you_kind: Optional[Literal["decision", "problem", "merge", "information"]]
+    needs_you_kind: Optional[NeedsYouKind]
     held: bool
     blocked: bool
     blocking: bool
@@ -38,7 +42,7 @@ class TicketReadModel(TypedDict):
 
 
 # What a waiting item of the human's kind becomes on the ticket row.
-_NEEDS_YOU_KIND: dict[str, str] = {"merge_gate": "merge", "question": "decision", "stop": "problem"}
+_NEEDS_YOU_KIND: dict[str, NeedsYouKind] = {"merge_gate": "merge", "question": "decision", "stop": "problem"}
 _STARTED = ("running", "done", "ready_to_close")
 
 
@@ -76,7 +80,7 @@ def ticket_read_model(rows: list[dict[str, Any]], flows: list[dict[str, Any]],
         if isinstance(flow, dict) and _is_issue(flow.get("issue")):
             flows_of.setdefault(flow["issue"], []).append(flow)
 
-    def own_state(issue: int, row: dict[str, Any]) -> Optional[str]:
+    def own_state(issue: int, row: dict[str, Any]) -> Optional[TicketState]:
         state = row.get("state")
         fl = flows_of.get(issue, [])
         if state == "removed":
@@ -93,7 +97,7 @@ def ticket_read_model(rows: list[dict[str, Any]], flows: list[dict[str, Any]],
             return "running"
         return "not_started"
 
-    def state_of(issue: int, visiting: frozenset[int]) -> Optional[str]:
+    def state_of(issue: int, visiting: frozenset[int]) -> Optional[TicketState]:
         row = by_issue.get(issue)
         if row is None:
             return None
@@ -120,19 +124,25 @@ def ticket_read_model(rows: list[dict[str, Any]], flows: list[dict[str, Any]],
             return None
         return _newest(pool).get("stage") or None
 
-    def kind_of(issue: int, row: dict[str, Any]) -> Optional[str]:
+    def kind_of(issue: int, row: dict[str, Any]) -> Optional[NeedsYouKind]:
         if issue in waiting:
             return _NEEDS_YOU_KIND.get(waiting[issue])
         if row.get("kind") == "epic" and row.get("state") == "ready_to_close":
             return "information"
+        # A failed launch stays failed until a human requeues it, so it needs them, unless a flow is live.
+        live = any(f.get("status") not in ("done", "unreadable") for f in flows_of.get(issue, []))
+        if row.get("state") == "launch_failed" and not live:
+            return "problem"
         return None
 
     blocked = {
-        issue: row.get("kind") != "epic" and any(not met for _, met in _links(row))
+        issue: ticket_state[issue] not in (None, "done") and row.get("kind") != "epic"
+        and any(not met for _, met in _links(row))
         for issue, row in by_issue.items()
     }
 
     def blocking(issue: int) -> bool:
+        # blocking means top level only: a ticket that is itself blocked is reported only as blocked.
         if ticket_state[issue] in (None, "done") or blocked[issue]:
             return False
         for other, row in by_issue.items():
@@ -144,7 +154,7 @@ def ticket_read_model(rows: list[dict[str, Any]], flows: list[dict[str, Any]],
 
     origins = priority_origins(plain_requires(valid))
 
-    epics = sorted((r for r in valid if r.get("kind") == "epic" and r.get("state") != "removed"),
+    epics = sorted((r for r in valid if r.get("kind") == "epic" and r.get("state") not in ("removed", "done")),
                    key=lambda r: r["issue"])
 
     def epic_links_of(issue: int) -> list[EpicLink]:
@@ -164,10 +174,10 @@ def ticket_read_model(rows: list[dict[str, Any]], flows: list[dict[str, Any]],
         kind = kind_of(issue, row)
         result[issue] = TicketReadModel(
             registry_state=row.get("state"),
-            ticket_state=ticket_state[issue],  # type: ignore[typeddict-item]
+            ticket_state=ticket_state[issue],
             stage=stage_of(issue),
             needs_you=kind is not None,
-            needs_you_kind=kind,  # type: ignore[typeddict-item]
+            needs_you_kind=kind,
             held=is_held,
             blocked=blocked[issue],
             blocking=blocking(issue),

@@ -72,7 +72,20 @@ def test_blocked_table():
         ("unmet with no Tower row", [row(1, requires=(99,))], [], {1: True}),
         ("all met", [row(1, requires=(2, 99), met=(2, 99)), row(2, "done")], [], {1: False}),
         ("epic with unmet members", [row(10, requires=(1, 99), kind="epic"), row(1)], [], {10: False}),
+        ("done ticket with an unmet requirement", [row(1, "done", requires=(2,)), row(2)], [], {1: False}),
+        ("removed ticket with an unmet requirement", [row(1, "removed", requires=(2,)), row(2)], [], {1: False}),
     ], "blocked")
+
+
+def test_launch_failed_needs_you():
+    from scripts.tower import readmodel
+
+    out = readmodel.ticket_read_model([row(1, "launch_failed")], [], {})[1]
+    if (out["needs_you"], out["needs_you_kind"]) != (True, "problem"):
+        raise AssertionError(f"launch_failed with no flow: got {out['needs_you']}, {out['needs_you_kind']}")
+    live = readmodel.ticket_read_model([row(1, "launch_failed")], [flow(1, "running")], {})[1]
+    if (live["needs_you"], live["needs_you_kind"]) != (False, None):
+        raise AssertionError("launch_failed with a live flow should not need you")
 
 
 def test_blocking_table():
@@ -129,7 +142,7 @@ def test_blocked_needs_you_and_held_together_and_shutdown_is_not_held():
         raise AssertionError(f"flags: got {flags}, want {want}")
 
 
-for fn in (test_blocked_table, test_blocking_table,
+for fn in (test_blocked_table, test_blocking_table, test_launch_failed_needs_you,
            test_blocked_needs_you_and_held_together_and_shutdown_is_not_held):
     try:
         fn()
