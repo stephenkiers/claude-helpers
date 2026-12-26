@@ -403,28 +403,36 @@ def check(ctx: Ctx, d: Dict[str, Any], settle: Settle, save: Save) -> Optional[S
     return None
 
 
-def take_answer(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer], save: Save) -> None:
-    """Record the human's split choice: `split` splits, keeping any words beside it as directions for the children;
-    anything else (continue, free text) continues as one ticket, keeping the human's words in the record and the
-    journal."""
+def take_answer(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer], save: Save) -> bool:
+    """
+    Record the human's split choice: `split` splits, keeping any words beside it as directions for the children;
+    `continue` goes on as one ticket, keeping the words in the record and the journal. True when the answer names
+    neither (a plan of the person's own, agreed to on a follow-up card): nothing is decided, the proposal is dropped,
+    and the caller must revise the plan with the answer.
+    """
     st = _state(d)
     a = answers.get(plan_split.SPLIT_ID)
+    if a is not None and a.option_id not in ("split", "continue"):
+        st.pop("proposal", None)
+        st.pop("choice", None)
+        save(d)
+        record.journal(ctx.flow, "Plan: nothing was split. The plan is revised with your words: %s" % a.text)
+        return True
     # A grouped approval's reason is the system's text, so only the human's own reason is kept.
-    reason = "" if a is None or a.in_group else a.reason.strip()
+    reason = "" if a is None or a.in_group else (a.reason.strip() or a.words.strip())
     if a is not None and a.option_id == "split":
         st["choice"] = "split"
-        words = reason or ("" if a.option_id else a.text.strip())
-        if words:
-            st["words"] = words
+        if reason:
+            st["words"] = reason
         save(d)
         record.journal(ctx.flow, "Plan: you chose to split the plan into linked tickets.")
-        return
-    words = "" if a is None else (reason or (a.text.strip() if a.option_id != "continue" else ""))
+        return False
     st["choice"] = "continue"
-    if words:
-        st["words"] = words
+    if reason:
+        st["words"] = reason
     save(d)
-    record.journal(ctx.flow, "Plan: the plan goes on as one ticket%s." % (" (you said: %s)" % words if words else ""))
+    record.journal(ctx.flow, "Plan: the plan goes on as one ticket%s." % (" (you said: %s)" % reason if reason else ""))
+    return False
 
 
 def _stop_reason(issue: int, filed: List[Dict[str, Any]], checked: bool = True, record_error: str = "") -> str:

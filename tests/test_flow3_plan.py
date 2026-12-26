@@ -822,6 +822,56 @@ h.test_result("choosing fix here sends the answer back to the synthesis, and not
               res.kind == "done" and len(syn) == 1 and "beyond-b1" in syn[0]["prompt"]
               and "b1" not in ctx.flow.data("plan").get("filed"), repr((res, len(syn))))
 
+def read_words(plan_text, option="", **extra):
+    """The reader's scripted call for a typed answer."""
+    return {"role": "free_text_reader", "output": dict(
+        {"option_id": option, "instruction": plan_text, "clear": True, "heard": plan_text, "plan_instead": plan_text,
+         "pivot": "", "directions": []}, **extra)}
+
+
+# #1232: typed words on a beyond-ticket card file nothing; the follow-up asks first
+ctx = make_ctx()
+script([router()] + experts() + [synth_beyond()])
+plan.run(ctx)
+n_issues = len(list((ctx.provider.data / "issues").glob("*.md")))
+script([read_words("Fix only the exporter half here.")])
+questions.apply_reply(ctx, "beyond-b1: file it, but fix the exporter half here")
+res = plan.run(ctx)
+cards = (questions.open_batch(ctx.flow) or {}).get("cards") or []
+h.test_result("typed words on a beyond-ticket card file nothing, decide nothing and raise the follow-up",
+              res.kind == "needs_human" and [c["id"] for c in cards] == ["beyond-b1-words-1"]
+              and [o["id"] for o in cards[0]["options"]] == ["go_ahead", "fix", "file_it", "leave"]
+              and len(list((ctx.provider.data / "issues").glob("*.md"))) == n_issues
+              and "b1" not in ctx.flow.data("plan")["beyond_out"]
+              and [r["role"] for r in invocations()] == ["free_text_reader"], repr((res, cards))[:600])
+questions.apply_reply(ctx, "beyond-b1-words-1: go_ahead")
+script([synth_done(), AUDIT_PASS])
+res = plan.run(ctx)
+syn = invocations("plan_synthesis")
+h.test_result("go_ahead sends the words and the agreed plan to the synthesis, and still files nothing",
+              res.kind == "done" and len(syn) == 1 and "file it, but fix the exporter half here" in syn[0]["prompt"]
+              and "Fix only the exporter half here." in syn[0]["prompt"]
+              and len(list((ctx.provider.data / "issues").glob("*.md"))) == n_issues, repr((res, len(syn))))
+
+# #1232: typed words never keep a draft plan
+ctx = make_ctx()
+script([router()] + experts() + [synth_asks_with_draft(q("h1", "architecture")), verdict("h1")])
+plan.run(ctx)
+script([read_words("Use A, but behind a flag.")])
+questions.apply_reply(ctx, "h1: sure, but behind a flag")
+res = plan.run(ctx)
+cards = (questions.open_batch(ctx.flow) or {}).get("cards") or []
+h.test_result("typed words beside a draft plan keep nothing and raise the follow-up",
+              res.kind == "needs_human" and [c["id"] for c in cards] == ["h1-words-1"]
+              and not ctx.flow.data("plan").get("draft_kept"), repr((res, cards))[:400])
+questions.apply_reply(ctx, "h1-words-1: go_ahead")
+script([synth_done(), AUDIT_PASS])
+res = plan.run(ctx)
+syn = invocations("plan_synthesis")
+h.test_result("go_ahead there resumes the synthesis with the words instead of keeping the draft",
+              res.kind == "done" and len(syn) == 1 and "sure, but behind a flag" in syn[0]["prompt"]
+              and not ctx.flow.data("plan").get("draft_kept"), repr((res, len(syn))))
+
 # A finding the human answered is not asked again when the resumed synthesis re-lists it with the same id.
 def synth_relist():
     out = synth_beyond()

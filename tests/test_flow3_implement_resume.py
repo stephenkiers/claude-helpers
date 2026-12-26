@@ -228,6 +228,59 @@ h.test_result("answering release lets the blocked worker edit the spec file for 
 h.test_result("the release ends with the attempt", work.released_paths(b.flow) == [] and not work.resume_release_active(b.flow),
               str(b.flow.data("fix_progress")))
 
+def read_words(plan: str, option: str = "", **extra: Any) -> Dict[str, Any]:
+    """The reader's scripted call for a typed answer."""
+    return {"role": "free_text_reader", "output": dict(
+        {"option_id": option, "instruction": plan, "clear": True, "heard": plan, "plan_instead": plan, "pivot": "",
+         "directions": []}, **extra)}
+
+
+# #1232: typed words release nothing and edit no test; the follow-up card asks first
+b = blocked_fixer_box("i-card-words", "cannot edit tests/test_a.py")
+implement.run(b.ctx)
+b.script([read_words("Fix the import in src/a.py and leave the spec test.")])
+questions.apply_reply(b.ctx, "blocked-spec-files: yes, release it")
+res = implement.run(b.ctx)
+card = card_of(b)
+h.test_result("typed 'yes, release it' on a blocked card releases nothing and raises the follow-up",
+              res.kind == "needs_human" and work.released_paths(b.flow) == [] and not b.flow.data("card_release")
+              and card["id"] == "blocked-spec-files-words-1"
+              and [o["id"] for o in card["options"]] == ["go_ahead", "release", "fixed", "stop"]
+              and [x["role"] for x in b.launches()] == ["free_text_reader"], "%s %s" % (res, card))
+b.results("pass")
+b.script([w("unit-u1", "src/a.py", "x = 3\n")])
+questions.apply_reply(b.ctx, "blocked-spec-files-words-1: go_ahead")
+res = implement.run(b.ctx)
+prompts_seen = " ".join(x["prompt"] for x in b.launches())
+h.test_result("go_ahead on the blocked follow-up works to the agreed plan, still with nothing released",
+              res.kind == "done" and work.released_paths(b.flow) == [] and not b.flow.data("card_release")
+              and "yes, release it" in prompts_seen and "Fix the import in src/a.py" in prompts_seen,
+              "%s %s" % (res, labels(b)))
+
+b = mkbox("fu-judge-words", mkplan(two=False))
+b.spec_results("fail", "fail")
+b.script([w("unit-u1", "src/a.py"), judge("test_wrong", "too strict", weakens=True, edit="drop it")])
+implement.run(b.ctx)
+spec_before = b.read("tests/test_a.py")
+b.script([read_words("Return 2 from f and keep the test.")])
+questions.apply_reply(b.ctx, "judge-u1: yes, but make f return 2")
+res = implement.run(b.ctx)
+card = card_of(b)
+h.test_result("typed words on a judge card edit no test, run no fixer and raise the follow-up",
+              res.kind == "needs_human" and b.read("tests/test_a.py") == spec_before
+              and card["id"] == "judge-u1-words-1" and card["options"][0]["id"] == "go_ahead"
+              and {"apply", "keep"} <= {o["id"] for o in card["options"]}
+              and [x["role"] for x in b.launches()] == ["free_text_reader"], "%s %s" % (res, card))
+b.spec_results("pass")
+b.script([w("fix-judged-u1-r1", "src/a.py", "x = 2\n", role="fixer")])
+questions.apply_reply(b.ctx, "judge-u1-words-1: go_ahead")
+kind = outcome(b)
+fixer = next((x["prompt"] for x in b.launches() if x["role"] == "fixer"), "")
+h.test_result("go_ahead on the judge follow-up sends the code fixer the words and the plan, and the test stands",
+              kind == "done" and b.read("tests/test_a.py") == spec_before
+              and "yes, but make f return 2" in fixer and "Return 2 from f and keep the test." in fixer,
+              "%s %s" % (kind, labels(b)))
+
 b = blocked_fixer_box("i-card-stop", "cannot edit tests/test_a.py")
 implement.run(b.ctx)
 questions.apply_reply(b.ctx, "blocked-spec-files: stop")

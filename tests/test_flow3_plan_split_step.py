@@ -300,7 +300,6 @@ h.test_result("after continue: no call and no card, ever again", got is None and
 for label, ans, want, words in (
         ("split", human("split"), "split", None),
         ("continue", human("continue", "Continue as one ticket"), "continue", None),
-        ("free text", human("", "do it as one but be careful"), "continue", "do it as one but be careful"),
         ("no answer", {}, "continue", None)):
     ctx = make_ctx()
     d = plan_data(6)
@@ -308,6 +307,56 @@ for label, ans, want, words in (
     h.test_result("take_answer: %s records %s" % (label, want),
                   d["split"]["choice"] == want and d["split"].get("words") == words
                   and ctx.flow.data("plan")["split"]["choice"] == want, repr(d["split"]))
+
+# #1232: words that chose neither option decide nothing; the plan is revised with them instead
+ctx = make_ctx()
+d = dict(plan_data(6), split={"proposal": GOOD_SPLIT})
+revise = plan_split_step.take_answer(ctx, d, human("go_ahead", "do it as one but be careful"), saver(ctx))
+h.test_result("take_answer: an agreed plan of the person's own records no choice and asks for a revised plan",
+              revise is True and not d["split"].get("choice") and not d["split"].get("proposal"), repr(d["split"]))
+
+def read_words(plan_text, option="", **extra):
+    """The reader's scripted call for a typed answer."""
+    return {"role": "free_text_reader", "output": dict(
+        {"option_id": option, "instruction": plan_text, "clear": True, "heard": plan_text, "plan_instead": plan_text,
+         "pivot": "", "directions": []}, **extra)}
+
+
+ctx = make_ctx()
+script(plan_run_calls(), default={"output": {"advice": ["x"]}})
+plan.run(ctx)
+issues_before = sorted(p.name for p in (ctx.provider.data / "issues").glob("*.md"))
+script([read_words("Drop the last two units and keep one ticket.")])
+questions.apply_reply(ctx, "%s: yes split it but only the first half" % plan_split.SPLIT_ID)
+res = plan.run(ctx)
+cards = (questions.open_batch(ctx.flow) or {}).get("cards") or []
+h.test_result("plan.run: typed words on the split card split and file nothing, and raise the follow-up",
+              res.kind == "needs_human" and [x["id"] for x in cards] == [plan_split.SPLIT_ID + "-words-1"]
+              and [o["id"] for o in cards[0]["options"]] == ["go_ahead", "split", "continue"]
+              and not ctx.flow.data("plan")["split"].get("choice") and ctx.provider.sub_issues(ctx.issue) == []
+              and sorted(p.name for p in (ctx.provider.data / "issues").glob("*.md")) == issues_before
+              and [r["role"] for r in invocations()] == ["free_text_reader"], repr((res, cards)))
+questions.apply_reply(ctx, "%s-words-1: split" % plan_split.SPLIT_ID)
+script([READY_OK])
+stop = stop_of(lambda: plan.run(ctx))
+h.test_result("plan.run: split picked on the follow-up files the tickets like the original card's answer",
+              stop is not None and stop.cls == "split" and len(ctx.provider.sub_issues(ctx.issue)) == 3, repr(stop))
+
+ctx = make_ctx()
+script(plan_run_calls(), default={"output": {"advice": ["x"]}})
+plan.run(ctx)
+script([read_words("Drop the last two units and keep one ticket.")])
+questions.apply_reply(ctx, "%s: only do the first half" % plan_split.SPLIT_ID)
+plan.run(ctx)
+questions.apply_reply(ctx, "%s-words-1: go_ahead" % plan_split.SPLIT_ID)
+script([{"role": "plan_synthesis", "mode": "api_error", "status": 404}])  # enough to see what it was asked
+stop_of(lambda: plan.run(ctx))
+syn = invocations("plan_synthesis")
+h.test_result("plan.run: go_ahead on the person's own plan splits nothing and revises the plan with their words",
+              len(syn) == 1 and "only do the first half" in syn[0]["prompt"]
+              and "Drop the last two units and keep one ticket." in syn[0]["prompt"]
+              and not ctx.flow.data("plan")["split"].get("choice") and ctx.provider.sub_issues(ctx.issue) == [],
+              repr(invocations()))
 
 # ---- an invalid proposal twice: no card, the flow goes on -------------------------------------------
 ctx = make_ctx()

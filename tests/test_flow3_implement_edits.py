@@ -37,7 +37,7 @@ from flow3_implement_common import (  # noqa: E402
 from scripts.flow3 import gitops, heal, questions, runner, spec_weaken  # noqa: E402
 from scripts.flow3.types import CheckRun  # noqa: E402
 from scripts.flow3.types import FlowStop  # noqa: E402
-from scripts.flow3.steps import implement  # noqa: E402
+from scripts.flow3.steps import implement, work  # noqa: E402
 
 
 NEWTIGHT = "def test_old():\n    assert 1 == 1\n    assert 2 == 2\n    assert 3 == 3\n"
@@ -115,6 +115,48 @@ res = implement.run(b.ctx)
 h.test_result("declining keeps the original test and the flow carries on",
               res.kind == "done" and b.read("tests/test_old.py") == OLD
               and b.flow.data("implement")["test_edits"][0]["applied"] is False)
+
+# #1232: typed words apply no edit, even "yes"; the follow-up card asks first.
+def read_words(plan: str, option: str = "", **extra: Any) -> Dict[str, Any]:
+    """The reader's scripted call for a typed answer."""
+    return {"role": "free_text_reader", "output": dict(
+        {"option_id": option, "instruction": plan, "clear": True, "heard": plan, "plan_instead": plan, "pivot": "",
+         "directions": []}, **extra)}
+
+
+b = edit_box("e-words", NEWWEAK, weak)
+implement.run(b.ctx)
+cid = card_of(b)["id"]
+b.script([read_words("Apply the weaker test.", "apply")])
+questions.apply_reply(b.ctx, "%s: yes, release it" % cid)
+res = implement.run(b.ctx)
+card = card_of(b)
+h.test_result("typed 'yes, release it' on an edits card applies no edit and releases no file",
+              res.kind == "needs_human" and b.read("tests/test_old.py") == OLD and work.released_paths(b.flow) == []
+              and not b.flow.data("implement").get("test_edits")
+              and [x["role"] for x in b.launches()] == ["free_text_reader"], "%s %s" % (res, b.flow.data("implement")))
+h.test_result("the edits follow-up offers go_ahead plus the original options",
+              card["id"] == cid + "-words-1" and [o["id"] for o in card["options"]] == ["go_ahead", "apply", "keep"],
+              str(card)[:300])
+b.script([w("unit-u1", "src/a.py")])
+questions.apply_reply(b.ctx, "%s: go_ahead" % card["id"])
+res = implement.run(b.ctx)
+h.test_result("go_ahead on words read as apply then applies the edit",
+              res.kind == "done" and b.read("tests/test_old.py") == NEWWEAK, "%s %s" % (res, labels(b)))
+
+b = edit_box("e-words-plan", NEWWEAK, weak)
+implement.run(b.ctx)
+cid = card_of(b)["id"]
+b.script([read_words("Leave the test and add an alias in the code.")])
+questions.apply_reply(b.ctx, "%s: add an alias instead" % cid)
+implement.run(b.ctx)
+b.script([w("unit-u1", "src/a.py")])
+questions.apply_reply(b.ctx, "%s-words-1: go_ahead" % cid)
+res = implement.run(b.ctx)
+unit = next((x["prompt"] for x in b.launches() if x["label"] == "unit-u1"), "")
+h.test_result("go_ahead on another plan applies no edit and gives the worker the exact words and the plan",
+              res.kind == "done" and b.read("tests/test_old.py") == OLD and "add an alias instead" in unit
+              and "Leave the test and add an alias in the code." in unit, "%s %s" % (res, labels(b)))
 
 # #812: after "keep", a later unit that makes the refused edit is blocked; the kept test ends unchanged.
 plan = mkplan(two=False, edits=EDITS)
