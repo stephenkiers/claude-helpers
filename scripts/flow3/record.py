@@ -9,7 +9,7 @@ import re
 import shlex
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from scripts.flow3 import consensus, gitops
 from scripts.flow3.state import FlowDir
@@ -44,7 +44,7 @@ def journal(flow: FlowDir, text: str) -> None:
 
 # -- human answers ---------------------------------------------------------------------------
 
-HUMAN_ANSWER_VIA = ("reply", "resume", "release", "commit_resume", "merge", "send_back")
+HUMAN_ANSWER_VIA = ("reply", "resume", "release", "commit_resume", "merge", "send_back", "run_anyway")
 
 
 def human_answer(flow: FlowDir, via: str) -> None:
@@ -364,6 +364,55 @@ def protected_dirty(flow: FlowDir, files: Sequence[str]) -> List[str]:
     ]
 
 
+def not_fit_view(flow: FlowDir) -> Optional[Dict[str, Any]]:
+    """What a "not for flow3" stop or row shows: the stored check record, reduced to plain values. The copy prompt
+    is built in code from the repo and issue number only (suitability.copy_prompt), never from model or ticket
+    text. looks_like and suggestion are None when the ticket was declined. None when the flow was never checked."""
+    from scripts.flow3 import suitability  # lazy: suitability loads the model layer, which loads this module's peers
+    rec = suitability.read(flow)
+    if rec is None:
+        return None
+    state = str(rec.get("state") or "")
+    kind = rec.get("ticket_kind") if rec.get("ticket_kind") in suitability.NOT_FIT_KINDS else None
+    shown = kind if state != "declined" else None
+    return {
+        "state": state,
+        "verdict": rec.get("verdict"),
+        "ticket_kind": rec.get("ticket_kind"),
+        "looks_like": suitability.LOOKS_LIKE.get(shown) if shown else None,
+        "reason": suitability.clean_text(str(rec.get("reason") or ""), suitability.REASON_MAX),
+        "suggestion": suitability.SUGGESTION.get(shown) if shown else None,
+        "copy_prompt": suitability.copy_prompt(kind, str(flow.get("repo") or ""), int(flow.get("issue") or 0)),
+        "text_sha": str(rec.get("text_sha") or ""),
+    }
+
+
+def _issue_of(flow: FlowDir) -> int:
+    try:
+        return int(flow.get("issue") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def not_fit_lines(view: Optional[Mapping[str, Any]], issue: int, driver: str) -> List[str]:
+    """The lines a "not for flow3" stop shows in place of a resume command: what it looks like, why, what to try
+    instead, the run-anyway and remove commands, and how to check an edited ticket again. Plain text only."""
+    view = view or {}
+    lines: List[str] = []
+    if view.get("looks_like"):
+        lines.append("Looks like: %s" % view["looks_like"])
+    lines.append("Why: %s" % (view.get("reason") or "no reason recorded"))
+    if view.get("state") == "declined":
+        lines.append("You chose not to build this.")
+    elif view.get("suggestion"):
+        lines.append("Try instead: %s" % view["suggestion"])
+    lines.append("Run anyway: %s run-anyway %d" % (driver, issue))
+    lines.append("Remove from queue: %s remove %d" % (driver, issue))
+    lines.append("")
+    lines.append("Edited the ticket? Run `%s run %d` to check it again." % (driver, issue))
+    return lines
+
+
 def stop_screen(flow: FlowDir) -> str:
     """One screen for a stop: class, what failed, where, evidence, what was tried, how to resume."""
     stop = read_stop(flow)
@@ -381,6 +430,7 @@ def stop_screen(flow: FlowDir) -> str:
     # An unfinished merge, rebase or conflict refuses every resume, so the resume command goes in the Git line instead.
     busy = git_in_progress(flow)
     resume_cmd = str(stop.get("resume_command", "") or "")
+    not_fit = stop.get("cls") == "not_fit"
     blocked = stop.get("blocked")
     if isinstance(blocked, dict):
         needs = str(blocked.get("needs") or "")
@@ -431,6 +481,10 @@ def stop_screen(flow: FlowDir) -> str:
         extra += f"Note:      {STALE_NOTE}\n"
     # Under an unfinished git operation no resume is offered, so the Resume line is left out with the Git line.
     resume_line = "" if busy else f"Resume:    {resume_cmd}{' --commit' if dirty and not refused_protected else ''}\n"
+    if not_fit:
+        # A not-for-flow3 stop has no resume command: the human chooses run anyway, remove, or edits the ticket.
+        from scripts.flow3.inbox import DRIVER  # lazy: inbox imports this module
+        resume_line = "".join(f"{line}\n" for line in not_fit_lines(not_fit_view(flow), _issue_of(flow), DRIVER))
     return (
         f"STOPPED  {flow.name}\n"
         f"\n"

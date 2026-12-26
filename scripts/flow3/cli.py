@@ -335,6 +335,14 @@ def _parser() -> argparse.ArgumentParser:
     p = sub.add_parser("abandon", help="put a stopped flow away so it leaves status and the inbox")
     p.add_argument("issue", type=int)
     _common(p)
+    p = sub.add_parser("run-anyway", help="run a ticket flow3 stopped as not for flow3, once the person says so")
+    p.add_argument("issue", type=int)
+    p.add_argument("--text-sha", dest="text_sha", default=None, metavar="SHA",
+                   help="refuse unless the ticket text is still the text that was checked")
+    _common(p)
+    p = sub.add_parser("remove", help="take a ticket flow3 stopped as not for flow3 off the queue")
+    p.add_argument("issue", type=int)
+    _common(p)
     p = sub.add_parser("merged-elsewhere",
                        help="close a flow whose PR was merged outside flow3; checks the PR itself")
     p.add_argument("issue", type=int)
@@ -1029,7 +1037,13 @@ def cmd_run(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx
     if stopping:
         raise CliError("#%d was not started: %s" % (args.issue, hold.reason_text(stopping)))
     title = _title_for(args, root)
-    flow = FlowDir.create(repo, args.issue, title, root)
+    try:
+        flow = FlowDir.create(repo, args.issue, title, root)
+    except FileExistsError:
+        existing = FlowDir.find(repo, args.issue)
+        if existing is None or not _is_not_fit(existing):
+            raise
+        return _recheck_not_fit(existing, args, root, stages, build_ctx)
     # The marker that makes the worktree stage run the suitability check once. Only a flow created here has it.
     suitability.mark_pending(flow)
     _forget_parked(repo, args.issue)  # a new run replaces whatever an old shutdown recorded
@@ -1045,6 +1059,38 @@ def cmd_run(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx
         # The flag beats an inherited value, and a detached child inherits it.
         os.environ["FLOW3_PRIORITY"] = str(priority)
     return _drive(flow, Event("resume") if args.detach else Event("start"), args.detach, stages, build_ctx)
+
+
+def _is_not_fit(flow: FlowDir) -> bool:
+    """True when the flow is stopped with the not_fit class (the ticket is not for flow3). Never raises."""
+    try:
+        st = flow.flow_state()
+    except Exception:
+        return False
+    return st.status == "stopped" and st.stop is not None and st.stop.cls == "not_fit"
+
+
+def _recheck_not_fit(flow: FlowDir, args: Any, root: Path, stages: Mapping[str, engine.StageFn],
+                     build_ctx: BuildCtx) -> int:
+    """`run N` on an existing not_fit flow. The ticket is read again under the run lock. Unchanged text: the verdict
+    and the commands are printed again, with no model call. Changed text: the check is marked pending and the flow
+    resumes, so the check runs on the new text."""
+    from scripts.flow3 import provider as provider_mod  # lazy, as _title_for does
+    cfg = repoconfig.load(root)
+    try:
+        with nonblocking_flock(flow.path / ".run.lock"):
+            _refuse_unless_not_fit(flow)
+            issue = provider_mod.for_repo(root, cfg).get_issue(args.issue)
+            text, _truncated = suitability.ticket_text(issue, cfg.comments_trust_org_members)
+            changed = suitability.text_sha(text) != str(((suitability.read(flow) or {}).get("text_sha")) or "")
+            if not changed:
+                print("%s: not for flow3 (the ticket is unchanged since it was checked)" % flow.name)
+                print("\n".join(record.not_fit_lines(record.not_fit_view(flow), args.issue, DRIVER)))
+                return 0
+            suitability.mark_pending(flow)
+    except LockHeld:
+        raise FlowBusy("another process is already running %s" % flow.name) from None
+    return _drive(flow, Event("resume"), args.detach, stages, build_ctx)
 
 
 _NOT_LIVE_STATES = ("done", "removed")  # the states effective_priorities treats as not live
@@ -2192,27 +2238,22 @@ def cmd_abandon(args: Any) -> int:
     branch = flow.get("branch")
     repo_root = flow.get("repo_root")
     branch_state = _branch_state(repo_root, str(branch)) if branch else "absent"
-    dest_dir = flow_home() / ABANDONED_DIR / flow.path.parent.name
-    # The timestamp keeps abandoned records of the same issue apart and sortable.
-    dest = dest_dir / ("%s-%s" % (name, time.strftime("%Y%m%d-%H%M%S")))
     try:
         with nonblocking_flock(flow.path / ".run.lock"):
             # The lock file moves with the directory: flock follows the open file, so the held lock
             # stays valid through the rename. The status is read again here, under the lock, because a
             # resume may have started between the first check and taking the lock.
             _refuse_unless_stopped(flow)
-            dest = _free_path(dest)
-            dest_dir.mkdir(parents=True, exist_ok=True)
-            flow.path.rename(dest)
+            dest = _move_aside(flow)
     except LockHeld:
         raise FlowBusy("another process is already running %s" % name) from None
     except FileNotFoundError:
         # Another abandon moved the directory after this process looked it up.
         raise CliError("no flow for issue %d" % args.issue) from None
     except OSError as e:
-        raise CliError("could not move %s to %s: %s; the flow was not moved and is still at %s"
-                       % (flow.path, dest, e, flow.path)) from None
-    _forget_parked(dest_dir.name, args.issue)
+        raise CliError("could not move %s: %s; the flow was not moved and is still at %s"
+                       % (flow.path, e, flow.path)) from None
+    _forget_parked(dest.parent.name, args.issue)
     print("Abandoned %s. Its record was moved to %s." % (name, dest))
     show_branch = branch_state in ("exists", "unknown")
     if worktree_path or show_branch:
@@ -2223,6 +2264,86 @@ def cmd_abandon(args: Any) -> int:
         if show_branch:
             print("  git branch -D %s" % shlex.quote(str(branch)))
     return 0
+
+
+def _move_aside(flow: FlowDir) -> Path:
+    """Move the flow's directory to `<flow home>/_abandoned/<repo>/<name>-<timestamp>` (a free path) and return that
+    path. The caller holds the flow's run lock; the lock file moves with the directory."""
+    dest_dir = flow_home() / ABANDONED_DIR / flow.path.parent.name
+    # The timestamp keeps abandoned records of the same issue apart and sortable.
+    dest = _free_path(dest_dir / ("%s-%s" % (flow.name, time.strftime("%Y%m%d-%H%M%S"))))
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    flow.path.rename(dest)
+    return dest
+
+
+def cmd_run_anyway(args: Any) -> int:
+    """
+    Run a ticket that flow3 stopped as not for flow3, because the person says so. Records an override bound to the
+    text that was judged (the record's text_sha, which --text-sha must match when given), journals it, and resumes
+    detached, as `run --detach` does. It lifts nothing else: holds, dependencies, budget and shutdown stay as they are.
+    Refused unless the flow is a stopped not_fit flow, checked again under the run lock.
+    """
+    flow = _find(args, args.issue)
+    _refuse_unless_not_fit(flow)
+    given = str(args.text_sha or "")
+    try:
+        with nonblocking_flock(flow.path / ".run.lock"):
+            _refuse_unless_not_fit(flow)
+            rec = suitability.read(flow) or {}
+            judged = str(rec.get("text_sha") or "")
+            if given and given != judged:
+                raise CliError("#%d's ticket text changed since it was checked, so this run anyway was refused; run "
+                               "`%s run %d` to check the new text" % (args.issue, DRIVER, args.issue))
+            label = "declined" if rec.get("state") == "declined" else str(rec.get("ticket_kind") or "declined")
+            suitability.write(flow, dict(rec, state="overridden", override_sha=judged))
+            record.journal(flow, "Checked: %s; run anyway by you." % label)
+            record.human_answer(flow, "run_anyway")
+    except LockHeld:
+        raise FlowBusy("another process is already running %s" % flow.name) from None
+    # The lock is released before the detached driver takes it.
+    with _flow_priority(flow):
+        return _detach(flow, ["resume"])
+
+
+def cmd_remove(args: Any) -> int:
+    """
+    Take a ticket that flow3 stopped as not for flow3 off the queue: its flow directory is moved aside as `abandon`
+    does, and its registry row is marked removed. The GitHub issue is not touched. Refused unless the flow is a
+    stopped not_fit flow, checked again under the run lock. Adding the ticket again starts a fresh check.
+    """
+    flow = _find(args, args.issue)
+    try:
+        _refuse_unless_not_fit(flow)
+    except FileNotFoundError:
+        raise CliError("no flow for issue %d" % args.issue) from None
+    repo = str(flow.get("repo"))
+    try:
+        with nonblocking_flock(flow.path / ".run.lock"):
+            _refuse_unless_not_fit(flow)
+            dest = _move_aside(flow)
+    except LockHeld:
+        raise FlowBusy("another process is already running %s" % flow.name) from None
+    except FileNotFoundError:
+        raise CliError("no flow for issue %d" % args.issue) from None
+    except OSError as e:
+        raise CliError("could not move %s: %s; the flow was not removed and is still at %s"
+                       % (flow.path, e, flow.path)) from None
+    try:
+        tickets.remove(repo, args.issue)
+    except KeyError:
+        print("warning: no ticket row for #%d in %s to mark removed" % (args.issue, repo), file=sys.stderr)
+    _forget_parked(repo, args.issue)
+    print("Removed #%d from the queue. Its record was moved to %s." % (args.issue, dest))
+    print("The GitHub issue stays open. Adding it again (`%s run %d`) starts a fresh check."
+          % (DRIVER, args.issue))
+    return 0
+
+
+def _refuse_unless_not_fit(flow: Any) -> None:
+    st = flow.flow_state()
+    if st.status != "stopped" or st.stop is None or st.stop.cls != "not_fit":
+        raise CliError("#%d is not a flow stopped as not for flow3" % int(flow.get("issue") or 0))
 
 
 def _branch_state(repo_root: Any, branch: str) -> str:
@@ -2592,6 +2713,10 @@ def main(argv: Optional[List[str]] = None,
             return cmd_overrule(args)
         if cmd == "abandon":
             return cmd_abandon(args)
+        if cmd == "run-anyway":
+            return cmd_run_anyway(args)
+        if cmd == "remove":
+            return cmd_remove(args)
         if cmd == "wait":
             return cmd_wait(args)
         if cmd == "stop-screen":
