@@ -174,10 +174,28 @@ def resume_refusal(flow: FlowDir, event: Event, build_ctx: Callable[[FlowDir], A
         refusal = _dirty_refusal(flow, event)
         if refusal is not None:
             return refusal, None
+    not_fit = _not_fit_refusal(flow)
+    if not_fit is not None:
+        return not_fit, None
     refusal, notice = _stop_refusal(flow, event, build_ctx)
     if refusal is None and stopped:
         refusal = _dirty_refusal(flow, event)
     return refusal, notice
+
+
+def _not_fit_refusal(flow: FlowDir) -> Optional[str]:
+    """A not_fit stop whose verdict was not overridden is refused on resume: only `run-anyway` or `remove` moves it on.
+    Read-only. None when the stop is not a not_fit stop, or its record is not judged or declined."""
+    from scripts.flow3 import suitability  # imported late: the check imports the model layer
+    state = flow.flow_state()
+    if state.status != "stopped" or state.stop is None or state.stop.cls != "not_fit":
+        return None
+    record_now = suitability.read(flow)
+    if record_now is None or record_now.get("state") not in ("judged", "declined"):
+        return None
+    number = flow.name.split("-", 1)[0]
+    return ("#%s is not something to run in flow3: run `flow3 run-anyway %s` to build it anyway, or "
+            "`flow3 remove %s` to take it off the queue." % (number, number, number))
 
 
 def _dirty_files(flow: FlowDir) -> List[str]:

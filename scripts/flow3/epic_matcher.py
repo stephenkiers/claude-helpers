@@ -207,7 +207,7 @@ def judge_checked(ctx: Ctx, rulings: List[Ruling], view: Dict[str, Any], mode: E
     why = str(out.get("reason") or "").strip()
     kind = str(view.get("kind") or "")
     if (mode == "apply" and confidence == "high" and option is not None and not view.get("must_ask")
-            and _may_apply(kind, ruling, option)):
+            and view.get("human_only") is not True and _may_apply(kind, ruling, option)):
         reason = "Taken from %s. %s" % (_said(ruling), why)
         return Answer(qid, str(option["id"]), str(option.get("label") or ""), "epic",
                       reason=reason.strip(), ruling_id=str(ruling.get("id"))), None, True
@@ -337,7 +337,9 @@ def sweep(doc: Dict[str, Any], build_ctx: BuildCtx, launch: Launch,
             # The batch as read now: apply_epic refuses it if the batch or a card's text has changed since.
             batch = questions.open_batch(flow) or {}
             created = str(batch.get("created") or "")
-            open_cards = [c for c in batch.get("cards") or [] if isinstance(c, dict) and c.get("status") == "open"]
+            # A human-only card (a suitability check card) is never ruled on: only the human answers it.
+            open_cards = [c for c in batch.get("cards") or [] if isinstance(c, dict) and c.get("status") == "open"
+                          and c.get("human_only") is not True]
             texts = {str(c.get("id") or ""): str(c.get("decision") or "") for c in open_cards}
             results: Dict[str, Verdict] = {}
             versions: Dict[str, int] = {}

@@ -24,7 +24,7 @@ from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from scripts.flow3 import detach, driver as driver_mod, engine, epic, hold, inbox, record, repoconfig, voice
 from scripts.flow3 import mainsweep, mustdo, principles, questions, scratch, ticket_metrics, tickets, tower_view, watch
-from scripts.flow3 import agents, shutdown
+from scripts.flow3 import agents, shutdown, suitability
 from scripts.flow3 import profile as profile_mod
 from scripts.flow3 import stages as stages_mod
 from scripts.flow3.engine import FlowBusy
@@ -1030,6 +1030,8 @@ def cmd_run(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx
         raise CliError("#%d was not started: %s" % (args.issue, hold.reason_text(stopping)))
     title = _title_for(args, root)
     flow = FlowDir.create(repo, args.issue, title, root)
+    # The marker that makes the worktree stage run the suitability check once. Only a flow created here has it.
+    suitability.mark_pending(flow)
     _forget_parked(repo, args.issue)  # a new run replaces whatever an old shutdown recorded
     priority = getattr(args, "priority", None)
     if priority is not None:

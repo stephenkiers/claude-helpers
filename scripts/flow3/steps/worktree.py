@@ -7,18 +7,22 @@ fetched base, and the install runs. The base is assumed green (FEEDBACK.md entry
 stop before any model is spent.
 """
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
-from scripts.flow3 import gitops, heal, record
+from scripts.flow3 import gitops, heal, questions, record, suitability
 from scripts.flow3.context import Ctx
-from scripts.flow3.provider import ProviderError
-from scripts.flow3.types import FlowStop, StageResult
+from scripts.flow3.provider import Issue, ProviderError
+from scripts.flow3.types import HUMAN_ANSWER, FlowStop, StageResult
 
 _DONE_STATES = ("closed", "merged")
+# The id of the suitability card, and the two options it offers.
+SUITABILITY_CARD = "suitability"
+BUILD = "build"
+DONT_BUILD = "dont_build"
 
 
-def _check_dependencies(ctx: Ctx) -> List[int]:
-    """Raise FlowStop("dependency") for the first dependency that is not merged. Returns those checked."""
+def _check_dependencies(ctx: Ctx) -> Tuple[List[int], Issue]:
+    """Raise FlowStop("dependency") for the first dependency that is not merged. Returns those checked and the issue."""
     issue = ctx.provider.get_issue(ctx.issue)
     for dep in issue.depends_on:
         try:
@@ -30,7 +34,135 @@ def _check_dependencies(ctx: Ctx) -> List[int]:
             raise FlowStop("dependency", "issue #%d depends on #%d, which is not merged yet (state: %s)"
                            % (ctx.issue, dep, state or "unknown"),
                            tried=["read issue #%d from the provider" % dep])
-    return list(issue.depends_on)
+    return list(issue.depends_on), issue
+
+
+# -- the suitability gate --------------------------------------------------------------------
+
+def _judgement_of(rec: Dict[str, Any]) -> suitability.Judgement:
+    """The judgement a stored record holds (no cause: a stored verdict is not a failed check)."""
+    kind = rec.get("ticket_kind")
+    return suitability.Judgement(verdict=rec.get("verdict"), ticket_kind=kind if kind else None,
+                                 reason=str(rec.get("reason") or ""),
+                                 steps=tuple(str(s) for s in rec.get("steps") or []), cause="")
+
+
+def _record_of(text_sha: str, j: suitability.Judgement, state: str) -> Dict[str, Any]:
+    return {"state": state, "text_sha": text_sha, "verdict": j.verdict, "ticket_kind": j.ticket_kind,
+            "reason": j.reason, "steps": list(j.steps), "override_sha": ""}
+
+
+def _check_card(ctx: Ctx, j: suitability.Judgement) -> Dict[str, Any]:
+    """The human-only card for an unsure or has_human_steps verdict. Built in code, never by a model."""
+    decision = "Should flow3 build this?"
+    if j.verdict == "has_human_steps":
+        why = ("This ticket mixes work flow3 can do with steps only a person can do. The steps:\n"
+               + "\n".join("- %s" % s for s in j.steps))
+        recommended = BUILD
+    else:
+        why = ("The check could not tell what kind of work this ticket asks for. The reason given: \"%s\"."
+               % (j.reason or "none given"))
+        recommended = DONT_BUILD
+    title = str(ctx.flow.get("title") or "")
+    return {
+        "id": SUITABILITY_CARD,
+        "stage": "worktree",
+        "kind": "behaviour",
+        "reversible": True,
+        "ticket": {"issue": ctx.issue, "title": title, "purpose": title, "stage": "worktree"},
+        "decision": decision,
+        "why": why,
+        "options": [
+            {"id": BUILD, "label": "Build it", "consequence": "flow3 continues this ticket as normal."},
+            {"id": DONT_BUILD, "label": "Don't build it",
+             "consequence": "flow3 stops this ticket as not for flow3; you can still run it anyway later."},
+        ],
+        "experts": [{"who": "suitability check", "favours": recommended, "why": why}],
+        "before": {"principles": [], "decisions": []},
+        "recommended": recommended,
+        "while_waiting": "This ticket is parked at worktree; other tickets continue.",
+        "risk": "", "outcome": "", "impact": "", "covers": [], "open_point": "",
+        "panel": False, "reasoning": None, "revisit": None, "principle_pick": None,
+        "themes": ["suitability"], "from_fact": False, "proposal": None, "no_proposal": "",
+        "must_ask": True, "human_only": True, "status": "open", "answer": None,
+    }
+
+
+def _park(ctx: Ctx, j: suitability.Judgement) -> StageResult:
+    """Save the human-only card for this verdict and wait for the answer."""
+    questions.save_human_cards(ctx, "worktree", [_check_card(ctx, j)])
+    return StageResult("needs_human")
+
+
+def _act(ctx: Ctx, j: suitability.Judgement) -> Optional[StageResult]:
+    """Carry out a verdict: None to continue, a stop for not_fit, a parked card for unsure or has_human_steps."""
+    if j.verdict == "fit":
+        return None
+    if j.verdict == "not_fit":
+        raise FlowStop("not_fit", "Not something to run in flow3: looks like %s. %s"
+                       % (suitability.LOOKS_LIKE[str(j.ticket_kind)], j.reason))
+    return _park(ctx, j)
+
+
+def _fresh_check(ctx: Ctx, text: str, truncated: bool, text_sha: str) -> suitability.Judgement:
+    """One check on this text; the record is stored before the verdict is acted on."""
+    j = suitability.judge(ctx, text, truncated)
+    suitability.write(ctx.flow, _record_of(text_sha, j, "judged"), cause=j.cause, error=j.error)
+    return j
+
+
+def _answered(ctx: Ctx, rec: Dict[str, Any], text: str, truncated: bool, text_sha: str,
+              answer: Any) -> Optional[StageResult]:
+    """The card was answered. The answer counts only for the text that was judged."""
+    if rec.get("text_sha") != text_sha:
+        ctx.flow.event("suitability", note="answer discarded: ticket changed", text_sha=text_sha,
+                       judged_sha=rec.get("text_sha"))
+        return _act(ctx, _fresh_check(ctx, text, truncated, text_sha))
+    option = str(getattr(answer, "option_id", "") or "")
+    if option == BUILD:
+        suitability.write(ctx.flow, dict(rec, state="overridden", override_sha=text_sha))
+        ctx.flow.event(HUMAN_ANSWER, stage="worktree", question=SUITABILITY_CARD, option=BUILD)
+        return None
+    if option == DONT_BUILD:
+        suitability.write(ctx.flow, dict(rec, state="declined"))
+        ctx.flow.event(HUMAN_ANSWER, stage="worktree", question=SUITABILITY_CARD, option=DONT_BUILD)
+        raise FlowStop("not_fit", "Not something to run in flow3: you chose not to build this.")
+    note = str(getattr(answer, "text", "") or "").strip() if not option else ""
+    if not note:
+        return _act(ctx, _judgement_of(rec))  # no written answer: the card is asked again
+    j = suitability.judge(ctx, text, truncated, note=note)
+    suitability.write(ctx.flow, _record_of(text_sha, j, "judged"), cause=j.cause, error=j.error)
+    ctx.flow.event(HUMAN_ANSWER, stage="worktree", question=SUITABILITY_CARD, option="", note=note[:200])
+    if j.verdict == "fit":
+        return None
+    return _park(ctx, j)
+
+
+def _suitability_gate(ctx: Ctx, issue: Issue) -> Optional[StageResult]:
+    """
+    The one check a new flow gets (docs/tower/USING.md "not for flow3"). Returns None to continue, or the parked
+    result when a human-only card waits. Raises FlowStop("not_fit") for a not-fit ticket. Old flows (no record) skip it.
+    """
+    rec = suitability.read(ctx.flow)
+    if rec is None:
+        return None
+    text, truncated = suitability.ticket_text(issue, ctx.cfg.comments_trust_org_members)
+    text_sha = suitability.text_sha(text)
+    state = rec.get("state")
+    if state == "overridden" and rec.get("override_sha") == text_sha:
+        return None
+    batch = questions.open_batch(ctx.flow)
+    if batch is not None and batch.get("stage") == "worktree" and any(
+            c.get("id") == SUITABILITY_CARD for c in batch.get("cards") or []):
+        if any(c.get("status") == "open" for c in batch["cards"]):
+            return StageResult("needs_human")
+        answer = questions.take_answers(ctx, "worktree").get(SUITABILITY_CARD)
+        return _answered(ctx, rec, text, truncated, text_sha, answer)
+    if state in ("judged", "declined") and rec.get("text_sha") == text_sha:
+        if state == "declined":
+            raise FlowStop("not_fit", "Not something to run in flow3: you chose not to build this.")
+        return _act(ctx, _judgement_of(rec))
+    return _act(ctx, _fresh_check(ctx, text, truncated, text_sha))
 
 
 def run(ctx: Ctx) -> StageResult:
@@ -39,7 +171,10 @@ def run(ctx: Ctx) -> StageResult:
     if done.get("base_check") in ("passed", "skipped") and ctx.flow.get("worktree"):
         return StageResult("done", {})
 
-    deps = _check_dependencies(ctx)
+    deps, issue = _check_dependencies(ctx)
+    parked = _suitability_gate(ctx, issue)
+    if parked is not None:
+        return parked
 
     base = ctx.cfg.base
     base_ref = "origin/%s" % base

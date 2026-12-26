@@ -48,7 +48,7 @@ MAX_PARALLEL = 4
 # A principle may never answer these (PLAN.md section 6).
 NEVER_BY_PRINCIPLE = stakes.NEVER_LOW  # one list (#1117 F29): never settled by a principle or on stakes
 # Keys only the driver sets on a question (never taken from model output); see strip_driver_fields.
-DRIVER_OWNED_FIELDS = ("must_ask", "panel", "low_stakes", "basis_verified", "no_low_stakes", "no_merge",
+DRIVER_OWNED_FIELDS = ("must_ask", "human_only", "panel", "low_stakes", "basis_verified", "no_low_stakes", "no_merge",
                        "private_security")
 # The review step adds this option to a merged card (one covering several findings). Choosing it re-asks the
 # covered findings one by one; it is not a decision and is never written to the principles ledger.
@@ -1556,6 +1556,9 @@ def _decide(ctx: Ctx, q: Dict[str, Any], text: str, by_id: Dict[str, Principle],
     answers they have already given in this flow (_reuse_by_rule, then _reuse_by_matcher, #1118), then whether it
     is low stakes with a verified basis (_low_stakes, #1118, #1117; merged cards too), then against the answers in
     the same epic (docs/tower/USING.md "Epic groups")."""
+    if q.get("human_only") is True:
+        # A suitability card: no principle, scout, rule, low-stakes basis, epic ruling or matcher answers it.
+        return _Outcome(question=q)
     out = _decide_alone(ctx, q, text, by_id, owner, stage, sources, cache, propose)
 
     def open_single() -> bool:
@@ -1676,7 +1679,7 @@ def _decide_alone(ctx: Ctx, q: Dict[str, Any], text: str, by_id: Dict[str, Princ
                   cache: Optional[Dict[str, Any]] = None, propose: bool = False) -> _Outcome:
     out = _Outcome(question=q)
     cache = cache if cache is not None else {}
-    if q.get("must_ask") is True:
+    if q.get("must_ask") is True or q.get("human_only") is True:
         # The driver built this card for the human: no principle, scout or default answers it. Only _decide may still
         # settle it, with the human's own earlier answer (_reuse_by_rule) or a verified low-stakes basis (_low_stakes).
         return out
@@ -1852,6 +1855,16 @@ def open_batch(flow: FlowDir) -> Optional[Dict[str, Any]]:
     if batch is not None and batch.get("status") == "open":
         return batch
     return None
+
+
+def save_human_cards(ctx: Ctx, stage: str, cards: List[Dict[str, Any]]) -> None:
+    """Park a stage on cards the step built itself, for the human alone (`human_only`). Nothing resolves them: the
+    batch is saved as it is, with no automatic answers, and the stage waits for the answer."""
+    batch = {"stage": stage, "created": _now(), "status": "open", "cards": cards, "auto": {}}
+    with _batch_lock(ctx.flow):
+        _save_batch(ctx.flow, batch)
+    record.journal(ctx.flow, "Waiting for you at %s: %s." % (
+        stage, ", ".join("%s (%s)" % (c["id"], c.get("kind", "")) for c in cards)))
 
 
 def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optional[Repair] = None,
