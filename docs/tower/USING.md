@@ -169,6 +169,12 @@ A ticket's `epic` field is the epics that require it (`#100 Title`), so the `epi
 match by number or title. The tickets an epic requires share answers (see
 [Epic groups](#epic-groups-shared-answers-and-rules)). The earlier free-text epic label is gone.
 
+Each ticket row's `epic_links` lists the open epics that require it. Each link gives the epic's `issue`
+and `title`, and `siblings`, the epic's other tickets. An epic's own `ticket_state` is worked out from
+its members (the tickets it requires, following nested epics): `ready_to_close` when every requirement is
+met, `running` when any member is launched, has a live flow, or is finished (done, or met outside Tower),
+and `not_started` when no member has started.
+
 ### Requires and related
 
 `--requires` lists the issues that must be finished before this one launches. A requirement is met
@@ -178,7 +184,7 @@ orchestrator looks up the open requirements' issue states in one batched call pe
 queued ticket has a requirement no done flow meets, and saves the result to
 `$TOWER_HOME/<repo>/issue_states.json`; the server reads that file and never calls GitHub. If the lookup
 fails, the orchestrator logs a warning and treats every requirement it could not check as unmet, so a
-ticket never launches early. A ticket whose unmet requirement has a stopped flow is reported as blocked.
+ticket never launches early. The launcher reports a ticket whose unmet requirement has a stopped flow as blocked, in its own launch report; this is separate from the `blocked` field in the ticket row.
 A met requirement stays on the row; the board strikes it through.
 
 `--related` lists issues that are related but impose no order. It never affects launching and is not
@@ -193,6 +199,31 @@ computed on read and never stored) and `related`; `/api/flow` carries the same t
 five (with `issue`) for the other two. A row
 written before #783 with `depends_on` loads as `requires` and is rewritten in the new shape on the next
 change to the registry.
+
+### Ticket row fields (#1297)
+
+Each row of the snapshot's `tickets` list also carries these fields. A repo whose read model failed
+omits them, so every reader must treat them as optional.
+
+- `registry_state`: the registry's own state value (today's registry values).
+- `ticket_state`: the lifecycle Tower shows: `not_started`, `running`, `done` or `ready_to_close`.
+  It is null when unknown.
+- `state`: kept only for existing readers, and mirrors `registry_state`. New code reads `registry_state`
+  or `ticket_state`. The follow-up ticket to #1297 removes `state`.
+- `stage`: the flow's stage, or null when the ticket has no flow.
+- `needs_you` and `needs_you_kind`: whether a human is needed, and why. The kinds are `decision` (a
+  question card), `problem` (a stop), `merge` (a merge gate) and `information`. A dead run counts as a
+  stop. A stop that Tower is still retrying does not count. A ready-to-close epic counts as `information`.
+- `held`: true when a hold covers the ticket.
+- `blocked` and `blocking`: a not-done ticket is `blocked` when one of its requirements is unmet, and
+  `blocking` when it is an unmet requirement of another unfinished ticket. Epic membership counts for
+  neither. Both still pass on priority. When a ticket is displayed, `blocked` takes precedence over the
+  other flags; the server keeps reporting `needs_you` and `held` as they are.
+- `priority_reason`: `{own, effective, inherited_from}`. `own` is the stored number, `effective` is the
+  launch priority after inheritance, and `inherited_from` lists the unfinished tickets that require this
+  one. See "Requires and related" above for how priority is inherited.
+- `epic_links`: the open epics this ticket belongs to, each with `issue`, `title` and `siblings` (the
+  epic's other tickets). See Epics above.
 
 Adding an issue that a `/flow3 run` started depends on its flow directory. If the flow is still live,
 Tower adopts the row, records its priority, `--requires` and `--related` lists, and leaves the running flow alone;

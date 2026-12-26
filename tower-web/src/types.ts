@@ -471,6 +471,30 @@ export interface AddPlan {
   incomplete?: boolean;
 }
 
+/** The lifecycle Tower shows for a ticket (scripts/tower/readmodel.py `ticket_state`). */
+export type TicketState = "not_started" | "running" | "done" | "ready_to_close";
+
+/** Why a ticket needs a human (scripts/tower/readmodel.py `needs_you_kind`). */
+export type NeedsYouKind = "decision" | "problem" | "merge" | "information";
+
+/**
+ * A ticket's priority and where any inherited part comes from (scripts/tower/readmodel.py).
+ * `own` is the stored number; `effective` is the launch priority after inheritance;
+ * `inherited_from` lists the unfinished tickets that require it, directly or through a chain.
+ */
+export interface PriorityReason {
+  own: number;
+  effective: number;
+  inherited_from: number[];
+}
+
+/** An open epic this ticket belongs to, with the epic's other tickets (scripts/tower/readmodel.py). */
+export interface EpicLink {
+  issue: number;
+  title: string;
+  siblings: number[];
+}
+
 export interface TicketRow {
   issue: number;
   title: string;
@@ -487,8 +511,32 @@ export interface TicketRow {
   /** "epic" for a ticket that requires others and never runs a flow. */
   kind?: "epic" | null;
   added: string;
-  /** "queued", "launched", "launch_failed", "ready_to_close", ... */
+  /**
+   * "queued", "launched", "launch_failed", "ready_to_close", ... Mirrors `registry_state` for existing
+   * readers only. New code reads `registry_state` or `ticket_state`. The follow-up ticket to #1297
+   * moves every reader and removes `state`.
+   */
   state: string;
+  /** The registry's own state value (today's registry values); absent when the read model failed. */
+  registry_state?: string;
+  /** The lifecycle Tower shows; null when unknown; absent when the read model failed. */
+  ticket_state?: TicketState | null;
+  /** The flow's stage, or null when the ticket has no flow. */
+  stage?: string | null;
+  /** True when a human is needed on this ticket. */
+  needs_you?: boolean;
+  /** Why a human is needed, when `needs_you` is true; null otherwise. */
+  needs_you_kind?: NeedsYouKind | null;
+  /** True when a hold covers this ticket. */
+  held?: boolean;
+  /** True when an unmet requirement blocks this ticket; takes precedence when displayed. */
+  blocked?: boolean;
+  /** True when this ticket is an unmet requirement of an unfinished ticket. */
+  blocking?: boolean;
+  /** Priority with its inheritance source. */
+  priority_reason?: PriorityReason;
+  /** Open epics this ticket belongs to, with their sibling tickets. */
+  epic_links?: EpicLink[];
   attempts?: number;
   last_error?: string;
   /** The holds covering this ticket; empty when none or when it is finished. */
