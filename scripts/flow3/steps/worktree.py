@@ -7,7 +7,7 @@ fetched base, and the install runs. The base is assumed green (FEEDBACK.md entry
 stop before any model is spent.
 """
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, cast
 
 from scripts.flow3 import gitops, heal, questions, record, suitability
 from scripts.flow3.context import Ctx
@@ -42,7 +42,7 @@ def _check_dependencies(ctx: Ctx) -> Tuple[List[int], Issue]:
 def _judgement_of(rec: Dict[str, Any]) -> suitability.Judgement:
     """The judgement a stored record holds (no cause: a stored verdict is not a failed check)."""
     kind = rec.get("ticket_kind")
-    return suitability.Judgement(verdict=rec.get("verdict"), ticket_kind=kind if kind else None,
+    return suitability.Judgement(verdict=cast(suitability.Verdict, rec.get("verdict")), ticket_kind=kind if kind else None,
                                  reason=str(rec.get("reason") or ""),
                                  steps=tuple(str(s) for s in rec.get("steps") or []), cause="")
 

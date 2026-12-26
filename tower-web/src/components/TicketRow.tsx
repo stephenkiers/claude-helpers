@@ -481,7 +481,7 @@ export function NotFitBlock(props: {
         </button>
       </div>
       <p className="text-xs text-slate-500">
-        Edited the ticket? Remove it and add it again to check it again.
+        Edit the ticket, then run it again to re-check.
       </p>
       <CommandState
         phase={runCmd.phase !== "idle" ? runCmd.phase : removeCmd.phase}

@@ -62,7 +62,7 @@ def _ctx(flow_dir: Path) -> Ctx:
     try:
         cfg = repoconfig.load(ROOT)
     except repoconfig.ConfigError:
-        cfg = repoconfig.parse(repoconfig.render({}))  # no flow.yaml here: the defaults
+        cfg = repoconfig.parse(repoconfig.render({"check": {"full": "true"}}))  # no flow.yaml here: the defaults
     flow = FlowDir(flow_dir)
     (flow_dir / "state.json").write_text(json.dumps({"repo": "suitability-eval", "issue": 0, "title": "eval",
                                                      "repo_root": str(ROOT), "worktree": "", "data": {}}))
