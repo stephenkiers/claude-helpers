@@ -322,7 +322,10 @@ export function FlowDetail({
           </p>
         ) : null}
         {d.shutdown_skip && d.status !== "done" ? (
-          <p data-testid="detail-shutdown-skip" className="text-sm text-amber-800">
+          <p
+            data-testid="detail-shutdown-skip"
+            className="text-sm text-amber-800"
+          >
             Not restarted after shutdown: {d.shutdown_skip}
           </p>
         ) : null}

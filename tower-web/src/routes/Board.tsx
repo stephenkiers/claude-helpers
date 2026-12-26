@@ -265,7 +265,8 @@ export function Board() {
       const n = epicNumber(i.epic);
       if (n === null) continue;
       const key = `${i.repo}#${n}`;
-      if (!found.has(key)) found.set(key, { repo: i.repo, epic: n, label: i.epic });
+      if (!found.has(key))
+        found.set(key, { repo: i.repo, epic: n, label: i.epic });
     }
     return [...found.values()];
   })();
