@@ -343,12 +343,24 @@ several questions, argues with the framing, and adds instructions nobody asked a
 
 1. The reply is saved verbatim first (`human/<timestamp>.md`), before anything interprets it.
 2. One call (`voice.py`) reads the reply against the open cards and returns, per question: the answer,
-   the reason in the human's own words (quoted), and a confidence. It also returns **directions**:
+   the reason in the human's own words (quoted), and a confidence. A line `<card-id>: <option-id>` or
+   `<card-id>: <words>` names its card, so it needs no such call. It also returns **directions**:
    anything said that is not an answer to a card ("and stop adding wrappers around everything").
 3. The interpretation is shown back in a few lines. Confident items proceed immediately. Only
    an item the call could not place, or a contradiction, is asked again.
 4. Each answer becomes a decision record (section 8). Each direction is binding on every later step
    of that flow, is shown at the merge gate with how it was honoured, and is a candidate principle.
+
+A typed answer is the decision. It is never silently dropped, and it never silently grants anything:
+
+- At a gate, and wherever an issue would be filed, typed words grant nothing. A **follow-up card** quotes
+  them, says "This is what we're going to do instead: ...", and offers `go_ahead` beside the original options.
+- On review and fact cards a clear reading is followed. An unclear one changes nothing and raises a
+  **check card**, "Is this what you meant?".
+- Everywhere else the step receives the words as the decision. An agent that doubts them raises a new
+  question that quotes them; it does not override them.
+- In an epic, typed words with no option chosen appear on similar cards as context and are never applied.
+- `free_text_answers.jsonl` in the flow keeps each typed answer and what became of it.
 
 `flow3 say <flow> "<text>"` gives a direction at any time, not only when asked. It reaches the next
 step that starts; a running step is not interrupted.
