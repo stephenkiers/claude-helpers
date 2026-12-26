@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional
 
-from scripts.flow3 import tickets
+from scripts.flow3 import awake, tickets
 from scripts.flow3.paths import flow_home, repo_dir
 from scripts.flow3.types import FlowState, StopInfo, epoch_or_none
 from scripts.workflow.fsutil import LockHeld, atomic_write_text, nonblocking_flock
@@ -325,6 +325,11 @@ class FlowDir:
         """Append one line to events.jsonl: ts (UTC ISO-8601), kind, then the fields."""
         row: Dict[str, Any] = {"ts": _now_iso(), "kind": kind}
         row.update(fields)
+        slept_ms = awake.slept_since_last_event()
+        if slept_ms:
+            row["slept_before_ms"] = slept_ms
+            print("flow3: the machine slept about %d s before this %s event" % (slept_ms // 1000, kind),
+                  file=sys.stderr)
         line = (json.dumps(row, sort_keys=False, default=str) + "\n").encode("utf-8")
         with self._locked():
             fd = os.open(str(self.path / "events.jsonl"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)

@@ -468,6 +468,14 @@ def trust_prompt_showing(screen: str) -> bool:
     return "quick safety check" in text or "trust this folder" in text
 
 
+def keep_awake_line() -> str:
+    """A launch.sh line that stops the Mac idle-sleeping while the agent runs (`$$` becomes claude on exec)."""
+    if os.environ.get("CLAUDE_CAFFEINATE") == "0":
+        return ""
+    binary = os.environ.get("CLAUDE_CAFFEINATE_BIN") or (shutil.which("caffeinate") if sys.platform == "darwin" else None)
+    return f"{shlex.quote(binary)} -i -s -w $$ >/dev/null 2>&1 &\n" if binary else ""
+
+
 def cmd_launch(args: argparse.Namespace) -> int:
     run_dir = Path(args.run_dir).resolve()
     try:
@@ -490,6 +498,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
     launch_sh.write_text(
         "#!/bin/sh\n"
         f"cd {shlex.quote(worktree)} || exit 1\n"
+        f"{keep_awake_line()}"
         f"exec {' '.join(shlex.quote(part) for part in argv)}\n",
         encoding="utf-8",
     )

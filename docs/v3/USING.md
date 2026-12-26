@@ -580,10 +580,13 @@ the UTC date of the finish, not your local date. Each column:
   never includes time waiting on you or idle time, so ticket cost and duration can be compared on active time alone.
 - **You**: from a card being raised (park, or a stop that needs you) or the merge gate until the flow runs again. It
   measures you, not the ticket, since you may be doing other work.
-- **Idle**: limit waits (a stop, a retry sleep inside the run, or a wait on the shared back-off before a call starts, counted once where they overlap; if that wait's event cannot be
+- **Idle**: time the machine slept during a model call (each `call` event records `slept_ms`, beside `wall_ms`,
+  `slot_wait_ms` and `api_retries`; sleep between events, such as during a check, is stamped on the next event as `slept_before_ms`), limit waits (a stop, a retry sleep inside the run, or a wait on the shared back-off before a call starts, counted once where they overlap; if that wait's event cannot be
   written, the call still waits and runs, and the wait goes uncounted), merge-contended
   stops, and dead-driver gaps. A dead driver is idle even when the flow is later closed with `merged-elsewhere`.
   A limit sleep counts as idle only while no other call of the flow was running.
+- **Asleep** minutes (`asleep_min`): how long the machine slept while the flow was running. It is taken out of Active and
+  counted in Idle. Runs from before this was recorded show 0, whether or not they slept.
 - **Check** and **Queue** minutes: driver-run checks and the merge-line wait. They are part of Active and also shown on
   their own.
 - **Tries**: attempts, including abandoned ones.
@@ -594,6 +597,13 @@ the UTC date of the finish, not your local date. Each column:
 
 `-` means not measured, never zero. A merged-elsewhere wait ends when the close command ran. The figures feed no routing
 or budget.
+
+## Keeping the Mac awake
+
+`run`, `resume`, `answer`, `reply`, `release`, `merge`, `drive` and `main-check` hold the Mac awake with
+`caffeinate -i -s` for as long as the process lives, and `/cowboy-coder` does the same for its build agent.
+Closing the lid on battery still sleeps the machine. `CLAUDE_CAFFEINATE=0` turns the hold off. Time the
+machine slept anyway is recorded (`asleep_min` above) and printed to `driver.log`.
 
 ## Answering
 
