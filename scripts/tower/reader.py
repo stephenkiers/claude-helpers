@@ -125,7 +125,8 @@ def hold_cover(repo: str) -> Callable[[Any], List[Dict[str, Any]]]:
 
 def snapshot(repo: str) -> Dict[str, Any]:
     """Flows, open questions (full cards), merge gates, stops and holds for one repo, as plain data."""
-    out: Dict[str, Any] = {"repo": repo, "flows": [], "questions": [], "merge_gates": [], "stops": []}
+    out: Dict[str, Any] = {"repo": repo, "flows": [], "questions": [], "merge_gates": [], "stops": [],
+                           "human_steps": []}
     holds, covering = _load_holds(repo)
     out["holds"] = [h.to_dict() for h in holds]
     for flow in _flow_dirs(repo):
@@ -136,9 +137,15 @@ def snapshot(repo: str) -> Dict[str, Any]:
             if row["repo"] and row["repo"] != repo:
                 continue
             item = inbox.item_for(flow, row, events)
+            view = inbox.steps_view(flow) or {}
         except Exception as exc:  # a bad flow must not hide the others
             out["flows"].append(inbox.unreadable_row(flow.name, repo, exc))
             continue
+        # Step counts and steps_only on the flow row: the Board's "your turn (n/m)" card and the waits read them.
+        row["steps_total"] = int(view.get("total") or 0)
+        row["steps_done"] = int(view.get("done") or 0)
+        row["steps_open"] = int(view.get("open") or 0)
+        row["steps_only"] = bool(view.get("steps_only") or row.get("steps_only"))
         if item is not None and item[0] == "stops":
             row["stop_cls"] = item[1].get("cls")  # the Board tells a parked (held) stop from one to act on
             if item[1].get("cls") == "not_fit":  # the Board's card shows the same "not for flow3" tag
@@ -158,7 +165,7 @@ def snapshot(repo: str) -> Dict[str, Any]:
             skipped = inbox.not_restarted(repo, issue)
             if skipped is not None:
                 row["shutdown_skip"] = skipped
-    for key in ("questions", "merge_gates", "stops"):
+    for key in ("questions", "merge_gates", "stops", "human_steps"):
         out[key].sort(key=lambda r: str(r.get("since") or ""))
     return out
 

@@ -36,7 +36,10 @@ from .tickets import PRIORITY_DEFAULT, effective_priorities, epic_labels, read_p
 from .util import parse_iso
 
 # Within one ticket the most actionable item wins.
-_KIND_SOURCE = (("merge_gates", "merge_gate"), ("questions", "question"), ("stops", "stop"))
+_KIND_SOURCE = (("merge_gates", "merge_gate"), ("questions", "question"), ("stops", "stop"),
+                ("human_steps", "human_steps"))
+# Kinds whose entry carries the steps view (the merge gate and a stop too, when their flow has steps).
+_STEPS_KINDS = ("merge_gate", "human_steps", "stop")
 
 
 _parse = parse_iso
@@ -82,6 +85,9 @@ def put_away(kind: str, item: dict[str, Any], repo: str) -> dict[str, Any]:
         why = "Its driver died while running, so the flow is not marked stopped and cannot be put away from here."
     elif kind == "merge_gate":
         why = "It is at the merge gate, so it still has a decision open and cannot be put away from here."
+    elif kind == "human_steps":
+        why = ("It is waiting on steps for you to do, so it cannot be put away from here. "
+               "Finish or drop those steps first.")
     else:
         why = "It has a question open, so it cannot be put away from here."
     return {"can": False, "why": why + " If its pull request was merged, this closes it:",
@@ -201,6 +207,8 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
             }
             if kind == "merge_gate":
                 best[issue]["head"] = item.get("head")
+            if kind in _STEPS_KINDS:
+                best[issue]["steps"] = item.get("steps")  # the steps view; its since is the park time
             if skipped is not None:
                 best[issue]["shutdown_skip"] = skipped
             if group != "needs":

@@ -412,6 +412,10 @@ of the `max_running` slots, and nothing is sent while the repo is paused.
 | A stop of class `merge-contended` | `resume` once the stop is 2 min old | once per stop, twice per ticket for the class |
 | Every card of a parked ticket is answered but no driver picked it up | send `answered` after a 60 second grace | twice per batch of questions |
 | The answered heal is used up and the ticket is still parked | shown in Needs you as a stop, `answered but not resumed` | - |
+| Every blocking human step is done or dropped but no driver picked the ticket up | send `answered`; once the tries are used up, show it in Needs you as stalled | twice per ticket while it waits on those steps |
+
+Tower also refreshes the human-step checklists of waiting tickets; if one refresh times out, that run stops and
+the rest wait for the next one.
 
 A resume you make by hand is not counted and does not reset the count. A send counts only when flow3
 reports success (a dry run sends nothing). A `limit` stop records when the limit resets (`resets_at` in its
@@ -716,9 +720,51 @@ A row stays until you remove it. Tower never removes it automatically, even when
 When the check cannot tell, the row asks "Should flow3 build this?" with **Build it**, **Don't build it**, or your
 own answer. Your answer applies only to the text the check judged; if the ticket changes, the check runs again.
 
+## Human steps rows
+
+A ticket whose issue has a `## Human steps` checklist (see [the flow3 guide](../v3/USING.md#human-steps)) shows
+the steps on its row and card. The row says **your turn (n/m)** on the board, where n is the steps done or
+dropped and m the total (plain **your turn** while only the panel waits), and the collapsed row says "3 things for you to do, 1 done" (3 is the total). Expanding it shows
+one count line, "1 of 3 done". A step dropped as no longer needed counts as finished and is named:
+"2 of 3 done (1 dropped)". The row, the card label and the checklist use the same count. A stopped card shows
+the checklist too when expanded.
+
+Each step shows what to do, what to bring back (**Bring back:**), and its timing: **before the build** (the
+default) or **before the merge**. Each open step has:
+
+- **Done**: a step that asks for something shows a "paste result here" box with "Paste the result to finish",
+  and **Done** works once there is text in it. A result is kept on this machine only. The box says "Don't paste secrets. This stays on this machine. It goes to this ticket's plan and build, and nowhere else. On a steps-only ticket the box says nothing will use the result."
+  A private key or a GitHub token is refused. Tower does not show a stored result again.
+- **Do it with Claude**: copies a prompt with the step and the ticket. Claude shows you what it will record and
+  waits for a clear yes. It then records the step with one command, which you can also run yourself.
+- **Drop...**: asks for a reason. On a steps-only ticket, dropping the last step also asks whether the ticket is
+  **Finished** or **Not happening**.
+
+A box ticked on GitHub shows "ticked in the issue". The step stays open until you click **Done** once.
+A step removed from the issue stays, marked "no longer in the issue", until you drop it. A done step can be
+**Reopen**ed while its gate has not passed.
+
+While a ticket waits on its steps or at the merge gate, the checklist refreshes from the issue about every two
+minutes. `step list` refreshes it at once.
+An edit to the issue adds steps and never completes or removes one, even while the ticket waits for you before
+the build or at the merge gate.
+
+**The steps panel.** It is asked when the check found steps the checklist does not list (on a `mixed` ticket
+too), or when a ticket with listed steps is an errand, or the check cannot tell, or the body is only the
+checklist. The panel asks **Is there also something to build?** with **Build it**, **Only these steps**, and **Don't build**, and
+**Confirm**. The check's extra steps appear in "The check found these steps", which you can keep or remove. A
+checklist-only ticket skips the check and goes straight to the panel. The answer applies only to the ticket
+text it was asked about.
+
 ## Merge gates
 
 Expanding a merge-gate card shows a recap above the buttons:
+
+- **Merge checklist.** A ticket with human steps shows the steps before the Merge button. While a step is
+  open, Merge is off: "Merge is off: 1 step left for you". Steps done here appear with their timing.
+- **Changed-code warning.** A step done before the merge is kept. If the code changed since you did it, it shows
+  "The code changed since you did this". It is only a reminder: you can merge anyway, or use **Reopen** and do
+  the step again, which means pasting the result again. Nothing is sent by this warning.
 
 - A verdict. Red: the base branch already has a commit naming the issue, or the branch conflicts with it.
   Amber: review findings left unfixed, a failed check, a branch that moved since ship, or something that

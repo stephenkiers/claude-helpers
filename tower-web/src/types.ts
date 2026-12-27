@@ -24,7 +24,11 @@ export type CommandKind =
   | "hold"
   | "release"
   | "run_anyway"
-  | "remove_not_fit";
+  | "remove_not_fit"
+  | "step_done"
+  | "step_drop"
+  | "step_reopen"
+  | "step_confirm";
 
 export type HoldScope = "ticket" | "epic" | "repo";
 
@@ -81,7 +85,68 @@ export function isNotFit(
 
 /** A whole number 0-100 (scripts/flow3/tickets.py); higher runs first. */
 export type Priority = number;
-export type NeedsKind = "question" | "merge_gate" | "stop";
+export type NeedsKind = "question" | "merge_gate" | "stop" | "human_steps";
+
+/** When a step has to be done: before the build starts, or before the merge. */
+export type StepWhen = "before_build" | "before_merge";
+/** Where a step stands. */
+export type StepStatus = "open" | "done" | "dropped";
+/** Who recorded a step. */
+export type StepVia = "person" | "claude_session";
+/** How a ticket's steps end it: build it too, only the steps, or not at all. */
+export type StepBuild = "build" | "steps_only" | "dont_build";
+/** What a last drop says the ticket's outcome is. */
+export type StepOutcome = "finished" | "not_happening";
+
+/** One step a person does by hand (scripts/flow3/human_steps.py `view`). */
+export interface HumanStep {
+  id: string;
+  text: string;
+  /** What to bring back, or null when nothing is asked. */
+  asks: string | null;
+  when: StepWhen;
+  source: "issue" | "check";
+  status: StepStatus;
+  reason: string | null;
+  via: StepVia | null;
+  ticked_in_issue: boolean;
+  in_issue: boolean;
+  /** True when a stored result exists; the result itself is never sent to Tower. */
+  has_result: boolean;
+  can_reopen: boolean;
+  /** A done before-the-merge step whose code changed after it was done. */
+  stale: boolean;
+}
+
+/** A step the suitability check found, waiting for the human's confirmation. */
+export interface HumanStepProposalItem {
+  id: string;
+  text: string;
+  asks: string | null;
+  when: StepWhen;
+}
+
+export interface HumanStepsProposal {
+  found: HumanStepProposalItem[];
+  preselect_build: boolean;
+  /** True when more steps were found than are listed. */
+  more: boolean;
+}
+
+/** GET flow human steps (scripts/flow3/human_steps.py `view`). */
+export interface HumanStepsView {
+  /** The gate the flow is parked on, or null. */
+  gate: StepWhen | null;
+  total: number;
+  done: number;
+  dropped: number;
+  open: number;
+  steps_only: boolean;
+  /** Lines flow3 could not read, shown as they are. */
+  notes: string[];
+  proposal: HumanStepsProposal | null;
+  steps: HumanStep[];
+}
 
 export interface CardOption {
   id: string;
@@ -248,6 +313,8 @@ export interface NeedsEntry {
   last_answer?: string;
   /** Set on a not_fit stop entry: why flow3 will not run it. */
   suitability?: Suitability | null;
+  /** The human-steps view when kind is 'human_steps'. */
+  steps?: HumanStepsView | null;
   /** A stop whose branch has commits made after it stopped (flow3 inbox), so its evidence may be out of
    * date. Not the board rows' age-based `stale`. */
   stale?: boolean;
@@ -500,6 +567,22 @@ export interface CommandPayloads {
   /** Run a not_fit ticket anyway; `text_sha` is the judged text it was checked on. */
   run_anyway: { issue: number; text_sha: string };
   remove_not_fit: { issue: number };
+  /** Record a step done; `result` only when the step asks for one. */
+  step_done: { repo: string; issue: number; step: string; result?: string };
+  step_drop: {
+    repo: string;
+    issue: number;
+    step: string;
+    reason: string;
+    outcome?: StepOutcome;
+  };
+  step_reopen: { repo: string; issue: number; step: string };
+  step_confirm: {
+    repo: string;
+    issue: number;
+    keep: string[];
+    build: StepBuild;
+  };
 }
 
 /** GET /api/hold-preview: what a hold would cover, and any hold already in place. */
@@ -633,7 +716,12 @@ export interface AddPlan {
 export type TicketState = "not_started" | "running" | "done" | "ready_to_close";
 
 /** Why a ticket needs a human (scripts/tower/readmodel.py `needs_you_kind`). */
-export type NeedsYouKind = "decision" | "problem" | "merge" | "information";
+export type NeedsYouKind =
+  | "decision"
+  | "problem"
+  | "merge"
+  | "information"
+  | "your_steps";
 
 /**
  * A ticket's priority and where any inherited part comes from (scripts/tower/readmodel.py).
@@ -720,6 +808,8 @@ export interface TicketRow {
   shutdown_skip?: string;
   /** Set on a ticket flow3 should not run (a not_fit stop). */
   suitability?: Suitability | null;
+  /** Issues this ticket waits on for its human steps ("waiting on #N: your steps"); empty when none. */
+  waits_on_steps: number[];
 }
 
 export interface TimelineRow {

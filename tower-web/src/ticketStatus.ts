@@ -66,6 +66,8 @@ export function needsYouLabel(
       return launchFailed ? "launch failed" : "stopped";
     case "information":
       return "ready to close";
+    case "your_steps":
+      return "your turn";
     default: {
       const never: never = kind;
       return never;
@@ -78,6 +80,7 @@ export const ENTRY_STATUS: Record<NeedsKind, string> = {
   question: "waiting_human",
   merge_gate: "merge_gate",
   stop: "stopped",
+  human_steps: "waiting_human",
 };
 
 /** The notification and search words for each needs-you kind (kept so keys do not change). */
@@ -86,4 +89,5 @@ export const KEY_OF_KIND: Record<NeedsYouKind, NeedsKind | "information"> = {
   merge: "merge_gate",
   problem: "stop",
   information: "information",
+  your_steps: "human_steps",
 };

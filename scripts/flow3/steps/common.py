@@ -1,14 +1,15 @@
 """Small read-only helpers shared by the stages."""
 
-import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import yaml  # type: ignore[import-untyped]
 
-from scripts.flow3 import codepin, gitops, record
+from scripts.flow3 import codepin, gitops, human_steps, record
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import ProviderError
+from scripts.flow3.sanitize import sanitize_body  # noqa: F401  (re-exported: the steps call common.sanitize_body)
+from scripts.flow3.types import FlowStop
 
 REVIEWERS_DIR = Path(__file__).resolve().parents[3] / "reviewers"
 
@@ -31,23 +32,6 @@ def is_final_failure(reason: str) -> bool:
     return any(marker in reason for marker in FINAL_FAILURE_MARKERS)
 
 
-def sanitize_body(text: str) -> str:
-    """
-    Sanitize text by removing @mentions and closing keywords so they won't be evaluated by the provider.
-    This prevents inadvertent issue closing or mentions when the body is shared in an issue.
-
-    - Neutralizes @mentions by replacing @ with [at]
-    - Removes closing keywords (fixes, closes, resolves, etc.) followed by issue number (#digit)
-    """
-    if not text:
-        return text
-    # Neutralize @mentions by replacing @ with [at]
-    text = re.sub(r"@(\w+)", r"[at]\1", text)
-    # Remove closing keywords: fixes, closes, resolves followed by #number
-    text = re.sub(r"(?i)\b(?:fix|fixes|fixed|close|closes|closed|resolve|resolves|resolved)\s+#\d+", "", text)
-    return text
-
-
 def file_map(root: Path, limit: int = 400) -> str:
     """Tracked files under `root`, one per line, cut at `limit` with a note."""
     files = [f for f in gitops.git(["ls-files"], root).splitlines() if f]
@@ -67,6 +51,33 @@ def persona_text(entry: Dict[str, Any]) -> str:
     return codepin.read_text(REVIEWERS_DIR / str(entry.get("file")))
 
 
+def corrupt(exc: Exception) -> FlowStop:
+    """A corrupt human-steps record never passes a gate: the stop names the record and waits for a person."""
+    return FlowStop("environment", "the human steps record for this ticket is corrupt, so no gate can pass: %s"
+                    % exc, tried=["read the human steps record"])
+
+
+def guard(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Call a human_steps function; a corrupt record becomes an environment stop, never a silent pass."""
+    try:
+        return fn(*args, **kwargs)
+    except human_steps.StepError as exc:
+        raise corrupt(exc)
+
+
+def guard_issue_text(ctx: Ctx, title: str, body: str) -> None:
+    """
+    Stop before an issue is created or its text edited when the title or body carries a stored human-step result.
+    The stop names the step ids, never the value, and is resumable once the text is changed.
+    """
+    hits = human_steps.private_hits(ctx.flow, "%s\n%s" % (title, body))
+    if hits:
+        ctx.flow.event("private_hit", where="issue", steps=list(hits))
+        raise FlowStop("environment", "the issue text carries a stored result for human step %s; nothing was "
+                       "written to the issue" % ", ".join(hits), tried=["checked the title and body"],
+                       resumable=True)
+
+
 def file_issue(ctx: Ctx, key: str, title: str, body: str, what: str) -> Dict[str, Any]:
     """
     File a follow-up issue the human chose to track separately.
@@ -78,6 +89,7 @@ def file_issue(ctx: Ctx, key: str, title: str, body: str, what: str) -> Dict[str
     Provider failures (ProviderError, or a provider without issue creation) and OSError from the draft write are caught here, so
     they never stop the flow. Any other exception from the provider propagates.
     """
+    guard_issue_text(ctx, title, body)
     try:
         number = ctx.provider.create_issue(title, body)
         record.journal(ctx.flow, "Filed follow-up #%s for %s: %s" % (number, what, title))

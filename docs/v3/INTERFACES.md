@@ -689,6 +689,94 @@ Snapshot (`scripts/tower/needs.py`): `entry["suitability"] = record.not_fit_view
 and Needs You entries, `{}` when the flow has no check record; fields `state, verdict, ticket_kind, looks_like,
 reason, suggestion, copy_prompt, text_sha` (`looks_like` and `suggestion` null when declined).
 
+## human_steps.py, the step commands, and driver results (ADR-0032)
+
+Human steps are errands a person does before the build or the merge. The module is
+`scripts/flow3/human_steps.py`. Every function is pure unless it takes a `FlowDir`; each `FlowDir` call is one
+locked update.
+
+- `Step`: `@dataclass(frozen=True)` with `id, text, asks, when` (`before_build` | `before_merge`), `source`
+  (`issue` | `check`), `status` (`open` | `done` | `dropped`), `at, result, reason, ticked_in_issue, in_issue,
+  head, via` (`person` | `claude_session`).
+- `StepError(ValueError)`: the message is shown to the user and never contains a result.
+- `split_body(body) -> (body_without_section, section_text_or_'')`; `checklist_only(body) -> bool`: true when the
+  section has at least one step and nothing else but blank lines, headings, HTML comments and `Depends on #N`.
+- `parse(body) -> (steps, notes)`: steps in order, plus notes about lines it could not read.
+- `step_id(text, asks, when) -> str`: short hash of the whitespace- and case-normalised values.
+- `merge_parsed(existing, parsed)`: adds only. Never completes, reopens or removes a step.
+- `blocking(steps, gate, *, steps_only=False)`: `before_build` gives open before-build steps, or every open step
+  when steps_only; `before_merge` gives every open step.
+- `needs_panel(verdict, ticket_kind, *, listed, found, checklist_only) -> bool`: true when `found > 0`, or when
+  `listed > 0` and any of `checklist_only`, `ticket_kind == 'human_action'`, `verdict == 'unsure'`.
+- `is_stale(step, ship_head) -> bool`: true for a done before-merge step when `ship_head` is non-empty and
+  `step.head` differs (including `None`).
+- `mark_done(steps, id, result, *, now, head=None, via='person')`, `mark_dropped(steps, id, reason, *, now)`,
+  `mark_open(steps, id)`: pure. Raise `StepError` for an unknown id, a missing required result, an oversize or
+  secret-shaped result, or an empty reason. Done on a done step returns it unchanged.
+- `secret_shape(text) -> Optional[str]`: a plain name such as "a private key" or "a GitHub token", else `None`.
+  Never returns the text.
+- `Book`: `@dataclass(frozen=True)` with `steps, proposal, build` (`build` | `steps_only` | `dont_build`),
+  `asked_sha, removed, parked, passed, outcome, notes, inherited`; property `steps_only` is `build == 'steps_only'`.
+  `proposal` is `{'found': [...], 'preselect_build': bool, 'more': bool}` while the panel waits. `inherited` holds a
+  split child's parent results, each `{'parent', 'step', 'text', 'result'}`.
+- `load(flow) -> Book`: empty when nothing is stored; `StepError` when the record is corrupt, which every gate
+  treats as blocked.
+- `sync(flow, issue) -> Book`: reads `issue.title` and `issue.body`; adds new steps only. A `None` or empty body
+  leaves the store untouched.
+- `propose(flow, found, *, preselect_build, text_sha, more=False) -> Book`: `found` items are
+  `{'do', 'bring_back', 'when'}`. No change when `text_sha == asked_sha` and the panel is waiting or answered;
+  a new `text_sha` stores a new proposal and clears `build`. Found steps already present or in `removed` are left out.
+- `confirm(flow, keep, build) -> Book`: stores `build`, moves kept steps in with `source: check`, adds the rest to
+  `removed`, clears the proposal. `StepError` when no panel is waiting, for an unknown id, or for `steps_only`
+  when no step would be open or done.
+- `complete / drop / reopen(flow, ...) -> Book`: one locked update each. `drop` raises `StepError` while a panel
+  waits and takes `outcome` (`finished` | `not_happening`). `reopen` raises once the step's gate has passed.
+- `enter_gate(flow, gate) -> blocking steps`: under one lock, with `steps_only=book.steps_only`. Blocking steps or a
+  waiting panel set `parked=gate`; otherwise it clears `parked` and records the gate as passed.
+- `ready(flow) -> bool`: parked on `before_build`, no panel waiting, and no blocking `before_build` step.
+- `view(flow) -> Optional[dict]`: `None` when there are no steps and no proposal. Else `gate, total, done, dropped,
+  open, steps_only, notes, proposal, steps` (each with `id, text, asks, when, source, status, reason, via,
+  ticked_in_issue, in_issue, has_result, can_reopen, stale`). Never contains a result.
+- `results_block(flow) -> str`: `''` with no results; else a random-tag fenced block that says its content is data.
+  It includes the inherited results.
+- `private_hits(flow, text) -> ids`: steps, whatever their status, whose stored result (12 or more characters,
+  whitespace-normalised) occurs in `text`; an inherited result is reported as `inherited-<parent>-<i>`. Used by
+  `guard_issue_text` before an issue or PR write.
+- `claude_prompt(flow, step_id) -> str`: the step, bring-back text and the fenced ticket, with the instruction to get
+  a clear yes first. Ends with `step done <issue> <step id> --confirmed`.
+- `check_actor(env, action, *, confirmed=False) -> 'person' | 'claude_session'`: `StepError` when `FLOW3_ROLE` is set,
+  for any action. When `CLAUDECODE` is set, `'claude_session'` only for `done` with `confirmed=True`, else `StepError`.
+  Otherwise `'person'`. No model call, heal or resume may call `done`.
+
+The flow3 step command (`scripts/flow3/cli.py`):
+`python3 -m scripts.flow3 step list|sync|done|drop|reopen|confirm|prompt <issue> [<step id>] [--confirmed] [--reason TEXT] [--outcome finished|not_happening] [--keep ID ...] [--build build|steps_only|dont_build]`.
+`done` reads the result from stdin. `list` and `sync` read the issue again first and add new steps. A refusal is a
+non-zero exit and a plain message.
+
+Driver (`scripts/flow3/driver.py`): `stage_done` on `worktree` with `{'steps_only': True}` gives status `done` and
+`Action('finish')`. `stage_done` on `merge` with `{'human_steps': True}` gives stage and status `merge_gate` and
+`Action('merge_gate')`.
+
+`requirement_status` (`scripts/flow3/tickets.py`): unchanged, except that a done flow row with `steps_only: True`
+is met, with `why` `closed`.
+
+Tower commands (`scripts/tower/commands.py`): `step_done {repo, issue, step, result?}`, `step_drop {repo, issue, step,
+reason, outcome?}`, `step_reopen {repo, issue, step}`, `step_confirm {repo, issue, keep: string[], build}`.
+
+Gateway (`scripts/tower/flow3cli.py`): `step_done(repo, issue, step, result=None)`, `step_drop(repo, issue, step,
+reason, outcome=None)`, `step_reopen(repo, issue, step)`, `step_confirm(repo, issue, keep, build)`,
+`step_prompt(repo, issue, step)`, `step_sync(repo, issue)`; each returns a dict. The result goes on stdin, never as
+an argument.
+
+Heals (`scripts/tower/heals.py`): `STEP_SYNC_SECS = 120`. `heals.run` calls `gateway.step_sync(repo, issue)` for each
+flow waiting on steps or at `merge_gate`, with or without steps, at most once per `STEP_SYNC_SECS` per issue.
+
+Server (`scripts/tower/server.py`): `GET /api/step-prompt?repo=<repo>&issue=<n>&step=<id>` returns `{"prompt": string}`,
+with the same token check as the other `/api` reads.
+
+Web (`tower-web/src/types.ts`, `tower-web/src/components/HumanSteps.tsx`): `NeedsEntry.kind` accepts `human_steps`;
+`NeedsEntry.steps?: HumanStepsView | null`; `HumanSteps(props: {repo, issue, view})`.
+
 ## Stages
 
 `steps/<stage>.py` exposes `run(ctx: Ctx) -> StageResult` for `worktree`, `plan`, `spec_tests`,

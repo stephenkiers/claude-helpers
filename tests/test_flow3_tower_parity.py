@@ -147,7 +147,7 @@ EXPECTED_QUESTIONS = [
                 markdown=questions.render_md(open_batch), note="", last_answer="", answered_at=""), 489),
 ]
 EXPECTED_GATES = [scored(item("5-merge-gate", 5, "merge", ts(4), see="python3 -m scripts.flow3 gate 5",
-                              created=CREATED, head=None, last_answer=""), 489, kind=10)]
+                              created=CREATED, head=None, steps=None, last_answer=""), 489, kind=10)]
 EXPECTED_STOPS = [scored(item("6-stopped", 6, "implement", ts(5), cls="runner", reason="the call failed",
                               evidence="exit 1", resume_command="python3 -m scripts.flow3 resume proj 6",
                               stale=False, blocked=None, worktree=None, dirty=[], dirty_protected=[],
@@ -156,7 +156,8 @@ EXPECTED_STOPS = [scored(item("6-stopped", 6, "implement", ts(5), cls="runner", 
                               # stop's own card (None: this stop.json has none)
                               commits_since=None, copy=stop_copy.describe("runner", "the call failed"),
                               actions=stop_actions.actions_for("runner", "the call failed"), card=None, made_at="",
-                              recheck=None, flow_dir=str(TMP / "home" / REPO / "6-stopped")), 242)]
+                              recheck=None, flow_dir=str(TMP / "home" / REPO / "6-stopped"),
+                              steps=None), 242)]  # #1292 a stopped card carries its human steps (none here)
 
 h = Harness("Flow v3 and Tower parity")
 
@@ -177,6 +178,13 @@ data_rows = {r["name"]: r for r in data["flows"]}
 stop_classes = {n: r.pop("stop_cls") for n, r in snap_rows.items() if "stop_cls" in r}
 h.test_result("T1 Tower names the stopped flow's stop class", stop_classes == {"6-stopped": "runner"},
               repr(stop_classes))
+# Tower also gives each row its human-steps counts (#1292); the inbox row does not carry them
+STEP_KEYS = ("steps_total", "steps_done", "steps_open", "steps_only")
+step_counts = {n: {k: r.pop(k) for k in STEP_KEYS} for n, r in snap_rows.items()}
+h.test_result("T1 Tower counts the human steps on every flow row (none here)",
+              set(step_counts) == set(snap_rows) and all(c == {"steps_total": 0, "steps_done": 0, "steps_open": 0,
+                                                              "steps_only": False} for c in step_counts.values()),
+              repr(step_counts))
 h.test_result("T1 flows are equal by name", snap_rows == data_rows, "%r != %r" % (snap_rows, data_rows))
 SCORE_KEYS = ("score", "score_parts")  # added by inbox.collect; Tower scores in needs.queue (#1130)
 for key in ("questions", "merge_gates", "stops"):
@@ -204,7 +212,7 @@ def same(label, got, want):
 
 same("T2 top-level keys", sorted(data),
      sorted(["generated", "repo", "flows", "questions", "merge_gates", "stops", "today",
-             "main_red", "alerts", "hidden_repos"]))
+             "main_red", "alerts", "hidden_repos", "human_steps"]))
 same("T2 hidden_repos", data["hidden_repos"], [])
 same("T2 generated", data["generated"], NOW.isoformat())
 same("T2 repo", data["repo"], REPO)

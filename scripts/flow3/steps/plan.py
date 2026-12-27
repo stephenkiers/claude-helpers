@@ -29,8 +29,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional, Sequence, Set, Tuple
 
-from scripts.flow3 import (comments as issue_comments, config, consensus, entries, heal, north_star, plan_split,
-                           principles, prompts, questions, record, schemas, siblings, split_record, voice)
+from scripts.flow3 import (comments as issue_comments, config, consensus, entries, heal, human_steps, north_star,
+                           plan_split, principles, prompts, questions, record, schemas, siblings, split_record, voice)
 from scripts.flow3.retry import MAX_RESUMABLE_ATTEMPTS, counts_as_attempt
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import common, plan_beyond, plan_split_step, work
@@ -297,6 +297,7 @@ def _inputs(ctx: Ctx, d: Dict[str, Any]) -> Dict[str, str]:
         "directions": directions,
         "siblings": sib_text,
         "siblings_tag": sib_tag,
+        "human_results": human_steps.results_block(ctx.flow),
     }
 
 
@@ -372,6 +373,7 @@ def _run_experts(ctx: Ctx, d: Dict[str, Any], inp: Dict[str, str]) -> None:
             "plan_expert", expert=name, persona=common.persona_text(entries[name]), title=inp["title"],
             body=inp["body"], comments=inp["comments"], comments_tag=inp["comments_tag"],
             principles=inp["principles"], directions=inp["directions"], file_map=inp["file_map"],
+            human_results=inp["human_results"],
             extra=nick_extra if name.lower() == ALWAYS_SEATED else "")
         return _output(_call(ctx, _spec(ctx, "plan_expert", prompt, name)), "%s expert" % name)
 
@@ -411,7 +413,8 @@ def _run_carl(ctx: Ctx, d: Dict[str, Any], inp: Dict[str, str]) -> None:
         prompt = prompts.render(
             "plan_carl", expert=name, persona=common.persona_text(entry), title=inp["title"], body=inp["body"],
             comments=inp["comments"], comments_tag=inp["comments_tag"], principles=inp["principles"],
-            directions=inp["directions"], file_map=inp["file_map"], advice=_advice_text(d))
+            directions=inp["directions"], file_map=inp["file_map"], advice=_advice_text(d),
+            human_results=inp["human_results"])
         d["advice"][name] = _output(_call(ctx, _spec(ctx, "plan_carl", prompt, name)), "%s expert" % name)
     if name not in d["chosen"]:
         d["chosen"].append(name)
@@ -481,7 +484,7 @@ def _first_synthesis(ctx: Ctx, d: Dict[str, Any], inp: Dict[str, str]) -> None:
         "plan_synthesis", title=inp["title"], body=inp["body"], comments=inp["comments"],
         comments_tag=inp["comments_tag"], principles=inp["principles"],
         directions=inp["directions"], file_map=inp["file_map"], advice=_advice_text(d),
-        siblings=inp["siblings"], siblings_tag=inp["siblings_tag"])
+        siblings=inp["siblings"], siblings_tag=inp["siblings_tag"], human_results=inp["human_results"])
     _take(ctx, d, _call(ctx, _spec(ctx, "plan_synthesis", prompt, "synthesis")), "plan synthesis")
 
 

@@ -1071,8 +1071,12 @@ The check never guesses `not_fit`. A failed check call is `unsure`.
 
 A `not_fit` verdict stops the flow with class `not_fit`. That is a deliberate non-failure: nothing is retried or
 healed, the record says why, and it is a person's decision what happens next (ADR-0031). The suggestion shown
-depends on the kind: experiment → "Run it by hand."; investigation → "/expert-spike"; human action → "Do it
-yourself (see the human-steps ticket)."
+depends on the kind: experiment → "Run it by hand."; investigation → "/expert-spike"; human action →
+`Add a "## Human steps" section to the ticket, or do it yourself.` That last one appears only when no steps were
+listed or found; a ticket with steps gets the steps panel instead (see [Human steps](#human-steps) below).
+
+A ticket that is partly code and partly a person's errand now gets its steps as a checklist, not a card
+(ADR-0032).
 
 An `unsure` verdict asks a human-only check card, "Should flow3 build this?", with `build` and `dont_build` and
 a free-text answer. The answer applies only to the text the check judged. If the ticket's title, body or comments
@@ -1093,6 +1097,106 @@ A declined ticket stays visible in Tower, flagged "not for flow3", until it is r
 removed automatically, even when the GitHub issue is closed. Tower's "Copy prompt" gives the human a prompt to
 continue the work in Claude outside flow3; it contains no model or ticket text beyond the repo and issue
 reference.
+
+## Human steps
+
+Some tickets need a real-world errand before the code can be built or merged: create a key, ask a vendor for
+a URL, approve something. flow3 does not do these. It lists them as **human steps**, waits for you to do them
+and to bring back the result, and then carries on. ADR-0032 has the design.
+
+### Writing the checklist
+
+Put a `## Human steps` heading in the issue body, with one task per line:
+
+```markdown
+## Human steps
+
+- [ ] Ask the vendor for the sandbox URL (before the build)
+  Bring back: the URL.
+- [ ] Create the staging API key (before the merge)
+  Bring back: the key's ID, not the key.
+- [ ] Tell the team the new flag is live
+```
+
+Each task line says what to do. The timing goes in brackets at the end of the line: `(before the build)`, the
+default when none is given, or `(before the merge)`. What to send back, if anything, goes on its own indented
+`Bring back:` line under the task. Timing or bring-back text flow3 cannot read (timing without brackets, or
+`Bring back:` on the task line) is noted on the steps and never silently dropped. A ticked box on GitHub shows "ticked in the
+issue"; the step stays open until you click **Done**.
+
+### Doing a step
+
+In Tower, each step on the card has **Done**, which asks for the result (with the box "paste result here"),
+**Do it with Claude**, and **Drop...**. In a terminal, the same steps are:
+
+- `python3 -m scripts.flow3 step list <issue>`: show the steps. It reads the issue again first, so it shows
+  your latest edits at once.
+- `python3 -m scripts.flow3 step done <issue> <step id>`: mark it done. The result is read from stdin, so it
+  never goes in a command line. Add `--confirmed` only from a Claude session, right after you said yes (see below).
+- `python3 -m scripts.flow3 step drop <issue> <step id> --reason TEXT [--outcome finished|not_happening]`:
+  take a step off the list, with a reason.
+- `python3 -m scripts.flow3 step reopen <issue> <step id>`: reopen a done step, while its gate has not passed.
+- `python3 -m scripts.flow3 step sync <issue>`: read the issue again and add any new steps.
+- `python3 -m scripts.flow3 step prompt <issue> <step id>`: print the prompt for doing a step with Claude.
+
+Results are pasted in the box. Do not paste secrets: a private key or a GitHub token is refused. The box says
+"Don't paste secrets. This stays on this machine. It goes to this ticket's plan and build, and nowhere else. On a steps-only ticket the box says nothing will use the result." Ordinary values such as IDs
+and URLs may go into the code, because that is the work the step asked for.
+
+### Do it with Claude
+
+**Do it with Claude** copies a prompt that carries the step, what to bring back, and the ticket. The prompt
+tells Claude to show you what will be recorded and to wait for a clear yes before doing anything. It ends with
+the one command Claude then runs, `step done <issue> <step id> --confirmed` (written with a `cd` to the helpers
+checkout and `FLOW3_REPO=<repo>`, so it works from any folder). You can run that command yourself instead.
+
+### Edits, drops, splits and steps-only tickets
+
+- **Editing the checklist** adds new steps and keeps completed ones. This happens while the ticket waits on
+  you before the build, or at the merge gate, without you finishing a step or pressing Merge. Issue edits show
+  within about two minutes while Tower runs, or at once with `step list` or `step sync`.
+- **A step removed from the issue** stays open, marked "no longer in the issue", until you drop it. A failed or
+  empty read of the issue changes nothing.
+- **Dropping** a step needs a reason. On a steps-only ticket, when the last step is dropped, flow3 asks whether
+  the ticket is **Finished** or **Not happening**.
+- **A split** carries only the open before-the-merge steps, to the one sub-ticket you choose. Results you already
+  brought back are kept on this machine for the split's sub-tickets and are never written into an issue.
+- **Steps-only**: when the panel answer is "Only these steps", the ticket closes its issue when no build is
+  needed, and waits for every step, whatever its timing, before it finishes.
+
+### The panel: is there also something to build?
+
+The steps panel is asked when the check found steps the checklist does not list (on a `mixed` ticket too), or
+when a ticket with listed steps is an errand, or the check cannot tell, or the body is only the checklist. It
+asks **Is there also something to build?** with **Build it**, **Only these steps**, and **Don't build**. It also shows any steps the
+check found, which you can keep or remove, and you confirm with **Confirm**. In a terminal that is `python3 -m scripts.flow3 step confirm <issue> --build build|steps_only|dont_build [--keep ID ...]`. A checklist-only body with no
+other text skips the check and goes straight to the panel. The panel's answer is always yours. It applies to
+the ticket text it was asked about. Before the build gate passes, an edit to that text asks again only for a
+checklist-only ticket, after an "Only these steps" answer, or when the new check calls for the panel. Edits to the
+`## Human steps` section do not count as a change to the text. An edit after **Don't build** runs the check
+again.
+
+### Who may mark a step done
+
+The rule and its reasons are in ADR-0033. You can mark a step done in Tower or in a terminal. A Claude session may do it only when you have just said
+yes to that step. No flow3 model call, heal or resume can mark a step done. `--confirmed` is the session's own
+word that you said yes; flow3 cannot verify that yes, and the step records that it came from a confirmed Claude
+session. This is a record of where the completion came from, not a security boundary. `drop`, `reopen` and
+`confirm` refuse to run in a Claude session.
+
+### At the gates
+
+A step that blocks waits the flow as `waiting_human`, showing its own kind. The board card reads "your turn
+(1/3)" and Needs You shows the step list. Before the build, only `before the build` steps block. At the merge,
+every open step blocks, and the merge screen says "Merge is off: 1 step left for you". If you did a
+`before the merge` step and then the code changed, the step shows **The code changed since you did this**. This
+is only a reminder: you can merge anyway, or use **Reopen** and do the step again, which means pasting the result
+again.
+
+### Outside flow3
+
+Merging outside flow3 is not blocked. flow3 does not stop a merge made by hand. Abandoning a flow puts its step
+record aside with it (`abandon` moves the whole record, so nothing is deleted).
 
 ## Linked tickets
 

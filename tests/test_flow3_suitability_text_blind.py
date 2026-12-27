@@ -90,6 +90,13 @@ def sha(changed: Issue) -> str:
     return suitability.text_sha(suitability.ticket_text(changed)[0])
 
 
+#  the judged text leaves out the Human steps section
+STEPS_BODY = "The body.\n\n## Human steps\n\n- [ ] Rotate the key\n"
+judged = suitability.ticket_text(issue(body=STEPS_BODY))[0]
+h.test_result("ticket_text: leaves out the Human steps section",
+              "Rotate the key" not in judged and "Human steps" not in judged and judged.startswith("Title\n\nThe body."),
+              "got %r" % judged)
+
 base = sha(issue(said=(MEMBER, OUTSIDER)))
 for name, changed_issue in [
     ("title", issue(title="Other title", said=(MEMBER, OUTSIDER))),

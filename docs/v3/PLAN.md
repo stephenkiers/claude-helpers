@@ -143,6 +143,19 @@ The stop classes, all of them, as `STOP_CLASSES` lists them today:
   investigation, or human action). A deliberate non-failure stop: never healed, a person's decision to
   run it anyway or remove it (ADR-0031).
 
+Flow status `waiting_human` (`FLOW_STATUSES` in `scripts/flow3/types.py`) is not a stop class. It is set when a
+human step is open at the gate the flow has reached (ADR-0032), and Tower shows "your turn" for it. A person's
+errand, never a failure: nothing heals it, and only the person's action on the step (done, drop, or a confirmed
+Claude session's done) or confirming the panel moves it on. Only `before_build` steps block the build gate; a
+`before_merge` step blocks the merge gate; steps-only blocks the build gate on every open step.
+
+Driver results for human steps (`scripts/flow3/driver.py`): a `worktree` stage that finishes with
+`steps_only` set is done and ends the flow (`Action('finish')`); a `merge` stage that finishes with
+`human_steps` set is a `merge_gate` stage, so Merge stays off until every open step is done or dropped.
+Pasted results are kept out of events, journals, receipts and every external write (ADR-0032). The rules for
+when the panel is asked and who may complete a step are in ADR-0033: no model call, heal or resume completes a
+step; only the person, or a Claude session running `step done --confirmed` after the user's yes, does.
+
 Every failure is classified by `heal.py` before anything else happens:
 
 | Class | Examples | Automatic response | Then |

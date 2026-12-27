@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from scripts.flow3 import (entries, finding_route, gitops, low_tracker, low_tracker_issue, north_star, profile, prompts,
-                           questions, record, recurrence, schemas, stakes)
+                           human_steps, questions, record, recurrence, schemas, stakes)
 from scripts.flow3.context import Ctx
 from scripts.flow3.followup_match import (Candidate, Marker, borderline, exact_match, finding_key, likely_match,
                                           likely_score, render_marker)
@@ -636,6 +636,22 @@ def track_lows(ctx: Ctx, cur: Doc, items: List[Doc], by_id: Dict[str, Doc], foun
             title = str(item.get("issue_title") or "").strip() or str(f.get("title") or "")
             lines[str(f["id"])] = low_tracker.entry_line(key, title, str(f.get("file") or ""), f.get("line"),
                                                          ctx.flow.path.name, _pr_number(ctx))
+    # A pasted human-step result never goes into an issue: such a line is left out and asked as a card instead.
+    held: List[str] = []
+    for fid, line in lines.items():
+        try:
+            if human_steps.private_hits(ctx.flow, line):
+                held.append(fid)
+        except human_steps.StepError:
+            held.append(fid)  # the results cannot be read, so the line cannot be checked
+    if held:
+        for fid in held:
+            del lines[fid]
+        for item in items:
+            if str(item["finding_id"]) in held:
+                item["no_low_stakes"] = True
+        record.journal(ctx.flow, "Could not add %d finding(s) to the low-severity tracker: the line may hold a pasted "
+                                 "human-step result. Asked as cards instead." % len(held))
     if not lines:
         return done
     keys = sorted({k for ln in lines.values() for k in low_tracker.keys_in(ln)})

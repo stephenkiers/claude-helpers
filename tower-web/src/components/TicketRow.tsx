@@ -28,6 +28,7 @@ import { CardNote } from "./CardNote";
 import { CommandState } from "./CommandState";
 import { CopyFlowCommand } from "./CopyFlowCommand";
 import { HoldControl } from "./HoldControl";
+import { HumanSteps } from "./HumanSteps";
 import { MergeGate } from "./MergeGate";
 import { MergeRecapPanel } from "./MergeRecapPanel";
 import { Receipt } from "./Receipt";
@@ -575,6 +576,16 @@ export function TicketRow(props: {
             )}
           </RefRepo.Provider>
         )}
+        {entry.kind === "human_steps" &&
+          expanded &&
+          !readOnly &&
+          entry.steps && (
+            <HumanSteps
+              repo={entry.repo}
+              issue={entry.issue}
+              view={entry.steps}
+            />
+          )}
         {entry.kind === "merge_gate" && (
           <>
             {expanded && <MergeRecapPanel entry={entry} />}
@@ -582,6 +593,17 @@ export function TicketRow(props: {
             <CardNote entry={entry} disabled={readOnly} />
           </>
         )}
+        {entry.kind === "stop" &&
+          expanded &&
+          !readOnly &&
+          !isNotFit(entry) &&
+          entry.steps && (
+            <HumanSteps
+              repo={entry.repo}
+              issue={entry.issue}
+              view={entry.steps}
+            />
+          )}
         {entry.kind === "stop" &&
           (isNotFit(entry) ? (
             <NotFitBlock

@@ -6,9 +6,10 @@ the fallback, so shipping never fails for want of prose. A re-ship after a send-
 already exists and reuses it.
 """
 
+import time
 from typing import Any, Dict, List, Optional, Set
 
-from scripts.flow3 import finding_summary, gitops, heal, prompts, questions, record, schemas, ticket_metrics
+from scripts.flow3 import finding_summary, gitops, heal, human_steps, prompts, questions, record, schemas, ticket_metrics
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import PullRequest
 from scripts.flow3.steps import implement, review, work
@@ -143,7 +144,7 @@ def _fallback(ctx: Ctx, plan: Dict[str, Any], diff_stat: str) -> Dict[str, str]:
     return {"title": title, "body": "\n".join(lines)}
 
 
-def _write_text(ctx: Ctx, plan: Dict[str, Any], diff_stat: str) -> Dict[str, Any]:
+def _write_text(ctx: Ctx, plan: Dict[str, Any], diff_stat: str, note: str = "") -> Dict[str, Any]:
     """The title and body, from one pr_text call; the rendered fallback on any failure."""
     try:
         units = _units(plan)
@@ -152,6 +153,8 @@ def _write_text(ctx: Ctx, plan: Dict[str, Any], diff_stat: str) -> Dict[str, Any
             goal=str(plan.get("goal") or "(no plan recorded)"),
             units="\n".join("- " + u for u in units) if units else "(no units recorded)",
             diff_stat=diff_stat, review_summary=_review_summary(ctx))
+        if note:
+            prompt += "\n\n" + note
         spec = CallSpec(role="pr_text", prompt=prompt, schema=schemas.PR_TEXT, cwd=ctx.worktree,
                         label="pr-text")
         out = heal.call(ctx, spec).output or {}
@@ -165,6 +168,46 @@ def _write_text(ctx: Ctx, plan: Dict[str, Any], diff_stat: str) -> Dict[str, Any
         fb = _fallback(ctx, plan, diff_stat)
         fb["source"] = "fallback"
         return {k: v for k, v in fb.items()}
+
+
+def _final_text(ctx: Ctx, plan: Dict[str, Any], diff_stat: str, note: str = "") -> Dict[str, Any]:
+    """The PR text exactly as it will be opened: the model's or the fallback's text, with the review list and the closing line."""
+    text = _write_text(ctx, plan, diff_stat, note)
+    text["body"] = _closes(_with_left(ctx, text["body"]), ctx.issue)
+    return text
+
+
+def _checked_text(ctx: Ctx, plan: Dict[str, Any], diff_stat: str) -> Dict[str, Any]:
+    """
+    The PR text, checked for a stored human-step result. A hit asks for the text once more, naming only the step
+    ids; a second hit stops the ship (resumable) without opening anything. The value itself is never named.
+    """
+    text = _final_text(ctx, plan, diff_stat)
+    hits = human_steps.private_hits(ctx.flow, "%s\n%s" % (text["title"], text["body"]))
+    if not hits:
+        return text
+    ctx.flow.event("private_hit", where="pr_text", steps=list(hits))
+    note = ("The text you wrote carried a stored result from human step %s. Write the title and body again without "
+            "any pasted result or value that came from a person." % ", ".join(hits))
+    text = _final_text(ctx, plan, diff_stat, note)
+    hits = human_steps.private_hits(ctx.flow, "%s\n%s" % (text["title"], text["body"]))
+    if hits:
+        raise FlowStop("environment", "the pull request text still carries a stored result for human step %s; no "
+                       "pull request was opened" % ", ".join(hits), tried=["asked for the text once more"],
+                       resumable=True)
+    return text
+
+
+def _refresh_steps(ctx: Ctx) -> None:
+    """
+    Read the issue again and add its new checklist steps, so they show at the merge gate. A failed read, or a
+    record that cannot be read, changes nothing: the store is left as it is and the merge line checks again.
+    """
+    fetched_at = time.time()  # before the read, so the stale-read guard works
+    try:
+        human_steps.sync(ctx.flow, ctx.provider.get_issue(ctx.issue), fetched_at=fetched_at)
+    except Exception as exc:  # noqa: BLE001 - a refresh never fails the ship
+        ctx.flow.event("human_steps_sync_failed", reason=str(exc)[:300])
 
 
 def _closes(body: str, issue: int) -> str:
@@ -235,9 +278,9 @@ def run(ctx: Ctx) -> StageResult:
     title, source = "", ""
     if pr is None:
         plan = _plan(ctx)
-        text = _write_text(ctx, plan, _diff_stat(ctx))
+        text = _checked_text(ctx, plan, _diff_stat(ctx))
         title, source = text["title"][:_MAX_TITLE], text["source"]
-        pr = ctx.provider.open_pr(branch, base, title, _closes(_with_left(ctx, text["body"]), ctx.issue))
+        pr = ctx.provider.open_pr(branch, base, title, text["body"])
     else:
         if pr.state != "open":
             raise FlowStop("merge", "the pull request #%d for %s is already %s" % (pr.number, branch, pr.state),
@@ -259,4 +302,5 @@ def run(ctx: Ctx) -> StageResult:
         ])),
     ])
     record.journal(ctx.flow, "Shipped: %s PR #%d (%s)." % ("reused" if reused else "opened", pr.number, pr.url))
+    _refresh_steps(ctx)
     return StageResult("done", {})
