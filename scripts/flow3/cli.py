@@ -1038,26 +1038,14 @@ def cmd_run(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx
         raise CliError("#%d was not started: %s" % (args.issue, hold.reason_text(stopping)))
     title = _title_for(args, root)
     try:
-        flow = FlowDir.create(repo, args.issue, title, root)
+        # The pending record is written in the same atomic write that creates the flow, so the check marker
+        # (only a flow created here has it) is never missing from a flow that exists.
+        flow = FlowDir.create(repo, args.issue, title, root, data=suitability.pending_record())
     except FileExistsError:
         existing = FlowDir.find(repo, args.issue)
         if existing is None or not _is_not_fit(existing):
             raise
         return _recheck_not_fit(existing, args, root, stages, build_ctx)
-    # The marker that makes the worktree stage run the suitability check once. Only a flow created here has it.
-    try:
-        suitability.mark_pending(flow)
-    except Exception as exc:
-        # Without the marker the flow would build as an old flow that was never checked. Move it aside instead.
-        try:
-            _move_aside(flow)
-        except OSError as move_exc:
-            # Not silent: the flow stays in place with no record, so say so loudly.
-            raise CliError("#%d was not started: its suitability check could not be recorded (%s), and the new flow "
-                           "could not be moved aside (%s); remove %s by hand before running again"
-                           % (args.issue, exc, move_exc, flow.path)) from None
-        raise CliError("#%d was not started: its suitability check could not be recorded (%s); the new flow was moved "
-                       "aside, so nothing was built" % (args.issue, exc)) from None
     _forget_parked(repo, args.issue)  # a new run replaces whatever an old shutdown recorded
     priority = getattr(args, "priority", None)
     if priority is not None:
@@ -1107,6 +1095,9 @@ def _recheck_not_fit(flow: FlowDir, args: Any, root: Path, stages: Mapping[str, 
             suitability.mark_pending(flow)
     except LockHeld:
         raise FlowBusy("another process is already running %s" % flow.name) from None
+    except FileNotFoundError:
+        # The flow was removed or abandoned while the ticket was fetched (the lock is taken after the fetch).
+        raise CliError("no flow for issue %d" % args.issue) from None
     return _drive(flow, Event("resume"), args.detach, stages, build_ctx)
 
 
@@ -2381,19 +2372,21 @@ def cmd_remove(args: Any) -> int:
     stopped not_fit flow, checked again under the run lock. Adding the ticket again starts a fresh check.
 
     Raises CliError when the flow is not a stopped not_fit flow or moved away ('no flow for issue N'); when the
-    person already chose to run it (its record is overridden, so it is not removed); when the flow directory cannot
-    be moved (the flow is not changed); or when the registry row cannot be marked removed (the directory is moved
-    back, so the flow is unchanged). Raises FlowBusy when a driver holds a lock. A failure to drop the shutdown entry
-    is only a warning.
+    person's run anyway is still starting its driver (the record is overridden and a launch is pending, so the flow
+    is not removed); when the flow directory cannot be moved (the flow is not changed); or when the registry row
+    cannot be marked removed (the directory is moved back, so the flow is unchanged). An overridden record whose
+    driver never started is removed normally. Raises FlowBusy when a driver holds a lock. A failure to drop the
+    shutdown entry is only a warning.
     """
     flow = _find(args, args.issue)
-    repo = str(flow.get("repo"))
     try:
+        repo = str(flow.get("repo"))
         with nonblocking_flock(flow.path / ".run-anyway.lock"):
             with _not_fit_guard(flow, args.issue):
-                if str((suitability.read(flow) or {}).get("state")) == "overridden":
-                    raise CliError("#%d was run anyway, so it cannot be removed; it is not for flow3, but the person "
-                                   "chose to run it" % args.issue)
+                if ((suitability.read(flow) or {}).get("state") == "overridden"
+                        and _resume_just_launched(flow) and watch.launch_pending(flow)):
+                    raise CliError("#%d was just run anyway and its driver is still starting, so it cannot be removed "
+                                   "yet; it is not for flow3, but the person chose to run it" % args.issue)
                 try:
                     dest = _move_aside(flow)
                 except FileNotFoundError:

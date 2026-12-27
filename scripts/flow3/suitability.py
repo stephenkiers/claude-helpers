@@ -187,9 +187,14 @@ def judge(ctx: Ctx, text: str, truncated: bool, note: str = "") -> Judgement:
 
 # -- the record ------------------------------------------------------------------------------
 
+def pending_record() -> Dict[str, Any]:
+    """The flow data that marks the check as due (no verdict yet). A new flow is created with it, in one write."""
+    return {RECORD_KEY: {"state": "pending"}}
+
+
 def mark_pending(flow: FlowDir) -> None:
-    """Note that the check is due: no verdict yet."""
-    flow.set_data(RECORD_KEY, {"state": "pending"})
+    """Note that the check is due: no verdict yet. Same value as pending_record."""
+    flow.set_data(RECORD_KEY, pending_record()[RECORD_KEY])
 
 
 def read(flow: FlowDir) -> Optional[Record]:

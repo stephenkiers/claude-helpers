@@ -11,7 +11,9 @@ import datetime
 import io
 import json
 import os
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -217,14 +219,44 @@ def test_run_anyway_nothing_judged():
                       and files(flow(n).path) == before, str(result))
 
 
-def test_remove_overridden_refused():
-    n = parked()
+def _overridden(n):
     flow(n).set_data("suitability", dict(suitability.read(flow(n)), state="overridden",
                                          override_sha=suitability.read(flow(n))["text_sha"]))
+
+
+def _launch(n, pid, ts):
+    (flow(n).path / watch.LAUNCH_FILE).write_text(json.dumps({"pid": pid, "ts": ts}))
+
+
+def test_remove_overridden_refused():
+    n = parked()
+    _overridden(n)
+    stop = flow(n).path / "stop.json"
+    now = time.time()
+    os.utime(stop, (now - 60, now - 60))  # the stop is older than the fresh launch below
+    _launch(n, os.getpid(), now)
     before = files(flow(n).path)
     result = remove(n)
-    h.test_result("remove of an overridden record is refused and changes nothing",
+    h.test_result("remove of an overridden record whose driver is still starting is refused and changes nothing",
                   refused(result) and "run anyway" in result[1] and files(flow(n).path) == before, str(result))
+
+
+def test_remove_overridden_without_launch_succeeds():
+    n = parked()
+    _overridden(n)
+    result = remove(n)
+    h.test_result("remove of an overridden record with no launch file removes the flow",
+                  result[0] == 0 and flow(n) is None, str(result))
+
+    n = parked()
+    _overridden(n)
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()  # a pid that has exited
+    now = time.time()
+    _launch(n, child.pid, now)
+    result = remove(n)
+    h.test_result("remove of an overridden record whose launch pid is dead removes the flow",
+                  result[0] == 0 and flow(n) is None, str(result))
 
 
 class FakeGateway:
@@ -310,6 +342,54 @@ def test_recheck_fetches_before_lock():
                   spy[first].held is False and roles() == ["suitability"], str(roles()))
 
 
+def test_recheck_flow_moved_during_fetch():
+    n = parked()
+    real = provider.for_repo
+    old = flow(n).path
+    moved = TMP / ("moved-%d" % n)
+    calls_seen = []
+
+    class Mover:
+        # _title_for fetches first (call 1); the recheck's fetch is call 2, and the flow moves away during it.
+        def __init__(self, inner):
+            self.inner = inner
+
+        def get_issue(self, number):
+            calls_seen.append(1)
+            if len(calls_seen) == 2:
+                os.rename(str(old), str(moved))
+            return self.inner.get_issue(number)
+
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+
+    script("investigation")
+    with Patch(provider, "for_repo", lambda root, cfg: Mover(real(root, cfg))):
+        rc, out = run(n)
+    h.test_result("a flow removed during the ticket fetch is refused with 'no flow for issue', no traceback, no launch",
+                  refused((rc, out)) and "no flow for issue" in out and "Traceback" not in out and not LAUNCHED
+                  and moved.is_dir(), "rc=%s %s" % (rc, out))
+
+
+def test_create_pending_in_same_write():
+    seen = []
+
+    def read_state(repo, issue, title, **kwargs):
+        seen.append(FlowDir.find(repo, issue).data(suitability.RECORD_KEY).get("state"))
+
+    n = ticket()
+    with Patch(tickets, "ensure", read_state):
+        made = FlowDir.create(REPO, n, "Ticket %d" % n, CLONE, data=suitability.pending_record())
+    h.test_result("create with the pending data holds state pending on disk when tickets.ensure runs",
+                  seen == ["pending"] and suitability.read(made) == {"state": "pending"}, str(seen))
+
+    m = ticket()
+    with Patch(tickets, "ensure", lambda repo, issue, title, **kwargs: None):
+        plain = FlowDir.create(REPO, m, "Ticket %d" % m, CLONE)
+    h.test_result("create without data leaves no suitability record",
+                  suitability.read(plain) is None, str(plain.data(suitability.RECORD_KEY)))
+
+
 def test_launch_pending_public():
     h.test_result("watch.launch_pending is public and _launch_pending is the same function",
                   callable(watch.launch_pending) and watch._launch_pending is watch.launch_pending and
@@ -340,8 +420,10 @@ rc, out = call(["doctor", "--repo-root", str(CLONE)])
 h.test_result("doctor passes in the sandbox", rc == 0, out)
 
 for scenario in (test_remove_registry_failure, test_run_anyway_nothing_judged, test_remove_overridden_refused,
-                 test_abandon_not_fit_not_relaunched, test_recheck_fetches_before_lock, test_launch_pending_public,
-                 test_forget_parked_warn_only):
+                 test_remove_overridden_without_launch_succeeds,
+                 test_abandon_not_fit_not_relaunched, test_recheck_fetches_before_lock,
+                 test_recheck_flow_moved_during_fetch, test_create_pending_in_same_write,
+                 test_launch_pending_public, test_forget_parked_warn_only):
     try:
         scenario()
     except Exception as exc:  # report a crash as a failure and still run the other scenarios
