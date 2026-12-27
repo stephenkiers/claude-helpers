@@ -27,10 +27,17 @@ step agent controls to function:
 - Prunes stale symlinks that point into this repo (dangling links or non-regular-file targets), including nested ones.
 - Creates `~/.claude/preferences.yaml` from `prompts/preferences.yaml.template` if missing
   (never overwrites an existing user file).
+- Writes an empty `.metadata_never_index` into every `<repos root>/*/worktrees/` folder that lacks one, so
+  Spotlight skips worktrees (`scripts/workflow/spotlight.py`, ADR-0010 2026-12-26 amendment). Idempotent; an
+  existing marker is success and is left untouched. A failed write is reported, the rest of the install
+  finishes, and it exits 1. `/setup-repo` writes the marker for new repos through the linked helper, so run
+  `/setup-local` after pulling.
 
 Re-running after new files are added just creates the missing symlinks and leaves everything else
 untouched. `./install.sh --check` (or `/setup-local --check`) is the read-only drift report: it lists
-repo files not linked into `~/.claude` (`unlinked:`, `wrong-link:`, `stale:`) and exits 1 on drift.
+repo files not linked into `~/.claude` (`unlinked:`, `wrong-link:`, `stale:`) and `worktrees/` folders without
+the Spotlight marker (`missing-marker:`), and exits 1 on drift. So exit 1 can now mean marker drift in another
+repo, not only link drift.
 
 Optional (opt-in, zsh + macOS only): Option+Arrow word jumping via
 `./install.sh --with-zsh-keybindings`. Never added by default.

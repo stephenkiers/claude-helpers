@@ -79,3 +79,26 @@ would point into a feature branch that lags main and is deleted at `/cleanup`, s
 would sit unlinked behind that branch's copy and never go live. The main worktree is the one
 checkout whose files outlive any single PR, so it is the default link target. Bare-repo layouts
 are not guarded, since their first worktree entry has no working tree to point at.
+
+## Amendment (2026-12-26): the worktrees/ parent carries .metadata_never_index
+
+The `worktrees/` parent holds an empty `.metadata_never_index` file, so Spotlight skips every worktree
+beneath it instead of indexing thousands of short-lived files.
+
+- **Who writes it:** `/setup-repo` writes it before the clone, and `install.sh` (so `/setup-local` too)
+  backfills it in every `<repos-root>/*/worktrees` folder. `install.sh --check` reports a folder without it
+  as `missing-marker:` drift and exits 1. `/setup-repo` calls the helper through `~/.claude`, so
+  `/setup-local` must be re-run once after this change.
+- **Where the logic lives:** `scripts/workflow/spotlight.py` owns the marker name, the repos-root resolution
+  and the list of folders. It looks one level deep and never follows a symlink. A marker that already
+  exists, whatever its content, is left untouched.
+- **Single-tree repos count too:** a `worktrees/` inside a repo folder that is itself a checkout is marked
+  like any other.
+- **Other worktree creators are deliberately not wired** (`/track-and-start`, the flow worktree steps,
+  `scripts/setup-pr-worktree.sh`): in this layout they add children to a parent that already has the marker.
+- **A failed write fails the command.** `/setup-repo` stops before cloning; `install.sh` finishes the rest
+  and exits 1.
+- **Limits:** only the marker's presence is checked. Network or synced volumes may ignore it. Files indexed
+  before the marker stay searchable until the index is rebuilt (`mdutil -E`).
+- **Cost:** Spotlight, Alfred and Finder search no longer find files under `worktrees/`. The macOS
+  file-event service is not affected and still sees every change there.
