@@ -753,6 +753,8 @@ def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequ
     require_clean(wt)  # before the call: afterwards every dirty path is the model's, so reverting is safe
     current = spec
     reverted: List[str] = []
+    # Kept for the rest of the call: an attempt in a fresh session has not seen the revert it restates.
+    rule_note = ""
     protected_used = False
     continuations = 0
     escalated = False
@@ -776,7 +778,6 @@ def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequ
         evidence = _call_evidence(ctx, result)
 
         violations = path_violations(gitops.changed_files(wt), allowed, protected)
-        rule_note = ""
         if violations:
             gitops.revert_paths(wt, violations)
             if protected_used:
