@@ -143,6 +143,7 @@ def _known(repo: str) -> dict[int, dict[str, Any]]:
 
 def _check_cycle(graph: dict[int, list[int]], root: int) -> None:
     """ValueError naming the first ``requires`` cycle reachable from ``root``."""
+    from scripts.flow3.tickets import cycle_message  # one wording for every dependency cycle
     path: list[int] = [root]
     done: set[int] = set()
     stack = [iter(graph.get(root, []))]
@@ -153,7 +154,7 @@ def _check_cycle(graph: dict[int, list[int]], root: int) -> None:
             done.add(path.pop())
         elif node in path:
             loop = path[path.index(node):] + [node]
-            raise ValueError("dependency cycle: " + " -> ".join("#%d" % n for n in loop))
+            raise ValueError(cycle_message(loop))
         elif node not in done:
             path.append(node)
             stack.append(iter(graph.get(node, [])))

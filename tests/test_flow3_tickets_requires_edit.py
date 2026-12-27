@@ -77,8 +77,8 @@ REFUSALS = [
     ("an issue with no row", 99, [7], ["not recorded"]),
     ("a flow3-source row", 4, [7], ["not queued by Tower"]),
     ("a flow3-source done row", 8, [7], ["not queued by Tower"]),
-    ("the issue itself", 7, [7], ["requirement cycle"]),
-    ("a cycle through another row", 5, [6], ["requirement cycle"]),
+    ("the issue itself", 7, [7], ["dependency cycle: #7 -> #7"]),
+    ("a cycle through another row", 5, [6], ["dependency cycle: #5 -> #6 -> #5"]),
 ]
 for name, issue, requires, fragments in REFUSALS:
     before = registry_bytes(repo)

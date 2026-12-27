@@ -362,21 +362,34 @@ def _find(rows: list[Ticket], issue: int) -> Ticket:
     raise KeyError(issue)
 
 
-def _has_cycle(rows: list[Ticket], issue: int, deps: list[int]) -> bool:
-    """True if adding ``issue`` requiring ``deps`` would let ``issue`` reach itself through ``requires``."""
+def _cycle_path(rows: list[Ticket], issue: int, deps: list[int]) -> Optional[list[int]]:
+    """The loop that adding ``issue`` requiring ``deps`` would close, as ``[issue, ..., issue]``, or None.
+
+    Only a loop through ``issue`` itself counts; an existing loop elsewhere is ignored.
+    """
     graph = {r["issue"]: _int_list(r.get("requires")) for r in rows
              if r["issue"] != issue and r.get("state") != "removed"}
-    stack = list(deps)
-    seen: set[int] = set()
+    parent: dict[int, int] = {}
+    stack: list[tuple[int, int]] = [(d, issue) for d in deps]
     while stack:
-        node = stack.pop()
+        node, via = stack.pop()
         if node == issue:
-            return True
-        if node in seen:
+            chain: list[int] = []
+            cur = via
+            while cur != issue:
+                chain.append(cur)
+                cur = parent[cur]
+            return [issue] + chain[::-1] + [issue]
+        if node in parent:
             continue
-        seen.add(node)
-        stack.extend(graph.get(node, []))
-    return False
+        parent[node] = via
+        stack.extend((n, node) for n in graph.get(node, []))
+    return None
+
+
+def cycle_message(loop: list[int]) -> str:
+    """The one refusal wording for a dependency cycle, e.g. 'dependency cycle: #5 -> #6 -> #5'."""
+    return 'dependency cycle: ' + ' -> '.join('#%d' % n for n in loop)
 
 
 def _parse_iso(ts: Any) -> Optional[datetime.datetime]:
@@ -447,8 +460,9 @@ def _ensure_locked(
     _check_state_source(state, source)
     if priority is not None:
         priority = parse_priority(priority)
-    if _has_cycle(rows, issue, deps):
-        raise ValueError(f"requirement cycle: issue {issue} cannot require {deps}")
+    loop = _cycle_path(rows, issue, deps)
+    if loop is not None:
+        raise ValueError(cycle_message(loop))
 
     def fresh() -> Ticket:
         row = _new_row(issue, title, state=state, source=source, priority=priority,
@@ -508,8 +522,9 @@ def _ensure_locked(
             raise ValueError(f"issue {issue} is already launched")
         union = _int_list(existing.get("requires"))
         union += [n for n in deps if n not in union]
-        if _has_cycle(rows, issue, union):
-            raise ValueError(f"requirement cycle: issue {issue} cannot require {union}")
+        loop = _cycle_path(rows, issue, union)
+        if loop is not None:
+            raise ValueError(cycle_message(loop))
         also = _int_list(existing.get("related"))
         also += [n for n in links if n not in also]
         existing.update(kind=kind, requires=union, related=also, state="queued", attempts=0,
@@ -691,7 +706,7 @@ def set_requires(repo: str, issue: int, requires: Iterable[int]) -> Ticket:
     recomputed and every requirement is met. Raises ValueError, leaving the registry unchanged, for:
     an issue with no row or a ``removed`` row ("not recorded"); a row not queued by Tower ("not queued by
     Tower"); a ``done`` row ("already done"); a ``launched`` row ("already launched", since changing it would
-    not stop it: hold it with ``tower hold``); or a requirement cycle, including requiring itself.
+    not stop it: hold it with ``tower hold``); or a dependency cycle, including requiring itself.
     RegistryCorrupt when tickets.json cannot be parsed.
     """
     deps = list(dict.fromkeys(int(n) for n in requires))
@@ -710,8 +725,9 @@ def set_requires(repo: str, issue: int, requires: Iterable[int]) -> Ticket:
                              f"(hold it with: python3 -m scripts.tower hold {issue} --repo {repo})")
         if state not in ("queued", "launch_failed", "ready_to_close"):
             raise ValueError(f"issue {issue} is {state}; its requirements cannot be changed")
-        if _has_cycle(rows, issue, deps):
-            raise ValueError(f"requirement cycle: issue {issue} cannot require {deps}")
+        loop = _cycle_path(rows, issue, deps)
+        if loop is not None:
+            raise ValueError(cycle_message(loop))
         if state == "ready_to_close" and set(deps) != set(_int_list(row.get("requires"))):
             row["state"] = "queued"
         row["requires"] = deps
