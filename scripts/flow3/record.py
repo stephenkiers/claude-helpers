@@ -299,6 +299,32 @@ def head_moved_since(flow: FlowDir, since: Optional[datetime]) -> bool:
     return committed is not None and committed > since
 
 
+_SHA_RE = re.compile(r"[0-9a-f]{7,64}")
+
+
+def commits_since_stop(flow: FlowDir, stop: Dict[str, Any], since: Optional[datetime]) -> Optional[int]:
+    """How many commits the flow's worktree HEAD has that the stop did not (#1395), or None when unknown.
+    Counts the commits after the HEAD recorded in stop.json (`head`); when that is missing or no longer
+    reachable, counts the commits made after `since` (the stop time) instead. Read-only: never fetches."""
+    wt = str(stop.get("worktree") or flow.get("worktree") or "")
+    if not wt or not Path(wt).is_dir():
+        return None
+    head = str(stop.get("head") or "")
+    if _SHA_RE.fullmatch(head):
+        try:
+            out = gitops.git(["rev-list", "--count", "%s..HEAD" % head], Path(wt), check=True)
+            return int(out)
+        except (gitops.GitError, OSError, ValueError):
+            pass  # an unknown or unreachable head: fall back to the stop time
+    if since is None:
+        return None
+    try:
+        out = gitops.git(["rev-list", "--count", "--since=%s" % since.isoformat(), "HEAD"], Path(wt), check=True)
+        return int(out)
+    except (gitops.GitError, OSError, ValueError):
+        return None
+
+
 def uncommitted(worktree: str) -> List[str]:
     """The uncommitted paths in a worktree; empty when there is none or git cannot say.
     Intentionally empty when `git status` fails: callers that would revert or reset files still go through

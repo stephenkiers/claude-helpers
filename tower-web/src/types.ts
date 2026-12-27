@@ -243,6 +243,11 @@ export interface NeedsEntry {
   last_answer?: string;
   /** Set on a not_fit stop entry: why flow3 will not run it. */
   suitability?: Suitability | null;
+  /** A stop whose branch has commits made after it stopped (flow3 inbox), so its evidence may be out of
+   * date. Not the board rows' age-based `stale`. */
+  stale?: boolean;
+  /** How many commits came after the stop, or null when git cannot say. */
+  commits_since?: number | null;
   /** scripts/tower/needs.py `group_of`: needs (waits on you), finished (work already done) or waiting. */
   group?: NeedsGroup;
   /** Why an entry is finished or waiting, in plain words. */

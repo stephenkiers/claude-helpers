@@ -1,4 +1,4 @@
-"""Tower command line: ``up``, ``add``, ``status``, ``timings``, ``token``.
+"""Tower command line: ``up``, ``add``, ``status``, ``timings``, ``token``, ``feedback``.
 
 ``main`` returns the exit code and never raises for a user-facing failure. Every failure is exactly one
 stderr line. ``up`` is a dry run (no flow3 command is ever run) unless ``--live`` is given. ``-h``/``--help``
@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import IO, Any, Callable, Optional, Sequence
 
-from . import addplan, commands, tickets, timings
+from . import addplan, commands, feedback, tickets, timings
 from .flow3cli import Gateway
 from .orchestrator import Orchestrator
 from .paths import repo_dir, tower_home
@@ -48,7 +48,7 @@ class _Parser(argparse.ArgumentParser):
 def _build_parser() -> argparse.ArgumentParser:
     p = _Parser(prog="tower", description="Tower: a local control surface over flow3 orchestrators.")
     sub = p.add_subparsers(dest="cmd", parser_class=_Parser,
-                           metavar="{up,add,requires,hold,release,status,timings,token}")
+                           metavar="{up,add,requires,hold,release,status,timings,token,feedback}")
     up = sub.add_parser("up", help="serve the web UI and run one orchestrator per repo (dry run unless --live)")
     up.add_argument("--port", type=int, default=DEFAULT_PORT, help="port on 127.0.0.1 (default %(default)s)")
     up.add_argument("--live", action="store_true", help="really run flow3 commands")
@@ -88,6 +88,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("status", help="list each repo's pending commands and tickets")
     sub.add_parser("timings", help="print the recent median and max duration per repo")
     sub.add_parser("token", help="print the API token")
+    sub.add_parser("feedback", help="list the \"This card isn't helping\" notes kept on this machine")
     return p
 
 
@@ -508,7 +509,7 @@ def main(argv: Optional[Sequence[str]] = None, *, make_server: Optional[Callable
                 return 0
             raise
         if args.cmd is None:
-            raise _UsageError("usage: tower up|add|requires|hold|release|status|timings|token")
+            raise _UsageError("usage: tower up|add|requires|hold|release|status|timings|token|feedback")
         if args.cmd == "up":
             return _cmd_up(args, out, make_server, gateway_factory)
         if args.cmd == "add":
@@ -521,6 +522,8 @@ def main(argv: Optional[Sequence[str]] = None, *, make_server: Optional[Callable
             return _cmd_status(out)
         if args.cmd == "timings":
             return _cmd_timings(out)
+        if args.cmd == "feedback":
+            return feedback.write_list(out)
         out.write("%s\n" % ensure_token(Path(tower_home())))
         return 0
     except (_UsageError, ValueError, OSError) as exc:

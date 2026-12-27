@@ -226,7 +226,11 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
         if not (isinstance(wt, str) and wt):
             wt = flow.get("worktree")
         wt = wt if isinstance(wt, str) and wt else None
-        item.update(since=stopped_at, stale=record.head_moved_since(flow, parse_ts(stopped_at)),
+        stopped_ts = parse_ts(stopped_at)
+        # commits_since: commits after the stop's recorded head (time fallback), None when unknown (#1395).
+        commits = record.commits_since_stop(flow, stop, stopped_ts)
+        stale = commits > 0 if commits is not None else record.head_moved_since(flow, stopped_ts)
+        item.update(since=stopped_at, stale=stale, commits_since=commits,
                     blocked=blocked_view(stop.get("blocked"), stop.get("released")), worktree=wt,
                     dirty=record.uncommitted(wt or ""),
                     git_in_progress=record.git_in_progress(flow), last_refusal=last_refusal(stop.get("tried")),
@@ -258,7 +262,8 @@ def _dead_driver_item(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str,
     wt = flow.get("worktree")
     wt = wt if isinstance(wt, str) and wt else None
     item = dict(base)
-    item.update(since=row["last_activity"] or row["created"], stale=False, blocked=None, worktree=wt,
+    item.update(since=row["last_activity"] or row["created"], stale=False, commits_since=None, blocked=None,
+                worktree=wt,
                 dirty=record.uncommitted(wt or ""), git_in_progress=record.git_in_progress(flow),
                 last_refusal=None, cls="driver-died", reason=dead_driver.describe(last, tail),
                 evidence=str(log) if log.is_file() else None, resume_command=resume_command(flow), log_tail=tail,

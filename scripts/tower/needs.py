@@ -177,6 +177,9 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
                 "last_answer": item.get("last_answer") or "",
                 # The check's view on a "not for flow3" stop; {} for any other item (see record.not_fit_view).
                 "suitability": item.get("suitability") or {},
+                # A stop whose branch moved since it stopped (#1395); not the board's age-based `stale`.
+                "stale": bool(item.get("stale")),
+                "commits_since": item.get("commits_since") if type(item.get("commits_since")) is int else None,
             }
             if kind == "merge_gate":
                 best[issue]["head"] = item.get("head")

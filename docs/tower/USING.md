@@ -527,6 +527,18 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   finished question, merge gate or dead driver cannot be abandoned; the group says why and shows a
   `merged-elsewhere` command to copy. `GET /api/snapshot` carries these entries in `needs.finished` and their
   count in `counts.needs_finished`.
+- **Out of date.** A stop whose worktree has commits after the HEAD recorded when it stopped says so at the top
+  of its card: "The code has changed since this stopped: N new commits" (#1395). The count is
+  `git rev-list --count <stopped head>..HEAD` in the flow's worktree; when stop.json has no usable head, it
+  counts the commits made after the stop time instead, and when neither can be read the card says "new
+  commits" without a number. This is not the Board's age-based `stale`. The fields are `stale` and
+  `commits_since` on the stop's Needs you entry (from `flow3 inbox`).
+- **This card isn't helping.** Every expanded card has a **This card isn't helping** button that opens a
+  one-line box ("What would have helped?", at most 500 characters). Saving appends one JSON line to
+  `$TOWER_HOME/card-feedback.jsonl` with the time, repo, issue, card kind, your text and a snapshot of the
+  card as the page showed it (a snapshot over 64 KiB keeps only its size). It goes through
+  `POST /api/card-feedback` with the usual token and is never sent anywhere else. List the notes with
+  `python3 -m scripts.tower feedback`.
 - **Board.** One column per stage (queued, worktree, plan, spec tests, implement, review, fix, ship,
   merge gate, done, stopped), one card per ticket, with the time in its current state counting
   live. Change a ticket's priority from its card (presets urgent 100, high 65, normal 30, low 10; any other number shows as is); the priority filter picks a band (100 urgent, 65-99 high, 30-64 normal, 0-29 low); open a card to see its timeline of state changes.
@@ -764,6 +776,7 @@ recorded yet` instead of rows.
 | `$TOWER_HOME/<repo>/orchestrator.lock` | held while an orchestrator runs |
 | `$TOWER_HOME/<repo>/orchestrator.json` | the orchestrator's pid, running flag, last tick and last error, plus `last_tick_ms`, `last_read_ms` and `poll_secs` |
 | `$TOWER_HOME/<repo>/timings.jsonl` | tick and snapshot durations (bounded: trimmed to the newest 2000 records once it passes 2500) |
+| `$TOWER_HOME/card-feedback.jsonl` | "This card isn't helping" notes, one JSON line each, with a card snapshot; local only (`tower feedback` lists them) |
 
 ## Rollout: priority numbers (#1129)
 

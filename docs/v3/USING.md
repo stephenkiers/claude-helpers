@@ -542,7 +542,9 @@ Comments are read when the plan is made, so a later comment does not reach a run
   flows in progress. Inside each group items are ordered by score, highest first, the same score Tower's Needs
   you uses (`scripts/flow3/score.py`: effective priority, age, a quick-return bonus for a card that arrived soon
   after your last answer, merge gate, broken merge); each line shows it, and `--json` carries `score` and
-  `score_parts`. Repos hidden in Tower are left out and named at the end; `--repo` or `--repo-root` shows one
+  `score_parts`. A stop in `--json` also carries `commits_since`: the commits its worktree gained after the HEAD
+  recorded in stop.json (or after the stop time when that head is unknown; `null` when neither can be read), and
+  `stale` is true when that count is above zero (#1395). Repos hidden in Tower are left out and named at the end; `--repo` or `--repo-root` shows one
   anyway. A flow whose files cannot be read (for example a torn last line in `events.jsonl`, or a
   corrupt `state.json`) is still listed, marked `UNREADABLE` with the exception class and what failed to read
   (`"unreadable"` in `--json`); every other flow is reported normally.
