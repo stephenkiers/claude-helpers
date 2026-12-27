@@ -68,6 +68,9 @@ _DEFAULTS: Dict[str, Tuple[str, ...]] = {
     # A held ticket refuses a recheck and a note until its hold is released.
     "held": ("resume", "claude_prompt", "abandon"),
     "split": ("resume", "claude_prompt", "abandon"),
+    # A not_fit stop is answered by run-anyway or remove, which Tower's own block offers; the closed table has no
+    # kind for them, so this list only keeps the class from falling back to the generic one by accident.
+    "not_fit": ("resume", "claude_prompt", "abandon"),
     # Not stopped as far as flow3 knows, so only a resume is accepted.
     DRIVER_DIED: ("resume", "claude_prompt"),
 }
