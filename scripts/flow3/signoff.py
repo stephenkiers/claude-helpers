@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from scripts.flow3 import finding_route, record
+from scripts.flow3.types import FlowStop
 
 __all__ = ["CHOICES", "KEY", "PENDING_TEXT", "Applied", "add", "add_lows", "apply", "choices_for", "close_as",
            "command_hint", "drop_fixed",
@@ -492,7 +493,11 @@ def apply(ctx: Any, choices: Mapping[str, str]) -> List[Applied]:
             got = Applied(str(item["id"]), True, status_text(item))
             how = "declined"
         else:
-            got = _file_lows(ctx, item) if item.get("source") == LOW_TRACKER else _file(ctx, item)
+            try:
+                got = _file_lows(ctx, item) if item.get("source") == LOW_TRACKER else _file(ctx, item)
+            except FlowStop as exc:  # e.g. its text carries a stored human-step result
+                item["error"] = exc.reason
+                got = Applied(str(item["id"]), False, "it was not filed: %s" % exc.reason)
             item["status"] = "done" if got.ok else "failed"
             how = "matched" if item.get("matched") else "filed"
             if got.ok:

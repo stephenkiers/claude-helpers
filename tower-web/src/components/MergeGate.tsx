@@ -3,13 +3,13 @@ import { sanitizeId } from "../focus";
 import type { MergeAction, NeedsEntry } from "../types";
 import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
-import { HumanSteps } from "./HumanSteps";
 import {
   dependentsText,
   FollowupChoices,
   missingText,
   useFollowupChoices,
 } from "./FollowupChoices";
+import { HumanSteps } from "./HumanSteps";
 import { useMergeRecap } from "./MergeRecapPanel";
 
 const MOVED_TEXT = "The branch changed since you looked. Review it again.";

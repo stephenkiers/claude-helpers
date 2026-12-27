@@ -92,7 +92,7 @@ class Provider:
 
 
 def setup(repo):
-    flow = SimpleNamespace(path=TMP / repo, get=lambda key: None, event=lambda *a, **k: None)
+    flow = SimpleNamespace(path=TMP / repo, get=lambda key: None, event=lambda *a, **k: None, load=lambda: {})
     return SimpleNamespace(repo=repo, issue=7, repo_root=TMP, provider=Provider(), flow=flow)
 
 

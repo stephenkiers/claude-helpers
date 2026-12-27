@@ -23,7 +23,7 @@ os.environ["HOME"] = str(TMP / "userhome")
 
 from _template_repo import seeded_repo  # noqa: E402
 from _test_harness import Harness  # noqa: E402
-from scripts.flow3 import cli, context, engine, followups, inbox, mergegate, mustdo  # noqa: E402
+from scripts.flow3 import cli, context, engine, followups, human_steps, inbox, mergegate, mustdo  # noqa: E402
 from scripts.flow3 import record, repoconfig, signoff, tickets  # noqa: E402
 from scripts.flow3.provider import ProviderError  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
@@ -328,5 +328,19 @@ track("another nit", "r0-2")
 h.test_result("a tracker that exists gets its line at once, with no new item",
               len(made) == 1 and f.filed() == made and signoff.open_items(f.flow) == []
               and any("another nit" in p.read_text() for p in (f.origin / "flow3" / "issues").glob("*.md")), str(made))
+
+# ---- an item the privacy check refuses ----------------------------------------------------------
+f = Flow()
+f.add("a")
+f.add("b")
+real_hits = human_steps.private_hits
+human_steps.private_hits = lambda flow, text: ("s1",) if "Body a" in text else ()
+try:
+    res = signoff.apply(f.ctx, {"f1": "later", "f2": "later"})
+finally:
+    human_steps.private_hits = real_hits
+h.test_result("a refused item fails with the step named, and the others are still filed",
+              [r.ok for r in res] == [False, True] and "s1" in res[0].line and f.statuses() == ["failed", "done"]
+              and f.filed() == ["Title b"], repr((res, f.statuses(), f.filed())))
 
 h.summarize_and_exit()
