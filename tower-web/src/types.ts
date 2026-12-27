@@ -11,6 +11,7 @@ export type CommandKind =
   | "add"
   | "close_epic"
   | "set_priority"
+  | "set_requires"
   | "pause"
   | "retire_precedent"
   | "make_rule"
@@ -336,6 +337,7 @@ export interface CommandPayloads {
   };
   close_epic: { issue: number };
   set_priority: { issue: number; priority: Priority };
+  set_requires: { issue: number; requires: number[] };
   pause: { paused: boolean };
   retire_precedent: { decision_key: string; retired: boolean };
   /** A stated rule for epic `epic`'s ledger; `issue` must be in that epic's group. */

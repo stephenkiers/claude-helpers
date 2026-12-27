@@ -61,6 +61,7 @@ KINDS: dict[str, tuple[str, ...]] = {
     "commit_release_resume": ("issue",),
     "add": ("issue", "title"),
     "set_priority": ("issue", "priority"),
+    "set_requires": ("issue", "requires"),
     "pause": ("paused",),
     "retire_precedent": ("decision_key", "retired"),
     "requeue": ("issue",),
@@ -174,6 +175,12 @@ def validate(kind: Any, payload: Any) -> None:
             payload["priority"] = tickets.parse_priority(payload["priority"])
         except ValueError as exc:
             raise ValueError("set_priority: %s" % exc) from None
+    if kind == "set_requires":
+        requires = payload["requires"]
+        if not isinstance(requires, list) or not all(_is_int(d) for d in requires):
+            raise ValueError("set_requires: requires must be a list of integers")
+        if not all(MIN_ISSUE <= d <= MAX_ISSUE for d in requires):
+            raise ValueError("set_requires: requires must be issue numbers from %d to %d" % (MIN_ISSUE, MAX_ISSUE))
     if kind == "check_move":
         if not isinstance(payload["key"], str) or not _QUEUE_KEY_RE.fullmatch(payload["key"]):
             raise ValueError("check_move: key must be a queue key")

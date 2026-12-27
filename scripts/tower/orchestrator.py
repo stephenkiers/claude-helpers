@@ -616,6 +616,8 @@ class Orchestrator:
                         requires_source=p.get("requires_source"), kind=p.get("kind"))
         elif kind == "set_priority":
             tickets.set_priority(repo, p["issue"], p["priority"])
+        elif kind == "set_requires":
+            tickets.set_requires(repo, p["issue"], p["requires"])
         elif kind == "close_epic":
             return self._close_epic(p["issue"])
         elif kind == "requeue":
