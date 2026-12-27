@@ -133,6 +133,7 @@ any row exists it is the flow's `last_activity`. A ticket is stale when it has w
 `TicketRow` (with `TicketHeader`) in `tower-web/src/components/` is the one ticket surface. The needs-you view
 renders it today. #673's shared ticket page should extend it rather than build a third ticket surface beside it
 and the Board card.
+`TicketRow` is split into `useTicketRow.ts` (its state, queries, commands and effects), `MergeGate.tsx` and `StopBox.tsx` (their markup), all in the same folder, with `TicketRow.tsx` keeping the export and props.
 
 ## Snapshot structure
 
