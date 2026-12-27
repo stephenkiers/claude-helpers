@@ -34,6 +34,7 @@ from scripts.flow3.provider import ProviderError
 from scripts.flow3.paths import flow_home
 from scripts.flow3.repoconfig import ConfigError
 from scripts.flow3.state import FlowDir
+from scripts.flow3.tower_live import age_secs, tower_live
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock, read_json_object
 from scripts.flow3.types import Event, FlowStop
 
@@ -43,7 +44,6 @@ MERGED_ELSEWHERE_LEFT = 3
 LOCK_TRIES = 3
 LOCK_RETRY_SECS = 0.5
 RELEASE_WAIT_TRIES = 20  # about 10s for a driver that is just parking a held flow
-TOWER_TICK_STALE_SECS = 600.0  # a Tower that has not ticked for this long is not taken as live
 SHUTDOWN_POLL_SECS = 5.0
 SHUTDOWN_REPEAT_SECS = 60.0  # reprint an unchanged shutdown report this often, so the times stay current
 
@@ -1444,32 +1444,6 @@ def _watch_shutdown() -> int:
         return 1
 
 
-def _tower_live(repo: str) -> bool:
-    """True when a Tower that really sends commands (not a dry run) runs for the repo and has ticked lately: its
-    status file can outlive it, and its pid can be reused."""
-    try:
-        from scripts.tower import orchestrator  # lazy: flow3 needs Tower only to ask this
-        found = orchestrator.liveness(repo)
-    except Exception as exc:
-        print("warning: could not tell whether Tower is running for %s: %s" % (repo, exc), file=sys.stderr)
-        return False
-    if not found.get("alive") or found.get("dry_run"):
-        return False
-    age = _age_secs(found.get("last_tick"))
-    return age is not None and age <= TOWER_TICK_STALE_SECS
-
-
-def _age_secs(stamp: Any) -> Optional[float]:
-    """Seconds since an ISO 8601 timestamp (naive is UTC), or None when it is not one."""
-    try:
-        when = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if when.tzinfo is None:
-        when = when.replace(tzinfo=timezone.utc)
-    return (datetime.now(timezone.utc) - when).total_seconds()
-
-
 def _leftover_agents(repo: str, issue: int) -> str:
     """'' unless the flow has no live driver but still has agents running: resuming it would run beside them."""
     flow = FlowDir.find(repo, issue)
@@ -1513,7 +1487,7 @@ def _report_parked(entries: Any) -> None:
             print("  %s could not be read: %s: %s" % (name, type(exc).__name__, exc))
             continue
         if entry.repo not in live:
-            live[entry.repo] = _tower_live(entry.repo)
+            live[entry.repo] = tower_live(entry.repo)
         if live[entry.repo]:
             print("  %s: waiting for Tower to resume it." % name)
         else:
@@ -1603,7 +1577,7 @@ def _startup_verdict(entry: shutdown.Entry, build_ctx: BuildCtx) -> Tuple[str, s
         return "resumed", "", ""
     holds = [h for h in hold.holds_for(entry.repo, entry.issue) if h.scope != hold.SHUTDOWN_SCOPE]
     held_by = hold.reason_text(holds) if holds else ""
-    sent_age = _age_secs(entry.sent_at) if entry.status == "sent" else None
+    sent_age = age_secs(entry.sent_at) if entry.status == "sent" else None
     sent_lately = sent_age is not None and sent_age <= watch.LAUNCH_GRACE_SECS
     if live or sent_lately:  # its driver is still parking, or Tower has only just sent the resume
         return entry.status, entry.reason, held_by
@@ -1758,7 +1732,7 @@ def cmd_startup(args: Any, build_ctx: BuildCtx, tower_starting: bool = False) ->
             print("  %s #%d" % (entry.repo, entry.issue))
         print("Record them, so Tower resumes them, with `%s startup --recover`." % DRIVER)
     for repo in sorted({e.repo for e in waiting}):
-        if tower_starting or _tower_live(repo):
+        if tower_starting or tower_live(repo):
             continue
         print("warning: Tower for %s is not running live, so nothing there is resumed. Start it with "
               "`tower up --live`, or run:" % repo)
@@ -2194,7 +2168,7 @@ def cmd_release(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: Buil
         print("#%d: a resume was started moments ago. If it does not run: python3 -m scripts.flow3 resume %s %d"
               % (issue, repo, issue))
     if for_tower:
-        live = _tower_live(repo)
+        live = tower_live(repo)
         for issue in for_tower:
             if live:
                 print("#%d: left to Tower, which resumes it after the shutdown." % issue)

@@ -34,6 +34,7 @@ from scripts.flow3 import (comments as issue_comments, config, consensus, entrie
 from scripts.flow3.retry import MAX_RESUMABLE_ATTEMPTS, counts_as_attempt
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import common, plan_beyond, plan_split_step, work
+from scripts.flow3.tower_live import tower_live
 from scripts.flow3.types import (ABSENT_CALL, ABSENT_CAP, ABSENT_NO_OUTPUT, ABSENT_NO_POSITIONS, ABSENT_PROMPT,
                                  ABSENT_ROSTER, ABSENT_SKIPS, AbsentCode, Answer, CallResult, CallSpec, FlowStop,
                                  StageResult, absent_code, absent_text)
@@ -2180,7 +2181,7 @@ def run(ctx: Ctx) -> StageResult:
         syn = d["syn"]
         qs = [q for q in syn.get("questions") or [] if isinstance(q, dict)]
         plan_beyond.auto_decide(ctx, d, lambda dd: _save(ctx, dd))  # file or leave without a card (#1066)
-        extra = plan_beyond.pending(d)
+        extra = plan_beyond.pending(d, ctx.issue, tower_live(ctx.repo))
         qs, repeat_step = _drop_answered(ctx, d, qs, extra)
         if repeat_step:
             continue  # the synthesis output changed: read it again

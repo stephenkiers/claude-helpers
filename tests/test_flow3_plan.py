@@ -750,7 +750,7 @@ cards = batch.get("cards") or []
 md = (ctx.flow.path / "questions.md").read_text()
 h.test_result("a finding wider than the ticket becomes a card with fix here, file it, leave it; the sibling does not",
               res.kind == "needs_human" and [c["id"] for c in cards] == ["beyond-b1"]
-              and [o["id"] for o in cards[0]["options"]] == ["fix", "file_it", "leave"]
+              and [o["id"] for o in cards[0]["options"]] == ["fix", "file_start", "file_blocked", "file_it", "leave"]
               and cards[0]["recommended"] == "fix", repr(cards)[:600])
 data = ctx.flow.data("plan")
 f1 = (data.get("filed") or {}).get("f1") or {}
@@ -829,6 +829,37 @@ def read_words(plan_text, option="", **extra):
          "pivot": "", "directions": []}, **extra)}
 
 
+# #1290: the beyond-ticket card can start or block the filed issue
+from scripts.flow3 import tickets as _tickets  # noqa: E402
+
+for _opt, _queued, _needs in (("file_start", True, []), ("file_blocked", True, "me"), ("file_it", False, [])):
+    ctx = make_ctx()
+    script([router()] + experts() + [synth_beyond()])
+    plan.run(ctx)
+    questions.apply_reply(ctx, "beyond-b1: %s" % _opt)
+    script([synth_done(), AUDIT_PASS])
+    plan.run(ctx)
+    _n = ctx.flow.data("plan")["filed"]["b1"]["issue"]
+    _row = next((r for r in _tickets.load(ctx.repo) if r["issue"] == _n), None)
+    _want = [ctx.issue] if _needs == "me" else _needs
+    h.test_result("%s on a plan card %s" % (_opt, "queues the issue in Tower" if _queued else "queues nothing"),
+                  (_row is not None) == _queued and (_row is None or list(_row.get("requires") or []) == _want),
+                  repr((_n, _row)))
+    if _row is not None:
+        _tickets.remove(ctx.repo, _n) if hasattr(_tickets, "remove") else None
+
+_d = {"issue": 7, "live": True, "files": ["src/export.py", "lib"]}
+for _where, _say in (("src/export.py:12", "Warning: this plan also changes src/export.py"),
+                     ("src", "Warning: this plan also changes src/export.py"),
+                     ("lib/x.py", "Warning: this plan also changes lib"),
+                     ("the exporter module", "Could not check for file overlap"), ("docs/a.md", "")):
+    _q = plan_beyond._question("b1", {"where": _where, "finding": "F", "recommended": "file_start", "shown": _d})
+    _c = next(o["consequence"] for o in _q["options"] if o["id"] == "file_start")
+    h.test_result("start now on %r says: %s" % (_where, _say or "nothing about overlap"),
+                  (_say in _c) if _say else ("overlap" not in _c and "conflict" not in _c), _c)
+    h.test_result("a warned start now on %r is not recommended" % _where,
+                  (_q["recommended"] == "file_start") != _say.startswith("Warning"), _q["recommended"])
+
 # #1232: typed words on a beyond-ticket card file nothing; the follow-up asks first
 ctx = make_ctx()
 script([router()] + experts() + [synth_beyond()])
@@ -840,7 +871,7 @@ res = plan.run(ctx)
 cards = (questions.open_batch(ctx.flow) or {}).get("cards") or []
 h.test_result("typed words on a beyond-ticket card file nothing, decide nothing and raise the follow-up",
               res.kind == "needs_human" and [c["id"] for c in cards] == ["beyond-b1-words-1"]
-              and [o["id"] for o in cards[0]["options"]] == ["go_ahead", "fix", "file_it", "leave"]
+              and [o["id"] for o in cards[0]["options"]] == ["go_ahead", "fix", "file_start", "file_blocked", "file_it", "leave"]
               and len(list((ctx.provider.data / "issues").glob("*.md"))) == n_issues
               and "b1" not in ctx.flow.data("plan")["beyond_out"]
               and [r["role"] for r in invocations()] == ["free_text_reader"], repr((res, cards))[:600])
