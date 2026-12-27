@@ -667,7 +667,10 @@ SUITABILITY: Schema = _obj(
         "ticket_kind": {"type": "string",
                         "enum": ["build", "experiment", "investigation", "human_action", "mixed", "unsure"]},
         "reason": _STR,
-        "steps": _arr(_STR),
+        # A human step: do (what the person does), bring_back (what they return with, '' when nothing), when (the gate).
+        "steps": _arr(_obj({"do": _TEXT, "bring_back": _STR,
+                            "when": {"type": "string", "enum": ["before_build", "before_merge"]}},
+                           required=["do", "bring_back", "when"])),
     },
     required=["ticket_kind", "reason", "steps"],
 )
