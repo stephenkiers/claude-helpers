@@ -2961,7 +2961,8 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
         if card.get("followup"):
             if answer.option_id == GO_AHEAD:
                 _direct_go_ahead(flow, card)
-            continue  # its options answer the person's own words, so it is not a ruling for the epic
+            _note_replaced_words(ctx, card, answer, batch_id)
+            continue
         if answer.option_id == SPLIT_OPTION and is_merged(card):
             continue  # a split is not a decision, so it is not a ruling for the epic
         try:
@@ -3437,7 +3438,8 @@ def settle_typed(ctx: Ctx, stage: str, decide: Callable[[Dict[str, Any], FreeTex
 
 
 def _reply_entry(rows: Sequence[Mapping[str, Any]], card: Mapping[str, Any], now: Optional[Mapping[str, Any]],
-                 successor: Optional[Mapping[str, Any]]) -> Optional[Tuple[str, str]]:
+                 successor: Optional[Mapping[str, Any]],
+                 interp: Callable[[str], Mapping[str, Any]]) -> Optional[Tuple[str, str]]:
     """How one card's answer was taken and the person's words for it; None when the reply did not touch the card."""
     cid = str(card.get("id") or "")
     if now is None:
@@ -3463,6 +3465,10 @@ def _reply_entry(rows: Sequence[Mapping[str, Any]], card: Mapping[str, Any], now
             return "read_as", str(row.get("text") or "")
     if reason and not answer.get("in_group"):
         return "read_as", reason  # the voice call's quote of the words it read as this option
+    # No quote, but a model read the reply: the card was not addressed by id and the reply was not a bare pick.
+    saved = interp(str(answer.get("verbatim_path") or ""))
+    if saved and not saved.get("fast_path") and cid not in (saved.get("addressed") or {}).get("answers", []):
+        return "read_as", text
     return "option", text
 
 
@@ -3481,7 +3487,8 @@ def reply_entries(flow: FlowDir, before: Sequence[Mapping[str, Any]],
     entries: List[Dict[str, str]] = []
     for card in before:
         cid = str(card.get("id") or "")
-        taken = _reply_entry(rows, card, current.get(cid), successors.get(cid))
+        taken = _reply_entry(rows, card, current.get(cid), successors.get(cid),
+                             lambda rel: record.read_interpretation(flow, rel) if rel else {})
         if taken is not None:
             entries.append({"question_id": cid, "how": taken[0], "text": taken[1]})
     return entries
@@ -3519,6 +3526,24 @@ def _direct_go_ahead(flow: FlowDir, card: Mapping[str, Any]) -> None:
     if made.get("directions"):
         text += " They also asked for: %s" % "; ".join(made["directions"])
     voice.say(flow, text, source="reply")
+
+
+def _note_replaced_words(ctx: Ctx, card: Dict[str, Any], answer: Answer, batch_id: str) -> None:
+    """
+    A follow-up or check card answered with one of the step's own options (picked, or agreed to with `go_ahead` or
+    `yes`), or with new typed words, replaces the earlier words in the epic's rulings: it is recorded under the
+    original question and batch. A `go_ahead` or `yes` with no such option agrees to words already recorded.
+    """
+    root = _followup_answer(card, answer)
+    options = _original_options(card)
+    if (root.option_id and root.option_id not in {str(o.get("id")) for o in options}) \
+            or (root.option_id == SPLIT_OPTION and is_merged(card)):
+        return
+    asked = dict(card, decision=card["followup"]["asked"], options=options)
+    try:
+        _epic().note_answer(ctx, asked, root, batch_id)
+    except Exception as exc:  # the answer itself is recorded; only its reuse by other tickets is lost (F16)
+        record.journal(ctx.flow, "Could not add the answer to %s to the epic's rulings: %s" % (root.question_id, exc))
 
 
 def _resent_words(flow: FlowDir, cards: Mapping[str, Mapping[str, Any]], text: str) -> List[str]:

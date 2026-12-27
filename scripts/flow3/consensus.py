@@ -177,6 +177,9 @@ def evaluate(stage: str, question: Mapping[str, Any], card: Mapping[str, Any],
     # Blocking check 16: earlier_answer
     earlier = card.get("earlier")
     if isinstance(earlier, dict):
+        # The person's own words name no option, so no agreement can be said to follow them.
+        if earlier.get("free_text"):
+            return Evaluation(blocked="earlier_answer")
         earlier_option = str(earlier.get("option_id") or "")
         if earlier_option and candidate and earlier_option != candidate:
             return Evaluation(blocked="earlier_answer")

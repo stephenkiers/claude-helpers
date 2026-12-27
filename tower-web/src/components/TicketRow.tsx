@@ -409,6 +409,10 @@ export function TicketRow(props: {
   setAside?: boolean;
   /** Holds covering this row's ticket (any scope); empty or absent when none. */
   held?: Hold[];
+  /** The last successful receipt of an earlier mount of this ticket's row. */
+  keptReceipt?: ReceiptData;
+  /** Keep this ticket's receipt for a later mount; undefined forgets it. */
+  onReceipt?: (receipt: ReceiptData | undefined) => void;
 }) {
   const {
     entry,
@@ -420,6 +424,8 @@ export function TicketRow(props: {
     readOnly,
     setAside,
     held,
+    keptReceipt,
+    onReceipt,
   } = props;
   const reply = useReplyFlow(entry);
   const { drafts, setDraft, discardFor, markSent, keepOnly } = useDrafts(
@@ -460,8 +466,11 @@ export function TicketRow(props: {
     if (firstBatch) return;
     // A reply still waiting for its receipt is not forgotten because new cards arrived.
     const follows = new Set(followUps.split("\n"));
-    if (!inFlight && !fresh.every((id) => follows.has(id))) resetReply();
-  }, [idsKey, followUps, resetReply, inFlight]);
+    if (!inFlight && !fresh.every((id) => follows.has(id))) {
+      resetReply();
+      onReceipt?.(undefined);
+    }
+  }, [idsKey, followUps, resetReply, inFlight, onReceipt]);
 
   // Hide only the cards a successful receipt reports as settled; cards still open stay answerable.
   const okReceipt = reply.ok ? reply.receipt : undefined;
@@ -471,6 +480,19 @@ export function TicketRow(props: {
       .map((c) => c.card),
   );
   const cards = entry.cards.filter((c) => !settled.has(c.id));
+  // A kept receipt is only shown, never used to hide cards: a later batch may reuse a card id. It is shown
+  // while every card is one it left open or follows up on one it covers.
+  const kept = new Map(
+    (keptReceipt?.cards ?? []).map((c) => [c.card, c.after]),
+  );
+  const keptFits = entry.cards.every((c) =>
+    kept.has(c.id)
+      ? kept.get(c.id) === "open"
+      : c.followup_of !== undefined && kept.has(c.followup_of ?? ""),
+  );
+  const shownReceipt =
+    okReceipt ??
+    (!reply.receipt && !inFlight && keptFits ? keptReceipt : undefined);
   const picked = cards.filter((c) => isPicked(drafts[draftKey(c)])).length;
 
   const rowId = `${sanitizeId(entry.repo)}-${entry.issue}`;
@@ -499,6 +521,7 @@ export function TicketRow(props: {
     if (!receipt || applied.current === receipt) return;
     applied.current = receipt;
     if (!reply.ok) return;
+    onReceipt?.(receipt);
     const cardsReceipt = receipt.cards ?? [];
     discardFor(
       new Set(
@@ -612,8 +635,8 @@ export function TicketRow(props: {
                 </div>
               );
             })}
-            {okReceipt && (
-              <Receipt receipt={withFollowUps(okReceipt, entry.cards)} />
+            {shownReceipt && (
+              <Receipt receipt={withFollowUps(shownReceipt, entry.cards)} />
             )}
             <div id={replyDomId} tabIndex={-1} className="scroll-mt-4">
               <ReplyBox

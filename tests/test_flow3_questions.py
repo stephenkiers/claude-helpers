@@ -1637,6 +1637,11 @@ def step_reads(action):
 
 
 label_b = next(o["label"] for o in follow["options"] if o["id"] == "b")
+unquoted_reply = {"role": "voice", "output": {
+    "answers": [{"question_id": "t1", "option_id": "b", "answer": label_b, "reason_quote": "",
+                 "confidence": "high"}], "directions": [], "unplaced": []}}
+h.test_result("plain words a model turned into an option are reported as read, even with no quote",
+              entries("the second colour please", [unquoted_reply]).get("t1") == ("read_as", label_b), "")
 voice_reply = {"role": "voice", "output": {
     "answers": [{"question_id": "t1", "option_id": "b", "answer": label_b, "reason_quote": "the second one for colours",
                  "confidence": "high"}], "directions": [], "unplaced": []}}

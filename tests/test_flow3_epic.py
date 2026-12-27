@@ -750,6 +750,53 @@ over_y5 = epic.read_rulings(repo_y5, gid_y5)[-1]
 h.test_result("overruling it with an option drops the own-words mark",
               rc_y5 == 0 and over_y5.get("answer") == "brick" and "free_text" not in over_y5,
               "%s %s %s" % (over_y5, out_y5, err_y5))
+# Words later replaced by an original option on the follow-up or check card stop being shown to the other tickets.
+for label_r, reply_r in (("the option picked instead", "q2-words-1: brick"),
+                         ("go_ahead on words read as an option", "q2-words-1: go_ahead")):
+    repo_r, gid_r, doc_r = _parked_pair("replaced-%s" % reply_r.split()[-1])
+    call(["answer", "2", "--repo", repo_r], stdin="q2: brick, I think\n")
+    typed_r = epic.read_rulings(repo_r, gid_r)[-1]
+    flow_r = FlowDir.find(repo_r, 2)
+    script([{"role": "free_text_reader", "output": {
+        "option_id": "brick", "instruction": "use brick", "clear": True, "heard": "brick", "plan_instead": "use brick",
+        "pivot": "", "directions": []}}])
+    with contextlib.redirect_stderr(io.StringIO()):
+        questions.settle_typed(context.build(flow_r), str(questions.open_batch(flow_r)["stage"]),
+                               lambda card, reading: (questions.FOLLOWUP, ""))
+    call(["answer", "2", "--repo", repo_r], stdin=reply_r + "\n")
+    rows_r = er.active_rulings(epic.read_rulings(repo_r, gid_r))
+    mine_r = [r for r in rows_r if r.get("issue") == 2 and r.get("question_id") == "q2"]
+    h.test_result("%s replaces the typed ruling under the original question" % label_r,
+                  typed_r.get("free_text") is True and [r.get("answer") for r in mine_r] == ["brick"]
+                  and mine_r[0].get("supersedes") == typed_r.get("id") and "free_text" not in mine_r[0],
+                  "%s %s" % (typed_r, rows_r))
+
+# A second round of typed words replaces the first, and agreeing to them with no option keeps the second.
+repo_w, gid_w, doc_w = _parked_pair("retyped")
+call(["answer", "2", "--repo", repo_w], stdin="q2: something in timber\n")
+first_w = epic.read_rulings(repo_w, gid_w)[-1]
+flow_w = FlowDir.find(repo_w, 2)
+unread = {"role": "free_text_reader", "output": {
+    "option_id": "", "instruction": "use reclaimed stuff", "clear": True, "heard": "reclaimed", "pivot": "",
+    "plan_instead": "use reclaimed stuff", "directions": []}}
+for reply_w in ("q2-words-1: no, reclaimed only", "q2-words-2: go_ahead"):
+    if "go_ahead" not in reply_w:
+        script([unread])
+        with contextlib.redirect_stderr(io.StringIO()):
+            questions.settle_typed(context.build(flow_w), str(questions.open_batch(flow_w)["stage"]),
+                                   lambda card, reading: (questions.FOLLOWUP, ""))
+    call(["answer", "2", "--repo", repo_w], stdin=reply_w + "\n")
+    if "go_ahead" not in reply_w:
+        script([unread])
+        with contextlib.redirect_stderr(io.StringIO()):
+            questions.settle_typed(context.build(flow_w), str(questions.open_batch(flow_w)["stage"]),
+                                   lambda card, reading: (questions.FOLLOWUP, ""))
+mine_w = [r for r in er.active_rulings(epic.read_rulings(repo_w, gid_w))
+          if r.get("issue") == 2 and r.get("question_id") == "q2"]
+h.test_result("second typed words replace the first and stand after go_ahead with no option",
+              [r.get("answer_text") for r in mine_w] == ["no, reclaimed only"] and mine_w[0].get("free_text") is True
+              and mine_w[0].get("supersedes") == first_w.get("id"), "%s %s" % (first_w, mine_w))
+
 wood_x5 = {"id": "wood", "label": "Wood", "consequence": ""}
 h.test_result("only a ruling with a chosen option that agrees may answer a question outright",
               not em._may_apply("architecture", _answered_row("f", 3, "q", "b", answer="", options=False), wood_x5)

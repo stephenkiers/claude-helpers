@@ -1709,6 +1709,52 @@ test("searching urgent or priority:urgent does not match an entry by its priorit
   expect(rowOrder()).toEqual(["ticket-alpha-1"]);
 });
 
+test("the receipt is still shown when the ticket left the list before its follow-up arrived", async () => {
+  const one = entry({ issue: 1 });
+  const step = (twelve: NeedsEntry | null) => {
+    const list = twelve ? [one, twelve] : [one];
+    return snap(list, {
+      needs: { top: list, rest: {}, entries: list },
+    } as Partial<Snapshot>);
+  };
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const view = (s: Snapshot) => (
+    <QueryClientProvider client={client}>
+      <NeedsYou snapshot={s} />
+    </QueryClientProvider>
+  );
+  receiptReady = true;
+  // The command has finished, and the old entry has not left the snapshot yet.
+  const base = fetchMock.getMockImplementation();
+  fetchMock.mockImplementation(async (url: unknown) =>
+    String(url).startsWith("/api/command?")
+      ? json(
+          record({
+            id: "cmd1",
+            status: "ok",
+            finished_at: new Date().toISOString(),
+          }),
+        )
+      : base?.(url),
+  );
+  const { rerender } = render(view(step(entry())));
+  const row = () => within(screen.getByTestId("ticket-alpha-12"));
+  await userEvent.click(rowToggle(screen.getByTestId("ticket-alpha-12")));
+  await userEvent.type(row().getByRole("textbox", { name: /reply/i }), "words");
+  await userEvent.click(row().getByRole("button", { name: "Send reply" }));
+  await waitFor(() =>
+    expect(row().getByText("Alpha q1 chosen")).toBeInTheDocument(),
+  );
+  rerender(view(step(null)));
+  expect(screen.queryByTestId("ticket-alpha-12")).toBeNull();
+  rerender(
+    view(step(entry({ cards: [card("q1-words-1", { followup_of: "q1" })] }))),
+  );
+  expect(row().getByText("Alpha q1 chosen")).toBeInTheDocument();
+});
+
 describe("a ticket you sent for that comes back about your words", () => {
   const followed = {
     "a check card": {
@@ -1718,13 +1764,17 @@ describe("a ticket you sent for that comes back about your words", () => {
     "a follow-up card": { followup_of: "q1" },
   };
   // Ticket 12 is ranked last by the server, and its reply is on its way.
-  const step = (twelve: NeedsEntry | null, status = "ok") => {
+  const step = (
+    twelve: NeedsEntry | null,
+    status = "ok",
+    finished_at: string | null = null,
+  ) => {
     const list = [entry({ issue: 1 }), entry({ issue: 2 })];
     if (twelve) list.push(twelve);
     return ui(
       snap(list, {
         needs: { top: list, rest: {}, entries: list },
-        commands: { alpha: [record({ status })] },
+        commands: { alpha: [record({ status, finished_at })] },
       } as Partial<Snapshot>),
     );
   };
@@ -1746,6 +1796,37 @@ describe("a ticket you sent for that comes back about your words", () => {
       expect(rowOrder()).toEqual(TOP);
     },
   );
+
+  test("a row you have typed in stays active when a returned ticket moves above it", async () => {
+    const back = entry({
+      cards: [card("q1-words-1", followed["a follow-up card"])],
+    });
+    const { rerender } = render(step(entry(), "running"));
+    rerender(step(null));
+    await userEvent.type(
+      within(screen.getByTestId("ticket-alpha-1")).getByRole("textbox", {
+        name: /reply/i,
+      }),
+      "half a thought",
+    );
+    rerender(step(back));
+    expect(rowOrder()).toEqual(TOP);
+    expect(expandedOf(1)).toBe("true");
+    expect(expandedOf(12)).toBe("false");
+  });
+
+  test("it still moves to the top when the old entry lingers past the settle time", () => {
+    const { rerender } = render(step(entry(), "running"));
+    // The command finished long ago and the old entry is still listed.
+    const long = "2000-01-01T00:00:00Z";
+    const back = entry({
+      cards: [card("w", followed["a follow-up card"])],
+    });
+    rerender(step(entry(), "ok", long));
+    rerender(step(null, "ok", long));
+    rerender(step(back, "ok", long));
+    expect(rowOrder()).toEqual(TOP);
+  });
 
   test("an ordinary new question brings it back at its ranked place", () => {
     const { rerender } = render(step(entry(), "running"));

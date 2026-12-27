@@ -113,6 +113,16 @@ def save_interpretation(flow: FlowDir, human_rel: str, interpretation: Dict[str,
     atomic_write_text(target, json.dumps(interpretation, indent=2, sort_keys=True) + "\n")
 
 
+def read_interpretation(flow: FlowDir, human_rel: str) -> Dict[str, Any]:
+    """The interpretation saved beside a reply; {} when there is none or it cannot be read."""
+    src = flow.path / human_rel
+    try:
+        doc = json.loads(src.with_name(src.stem + ".interpretation.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
 # -- free-text telemetry ---------------------------------------------------------------------
 
 FREE_TEXT_FILE = "free_text_answers.jsonl"
