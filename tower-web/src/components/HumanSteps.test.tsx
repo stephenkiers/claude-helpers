@@ -221,6 +221,28 @@ test("a saved step stays saving, not back to Done, until the snapshot shows it d
   await waitFor(() => expect(screen.queryByText("saving")).toBeNull());
 });
 
+test("a save flow3 refuses shows the error and gives the step its buttons back", async () => {
+  setup(view([step("aaaa1111")]), "error");
+  fireEvent.click(at(buttons("Done"), 0));
+  await waitFor(() => expect(screen.getByRole("alert")).toBeVisible(), {
+    timeout: 3000,
+  });
+  expect(screen.queryByText("saving")).toBeNull();
+  expect(at(buttons("Done"), 0)).toBeEnabled();
+});
+
+test("a finished step is one compact line with no Done button or result box", () => {
+  setup(
+    view([
+      { ...step("aaaa1111", { text: "Sign the form" }), status: "done" },
+      step("bbbb2222"),
+    ]),
+  );
+  expect(pageText()).toContain("Sign the form");
+  expect(buttons("Done")).toHaveLength(1);
+  expect(resultBoxes()).toHaveLength(0);
+});
+
 test("Drop... needs a reason", async () => {
   const { posts } = setup(view([step("aaaa1111")]));
   fireEvent.click(at(buttons("Drop..."), 0));
