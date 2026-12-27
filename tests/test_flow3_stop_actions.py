@@ -2,15 +2,31 @@
 """The closed table of stop actions (#1397, #1398), and the per-ticket budget raise that one of them runs."""
 
 import _test_harness  # noqa: F401  (isolates direct runs)
+import contextlib
+import io
+import json
+import os
+import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+from _tempdirs import temp_dir  # noqa: E402
+TMP = Path(temp_dir(prefix="flow3-stop-actions-")).resolve()
+os.environ["FLOW3_HOME"] = str(TMP / "home")
+os.environ["FLOW3_CONFIG_HOME"] = str(TMP / "config")
+os.environ["HOME"] = str(TMP / "userhome")
+(TMP / "userhome").mkdir()
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import stop_actions, stop_copy  # noqa: E402
+from scripts.flow3 import budget_raise, cli, heal, inbox, record, repoconfig, stop_actions, stop_copy  # noqa: E402
+from scripts.flow3.state import FlowDir  # noqa: E402
+from scripts.flow3.types import FlowState, FlowStop, make_stop  # noqa: E402
+from scripts.workflow.fsutil import nonblocking_flock  # noqa: E402
 
 h = Harness("flow3 stop actions")
 
@@ -112,11 +128,122 @@ def test_headline():
                   ok == "The lockfile is out of date" and bad == [None] * 5, "%r %r" % (ok, bad))
 
 
+PROJECT = TMP / "project"
+CFG = SimpleNamespace(hard_usd=20.0, soft_usd=10.0, source="external", ignored=())
+
+
+def make_project():
+    PROJECT.mkdir()
+    for args in (["init", "-q", "-b", "main"],
+                 ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "i"]):
+        subprocess.run(["git"] + args, cwd=str(PROJECT), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+def stopped(issue, cls="budget", status="stopped", spent=21.4):
+    flow = FlowDir.create("acme.widgets", issue, "Ticket %d" % issue, PROJECT)
+    reason = BUDGET if cls == "budget" else "it failed"
+    flow.event("call", cost_usd=spent)
+    stop = make_stop(cls, reason, "implement", "resume")
+    flow.set_flow_state(FlowState(stage="implement", status=status, stop=stop if status == "stopped" else None))
+    flow.event("stop", cls=cls, reason=reason, stage="implement")
+    record.write_stop(flow, stop)
+    return flow
+
+
+def over_budget(flow):
+    """The budget stop's reason when the flow's next model call is refused; None when it may run."""
+    try:
+        heal._budget_hard(SimpleNamespace(flow=flow, cfg=CFG))
+    except FlowStop as exc:
+        return exc.reason
+    return None
+
+
+def run_cli(*args):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        try:
+            code = cli.main(list(args))
+        except SystemExit as exc:
+            code = exc.code
+    return code, out.getvalue()
+
+
+def test_raise_budget():
+    one, other = stopped(1), stopped(2)
+    settings = PROJECT / ".claude" / "flow.yaml"
+    settings.parent.mkdir()
+    settings.write_text("budget:\n  hard_usd: 20\n", encoding="utf-8")
+    before = settings.read_text(encoding="utf-8")
+    real, repoconfig.load = repoconfig.load, lambda _root: CFG
+    try:
+        code, out = run_cli("raise-budget", "1", "--usd", "40", "--repo", "acme.widgets")
+        low = run_cli("raise-budget", "1", "--usd", "40", "--repo", "acme.widgets")
+        nan = run_cli("raise-budget", "1", "--usd", "nan", "--repo", "acme.widgets")
+    finally:
+        repoconfig.load = real
+    rec = one.data("budget_raise")
+    h.test_result("raise-budget records the amount, the old limit and the time",
+                  code == 0 and rec.get("usd") == 40.0 and rec.get("from_usd") == 20.0 and bool(rec.get("at")),
+                  "%s %s %s" % (code, out, rec))
+    h.test_result("the raised ticket may spend again and no other ticket may",
+                  over_budget(one) is None and "20.00 USD" in str(over_budget(other)), str(over_budget(other)))
+    heal.admit_stage(one, "implement", 20.0)
+    h.test_result("the next stage is admitted under the raised limit",
+                  one.data("budget_admitted") == {"stage": "implement"}, str(one.data("budget_admitted")))
+    heal.end_stage(one)
+    one.event("call", cost_usd=20.0)
+    h.test_result("the raised limit is still a limit, and the stop says where it was set",
+                  "40.00 USD" in str(over_budget(one)) and "raise-budget" in str(over_budget(one)), str(over_budget(one)))
+    h.test_result("the raise neither resumes the flow nor edits flow.yaml",
+                  one.flow_state().status == "stopped" and settings.read_text(encoding="utf-8") == before,
+                  one.flow_state().status)
+    h.test_result("an amount at or below the limit in force, or not a number, is refused",
+                  low[0] == 1 and "not above" in low[1] and nan[0] == 1 and one.data("budget_raise") == rec,
+                  "%s %s" % (low, nan))
+
+
+def test_raise_refused():
+    refused = []
+    for issue, cls, status in ((3, "check", "stopped"), (4, "budget", "running")):
+        flow = stopped(issue, cls, status)
+        try:
+            budget_raise.run(flow, 40.0, load_config=lambda _root: CFG)
+        except budget_raise.RaiseRefused:
+            refused.append(issue)
+    h.test_result("only a ticket stopped on its budget can be raised", refused == [3, 4], str(refused))
+    flow, busy = stopped(5), False
+    with nonblocking_flock(flow.path / ".run.lock"):
+        try:
+            budget_raise.run(flow, 40.0, load_config=lambda _root: CFG)
+        except budget_raise.RaiseBusy:
+            busy = True
+    h.test_result("a flow being driven is not raised", busy and not flow.data("budget_raise"), str(flow.data("budget_raise")))
+
+
+def test_inbox_item():
+    flow = stopped(6)
+    path = flow.path / "stop.json"
+    doc = record.read_stop(flow)
+    doc.update(head="a" * 40, headline="Two thirds done", actions=[{"kind": "teleport", "label": "Teleport"}])
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    flow.set_data("budget_raise", {"usd": 50.0})
+    item = next(s for s in inbox.collect("acme.widgets")["stops"] if s["issue"] == 6)
+    h.test_result("the inbox item carries the stop's headline, commit and actions",
+                  item["copy"]["headline"] == "Two thirds done" and item["made_at"] == "a" * 40
+                  and by_kind(item["actions"], "teleport").get("unknown") is True, str(item["actions"]))
+    h.test_result("the inbox reads the recorded raise", pick(item["actions"]) == ["resume"], str(pick(item["actions"])))
+
+
 if __name__ == "__main__":
+    make_project()
     test_every_class()
     test_class_specifics()
     test_budget()
     test_own_actions()
     test_own_actions_refused()
     test_headline()
+    test_raise_budget()
+    test_raise_refused()
+    test_inbox_item()
     h.summarize_and_exit()

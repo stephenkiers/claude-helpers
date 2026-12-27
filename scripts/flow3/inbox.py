@@ -22,8 +22,8 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
-from scripts.flow3 import (agents, dead_driver, hold, mainsweep, paths, questions, recheck, record, reply_state, score,
-                           shutdown, state, stop_copy, tickets)
+from scripts.flow3 import (agents, budget_raise, dead_driver, hold, mainsweep, paths, questions, recheck, record,
+                           reply_state, score, shutdown, state, stop_actions, stop_copy, tickets)
 from scripts.flow3.types import HUMAN_ANSWER
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
@@ -243,6 +243,12 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
             # The check's view: looks-like, reason, suggestion and the copy prompt (built in code, see record.not_fit_view).
             item["suitability"] = record.not_fit_view(flow) or {}
         item["copy"] = stop_copy.describe(item["cls"], item["reason"])  # plain wording (#1396)
+        headline = stop_actions.headline_for(stop)
+        if headline:
+            item["copy"]["headline"] = headline
+        item["actions"] = stop_actions.actions_for(item["cls"], item["reason"], stop,
+                                                   raised_usd=budget_raise.raised_usd(flow))
+        item["made_at"] = str(stop.get("head") or "")  # the commit the stop, and any action it proposes, was made at
         item["recheck"] = recheck_view(recheck.current(flow, stop_event_at))  # #1398
         item["flow_dir"] = str(flow.path)
         return ("stops", item)
@@ -282,6 +288,8 @@ def _dead_driver_item(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str,
                 last_answer="")
     item["dirty_protected"] = record.protected_dirty(flow, item["dirty"])
     item["copy"] = stop_copy.describe(stop_copy.DRIVER_DIED)
+    item["actions"] = stop_actions.actions_for(stop_copy.DRIVER_DIED)
+    item["made_at"] = ""  # no stop was recorded, so there is no commit to compare with
     item["recheck"] = None
     item["flow_dir"] = str(flow.path)
     return ("stops", item)

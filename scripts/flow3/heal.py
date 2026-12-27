@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from scripts.flow3 import check_errors, checks, config, entries, gitops, record, runner, schemas
+from scripts.flow3 import budget_raise, check_errors, checks, config, entries, gitops, record, runner, schemas
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps.common import API_ERROR_MARKER, OUT_OF_TURNS_MARKER
 from scripts.flow3.types import (STOP_FOR, CallResult, CallSpec, CheckRun, Failure,
@@ -350,7 +350,9 @@ def admit_stage(flow: Any, stage: str, hard_usd: float, source: str = "") -> Non
     """Record, as a stage starts, whether the spend was under the hard ceiling. An admitted stage runs to its end,
     including across a park or a resume, unless its spend reaches the ceiling plus STAGE_OVERRUN (#940); the
     ceiling stops the next one. Each decision is
-    logged with the ceiling in force and its source (#940)."""
+    logged with the ceiling in force and its source (#940). A raise recorded for this flow replaces `hard_usd` when it
+    is higher (#1398)."""
+    hard_usd, source = budget_raise.effective(flow, hard_usd, source)
     held = flow.data("budget_admitted") or {}
     if held.get("stage") != stage:
         total = flow.total_cost()
@@ -372,8 +374,7 @@ STAGE_OVERRUN = 0.25
 def _budget_hard(ctx: Ctx) -> None:
     held = ctx.flow.data("budget_admitted") or {}
     total = ctx.flow.total_cost()
-    hard = ctx.cfg.hard_usd
-    source = budget_source(ctx.cfg)
+    hard, source = budget_raise.effective(ctx.flow, ctx.cfg.hard_usd, budget_source(ctx.cfg))
     # Every check is logged with the ceiling in force and where it came from, so a stop well over the ceiling can be
     # traced to the ceiling each call actually ran under (#940).
     ctx.flow.event("budget_check", total_usd=round(total, 4), hard_usd=hard, source=source,

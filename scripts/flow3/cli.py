@@ -24,7 +24,7 @@ from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from scripts.flow3 import awake, detach, driver as driver_mod, engine, epic, hold, inbox, record, repoconfig, voice
 from scripts.flow3 import mainsweep, mustdo, principles, questions, scratch, ticket_metrics, tickets, tower_view, watch
-from scripts.flow3 import agents, recheck, shutdown, suitability
+from scripts.flow3 import agents, budget_raise, recheck, shutdown, suitability
 from scripts.flow3 import profile as profile_mod
 from scripts.flow3 import stages as stages_mod
 from scripts.flow3.engine import FlowBusy
@@ -336,6 +336,11 @@ def _parser() -> argparse.ArgumentParser:
                                        "no model call, never resumes")
     p.add_argument("issue", type=int)
     p.add_argument("--detach", action="store_true", help="run it in the background")
+    _common(p)
+    p = sub.add_parser("raise-budget", help="raise the hard spending limit of one ticket stopped on its budget; "
+                                            "flow.yaml is not changed and the flow is not resumed")
+    p.add_argument("issue", type=int)
+    p.add_argument("--usd", type=float, required=True, help="the new hard limit for this ticket, in USD")
     _common(p)
     p = sub.add_parser("abandon", help="put a stopped flow away so it leaves status and the inbox")
     p.add_argument("issue", type=int)
@@ -2254,6 +2259,22 @@ def cmd_recheck(args: Any) -> int:
     return 0
 
 
+def cmd_raise_budget(args: Any) -> int:
+    """
+    Record a higher hard spending limit for one ticket stopped on its budget (#1398; see budget_raise.py). Refused for
+    any other flow, and for an amount that is not above the limit in force. It changes this flow's record only.
+    """
+    flow = _find(args, args.issue)
+    try:
+        rec = budget_raise.run(flow, args.usd)
+    except budget_raise.RaiseRefused as exc:
+        raise CliError(str(exc)) from None
+    except budget_raise.RaiseBusy as exc:
+        raise FlowBusy(str(exc)) from None
+    print(budget_raise.describe(rec))
+    return 0
+
+
 def cmd_abandon(args: Any) -> int:
     """
     Put a stopped flow away. Its directory is moved, whole, to `<flow home>/_abandoned/<repo>/`, so it
@@ -2839,6 +2860,8 @@ def main(argv: Optional[List[str]] = None,
             return cmd_run_anyway(args)
         if cmd == "remove":
             return cmd_remove(args)
+        if cmd == "raise-budget":
+            return cmd_raise_budget(args)
         if cmd == "recheck":
             return cmd_recheck(args)
         if cmd == "wait":
