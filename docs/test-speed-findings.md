@@ -4,7 +4,7 @@ What made this repo's tests slow, what helped, and what did not. Written so the 
 
 ## Method
 
-1. Time every test file on its own, recording wall time and child CPU. Here: 623 suites, about 1470s wall serial, 1145s CPU; the 20 slowest were 43% of the wall.
+1. Time every test file on its own, recording wall time and child CPU. Here: 623 suites, about 1470s wall serial, 1145s CPU; the 20 slowest were 43% of the wall. `python3 -m scripts.testctl time --repo <path>` does this and flags the files that wait or set the floor; see [testctl-time.md](testctl-time.md).
 2. Wall far above CPU means the test is waiting. Total `time.sleep` and `Popen.wait`/`communicate` time per call site to find where.
 3. For CPU-heavy suites, wrap `subprocess.Popen` and count processes by program and caller.
 4. Judge a fix by process counts and child CPU. Wall time is unreliable on a loaded machine.
