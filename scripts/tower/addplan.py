@@ -25,6 +25,9 @@ MAX_ISSUE = 2147483647
 
 _REF = re.compile(r"(?<![\w/])#(\d{1,10})")  # not owner/repo#5: requirements are same-repo only
 _FENCE = re.compile(r"^\s*(?:```|~~~)")
+# Deliberately separate from DEPENDENCY_LINE: this only drives a warning about links that were not read,
+# and defuse must not use it.
+HINT_LINE = re.compile(r'^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:\[[ xX]\]\s+)?[*_]*(?:needs|after|wait)\b', re.IGNORECASE)
 
 
 def provider_for(repo: str) -> Optional[Any]:
@@ -62,6 +65,27 @@ def body_requirements(body: str) -> list[int]:
             found.update((int(n), None) for n in _REF.findall(match.group(1))
                         if MIN_ISSUE <= int(n) <= MAX_ISSUE)
     return list(found)
+
+
+def missed_links(body: str, members: Iterable[int], found: Iterable[int]) -> list[tuple[int, str]]:
+    """(mentioned number, stripped line) for lines starting Needs, After or Wait that name one of ``members``
+    not in ``found``. Each number appears once across the body; code blocks are ignored."""
+    members = set(members)
+    found = set(found)
+    seen: set[int] = set()
+    out: list[tuple[int, str]] = []
+    fenced = False
+    for line in (body or "").splitlines():
+        if _FENCE.match(line):
+            fenced = not fenced
+            continue
+        if fenced or not HINT_LINE.match(line):
+            continue
+        for n in (int(x) for x in _REF.findall(line)):
+            if n in members and n not in found and n not in seen:
+                seen.add(n)
+                out.append((n, line.strip()))
+    return out
 
 
 def task_list_refs(body: str) -> list[int]:
@@ -122,7 +146,10 @@ def build(repo: str, issue: int, provider: Any, *, title: Optional[str] = None, 
 
     Returns ``issue``, ``title``, ``links`` (every requirement of the ticket and of each pulled-in one),
     ``offers`` (open and not recorded, found recursively), ``accept`` (add payloads, requirements first),
-    ``decline`` (the ticket alone, with only the given requirements) and ``warnings`` (failed lookups).
+    ``decline`` (the ticket alone, with only the given requirements), ``warnings`` (failed lookups) and
+    ``hints`` (with ``epic`` only, else []: one dict per sub-issue ``{'issue', 'mentions', 'lines', 'requires',
+    'launched'}`` for a Needs/After/Wait line naming another sub-issue that is not a requirement of it; only
+    sub-issues queued or adopted by this add, held queued/launch_failed/ready_to_close, or launched).
     A ticket Tower already holds gets no offers or imports. An offer or link whose ticket has a flow that is
     not done carries ``flow`` (its stage). ValueError for a cycle or a bad priority. ``priority`` is a number
     0-100 or an old word (``tickets.parse_priority``); None means not given, and only the ticket's own payload
@@ -186,9 +213,12 @@ def build(repo: str, issue: int, provider: Any, *, title: Optional[str] = None, 
     offers: list[dict[str, Any]] = []
     sources: dict[int, dict[int, str]] = {}  # ticket being added -> requirement -> source
     todo = [issue]
+    kids: set[int] = set()
     for node in todo:  # grows while iterating
         found = dict.fromkeys(given, "given") if node == issue else {}
         extra = children() if epic and node == issue else {}
+        if epic and node == issue:
+            kids = set(extra)
         for n, source in [*extra.items(), *imported(node).items()]:
             found.setdefault(n, source)
         sources[node] = found
@@ -206,6 +236,31 @@ def build(repo: str, issue: int, provider: Any, *, title: Optional[str] = None, 
             if state == "open" and (n not in known or adopt) and n != issue and not recorded and n not in todo:
                 todo.append(n)
                 offers.append({"issue": n, "title": target.title or "Issue %d" % n, **flow})
+
+    hints: list[dict[str, Any]] = []
+    for n in sorted(kids):
+        if n in running or (n in known and known[n].get("state") == "launched"):
+            launched = True
+        elif n in sources:
+            launched = False
+        elif n in known and tickets.source_of(known[n]) == "tower" and \
+                known[n].get("state") in ("queued", "launch_failed", "ready_to_close"):
+            launched = False
+        else:
+            continue
+        child = cache.get(n)
+        if child is None:
+            continue
+        if n in sources:
+            have = list(sources[n])
+        else:
+            have = [d for d in known[n].get("requires") or [] if isinstance(d, int)]
+        pairs = missed_links(child.body or "", kids - {n}, have)
+        if not pairs:
+            continue
+        hints.append({"issue": n, "mentions": list(dict.fromkeys(m for m, _ in pairs)),
+                      "lines": list(dict.fromkeys(line for _, line in pairs)),
+                      "requires": have, "launched": launched})
 
     graph = {n: [d for d in row.get("requires") or [] if isinstance(d, int)] for n, row in known.items()}
     graph.update((n, list(dict.fromkeys([*graph.get(n, []), *found]))) for n, found in sources.items())
@@ -248,7 +303,7 @@ def build(repo: str, issue: int, provider: Any, *, title: Optional[str] = None, 
     return {"issue": issue, "title": root_title, "links": links, "offers": offers,
             "accept": [payload(n, sources[n]) for n in ordered],
             "decline": [] if epic else [payload(issue, dict.fromkeys(given, "given"))], "warnings": warnings,
-            "incomplete": incomplete}
+            "hints": hints, "incomplete": incomplete}
 
 
 def check_requires(repo: str, issue: int, requires: list[int]) -> list[int]:

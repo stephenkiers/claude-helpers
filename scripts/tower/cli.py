@@ -335,7 +335,8 @@ def _planned(args: argparse.Namespace, payload: dict[str, Any], out: IO[str]) ->
     provider = addplan.provider_for(args.repo)
     if provider is None:
         if not args.epic:
-            out.write("warning: no issue provider for %s; body requirements were not read\n" % args.repo)
+            out.write("warning: no issue provider for %s; requirements in the issue body were not read\n"
+                      % args.repo)
             return [payload]
         if not payload["requires"]:
             raise ValueError("--epic needs an issue provider to find sub-issues, or --requires")
@@ -348,7 +349,7 @@ def _planned(args: argparse.Namespace, payload: dict[str, Any], out: IO[str]) ->
     if plan.get("incomplete") and args.yes:
         raise ValueError("cannot queue with --yes: some requirements could not be looked up")
     if args.epic:
-        _show_epic(plan, out)
+        _show_epic(plan, args.repo, out)
         return plan["accept"] if args.yes or _confirmed("Queue the epic and everything listed?",
                                                         "Queuing the epic and everything listed.",
                                                         "Not queuing anything.", out) else []
@@ -394,7 +395,7 @@ def _confirmed(question: str, yes_outcome: str, no_outcome: str, out: IO[str]) -
         return False
 
 
-def _show_epic(plan: dict[str, Any], out: IO[str]) -> None:
+def _show_epic(plan: dict[str, Any], repo: str, out: IO[str]) -> None:
     """The whole epic plan: each requirement of the epic, then the links between the others."""
     root = plan["issue"]
 
@@ -417,6 +418,21 @@ def _show_epic(plan: dict[str, Any], out: IO[str]) -> None:
         out.write("Links between them:\n")
         for link in between:
             out.write("  #%d requires %s\n" % (link["from"], describe(link)))
+    hints = plan.get("hints") or []
+    if hints:
+        out.write("Possible links not read (lines starting Needs, After or Wait):\n")
+        for hint in hints:
+            n = hint["issue"]
+            mentions = ", ".join("#%d" % m for m in hint["mentions"])
+            lines = " | ".join(_strip_control_chars(one_line(line)) for line in hint["lines"])
+            out.write("  #%d mentions %s: %s\n" % (n, mentions, lines))
+            if hint["launched"]:
+                out.write("    #%d has already launched; hold it with: python3 -m scripts.tower hold %d --repo %s\n"
+                          % (n, n, repo))
+            else:
+                on = list(dict.fromkeys([*hint["requires"], *hint["mentions"]]))
+                out.write("    to make #%d wait for them: python3 -m scripts.tower requires %d --repo %s --on %s\n"
+                          % (n, n, repo, ",".join(str(m) for m in on)))
 
 
 def _cmd_status(out: IO[str]) -> int:
