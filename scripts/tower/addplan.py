@@ -279,7 +279,7 @@ def build(repo: str, issue: int, provider: Any, *, title: Optional[str] = None, 
         if n in sources:
             have = list(sources[n])
         else:
-            have = [d for d in (row.get("requires") or []) if isinstance(d, int)]
+            have = [d for d in ((row or {}).get("requires") or []) if isinstance(d, int)]
         pairs = missed_links(child.body or "", kids - {n}, have)
         if not pairs:
             continue
