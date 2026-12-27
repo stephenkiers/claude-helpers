@@ -944,6 +944,13 @@ with the worker's reason. A second block in that attempt is a stop. A block nami
 source files parks one card `blocked-other-files` with the same three options. A protected file, a test that
 is not a spec test, or a file that does not exist still stops as before.
 
+A fixer's question can offer to add a file, new or existing, to its list (#1473). The option carries the paths as
+data (`adds_files`), the card shows them, and choosing the option adds them to that unit for the rest of the fix
+step. The driver leaves out an option whose file it cannot add (a protected path, a directory or pattern, a path
+outside the repository or ignored by git) and the card says so under "Not offered". When fewer than two options
+are left, or the recommended one is gone, the fixer keeps to its list, or restates the question if it is a risk or
+purpose question. A file added by an answer that was not yours is listed at the merge gate, as above.
+
 When the implementer asks questions while it edits existing tests (the plan's `existing_test_edits`), the driver
 does not stop (#1397): each question is an ordinary card with the implementer's own options, recommendation and
 consequences, and on resume the implementer continues with your answers, then the edits are judged as usual.
