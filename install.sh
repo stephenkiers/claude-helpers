@@ -7,7 +7,7 @@ CALLER_PWD="$PWD"
 
 # Usage: ./install.sh [--with-zsh-keybindings] [--with-telemetry] [--check] [--from-worktree]
 #                     [--profile PATH] [--create-profile PATH] [--profile-remote] [--skip-profile]
-#   Every install run also writes an empty .metadata_never_index into each <repos root>/*/worktrees
+#   Every install run also writes an empty .metadata_never_index into each <repos-root>/*/worktrees
 #   folder that lacks one, so Spotlight skips worktrees. A failed write makes install exit 1.
 #   --check                  Read-only drift report: repo files not linked into ~/.claude, wrong or
 #                            stale links, worktrees/ folders without the Spotlight marker
@@ -208,8 +208,16 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
     # worktrees/ folders without the Spotlight marker (ADR-0010): read-only, prints missing-marker: lines.
     # A checkout without the helper is skipped, never drift.
     if command -v python3 >/dev/null 2>&1 && [ -f "$REPO_DIR/scripts/workflow/spotlight.py" ]; then
-        if ! (cd "$REPO_DIR" && python3 -m scripts.workflow.spotlight check); then
+        SPOT_RC=0
+        SPOT_OUT=$(cd "$REPO_DIR" && python3 -m scripts.workflow.spotlight check) || SPOT_RC=$?
+        [ -z "$SPOT_OUT" ] || printf '%s\n' "$SPOT_OUT"
+        if [ "$SPOT_RC" -ne 0 ]; then
             drift=1
+            # Exit 1 with no missing-marker: line means the helper itself could not run or list.
+            case "$SPOT_OUT" in
+                *missing-marker:*) ;;
+                *) echo "spotlight-check-failed: could not list worktrees/ folders (see the error above)" ;;
+            esac
         fi
     fi
     # Profile repo drift (flow3 #700): read-only, no network. Lines start profile-*.

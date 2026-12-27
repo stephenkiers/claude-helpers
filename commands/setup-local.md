@@ -22,7 +22,7 @@ Runs `./install.sh` from the repo root, which:
 - Prunes stale symlinks that point into this repo (dangling links or non-regular-file targets).
 - Creates `~/.claude/preferences.yaml` from `prompts/preferences.yaml.template` if missing
   (never overwrites an existing file).
-- Writes an empty `.metadata_never_index` into every `<repos root>/*/worktrees/` folder that lacks one,
+- Writes an empty `.metadata_never_index` into every `<repos-root>/*/worktrees/` folder that lacks one,
   so Spotlight skips worktrees (ADR-0010). An existing marker is left untouched. If one cannot be
   written, install names the folder, finishes the rest, and exits 1.
 - Symlinks `prompts/style-guide.json` (the shipped default) into `~/.claude/prompts/style-guide.json`

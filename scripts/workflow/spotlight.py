@@ -1,11 +1,13 @@
 """Keep every repo's worktrees/ folder out of Spotlight with an empty .metadata_never_index file.
 
-The one place that knows the marker name, the repos root and which folders get the marker (ADR-0010,
-2026-12-26 amendment). install.sh runs `ensure` (backfill) and `check` (drift); /setup-repo runs
-`ensure --parent` on the folder it just made.
+The one place that knows the marker name, the repos root rule and which folders get the marker (ADR-0010,
+2026-12-26 amendment). install.sh runs `ensure` (backfill) and `check` (drift); /setup-repo runs `root`
+to find the repos root and `ensure --parent` on the folder it just made.
 
 Standard library only, with no imports from this package: it runs both as
 `python3 -m scripts.workflow.spotlight` and as a plain file through the ~/.claude/scripts symlink.
+Run as a plain file, its own folder is first on sys.path, so a sibling module named like a standard
+library module (a `re.py`, say) would shadow the real one: never add such a file next to it.
 
 Only the marker's presence is checked. Whether Spotlight honours it is not: network and synced volumes
 may ignore it.
@@ -26,11 +28,15 @@ MARKER_NAME = ".metadata_never_index"
 def _preferences_root() -> str:
     """The first `repos_root:` value in ~/.claude/preferences.yaml, or "" when absent or unreadable.
 
-    Follows the shell in commands/setup-repo.md step 2: keep the two in step.
+    A missing file is normal and silent; one that cannot be read or decoded is named on stderr.
     """
+    path = Path.home() / ".claude" / "preferences.yaml"
     try:
-        text = (Path.home() / ".claude" / "preferences.yaml").read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"warning: ignoring {path}: {getattr(exc, 'strerror', None) or exc}", file=sys.stderr)
         return ""
     match = re.search(r"^repos_root:(.*)$", text, re.M)
     if match is None:
@@ -69,7 +75,8 @@ def worktree_parents(root: Path) -> list[Path]:
 
 
 def _is_real_dir(path: Path) -> bool:
-    return os.path.isdir(path) and not os.path.islink(path)
+    """A directory that is not a symlink. The link test comes first so nothing is stat-ed through a link."""
+    return not os.path.islink(path) and os.path.isdir(path)
 
 
 def has_marker(parent: Path) -> bool:
@@ -106,11 +113,15 @@ def _ensure(parents: Sequence[Path]) -> int:
     return code
 
 
-def _check(parents: Sequence[Path]) -> int:
-    """Read-only: print each parent without the marker. 1 if any."""
+def _check(parents: Sequence[Path], root: Path) -> int:
+    """Read-only: print each parent without the marker. 1 if any.
+
+    What was examined goes to stderr, so a clean run is not silent about an empty or wrong root.
+    """
     missing = [parent for parent in parents if not has_marker(parent)]
     for parent in missing:
         print(f"missing-marker: {parent}")
+    print(f"checked {len(parents)} worktrees/ folder(s) under {root}", file=sys.stderr)
     return 1 if missing else 0
 
 
@@ -121,7 +132,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ensure = commands.add_parser("ensure", help="write the marker where it is missing")
     ensure.add_argument("--parent", type=Path, help="mark only this existing folder")
     commands.add_parser("check", help="list worktrees/ folders without the marker; writes nothing")
+    commands.add_parser("root", help="print the repos root (CLAUDE_REPOS_ROOT, preferences.yaml, default)")
     args = parser.parse_args(argv)
+
+    if args.command == "root":
+        print(resolve_repos_root())
+        return 0
 
     if args.command == "ensure" and args.parent is not None:
         if not args.parent.is_dir():
@@ -135,7 +151,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except OSError as exc:
         print(f"error: could not list {root}: {exc.strerror or exc}", file=sys.stderr)
         return 1
-    return _ensure(parents) if args.command == "ensure" else _check(parents)
+    if not root.exists():
+        print(f"note: repos root {root} does not exist, so there is nothing to mark", file=sys.stderr)
+    return _ensure(parents) if args.command == "ensure" else _check(parents, root)
 
 
 if __name__ == "__main__":

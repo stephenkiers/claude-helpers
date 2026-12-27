@@ -8,6 +8,7 @@ Run with: python3 tests/test_workflow_spotlight.py
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -93,11 +94,57 @@ def test_root_resolution():
 
     got, _ = resolved_root("repos_root: /other\n", "/x/y")
     h.test_result("CLAUDE_REPOS_ROOT wins over preferences.yaml", got == Path("/x/y"), str(got))
-    got, home = resolved_root('repos_root: "~/Code"  # mine\n')
-    h.test_result("repos_root: drops the comment and quotes and expands ~", got == home / "Code", str(got))
+    real = ("# my preferences\n# repos_root: /commented\nrepos_root: \"~/Code\"  # mine\nother: 1\nrepos_root: /second\n")
+    got, home = resolved_root(real)
+    h.test_result("the first live repos_root: wins; its comment and quotes drop and ~ expands",
+                  got == home / "Code", str(got))
     for label, prefs in (("no preferences file", None), ("no repos_root: line", "# repos_root: /x\nother: 1\n")):
         got, home = resolved_root(prefs)
         h.test_result(f"{label}: the root is ~/Repositories", got == home / "Repositories", str(got))
+
+
+def test_root_subcommand_and_diagnostics():
+    root = new_dir()
+    result = helper(root, "root")
+    h.test_result("root prints the resolved repos root and exits 0",
+                  result.returncode == 0 and result.stdout == f"{root}\n", show(result))
+
+    absent = root / "absent"
+    for command in ("ensure", "check"):
+        result = helper(absent, command)
+        h.test_result(f"{command} on a missing root says so on stderr and still exits 0",
+                      result.returncode == 0 and "does not exist" in result.stderr, show(result))
+    result = helper(root, "check")
+    h.test_result("check names what it examined on stderr, nothing extra on stdout",
+                  "checked 0 worktrees/ folder(s)" in result.stderr and result.stdout == "", show(result))
+
+    home = new_dir()
+    (home / ".claude").mkdir()
+    (home / ".claude" / "preferences.yaml").write_bytes(b"repos_root: \xff\xfe\n")
+    with mock.patch.dict(os.environ, {"HOME": str(home)}), mock.patch("sys.stderr") as err:
+        os.environ.pop("CLAUDE_REPOS_ROOT", None)
+        got = spotlight.resolve_repos_root()
+    warned = "".join(call.args[0] for call in err.write.call_args_list)
+    h.test_result("an undecodable preferences.yaml is named on stderr and the default root is used",
+                  got == home / "Repositories" and "preferences.yaml" in warned, f"{got} {warned!r}")
+
+
+def test_symlink_is_never_statted_through():
+    base = new_dir()
+    (base / "real").mkdir()
+    (base / "link").symlink_to(base / "real")
+    real_isdir = os.path.isdir
+
+    def isdir(path):
+        if Path(path) == base / "link":
+            raise AssertionError("stat-ed through the symlink")
+        return real_isdir(path)
+
+    with mock.patch("os.path.isdir", isdir):
+        verdicts = (spotlight._is_real_dir(base / "link"), spotlight._is_real_dir(base / "real"))
+        listed = spotlight.worktree_parents(base)
+    h.test_result("_is_real_dir tests the link first and never stats through it",
+                  verdicts == (False, True) and listed == [], str(verdicts))
 
 
 def test_backfill_and_check():
@@ -179,6 +226,13 @@ def test_ensure_parent():
     result = helper(parent, "ensure", "--parent", str(parent))
     h.test_result("ensure --parent marks that folder",
                   result.returncode == 0 and (parent / MARKER).is_file(), show(result))
+    scripts_link = new_dir() / "spotlight.py"
+    scripts_link.symlink_to(REPO_ROOT / "scripts" / "workflow" / "spotlight.py")
+    plain_parent = new_dir()
+    plain = subprocess.run([sys.executable, str(scripts_link), "ensure", "--parent", str(plain_parent)],
+                           env=env_for(plain_parent), capture_output=True, text=True, timeout=60)
+    h.test_result("the helper also runs as a plain file through a symlink",
+                  plain.returncode == 0 and (plain_parent / MARKER).is_file(), show(plain))
     absent = parent / "absent"
     result = helper(parent, "ensure", "--parent", str(absent))
     h.test_result("ensure --parent on a missing folder exits 1 and does not create it",
@@ -201,8 +255,12 @@ def test_install():
                   second.returncode == 0 and stamp(marker) == before, show(second))
 
     clean = install(env, "--check")
-    h.test_result("--check is clean once the marker is there",
-                  clean.returncode == 0 and "missing-marker:" not in clean.stdout, show(clean))
+    h.test_result("--check lists no missing marker once the marker is there",
+                  "missing-marker:" not in clean.stdout, show(clean))
+    if shutil.which("jq"):
+        h.test_result("--check exits 0 once the marker is there", clean.returncode == 0, show(clean))
+    else:
+        print("SKIP: jq is not installed, so --check may exit 1 for an unrelated reason")
     marker.unlink()
     drift = install(env, "--check")
     h.test_result("--check reports a missing marker, exits 1 and writes nothing",
@@ -214,29 +272,40 @@ def test_runner_drops_the_ambient_repos_root():
     with mock.patch.dict(os.environ, {"CLAUDE_REPOS_ROOT": "/x"}):
         env = run_all.suite_env(new_dir())
     h.test_result("suite_env drops an ambient CLAUDE_REPOS_ROOT",
-                  "CLAUDE_REPOS_ROOT" in run_all.AMBIENT_DROP and "CLAUDE_REPOS_ROOT" not in env)
+                  "CLAUDE_REPOS_ROOT" not in env)
 
 
 def test_setup_repo_doc():
     text = (REPO_ROOT / "commands" / "setup-repo.md").read_text()
+    step2_start, step2_end = text.find("2. **Compute the destination**"), text.find("3. **Detect the default branch")
+    h.test_result("setup-repo step 2 is found", 0 <= step2_start < step2_end, str((step2_start, step2_end)))
+    step2 = text[step2_start:step2_end]
+    order = [step2.find(part) for part in (
+        '[ -f "$HOME/.claude/scripts/workflow/spotlight.py" ]',
+        "/setup-local",
+        'spotlight.py" root',
+    )]
+    h.test_result("setup-repo step 2: helper guard, then the helper's root, not a shell copy of the rule",
+                  -1 not in order and order == sorted(order) and "grep -m1 '^repos_root:'" not in step2,
+                  str(order))
+    h.test_result("setup-repo step 2 does not count the marker as an existing setup",
+                  "counts as empty" in step2 and MARKER in step2)
+
     match = re.search(r"^4\. \*\*Clone into the layout.*?```bash\n(.*?)```", text, re.M | re.S)
     block = match.group(1) if match else ""
     order = [block.find(part) for part in (
         'mkdir -p "${REPO_DIR}/worktrees"',
-        '[ -f "$HOME/.claude/scripts/workflow/spotlight.py" ]',
-        "/setup-local",
         'spotlight.py" ensure --parent "${REPO_DIR}/worktrees"',
         "git clone --",
     )]
-    h.test_result("setup-repo step 4: mkdir, helper guard, marker, then clone",
+    h.test_result("setup-repo step 4: mkdir, marker, then clone",
                   -1 not in order and order == sorted(order), str(order))
-    start, end = text.find("2. **Compute the destination**"), text.find("3. **Detect the default branch")
-    h.test_result("setup-repo step 2 does not count the marker as an existing setup",
-                  MARKER in text[start:end])
 
 
 def main():
     test_root_resolution()
+    test_root_subcommand_and_diagnostics()
+    test_symlink_is_never_statted_through()
     test_backfill_and_check()
     test_existing_marker_and_missing_root()
     test_write_failure()

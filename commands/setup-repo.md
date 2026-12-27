@@ -80,18 +80,13 @@ esac
    ```bash
    set -euo pipefail
 
-   # Read repos root from env, preferences.yaml, or default
-   REPOS_ROOT="${CLAUDE_REPOS_ROOT:-}"
-   if [ -z "$REPOS_ROOT" ] && [ -f "$HOME/.claude/preferences.yaml" ]; then
-     # First `repos_root:` line; strip an inline comment, surrounding quotes, and stray whitespace.
-     # `grep -m1 … || true` keeps a no-match from tripping `set -e`/`pipefail`.
-     line=$(grep -m1 '^repos_root:' "$HOME/.claude/preferences.yaml" 2>/dev/null || true)
-     REPOS_ROOT=$(printf '%s\n' "$line" | sed -e 's/^repos_root:[[:space:]]*//' \
-       -e 's/[[:space:]][[:space:]]*#.*$//' -e 's/[[:space:]]*$//' \
-       -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/")
-   fi
-   REPOS_ROOT="${REPOS_ROOT:-$HOME/Repositories}"
-   REPOS_ROOT="${REPOS_ROOT/#\~/$HOME}"   # expand a leading ~ (bare or ~/…) to $HOME
+   # The linked helper owns the repos-root rule (env, preferences.yaml, default), so this step and
+   # install.sh can never disagree about where repos live.
+   [ -f "$HOME/.claude/scripts/workflow/spotlight.py" ] || {
+     echo "error: spotlight.py is not linked into ~/.claude; run /setup-local (or ./install.sh) in claude-helpers, then re-run /setup-repo" >&2
+     exit 1
+   }
+   REPOS_ROOT=$(python3 "$HOME/.claude/scripts/workflow/spotlight.py" root)
 
    REPO_DIR="${REPOS_ROOT}/${REPO_NAME}"
    ```
@@ -129,11 +124,7 @@ esac
 
    DEST="${REPO_DIR}/worktrees/${DEFAULT_BRANCH}"
    mkdir -p "${REPO_DIR}/worktrees"
-   # Before the clone, so Spotlight never indexes it.
-   [ -f "$HOME/.claude/scripts/workflow/spotlight.py" ] || {
-     echo "error: spotlight.py is not linked into ~/.claude; run /setup-local (or ./install.sh) in claude-helpers, then re-run /setup-repo" >&2
-     exit 1
-   }
+   # Before the clone, so Spotlight never indexes it. Step 2 already checked the helper is linked.
    python3 "$HOME/.claude/scripts/workflow/spotlight.py" ensure --parent "${REPO_DIR}/worktrees"
    git clone -- "$REMOTE" "$DEST"
    ```
