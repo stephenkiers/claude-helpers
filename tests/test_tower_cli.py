@@ -319,7 +319,11 @@ def add_cmd() -> None:
                   and p["payload"].get("title") == "Do the thing" and p["payload"].get("priority") == 65
                   and p["payload"].get("requires") == [3, 4] and p["payload"].get("related") == [5] and "epic" not in p["payload"], repr(p))
     h.test_result("add does not write tickets.json", not (tower_home() / "eps" / "tickets.json").exists())
-    h.test_result("add prints the command id", bool(pend) and pend[0]["id"] in out and out.count("\n") == 1, out)
+    # With no issue provider, add also prints one warning line before the id (cli._planned).
+    lines = out.splitlines()
+    h.test_result("add prints the command id as its last line, after only the no-provider warning",
+                  bool(pend) and bool(lines) and lines[-1] == pend[0]["id"]
+                  and all(ln.startswith("warning: no issue provider") for ln in lines[:-1]) and len(lines) <= 2, out)
     # the queued command is valid for the orchestrator: a tick turns it into a ticket
     from datetime import datetime, timezone
     Orchestrator("eps", mkroot("eps"), Gateway(dry_run=True), {}).tick(datetime.now(timezone.utc))
