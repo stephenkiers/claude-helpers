@@ -49,7 +49,14 @@ web source is newer than the last build, then runs `python3 -m scripts.tower up`
    Other options: `--port N` (default 8787), `--live` (see below), `--poll-secs S` (default 5).
 
 3. Open the address it prints, `http://127.0.0.1:8787/#<token>` (`#token=<token>` works too). The
-   page keeps the token for the browser tab and removes it from the address bar. `python3 -m scripts.tower token` prints the token again.
+   page removes the token from the address bar, and the browser remembers it across tabs and
+   restarts, so later Tower links work without it. The token is remembered separately for each
+   address and port, so `localhost`, `127.0.0.1` and another `--port` each need their own first
+   visit. If the page shows `missing or wrong X-Tower-Token`, open the printed link again in a new
+   tab; that replaces the saved token. `python3 -m scripts.tower token` prints the token again.
+   The token stays until the browser's site data is cleared, and anything later served on the same
+   address and port can read it. To revoke it, delete `$TOWER_HOME/token`, restart Tower and open
+   the new link.
 
 Stop it with Ctrl-C. Only one Tower may drive a repo at once: a second `up` for the same repo
 fails with one line naming the lock.
