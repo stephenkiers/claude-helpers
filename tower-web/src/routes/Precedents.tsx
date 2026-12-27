@@ -2,8 +2,8 @@ import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { useShownRepos } from "../components/useShownRepos";
 import { precedentsQuery, qk } from "../queries";
-import type { Decision } from "../types";
 import { formatDay } from "../time";
+import type { Decision } from "../types";
 import { useCommand } from "../useCommand";
 
 /** While a retire/restore waits for the orchestrator, the precedents are polled this often (ms). */

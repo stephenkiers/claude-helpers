@@ -59,7 +59,10 @@ function needsOwners(
   snap: Snapshot,
   index: ReadonlyMap<string, TicketRow>,
 ): Map<string, string> {
-  const groups = new Map<string, { repo: string; issue: number; flows: ReadableFlowRow[] }>();
+  const groups = new Map<
+    string,
+    { repo: string; issue: number; flows: ReadableFlowRow[] }
+  >();
   for (const [repo, rows] of Object.entries(snap.flows)) {
     for (const r of rows) {
       if (!isReadable(r)) continue;
