@@ -709,6 +709,31 @@ class Orchestrator:
         self._receipt(cid, kind, issue, out)
         return out
 
+    def _step_command(self, cid: str, kind: str, p: dict[str, Any]) -> dict[str, Any]:
+        """Mark, drop, reopen or confirm a human step through flow3, with a receipt. flow3 does the refusing.
+
+        A pasted result goes to flow3 on stdin only. The receipt and the command result keep neither the
+        result nor stdin: _jsonable keeps only argv, exit, stdout, stderr, dry_run and timed_out.
+        """
+        issue = p["issue"]
+        if p["repo"] != self.repo:
+            out: dict[str, Any] = {"ok": False, "error": "that step command is for another repo"}
+        else:
+            try:
+                if kind == "step_done":
+                    out = self._gw(self.gateway.step_done, self.repo, issue, p["step"], p.get("result"))
+                elif kind == "step_drop":
+                    out = self._gw(self.gateway.step_drop, self.repo, issue, p["step"], p["reason"],
+                                   outcome=p.get("outcome"))
+                elif kind == "step_reopen":
+                    out = self._gw(self.gateway.step_reopen, self.repo, issue, p["step"])
+                else:
+                    out = self._gw(self.gateway.step_confirm, self.repo, issue, p["keep"], p["build"])
+            except Exception as exc:  # the receipt is still written, so the human sees what happened
+                out = {"ok": False, "error": _one_line(exc)}
+        self._receipt(cid, kind, issue, out)
+        return out
+
     def _handle(self, cmd: dict[str, Any]) -> dict[str, Any]:
         kind, p, cid = cmd.get("kind"), cmd.get("payload") or {}, str(cmd.get("id"))
         commands.validate(kind, p)
@@ -740,6 +765,8 @@ class Orchestrator:
             return self._hold_command(cid, kind, p)
         elif kind in ("run_anyway", "remove_not_fit"):
             return self._not_fit_command(cid, kind, p)
+        elif kind in commands.STEP_KINDS:
+            return self._step_command(cid, kind, p)
         elif kind in GATEWAY_KINDS:
             issue = p["issue"]
             prio = tickets.priority_of(repo, issue)

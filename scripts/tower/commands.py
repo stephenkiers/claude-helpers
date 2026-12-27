@@ -29,6 +29,7 @@ Public API:
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import threading
@@ -37,7 +38,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Optional, TypeGuard
 
-from scripts.flow3 import stop_actions
+from scripts.flow3 import human_steps, stop_actions
 
 from . import tickets
 from .paths import repo_dir
@@ -81,8 +82,17 @@ KINDS: dict[str, tuple[str, ...]] = {
     "release": ("scope",),
     "run_anyway": ("issue", "text_sha"),
     "remove_not_fit": ("issue",),
+    "step_done": ("repo", "issue", "step"),
+    "step_drop": ("repo", "issue", "step", "reason"),
+    "step_reopen": ("repo", "issue", "step"),
+    "step_confirm": ("repo", "issue", "keep", "build"),
 }
 
+STEP_KINDS = ("step_done", "step_drop", "step_reopen", "step_confirm")
+STEP_OUTCOMES = ("finished", "not_happening")
+STEP_BUILDS = ("build", "steps_only", "dont_build")
+STEP_KEEP_MAX = 50
+_STEP_ID_RE = re.compile(r"^[0-9a-f]{6,32}$")
 # Words a person typed on a card. Only resume_note resumes; read_note proposes and say_note saves (#1398).
 NOTE_KINDS = ("resume_note", "read_note", "say_note")
 REQUIRE_SOURCES = ("github-link", "body", "sub-issue", "task-list")
@@ -252,6 +262,51 @@ def validate(kind: Any, payload: Any) -> None:
             raise ValueError("retire_precedent: decision_key must be a non-empty string")
         if not isinstance(payload["retired"], bool):
             raise ValueError("retire_precedent: retired must be a boolean")
+    if kind in STEP_KINDS:
+        _validate_step(kind, payload)
+
+
+def _step_text(kind: str, key: str, value: Any, limit: int) -> None:
+    """A pasted or typed step text: a non-blank string, at most ``limit`` characters, no secret shape.
+
+    The error never repeats the text (it may be a secret); it only names the shape found.
+    """
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("%s: %s must be a non-blank string" % (kind, key))
+    if len(value) > limit:
+        raise ValueError("%s: %s is longer than %d characters, so it was not accepted" % (kind, key, limit))
+    if _HOLD_CONTROL_RE.search(value):
+        raise ValueError("%s: %s must not contain control characters other than newline" % (kind, key))
+    shape = human_steps.secret_shape(value)
+    if shape:
+        raise ValueError("%s: %s looks like %s, so it was not accepted; do not paste secrets"
+                         % (kind, key, shape))
+
+
+def _validate_step(kind: str, payload: dict[str, Any]) -> None:
+    """The four human-step commands: a repo name, an issue, a step id and their own fields."""
+    try:
+        repo_dir(payload["repo"])
+    except (TypeError, ValueError):
+        raise ValueError("%s: repo must be a repo name" % kind) from None
+    if kind != "step_confirm":
+        step = payload["step"]
+        if not isinstance(step, str) or not _STEP_ID_RE.fullmatch(step):
+            raise ValueError("%s: step must be a step id" % kind)
+    if kind == "step_done" and payload.get("result") is not None:
+        _step_text(kind, "result", payload["result"], human_steps.MAX_RESULT)
+    if kind == "step_drop":
+        _step_text(kind, "reason", payload["reason"], HOLD_TEXT_MAX)
+        outcome = payload.get("outcome")
+        if outcome is not None and outcome not in STEP_OUTCOMES:
+            raise ValueError("step_drop: outcome must be one of %s" % ", ".join(STEP_OUTCOMES))
+    if kind == "step_confirm":
+        keep = payload["keep"]
+        if not isinstance(keep, list) or len(keep) > STEP_KEEP_MAX or not all(
+                isinstance(s, str) and _STEP_ID_RE.fullmatch(s) for s in keep):
+            raise ValueError("step_confirm: keep must be a list of step ids")
+        if payload["build"] not in STEP_BUILDS:
+            raise ValueError("step_confirm: build must be one of %s" % ", ".join(STEP_BUILDS))
 
 
 def _validate_scope(kind: str, payload: dict[str, Any]) -> None:
@@ -267,6 +322,39 @@ def _validate_scope(kind: str, payload: dict[str, Any]) -> None:
     if not _is_int(target) or not MIN_ISSUE <= target <= MAX_ISSUE:
         raise ValueError("%s: target must be an issue number from %d to %d for scope %s"
                          % (kind, MIN_ISSUE, MAX_ISSUE, scope))
+
+
+def _write_private(path: Path, row: dict[str, Any]) -> None:
+    """Write ``row`` readable only by the user (mode 0600): a dot-named temp file made 0600, then a rename."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name("." + path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(row, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def _write_row(path: Path, row: dict[str, Any]) -> None:
+    """Write a command file. Human-step commands may carry a pasted result, so they are written private."""
+    if row.get("kind") in STEP_KINDS:
+        _write_private(path, row)
+    else:
+        atomic_write_json(path, row)
+
+
+def _scrub(row: dict[str, Any]) -> dict[str, Any]:
+    """A finished, expired or rejected step_done drops its pasted result. Returns a copy with it removed."""
+    body = row.get("payload")
+    if row.get("kind") == "step_done" and isinstance(body, dict) and "result" in body:
+        return dict(row, payload={k: v for k, v in body.items() if k != "result"})
+    return row
 
 
 def _next_ts() -> int:
@@ -303,7 +391,7 @@ def submit(repo: str, kind: str, payload: dict[str, Any], ttl_secs: Optional[flo
     cid = uuid.uuid4().hex[:16]
     ts = _next_ts()
     row = {"id": cid, "kind": kind, "payload": payload, "ts": ts, "ttl_secs": ttl_secs}
-    atomic_write_json(_commands_dir(repo) / ("%020d-%s.json" % (ts, cid)), row)
+    _write_row(_commands_dir(repo) / ("%020d-%s.json" % (ts, cid)), row)
     return cid
 
 
@@ -342,7 +430,9 @@ def _expired(row: dict[str, Any], now_ns: int) -> bool:
 
 
 def _move(src: Path, dest_dir: Path, row: dict[str, Any]) -> None:
-    atomic_write_json(dest_dir / src.name, row)
+    if dest_dir.name in (DONE, REJECTED):  # finished, expired or rejected: the pasted result is not kept
+        row = _scrub(row)
+    _write_row(dest_dir / src.name, row)
     with contextlib.suppress(FileNotFoundError):
         os.unlink(src)
 
