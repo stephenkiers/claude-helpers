@@ -40,7 +40,7 @@ should come back without a release for each one.
 - An unreadable record stops every flow and launch until `flow3 shutdown --cancel` clears it, which also
   loses the list of parked flows.
 - Epic sweeps and main checks are not tracked, so "Safe to restart." does not cover them.
-- A review follow-up ticket launched moments before may have no flow folder yet, and is then not listed.
+- A review follow-up ticket launched moments before may have no flow folder yet, and is then not listed. (2026-12-27, #1290: review follow-ups are now only queued, never launched, so this no longer happens.)
 
 ## Follow-up to be tracked: parking within a stage
 

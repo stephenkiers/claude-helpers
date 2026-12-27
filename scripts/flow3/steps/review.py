@@ -1620,17 +1620,20 @@ def _saved_answer(raw: Mapping[str, Any]) -> Answer:
 
 
 def _known_options(item: Doc) -> Optional[Set[str]]:
-    """The option ids an answer to this needs_you item may carry; None when its card's options are not on record."""
+    """The option ids an answer to this needs_you item may carry; None when its card's options are not on record.
+    Every card may also carry go_ahead, the plan agreed after a typed answer."""
     deferral = item.get("deferral")
     if isinstance(deferral, dict):
         if deferral.get("private_security"):
-            return set(PRIVATE_SECURITY_OPTIONS)
-        return {common.FIX_OPTION, common.LEAVE_IT_OPTION, common.LEAVE_OPTION, *common.FILING_OPTIONS}
+            return set(PRIVATE_SECURITY_OPTIONS) | {questions.GO_AHEAD}
+        return {common.FIX_OPTION, common.LEAVE_IT_OPTION, common.LEAVE_OPTION, questions.GO_AHEAD,
+                *common.FILING_OPTIONS}
     q = item.get("question")
     options = q.get("options") if isinstance(q, dict) else None
     if not options:
         return None
-    return {common.FIX_OPTION, common.LEAVE_OPTION} | {str(o.get("id")) for o in options if isinstance(o, dict)}
+    return {common.FIX_OPTION, common.LEAVE_OPTION, questions.GO_AHEAD} | {str(o.get("id")) for o in options
+                                                                        if isinstance(o, dict)}
 
 
 def _apply_answers(ctx: Ctx, cur: Doc, triage: Doc, answers: Dict[str, Answer], by_id: Dict[str, Doc],

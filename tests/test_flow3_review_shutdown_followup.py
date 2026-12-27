@@ -48,6 +48,7 @@ rows = {r["issue"]: r["state"] for r in tickets.load("demo")}
 h.test_result("while draining, the follow-up is queued for Tower and nothing is launched", rows == {11: "queued"}
               and not hasattr(review, "detach"), repr(rows))
 h.test_result("while draining, the reason does not claim it is starting", "is starting now" not in reason, reason)
+h.test_result("the reason says it is queued", "#11" in reason and "queued" in reason, reason)
 
 shutdown.clear()
 file_start("f2", 12)

@@ -273,7 +273,7 @@ export interface Followup {
   why: string;
   severity: string;
   /** pending, failed, or filing: a filing cut short, which already has its `choice`. */
-  status: string;
+  status: "pending" | "failed" | "filing";
   recommended: FollowupChoice | null;
   /** The choices this item allows, each with what it does. */
   choices: { id: FollowupChoice; text: string }[];

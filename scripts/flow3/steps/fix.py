@@ -905,7 +905,10 @@ def _apply_gate(ctx: Ctx, p: Doc, a: Any, ids: List[str]) -> Optional[StageResul
         timing = common.timing_of(common.safe_timing(a.option_id, True)) or "later"
         found = re.search(r"#(\d+)", words)
         named = int(found.group(1)) if found else None
-        got = _file_items(ctx, p, ids, timing, named, a.source == "human")
+        try:
+            got = _file_items(ctx, p, ids, timing, named, a.source == "human")
+        except FlowStop as exc:  # its text is refused: ask again, or the saved answer is replayed forever
+            got = followups.Outcome(False, None, exc.reason)
         if got.issue is None and not got.ok:
             g["note"] = "The follow-up was not filed: %s. Nothing was recorded; pick again to retry." % got.line
             record.journal(flow, "The must-do follow-up was not filed; asking again.")

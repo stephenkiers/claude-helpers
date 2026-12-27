@@ -204,6 +204,7 @@ function control(
           followups={entry.followups}
           waitedOnBy={entry.waited_on_by}
           disabled={disabled}
+          listShown
         />
       );
     case "claude_prompt":
@@ -290,6 +291,7 @@ export function WaysForward(props: {
           followups={entry.followups}
           waitedOnBy={entry.waited_on_by}
           disabled={disabled}
+          listShown
         />
       )}
     </div>

@@ -90,6 +90,18 @@ stored, again = review._apply_answers(_StartCtx(), {}, odd, {"f6": Answer("f6", 
 h.test_result("an unknown option files nothing and the card is asked again",
               again == ["f6"] and stored == {} and len(odd["needs_you"]) == 1 and odd["deferred"] == [], repr((again, odd)))
 
+# go_ahead (the plan agreed after a typed answer) is accepted on every kind of card and files nothing.
+for label, item in (("private security", {"finding_id": "g1", "deferral": {"private_security": True}}),
+                    ("deferral", {"finding_id": "g1", "deferral": {"scope": "beyond"}}),
+                    ("optioned question", {"finding_id": "g1", "question": {"options": [{"id": "fix"}]}})):
+    agreed = {"needs_you": [item], "doing_it": [], "deferred": []}
+    stored, again = review._apply_answers(
+        _StartCtx(), {}, agreed, {"g1": Answer("g1", "go_ahead", "my own words", "human")}, {"g1": finding("g1")})
+    h.test_result("go_ahead on a %s card defers with the words, and is not asked again" % label,
+                  again == [] and agreed["needs_you"] == [] and agreed["doing_it"] == []
+                  and agreed["deferred"][0]["reason"] == "you answered: my own words"
+                  and 9 not in [r["issue"] for r in review_tickets.load("demo")], repr((again, agreed)))
+
 # A stop while acting on answers keeps them until every one is applied.
 cur = {}
 real_apply = review._apply_answers

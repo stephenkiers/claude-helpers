@@ -78,11 +78,12 @@ def _failed(rec: Doc, title: str, error: str, save: Callable[[], None]) -> Outco
 
 
 def _find_created(ctx: Ctx, key: str) -> Optional[int]:
-    """The issue an interrupted run already created for this key: the lowest number whose marker carries it."""
+    """The issue an interrupted run of this flow already created for this key: the lowest number whose marker carries
+    both. Only the RECENT_LIMIT newest issues are read, so one older than that is not found and would be filed again."""
     hits = []
     for c in ctx.provider.list_recent_issues(RECENT_LIMIT):
         marker = parse_marker(c.body)
-        if marker is not None and marker.key == key:
+        if marker is not None and marker.key == key and marker.flow == ctx.flow.path.name:
             hits.append(c.number)
     return min(hits) if hits else None
 

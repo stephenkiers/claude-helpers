@@ -1013,7 +1013,7 @@ made = box.ctx.provider.list_recent_issues(100)
 for state, recent, want, wrote in (
         ({"intent": "file", "title": "t", "key": "k"}, made, "filed as #999", ["other"]),
         ({"intent": "file", "title": "t", "key": "k"},
-         made + [Candidate(52, "t", render_marker(Marker(finding_key("src/b.py", "other"), "f", 7, "medium", ())))],
+         made + [Candidate(52, "t", render_marker(Marker(finding_key("src/b.py", "other"), box.ctx.flow.path.name, 7, "medium", ())))],
          "filed as #52", []),
         ({"issue": 41, "title": "t", "key": "k"}, made, "filed as #41", [])):
     calls.clear()
@@ -2083,6 +2083,16 @@ for label, call in (("unclear words", typed_reader("fix", clear=False)), ("words
                   res.kind == "needs_human" and list(cards) == ["r0-1-words-1"]
                   and str(chk.get("decision", "")).startswith("Is this what you meant?")
                   and not data(box).get("rounds") and data(box)["phase"] == "waiting_answers", str(res) + str(chk)[:400])
+    if label == "words naming no option":
+        before = issue_files(box)
+        questions.apply_reply(box.ctx, "r0-1-words-1: yes")
+        script([])
+        res = review.run(box.ctx)
+        t = data(box)["rounds"][0]["triage"] if data(box).get("rounds") else {}
+        h.test_result("#1290: yes on the check card settles the finding as answered, and files nothing",
+                      res.kind == "done" and [i["finding_id"] for i in t.get("deferred", [])] == ["r0-1"]
+                      and "maybe?" in t["deferred"][0].get("reason", "") and open_cards(box) == {}
+                      and issue_files(box) == before, str(res) + str(t))
 
 _real_visibility = review_route.repo_visibility
 review_route.repo_visibility = lambda c: "public"  # type: ignore[misc]

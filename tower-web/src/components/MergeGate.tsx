@@ -70,6 +70,11 @@ export function MergeGate(props: {
     }
   }, [confirming, pinned, head, entry.flow]);
 
+  // A stop confirmed against one head or flow does not carry to the next.
+  useEffect(() => {
+    setConfirmingStop(false);
+  }, [head, entry.flow]);
+
   // Once the last decision has settled, a new merge gate (new head or flow) unlocks the card again.
   useEffect(() => {
     const sent = sentFor.current;
@@ -147,6 +152,11 @@ export function MergeGate(props: {
         </p>
       )}
       <FollowupChoices rows={followups} state={signoff} disabled={locked} />
+      {followups.length > 0 ? (
+        <p className="text-xs text-slate-500">
+          These choices are applied only when you merge.
+        </p>
+      ) : null}
       <div className="flex flex-wrap items-center gap-2">
         {conflicted ? (
           <button
@@ -220,32 +230,42 @@ export function MergeGate(props: {
         >
           Finish by hand
         </button>
-        <button
-          type="button"
-          className="rounded border border-red-500 px-3 py-1 text-red-700 disabled:opacity-50"
-          disabled={locked}
-          onClick={() =>
-            stopWarning && !confirmingStop
-              ? setConfirmingStop(true)
-              : act("stop")
-          }
-        >
-          {confirmingStop ? "Confirm stop" : "Stop"}
-        </button>
-        {confirmingStop && (
+        {!confirmingStop && (
           <button
             type="button"
-            className="rounded border border-slate-400 px-3 py-1"
-            onClick={() => setConfirmingStop(false)}
+            className="rounded border border-red-500 px-3 py-1 text-red-700 disabled:opacity-50"
+            disabled={locked}
+            onClick={() =>
+              stopWarning ? setConfirmingStop(true) : act("stop")
+            }
           >
-            Keep it open
+            Stop
           </button>
         )}
       </div>
       {confirmingStop && (
-        <p role="status" className="text-sm text-amber-800">
-          {stopWarning}
-        </p>
+        <div className="space-y-1">
+          <p role="status" className="text-sm text-amber-800">
+            {stopWarning}
+          </p>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="rounded border border-red-500 px-3 py-1 text-red-700 disabled:opacity-50"
+              disabled={locked}
+              onClick={() => act("stop")}
+            >
+              Confirm stop
+            </button>
+            <button
+              type="button"
+              className="rounded border border-slate-400 px-3 py-1"
+              onClick={() => setConfirmingStop(false)}
+            >
+              Keep it open
+            </button>
+          </div>
+        </div>
       )}
       <CommandState phase={cmd.phase} error={cmd.error} />
       {cmd.phase === "failed" && repeatsMoved(cmd.error) && (

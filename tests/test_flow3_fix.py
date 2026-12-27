@@ -700,7 +700,7 @@ h.test_result("a finish with nothing open ships (after_last_review) and is marke
               str(res) + str(b.flow.data("finish")))
 
 # -- the must-do list and its pre-ship gate (#1176) --------------------------------------------
-from scripts.flow3 import mustdo  # noqa: E402
+from scripts.flow3 import human_steps, mustdo  # noqa: E402
 from scripts.flow3.types import Answer  # noqa: E402
 
 
@@ -789,6 +789,19 @@ questions.apply_reply(b.ctx, "%s: file_blocked" % cards[0]["id"])
 res = fix.run(b.ctx)
 h.test_result("a retry after a failed filing files it",
               res.kind == "done" and isinstance(status(b)["r0-1"]["issue"], int), "%s %s" % (res, status(b)))
+
+b = parked("gate-refused")
+real_hits = human_steps.private_hits
+human_steps.private_hits = lambda flow, text: ("s1",)
+try:
+    questions.apply_reply(b.ctx, "%s: file_blocked" % gate_cards(b)[0]["id"])
+    res = fix.run(b.ctx)
+finally:
+    human_steps.private_hits = real_hits
+gate = b.flow.data(fix.PROGRESS)["gate"]
+h.test_result("a filing whose text is refused asks again with the reason, not replayed forever",
+              res.kind == "needs_human" and not gate.get("applying") and status(b)["r0-1"]["status"] == "open"
+              and "s1" in json.dumps(gate_cards(b)[0]), "%s %s" % (res, gate))
 
 b = parked("gate-crash")
 made: List[int] = []

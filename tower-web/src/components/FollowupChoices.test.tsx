@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Followup, NeedsEntry, NoteProposal } from "../types";
 import { dependentsText } from "./FollowupChoices";
+import { SetAsideList } from "./SetAsideList";
 import { TicketRow } from "./TicketRow";
 
 const ALL: Followup["choices"] = [
@@ -260,4 +261,65 @@ test("the dependents words match flow3's own", () => {
   );
   expect(dependentsText(5, [])).toBe("");
   expect(dependentsText(5, undefined)).toBe("");
+});
+
+test("a stop card shows one list, also after Put away is opened", async () => {
+  render(row(stop({ followups: [item("f1")] })));
+  await click("Put away");
+  expect(screen.getAllByTestId("followup-f1")).toHaveLength(1);
+  expect(
+    screen.getAllByRole("button", { name: "Save these choices" }),
+  ).toHaveLength(1);
+});
+
+test("a flow that cannot be put away still lists the issues waiting for a choice", () => {
+  const finished = entry({
+    followups: [item("f1")],
+    put_away: { can: false, why: "At the merge gate.", command: "flow3 x" },
+  });
+  const snapshot = { view: { repos: {} } } as unknown as Parameters<
+    typeof SetAsideList
+  >[0]["snapshot"];
+  render(
+    <QueryClientProvider client={client}>
+      <SetAsideList
+        snapshot={snapshot}
+        entries={[finished]}
+        title="Finished"
+        testId="finished"
+        putAway
+      />
+    </QueryClientProvider>,
+  );
+  expect(
+    screen.getByText(/1 issue still needs your choice/),
+  ).toBeInTheDocument();
+  expect(screen.getByTestId("followup-f1")).toBeInTheDocument();
+});
+
+test("a confirmed stop is a separate button, dropped when the branch moves", async () => {
+  const { rerender } = render(row(entry({ waited_on_by: [13] })));
+  const first = button("Stop");
+  await userEvent.click(first);
+  expect(button("Confirm stop")).not.toBe(first);
+  rerender(row(entry({ waited_on_by: [13], head: "fff9999aaa" })));
+  expect(screen.queryByRole("button", { name: "Confirm stop" })).toBeNull();
+  expect(button("Stop")).toBeInTheDocument();
+  expect(posts).toHaveLength(0);
+});
+
+test("the save's state stays after the list empties", async () => {
+  const { rerender } = render(row(stop({ followups: [item("f1")] })));
+  await choose("f1", /start nothing/);
+  await click("Save these choices");
+  await waitFor(() => expect(posts).toHaveLength(1));
+  rerender(row(stop()));
+  expect(await screen.findByText(/Sent, waiting/)).toBeInTheDocument();
+});
+
+test("the merge gate says when the choices are applied", () => {
+  const { rerender } = render(row(entry({ followups: [item("f1")] })));
+  expect(screen.getByText(/applied only when you merge/)).toBeInTheDocument();
+  rerender(row(entry()));
+  expect(screen.queryByText(/applied only when you merge/)).toBeNull();
 });

@@ -191,7 +191,7 @@ def file_followup(ctx: Ctx, d: Doc, bid: str, b: Doc, save: Save, why: str,
     rec: Doc = d.setdefault("filed", {}).setdefault(bid, {})
     finding = make_finding(ctx, d, bid, b, why, open_followups)
     out = followups.file_and_queue(ctx, rec, finding, timing, lambda: save(d))
-    signoff.close_as(ctx.flow, finding.key, out.issue)
+    signoff.close_as(ctx.flow, finding.key, out.issue, d)
 
 
 def list_followup(ctx: Ctx, d: Doc, bid: str, b: Doc, save: Save, source: str, why: str,

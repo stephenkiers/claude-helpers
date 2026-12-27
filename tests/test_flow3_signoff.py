@@ -24,7 +24,7 @@ os.environ["HOME"] = str(TMP / "userhome")
 from _template_repo import seeded_repo  # noqa: E402
 from _test_harness import Harness  # noqa: E402
 from scripts.flow3 import cli, context, engine, followups, human_steps, inbox, mergegate, mustdo  # noqa: E402
-from scripts.flow3 import record, repoconfig, signoff, tickets  # noqa: E402
+from scripts.flow3 import low_tracker_issue, record, repoconfig, signoff, tickets  # noqa: E402
 from scripts.flow3.provider import ProviderError  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.steps import review_route  # noqa: E402
@@ -342,5 +342,141 @@ finally:
 h.test_result("a refused item fails with the step named, and the others are still filed",
               [r.ok for r in res] == [False, True] and "s1" in res[0].line and f.statuses() == ["failed", "done"]
               and f.filed() == ["Title b"], repr((res, f.statuses(), f.filed())))
+
+# ---- low lines the person already decided -------------------------------------------------------
+def low(key):
+    return "- [ ] low %s <!-- flow3-low %s -->" % (key, key)
+
+
+f = Flow()
+signoff.add_lows(f.ctx, {"l1": low("k1")})
+signoff.apply(f.ctx, {"f1": "leave"})
+second = signoff.add_lows(f.ctx, {"l1": low("k1"), "l2": low("k2")})
+rows = signoff.items(f.flow)
+h.test_result("a new line after a declined tracker is a new item holding only the new line",
+              second == "f2" and [(i["status"], i["tracker_lines"], i["finding_ids"]) for i in rows]
+              == [("declined", [low("k1")], ["l1"]), ("pending", [low("k2")], ["l2"])], str(rows))
+signoff.apply(f.ctx, {"f2": "leave"})
+again = signoff.add_lows(f.ctx, {"l1": low("k1")})
+h.test_result("only declined lines again: no new item, the holder's id",
+              again == "f1" and len(signoff.items(f.flow)) == 2 and signoff.open_items(f.flow) == [], again)
+f = Flow()
+signoff.add_lows(f.ctx, {"l1": low("k1")})
+signoff.save_choices(f.flow, {"f1": "later"})
+h.test_result("an item being filed is not extended",
+              signoff.add_lows(f.ctx, {"l2": low("k2")}) == "f2"
+              and signoff.items(f.flow)[0]["tracker_lines"] == [low("k1")], str(signoff.items(f.flow)))
+
+# ---- the same problem again, with more to it ----------------------------------------------------
+f = Flow()
+f.add("a")
+signoff.add(f.ctx, {}, followups.Finding("a2", "key-a", "T", "B", "", "finding a2", lambda: followups.NO_MATCH),
+            lambda: None, source="plan", recommended="now", own_change=True)
+row = signoff.items(f.flow)[0]
+h.test_result("a re-add from this ticket's own change escalates the item and drops start now",
+              row["own_change"] and row["finding_ids"] == ["a", "a2"] and row["recommended"] == "later"
+              and [c["id"] for c in signoff.public_rows(f.flow)[0]["choices"]] == ["blocked", "later", "leave"], str(row))
+f = Flow()
+f.add("a", recommended="now")
+f.add("a", own_change=True)
+h.test_result("a recommendation the escalated item no longer allows becomes blocked",
+              signoff.items(f.flow)[0]["recommended"] == "blocked", str(signoff.items(f.flow)))
+signoff.drop_fixed(f.flow, ["a"])
+f.add("a")
+h.test_result("a dropped item that comes back is pending again", f.statuses() == ["pending"], str(f.statuses()))
+signoff.apply(f.ctx, {"f1": "leave"})
+rec, words = f.add("a")
+h.test_result("a declined item stays declined", f.statuses() == ["declined"] and "leave" in words, words)
+
+f = Flow()
+f.add("a", finding_ids=["a", "b"])
+h.test_result("one of two findings fixed keeps the item",
+              signoff.drop_fixed(f.flow, ["a"]) == [] and f.statuses() == ["pending"])
+h.test_result("both fixed drops it", signoff.drop_fixed(f.flow, ["a", "b"]) == ["f1"] and f.statuses() == ["dropped"])
+
+
+# ---- a finding already tracked ------------------------------------------------------------------
+def tracked(closed=False, same_title=False):
+    """A flow with one item matched to issue #4242, listed for "blocked"."""
+    f = Flow()
+    issues = f.origin / "flow3" / "issues"
+    (issues / "4242.md").write_text("# Old one\n\nBody.\n")
+    signoff.add(f.ctx, {}, followups.Finding("a", "key-a", "Title a", "Body a", "", "finding a",
+                                             lambda: followups.Match(4242, "likely")),
+                lambda: None, source="review", recommended="blocked")
+    if closed:
+        (issues / "4242.closed").write_text("")
+    if same_title:
+        (issues / "4243.md").write_text("# Title  A!\n\nBody.\n")
+    return f
+
+
+f = tracked()
+res = signoff.apply(f.ctx, {"f1": "blocked"})
+h.test_result("a matched item chosen blocked queues that issue and creates nothing",
+              res[0].ok and f.filed() == ["Old one"] and f.queued() == {"Title a": [f.n]}
+              and signoff.items(f.flow)[0]["issue"] == 4242, repr((res, f.filed(), f.queued())))
+f = tracked(closed=True)
+res = signoff.apply(f.ctx, {"f1": "later"})
+h.test_result("a match closed since it was listed is not used; a new issue is filed",
+              res[0].ok and f.filed() == ["Old one", "Title a"] and signoff.items(f.flow)[0]["issue"] != 4242,
+              repr((res, f.filed())))
+f = tracked(closed=True, same_title=True)
+res = signoff.apply(f.ctx, {"f1": "later"})
+h.test_result("an open issue with exactly the same title is used instead",
+              res[0].ok and signoff.items(f.flow)[0]["issue"] == 4243 and len(f.filed()) == 2, repr((res, f.filed())))
+
+# ---- the same problem filed from a card ---------------------------------------------------------
+f = Flow()
+rec, _ = f.add("a")
+f.flow.set_data("review", {"filed": {"a": dict(rec)}})
+mine = {"filed": {"a": dict(rec)}}
+signoff.close_as(f.flow, "key-a", 77, mine)
+row = signoff.items(f.flow)[0]
+h.test_result("close_as settles the listed item as that issue, on the stored and the caller's records",
+              row["status"] == "done" and row["matched"] and row["issue"] == 77 and signoff.open_items(f.flow) == []
+              and mine["filed"]["a"]["issue"] == 77 and f.flow.data("review")["filed"]["a"]["issue"] == 77,
+              str((row, mine)))
+
+f = Flow()
+f.add("a")
+real_back = signoff._write_back
+signoff._write_back = lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt())
+try:
+    signoff.apply(f.ctx, {"f1": "later"})
+except KeyboardInterrupt:
+    pass
+finally:
+    signoff._write_back = real_back
+left = f.statuses()
+signoff.apply(f.ctx, {})
+h.test_result("a stop before the follow-on writes leaves the item filing, and the next run finishes it once",
+              left == ["filing"] and f.statuses() == ["done"] and f.filed() == ["Title a"], str((left, f.filed())))
+
+# ---- failures -----------------------------------------------------------------------------------
+f = Flow()
+signoff.add_lows(f.ctx, {"l1": low("k1")})
+real_add = low_tracker_issue.add
+
+
+def offline(*a, **k):
+    raise ProviderError("offline")
+
+
+low_tracker_issue.add = offline
+try:
+    res = signoff.apply(f.ctx, {"f1": "later"})
+finally:
+    low_tracker_issue.add = real_add
+row = signoff.items(f.flow)[0]
+h.test_result("a tracker that cannot be updated fails the item and keeps its lines",
+              not res[0].ok and row["status"] == "failed" and row["tracker_lines"] == [low("k1")]
+              and "offline" in row["error"], str(row))
+try:
+    signoff.parse_choices(f.flow, ["f1=later", "f1=leave"])
+    said = ""
+except ValueError as exc:
+    said = str(exc)
+h.test_result("two choices for one item are refused", "two choices" in said, said)
 
 h.summarize_and_exit()

@@ -8,12 +8,14 @@ decision (`flow3 merge --merge --followup f1=later ...`), or, for a flow that en
 
 This module is the only writer of the list. Each item goes pending -> filing -> done, or to declined, failed (counts
 as unanswered; it can be tried again or left) or dropped (its finding was fixed after all). A choice is saved before
-anything is filed, so a stop part way is finished on the next run and never files twice.
+anything is filed, so a stop part way is finished on the next run without filing twice. That holds while the issue
+already created is among the newest followups.RECENT_LIMIT (200) issues, which is as far back as it is looked for.
 
 The reading half imports nothing heavy, so the inbox and Tower can use it; the filing half imports lazily.
 """
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import (Any, Callable, Dict, FrozenSet, Iterable, List, Literal, Mapping, Optional, Sequence, Set, Tuple,
+                    get_args)
 
 from scripts.flow3 import finding_route, record
 from scripts.flow3.types import FlowStop
@@ -25,11 +27,13 @@ __all__ = ["CHOICES", "KEY", "PENDING_TEXT", "Applied", "add", "add_lows", "appl
 
 Doc = Dict[str, Any]
 KEY = "signoff"
-CHOICES = ("now", "blocked", "later", "leave")
+Choice = Literal["now", "blocked", "later", "leave"]
+Status = Literal["pending", "filing", "done", "declined", "failed", "dropped"]
+CHOICES: Tuple[Choice, ...] = get_args(Choice)
 PENDING_TEXT = "waiting for your yes, not filed yet"
 LOW_TRACKER = "low_tracker"
 # Statuses that still need something: an answer (pending, failed) or the rest of a filing that was cut short.
-_OPEN = ("pending", "failed", "filing")
+_OPEN: Tuple[Status, ...] = ("pending", "failed", "filing")
 
 
 # -- reading ----------------------------------------------------------------------------------
@@ -70,14 +74,14 @@ def _split_stop(flow: Any) -> bool:
     return getattr(stop, "cls", None) == "split"
 
 
-def choices_for(item: Mapping[str, Any], issue: int = 0, split: bool = False) -> List[Tuple[str, str]]:
+def choices_for(item: Mapping[str, Any], issue: int = 0, split: bool = False) -> List[Tuple[Choice, str]]:
     """The choices an item allows, as (id, what it does). A finding in this ticket's own change cannot start now: that
     code is not on the default branch yet. Low-severity lines are kept in one tracker issue or left."""
     if item.get("source") == LOW_TRACKER:
         return [("later", "create the low-severity tracker issue with these lines"), ("leave", "do not file it")]
     me = "#%d" % issue if issue else "this ticket"
     until = "%s is closed" % me if split else "%s is done or closed" % me
-    out = [("now", "file it and queue it to start now"),
+    out: List[Tuple[Choice, str]] = [("now", "file it and queue it to start now"),
            ("blocked", "file it; it waits until %s" % until),
            ("later", "file it and start nothing"),
            ("leave", "do not file it")]
@@ -124,16 +128,17 @@ def refresh(flow: Any, text: str) -> str:
     return text
 
 
-def close_as(flow: Any, key: str, issue: Optional[int]) -> None:
-    """The person had the same problem filed on a card, so an item waiting for that yes is settled as that issue."""
+def close_as(flow: Any, key: str, issue: Optional[int], records: Optional[Doc] = None) -> None:
+    """The person had the same problem filed on a card, so an item waiting for that yes is settled as that issue.
+    `records` is the caller's unsaved copy of its stage data: it gets the outcome too, so saving it later keeps it."""
     if issue is None:
         return
     for item in unanswered(flow):
         if item.get("key") == key and item.get("source") != LOW_TRACKER:
             item.update(status="done", issue=issue, matched=True)
-            _put(flow, item)
-            _write_back(flow, item)
+            _write_back(flow, item, records)
             _alert(flow, item, "matched")
+            _put(flow, item)  # last: until it is saved the item is still unanswered, so a stop here is redone
 
 
 def summary_lines(flow: Any) -> List[str]:
@@ -318,10 +323,17 @@ def _words(item: Mapping[str, Any]) -> str:
 
 def add_lows(ctx: Any, lines: Mapping[str, str]) -> str:
     """Hold low-severity tracker lines (finding id -> line) because the repo has no tracker issue yet and creating one
-    needs a yes. One item holds them all. Returns its id."""
+    needs a yes. One open item holds them all. A line the person already chose to leave, or one being filed now, is not
+    listed again. Returns the open item's id, or the id of the item holding the lines when none is new."""
     from scripts.flow3 import low_tracker
     rows = items(ctx.flow)
-    item = next((i for i in rows if i.get("source") == LOW_TRACKER and i.get("status") != "done"), None)
+    lows = [i for i in rows if i.get("source") == LOW_TRACKER]
+    held = {k: str(i["id"]) for i in lows if i.get("status") in ("declined", "filing")
+            for ln in i.get("tracker_lines") or [] for k in low_tracker.keys_in(ln)}
+    fresh = {f: ln for f, ln in lines.items() if not low_tracker.keys_in(ln) & held.keys()}
+    if lines and not fresh:
+        return next(held[k] for ln in lines.values() for k in sorted(low_tracker.keys_in(ln)) if k in held)
+    item = next((i for i in lows if i.get("status") in ("pending", "failed", "dropped")), None)
     if item is None:
         item = {"id": _next_id(rows), "key": "low-tracker", "source": LOW_TRACKER, "finding_ids": [], "body": "",
                 "severity": "low", "files": [], "own_change": False, "recommended": "later", "look_alikes": [],
@@ -331,11 +343,11 @@ def add_lows(ctx: Any, lines: Mapping[str, str]) -> str:
     if item["status"] == "dropped":  # its lines were all fixed; only the new ones count
         item.update(status="pending", tracker_lines=[], finding_ids=[])
     have = {k for ln in item["tracker_lines"] for k in low_tracker.keys_in(ln)}
-    for ln in lines.values():
+    for ln in fresh.values():
         if not low_tracker.keys_in(ln) & have:
             item["tracker_lines"].append(ln)
             have |= low_tracker.keys_in(ln)
-    item["finding_ids"] += [str(f) for f in lines if str(f) not in item["finding_ids"]]
+    item["finding_ids"] += [str(f) for f in fresh if str(f) not in item["finding_ids"]]
     n = len(item["tracker_lines"])
     item["title"] = "Low-severity tracker: %d small finding%s" % (n, "" if n == 1 else "s")
     item["why"] = "unrelated to this ticket and too small for issues of their own; the repo has no tracker issue yet"
@@ -388,7 +400,7 @@ def _alert(flow: Any, item: Mapping[str, Any], how: str) -> None:
                    title=item.get("title"), how=how)
 
 
-def _write_back(flow: Any, item: Mapping[str, Any]) -> None:
+def _write_back(flow: Any, item: Mapping[str, Any], records: Optional[Doc] = None) -> None:
     """Give the finding records that point at this item its outcome and issue, so later stages find them there."""
     fields: Doc = {"signoff": item.get("status")}
     if item.get("status") == "done":
@@ -408,6 +420,7 @@ def _write_back(flow: Any, item: Mapping[str, Any]) -> None:
         for stage, data in (doc.get("data") or {}).items():
             if stage != KEY:
                 walk(data)
+    walk(records)
     flow.update(change)
 
 
@@ -423,24 +436,40 @@ def _own(ctx: Any) -> FrozenSet[int]:
 def _file(ctx: Any, item: Doc) -> Applied:
     """File, match or queue one item by its saved choice."""
     from scripts.flow3 import followups
-    from scripts.flow3.followup_match import Marker, parse_marker, render_marker
+    from scripts.flow3.followup_match import Marker, normal_title, parse_marker, render_marker
+    from scripts.flow3.provider import ProviderError
     from scripts.flow3.steps import review_route
     pr = review_route._pr_number(ctx)
     marker = render_marker(Marker(key=str(item["key"]), flow=ctx.flow.path.name, pr=pr,
                                   severity=str(item.get("severity") or ""), files=tuple(item.get("files") or [])))
     alikes = tuple((int(a["issue"]), str(a.get("title") or "")) for a in item.get("look_alikes") or [])
+    stale = False  # the issue matched when the item was listed has been closed since
+    if not item.get("issue") and item.get("match"):
+        try:
+            stale = ctx.provider.get_issue(int(item["match"]["issue"])).state != "open"
+        except (ProviderError, NotImplementedError):
+            pass  # cannot tell: keep the match
+        if stale:
+            item.pop("match")
 
     def find() -> "followups.Match":
-        """The match judged when the item was listed, else an open follow-up with this finding's marker. No model."""
+        """The match judged when the item was listed, else an open follow-up with this finding's marker, else (when that
+        match has closed) an open issue with exactly this title. No model."""
         m = item.get("match")
         if m:
             return followups.Match(int(m["issue"]), "likely" if m.get("matched") == "likely" else "exact",
                                    float(m.get("score") or 0.0), str(m.get("duplicates") or ""), alikes)
-        hits = []
+        hits, others = [], set()
         for c in review_route.open_followups(ctx):
             parsed = parse_marker(c.body)
             if parsed is not None and parsed.key == item["key"]:
                 hits.append(c.number)
+            elif parsed is not None:
+                others.add(c.number)  # tracks another finding, whatever its title says
+        if not hits and stale:
+            title = normal_title(str(item["title"]))
+            hits = [i.number for i in review_route.open_issues(ctx)
+                    if normal_title(i.title) == title and i.number not in others]
         return followups.Match(min(hits) if hits else None, "exact" if hits else "", look_alikes=alikes)
 
     if (item.get("match") or {}).get("seen") is not None:
@@ -502,11 +531,11 @@ def apply(ctx: Any, choices: Mapping[str, str]) -> List[Applied]:
             how = "matched" if item.get("matched") else "filed"
             if got.ok:
                 item.pop("error", None)
-        _put(ctx.flow, item)
-        if got.ok:
+        if got.ok:  # before the item is saved as settled: a stop here leaves it "filing", and these are redone
             _write_back(ctx.flow, item)
             _alert(ctx.flow, item, how)
             _gate_disposition(ctx, item, got.line)
+        _put(ctx.flow, item)
         record.journal(ctx.flow, "Sign-off %s (%s): %s." % (item["id"], item.get("title"), got.line))
         out.append(got)
     return out

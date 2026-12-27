@@ -169,7 +169,9 @@ export function SaveFollowups(props: {
   const ids = rows.map((r) => r.id).join(" ");
   const [savedIds, setSavedIds] = useState("");
   const locked = disabled || cmd.busy || (cmd.sent && ids === savedIds);
-  if (rows.length === 0) return null;
+  // A save empties the list: keep saying what became of the command.
+  if (rows.length === 0)
+    return <CommandState phase={cmd.phase} error={cmd.error} />;
   return (
     <div className="space-y-2">
       <FollowupChoices rows={rows} state={state} disabled={locked} />

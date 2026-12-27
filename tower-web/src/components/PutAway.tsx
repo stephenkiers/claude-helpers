@@ -19,10 +19,21 @@ export function PutAway(props: {
   followups: Followup[] | null | undefined;
   waitedOnBy: number[] | null | undefined;
   disabled?: boolean;
+  /** The card already shows the sign-off list, so it is not repeated here. */
+  listShown?: boolean;
 }) {
   const { repo, issue, info, flow, followups, disabled } = props;
   const warning = dependentsText(issue, props.waitedOnBy);
   const unsigned = (followups ?? []).length;
+  const list = props.listShown ? null : (
+    <SaveFollowups
+      repo={repo}
+      issue={issue}
+      flow={flow}
+      rows={followups}
+      disabled={disabled}
+    />
+  );
   const cmd = useCommand(repo);
   const [confirming, setConfirming] = useState(false);
   if (!info) return null;
@@ -33,6 +44,15 @@ export function PutAway(props: {
         data-testid="put-away-why"
       >
         <p>{info.why}</p>
+        {unsigned > 0 ? (
+          <p className="text-sm text-amber-800">
+            {unsigned === 1
+              ? "1 issue still needs your choice."
+              : `${unsigned} issues still need your choice.`}{" "}
+            Save the choices before you close this flow.
+          </p>
+        ) : null}
+        {list}
         <div className="flex items-center gap-2">
           <code>{info.command}</code>
           <CopyFlowCommand
@@ -47,15 +67,7 @@ export function PutAway(props: {
       {confirming && warning ? (
         <p className="text-sm text-amber-800">{warning}</p>
       ) : null}
-      {confirming ? (
-        <SaveFollowups
-          repo={repo}
-          issue={issue}
-          flow={flow}
-          rows={followups}
-          disabled={disabled}
-        />
-      ) : null}
+      {confirming ? list : null}
       {confirming && unsigned > 0 ? (
         <p className="text-sm text-slate-600">
           Save what happens to the issues above first.

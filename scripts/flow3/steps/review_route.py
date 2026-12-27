@@ -539,7 +539,7 @@ def file_deferral(ctx: Ctx, cur: Doc, item: Doc, f: Doc, save: Save,
     out = followups.file_and_queue(ctx, got, finding, timing, lambda: save("filing"))
     if not human:
         return dataclasses.replace(out, line="settled without asking you: %s" % out.line)
-    signoff.close_as(ctx.flow, finding.key, out.issue)
+    signoff.close_as(ctx.flow, finding.key, out.issue, cur)
     return dataclasses.replace(out, line="you chose to file it: %s" % out.line)
 
 

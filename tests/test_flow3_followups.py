@@ -123,7 +123,8 @@ out, _ = file(ctx, "later", match=followups.Match(look_alikes=((9, "Close"),)))
 h.test_result("a look-alike is named and a new issue is filed", out.issue == 100 and "#9 (Close)" in out.line, out.line)
 
 ctx = setup("crash")
-ctx.provider.create_issue("Title", "Body\n\n" + MARK)  # created, then the run died before saving the number
+OWN = render_marker(Marker(key="k1", flow="crash", pr=None, severity="low", files=("a.py",)))
+ctx.provider.create_issue("Title", "Body\n\n" + OWN)  # created, then the run died before saving the number
 ctx.provider.list_fails = True
 out, rec = file(ctx, "blocked", {"intent": "file"})
 h.test_result("after a crash, a listing that fails files nothing",
@@ -133,6 +134,12 @@ out, rec = file(ctx, "blocked", rec)
 h.test_result("after a crash, the issue already created is used, not filed again",
               out.ok and out.issue == 100 and len(ctx.provider.issues) == 1 and rows("crash")[100]["requires"] == [7],
               repr(out))
+
+ctx = setup("other-flow")
+ctx.provider.create_issue("Title", "Body\n\n" + MARK)  # the same key, filed by another flow
+out, rec = file(ctx, "later", {"intent": "file"})
+h.test_result("after a crash, another flow's issue with the same key is not taken as ours",
+              out.ok and out.issue == 101 and len(ctx.provider.issues) == 2, repr(out))
 
 ctx = setup("fail")
 ctx.provider.fail = True
