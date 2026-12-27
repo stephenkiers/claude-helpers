@@ -1,12 +1,8 @@
 import { type ReactNode, useState } from "react";
-import { useCheckQueue, useFlow } from "../queries";
 import { issueUrlFromPr, prUrl, ticketHref } from "../links";
+import { useCheckQueue, useFlow } from "../queries";
 import { useTicketRef } from "../ticketRef";
-import {
-  formatAgo,
-  formatExact,
-  formatOptionalDuration,
-} from "../time";
+import { formatAgo, formatExact, formatOptionalDuration } from "../time";
 import type {
   FlowDetail as Detail,
   FlowCall,
@@ -150,7 +146,10 @@ function Checks({
                 </span>
                 <span>{c.mode}</span>
                 <span className="text-slate-500">
-                  {formatOptionalDuration(c.duration_secs, c.duration_estimated)}
+                  {formatOptionalDuration(
+                    c.duration_secs,
+                    c.duration_estimated,
+                  )}
                 </span>
                 {c.waited ? (
                   <span className="text-xs text-slate-500">
@@ -269,7 +268,10 @@ function FlowHeader({
         </p>
       ) : null}
       {d.shutdown_skip && d.status !== "done" ? (
-        <p data-testid="detail-shutdown-skip" className="text-sm text-amber-800">
+        <p
+          data-testid="detail-shutdown-skip"
+          className="text-sm text-amber-800"
+        >
           Not restarted after shutdown: {d.shutdown_skip}
         </p>
       ) : null}

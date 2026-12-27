@@ -3,7 +3,13 @@ export type TicketTitleProps =
   | { variant: "row"; title: string }
   | { variant: "plain"; issue: number; title: string }
   | { variant: "drawer"; repo: string; issue: number; title: string }
-  | { variant: "flow"; repo: string; issue: number; title: string; href: string | null }
+  | {
+      variant: "flow";
+      repo: string;
+      issue: number;
+      title: string;
+      href: string | null;
+    }
   | { variant: "link"; issue: number; title: string; href: string | null }
   | {
       variant: "lineup";
@@ -45,7 +51,10 @@ export function TicketTitle(props: TicketTitleProps) {
       return <div className="font-medium">{props.title}</div>;
     case "row":
       return (
-        <span className="block min-w-0 truncate font-semibold" title={props.title}>
+        <span
+          className="block min-w-0 truncate font-semibold"
+          title={props.title}
+        >
           {props.title}
         </span>
       );

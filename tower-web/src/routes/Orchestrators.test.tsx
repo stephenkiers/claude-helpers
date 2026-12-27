@@ -458,7 +458,9 @@ test("the removed message still shows when the snapshot refetched after removal 
     return reply({});
   });
   fireEvent.click(screen.getByRole("button", { name: "Remove beta" }));
-  fireEvent.click(screen.getByRole("button", { name: "Confirm removing beta" }));
+  fireEvent.click(
+    screen.getByRole("button", { name: "Confirm removing beta" }),
+  );
   await screen.findByText("Removed beta. Its files are in /x/_removed/beta");
   expect(screen.queryByTestId("orchestrator-card-beta")).toBeNull();
   expect(posts("/api/repo/remove")).toEqual([{ repo: "beta" }]);

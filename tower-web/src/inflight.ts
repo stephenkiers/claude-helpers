@@ -3,13 +3,13 @@
 // each row polls for its own command, which can be ahead of the snapshot.
 import { useMutationState, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
+import { COMMAND_KEY, qk } from "./queries";
 import type {
   CommandInput,
   CommandRecord,
   NeedsEntry,
   Snapshot,
 } from "./types";
-import { COMMAND_KEY, qk } from "./queries";
 import { isTerminal, SEND_KEY } from "./useCommand";
 
 /** How long after an "ok" the old entry may still be in the snapshot before the row is shown again. */
@@ -173,7 +173,10 @@ export function useInFlight(
   useEffect(
     () =>
       qc.getQueryCache().subscribe((event) => {
-        if (event.type === "updated" && event.query.queryKey[0] === COMMAND_KEY) {
+        if (
+          event.type === "updated" &&
+          event.query.queryKey[0] === COMMAND_KEY
+        ) {
           setPolled((n) => n + 1);
         }
       }),

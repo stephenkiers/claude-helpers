@@ -102,9 +102,7 @@ test.each(["stopped", "running"] as const)(
     expect(column("needs_action").getAllByTestId("card-alpha-12")).toHaveLength(
       1,
     );
-    expect(column("implement").getAllByTestId("card-alpha-12")).toHaveLength(
-      1,
-    );
+    expect(column("implement").getAllByTestId("card-alpha-12")).toHaveLength(1);
     expect(column("review").queryAllByTestId("card-alpha-12")).toHaveLength(0);
   },
 );

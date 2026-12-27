@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { PRESETS, toPriority } from "../priority";
 import { usePriorityMutation } from "../mutations";
+import { PRESETS, toPriority } from "../priority";
 import type { Priority } from "../types";
 import { CommandState } from "./CommandState";
 

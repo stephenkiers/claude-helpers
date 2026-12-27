@@ -26,10 +26,16 @@ export function PriorityBadge({
   const raised = reason !== undefined && reason.effective > reason.own;
   return (
     <>
-      <span data-testid={testId} className="rounded bg-slate-100 px-1 text-slate-700">
+      <span
+        data-testid={testId}
+        className="rounded bg-slate-100 px-1 text-slate-700"
+      >
         {shown}
       </span>
-      <span data-testid="priority-band" className={`rounded px-1 ${BAND_CLASS[b]}`}>
+      <span
+        data-testid="priority-band"
+        className={`rounded px-1 ${BAND_CLASS[b]}`}
+      >
         {b}
       </span>
       {raised && reason ? (

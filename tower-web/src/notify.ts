@@ -176,9 +176,7 @@ export function createNotifier(): { update(snapshot: Snapshot): void } {
         const items = allNeeds(snapshot);
         for (const k of newNeedsKeys(prev, snapshot)) {
           const e = items.find((x) => keyOf(x) === k);
-          const text = e
-            ? ticketTitleText(e)
-            : { title: k, label: " #" };
+          const text = e ? ticketTitleText(e) : { title: k, label: " #" };
           new Notification(`Tower: ${text.title}`, {
             tag: k,
             body: `${text.label} needs you`,

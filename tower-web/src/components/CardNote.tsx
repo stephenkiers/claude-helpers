@@ -1,9 +1,8 @@
-import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
-import { getReceipt } from "../api";
 import { sanitizeId } from "../focus";
+import { useReceipt } from "../queries";
 import type { NeedsEntry, NoteProposal, StopAction } from "../types";
-import { COMMAND_POLL_MS, useCommand } from "../useCommand";
+import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
 import { CopyFlowCommand } from "./CopyFlowCommand";
 import { RaiseLimit, ResumeWithNote } from "./StopActionForms";
@@ -181,12 +180,9 @@ export function CardNote(props: { entry: NeedsEntry; disabled?: boolean }) {
   const [text, setText] = useState("");
   const [sentText, setSentText] = useState("");
   const receiptId = cmd.id === null ? null : (cmd.record?.receipt_id ?? cmd.id);
-  const receipt = useQuery({
-    queryKey: ["receipt", entry.repo, receiptId],
-    queryFn: () => getReceipt(entry.repo, receiptId ?? ""),
-    enabled: mode === "stop" && receiptId !== null && cmd.phase === "ok",
-    retry: false,
-    refetchInterval: (q) => (q.state.data ? false : COMMAND_POLL_MS),
+  const receipt = useReceipt(entry.repo, receiptId, {
+    enabled: mode === "stop" && cmd.phase === "ok",
+    pollUntilData: true,
   });
   const proposal =
     mode === "stop" && cmd.phase === "ok" ? receipt.data?.proposal : undefined;

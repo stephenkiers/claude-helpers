@@ -1,7 +1,11 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { postCommand } from "./api";
-import { COMMAND_POLL_MS, commandQuery, useInvalidateSnapshot } from "./queries";
+import {
+  COMMAND_POLL_MS,
+  commandQuery,
+  useInvalidateSnapshot,
+} from "./queries";
 import type { CommandInput, CommandRecord, CommandStatus } from "./types";
 
 /**
