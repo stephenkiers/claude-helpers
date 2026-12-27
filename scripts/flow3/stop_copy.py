@@ -86,9 +86,9 @@ _COPY: Dict[str, Dict[str, Any]] = {
     "budget": {
         "headline": "Spending reached its ceiling",
         "what_happened": "This ticket has spent as much on model calls as its ceiling allows.",
-        "recommended": "Decide whether the ticket is worth more spend. Raising the ceiling is your call; resuming "
-                       "does not raise it.",
-        "choices": ["Raise the ceiling in the repo settings, then resume", "Finish it by hand", PUT_AWAY],
+        "recommended": "Decide whether the ticket is worth more spend. If it is, raise this ticket's limit, then "
+                       "resume; resuming alone does not raise it.",
+        "choices": ["Raise this ticket's limit, then resume", "Finish it by hand", PUT_AWAY],
     },
     "merge-contended": {
         "headline": "Main kept moving during the merge",
@@ -155,6 +155,8 @@ GENERIC: Dict[str, Any] = {
     "choices": ["Resume", PUT_AWAY],
 }
 
+_ALREADY_MERGED_RE = re.compile(r"\balready merged\b", re.I)
+
 # Recognised shapes of a reason that deserve more specific wording than the class alone. Only fixed text is used.
 _SPECIAL = (
     ("implement", re.compile(r"asked questions while editing existing tests", re.I), {
@@ -182,7 +184,7 @@ _SPECIAL = (
         "recommended": "Commit them if they belong to this ticket, or remove them, then resume.",
         "choices": ["Commit them and resume", "Remove them by hand, then resume", PUT_AWAY],
     }),
-    ("merge", re.compile(r"\balready merged\b", re.I), {
+    ("merge", _ALREADY_MERGED_RE, {
         "headline": "Already merged",
         "what_happened": "The pull request was merged outside the flow.",
         "recommended": "Put it away; there is nothing left to do.",
@@ -214,6 +216,11 @@ def describe(cls: Optional[str], reason: Optional[str] = "") -> Dict[str, Any]:
             out["what_happened"] = "This ticket depends on #%s, which is not merged yet." % m.group(1)
             out["recommended"] = "Resume once #%s is merged." % m.group(1)
     return out
+
+
+def already_merged(reason: Optional[str]) -> bool:
+    """True when a merge stop's reason says the pull request was merged outside the flow."""
+    return bool(_ALREADY_MERGED_RE.search(str(reason or "")))
 
 
 def waiting_on(reason: Optional[str]) -> Optional[int]:
