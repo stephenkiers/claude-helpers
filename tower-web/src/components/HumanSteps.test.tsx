@@ -58,7 +58,7 @@ function found(id: string, text: string) {
   };
 }
 
-function setup(v: HumanStepsView) {
+function setup(v: HumanStepsView, commandStatus = "pending") {
   const posts: Post[] = [];
   vi.stubGlobal(
     "fetch",
@@ -75,8 +75,8 @@ function setup(v: HumanStepsView) {
       }
       if (String(url).startsWith("/api/step-prompt"))
         return ok({ prompt: PROMPT });
-      // The command stays unclaimed, so a sent step stays "saving".
-      return ok({ id: "c1", kind: "step_done", status: "pending" });
+      // By default the command stays unclaimed, so a sent step stays "saving".
+      return ok({ id: "c1", kind: "step_done", status: commandStatus });
     }),
   );
   const ui = () =>
@@ -195,6 +195,30 @@ test("saving one step sends its result and leaves the others usable", async () =
   expect(other).toBeEnabled();
   type(other, "https://example.test");
   expect(buttons("Done").at(-1)).toBeEnabled();
+});
+
+test("a saved step stays saving, not back to Done, until the snapshot shows it done", async () => {
+  const stale = view([step("aaaa1111"), step("bbbb2222")]);
+  const { rerender } = setup(stale, "ok");
+  fireEvent.click(at(buttons("Done"), 0));
+  // flow3 saves it, but the snapshot still shows the step open.
+  await waitFor(() => expect(screen.getByText("saving")).toBeVisible(), {
+    timeout: 3000,
+  });
+  await new Promise((r) => setTimeout(r, 1600));
+  expect(screen.getByText("saving")).toBeVisible();
+  expect(at(buttons("Done"), 0)).toBeDisabled();
+  // The snapshot arrives with the step done: saving goes away.
+  rerender(
+    <QueryClientProvider client={new QueryClient()}>
+      <HumanSteps
+        repo="alpha"
+        issue={12}
+        view={view([{ ...step("aaaa1111"), status: "done" }, step("bbbb2222")])}
+      />
+    </QueryClientProvider>,
+  );
+  await waitFor(() => expect(screen.queryByText("saving")).toBeNull());
 });
 
 test("Drop... needs a reason", async () => {

@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { getCommand, postCommand, stepPrompt } from "../api";
 import { readStepDraft, stepDraftKey, writeStepDraft } from "../drafts";
-import { qk } from "../queries";
+import { qk, useInvalidateSnapshot } from "../queries";
 import type { HumanStep, HumanStepsView } from "../types";
 
 /** Wording from the ticket, verbatim. */
@@ -41,7 +41,14 @@ type Pending = {
   id?: string;
   error?: string;
   clearText?: string;
+  /** The step's status when the command started; the row stays "saving" until the snapshot shows a different one. */
+  from?: string;
+  /** flow3 has saved the command; the screen is waiting for the snapshot to show it. */
+  saved?: boolean;
 };
+
+/** How long a saved command may wait for the snapshot to show it before the row goes back to normal, in ms. */
+const SETTLE_MS = 20000;
 
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -67,6 +74,7 @@ export function HumanSteps({
 }) {
   const [pending, setPending] = useState<Record<string, Pending>>({});
   const [texts, setTexts] = useState<Record<string, string>>({});
+  const refreshSnapshot = useInvalidateSnapshot();
   const proposal = view.proposal;
   const waiting = proposal !== null;
   // The last open step of a steps-only ticket, with none done, asks how the ticket ends.
@@ -86,11 +94,12 @@ export function HumanSteps({
     kind: string,
     start: () => Promise<{ id: string }>,
     clearText?: string,
+    from?: string,
   ) {
-    setPending((p) => ({ ...p, [slot]: { kind, clearText } }));
+    setPending((p) => ({ ...p, [slot]: { kind, clearText, from } }));
     start().then(
       ({ id }) =>
-        setPending((p) => ({ ...p, [slot]: { kind, clearText, id } })),
+        setPending((p) => ({ ...p, [slot]: { kind, clearText, from, id } })),
       (err: unknown) =>
         setPending((p) => ({ ...p, [slot]: { kind, error: messageOf(err) } })),
     );
@@ -99,7 +108,7 @@ export function HumanSteps({
   // Ask flow3 whether each command in flight has been saved. The typed text goes only after the save is confirmed.
   useEffect(() => {
     const live = Object.entries(pending).flatMap(([slot, p]) =>
-      p.id && !p.error ? [{ slot, p, id: p.id }] : [],
+      p.id && !p.error && !p.saved ? [{ slot, p, id: p.id }] : [],
     );
     if (live.length === 0) return;
     const timer = setInterval(() => {
@@ -114,11 +123,9 @@ export function HumanSteps({
                 setTexts((t) => ({ ...t, [cleared]: "" }));
                 writeStepDraft(key, "");
               }
-              setPending((cur) => {
-                const next = { ...cur };
-                delete next[slot];
-                return next;
-              });
+              // Keep the row "saving" until the snapshot shows the change, so it never flashes back to its old buttons.
+              setPending((cur) => ({ ...cur, [slot]: { ...p, saved: true } }));
+              void refreshSnapshot();
             } else if (SAVE_FAILED.includes(rec.status)) {
               setPending((cur) => ({
                 ...cur,
@@ -134,7 +141,35 @@ export function HumanSteps({
       }
     }, 1000);
     return () => clearInterval(timer);
-  }, [pending, repo, issue]);
+  }, [pending, repo, issue, refreshSnapshot]);
+
+  // A saved command is settled once its step shows a new status (or the panel is gone), or after SETTLE_MS.
+  useEffect(() => {
+    const saved = Object.entries(pending).filter(([, p]) => p.saved);
+    if (saved.length === 0) return;
+    const settled = saved
+      .filter(([slot, p]) =>
+        slot === "panel"
+          ? view.proposal === null
+          : view.steps.find((s) => s.id === slot)?.status !== p.from,
+      )
+      .map(([slot]) => slot);
+    const drop = (slots: string[]) =>
+      setPending((cur) => {
+        const next = { ...cur };
+        for (const slot of slots) delete next[slot];
+        return next;
+      });
+    if (settled.length > 0) {
+      drop(settled);
+      return;
+    }
+    const timer = setTimeout(
+      () => drop(saved.map(([slot]) => slot)),
+      SETTLE_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [pending, view]);
 
   const total = view.total;
   const count = `${view.done} of ${view.total} done${view.dropped ? `, ${view.dropped} dropped` : ""}`;
@@ -231,26 +266,37 @@ export function HumanSteps({
                       ...(step.asks ? { result } : {}),
                     }),
                   step.asks ? step.id : undefined,
+                  step.status,
                 )
               }
               onDrop={(reason, outcome) =>
-                track(step.id, "step_drop", () =>
-                  postCommand(repo, "step_drop", {
-                    repo,
-                    issue,
-                    step: step.id,
-                    reason,
-                    ...(outcome ? { outcome } : {}),
-                  }),
+                track(
+                  step.id,
+                  "step_drop",
+                  () =>
+                    postCommand(repo, "step_drop", {
+                      repo,
+                      issue,
+                      step: step.id,
+                      reason,
+                      ...(outcome ? { outcome } : {}),
+                    }),
+                  undefined,
+                  step.status,
                 )
               }
               onReopen={() =>
-                track(step.id, "step_reopen", () =>
-                  postCommand(repo, "step_reopen", {
-                    repo,
-                    issue,
-                    step: step.id,
-                  }),
+                track(
+                  step.id,
+                  "step_reopen",
+                  () =>
+                    postCommand(repo, "step_reopen", {
+                      repo,
+                      issue,
+                      step: step.id,
+                    }),
+                  undefined,
+                  step.status,
                 )
               }
             />
