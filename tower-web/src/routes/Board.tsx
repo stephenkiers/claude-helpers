@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { AddTicket } from "../components/AddTicket";
+import { useAgeSecs } from "../useNow";
 import { CheckLineup } from "../components/CheckLineup";
 import { FlowDetail } from "../components/FlowDetail";
 import { HoldControl } from "../components/HoldControl";
@@ -193,11 +194,7 @@ function Select({
 
 export function Board() {
   const snapQ = useLiveSnapshot();
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    const t = setInterval(() => setTick((n) => n + 1), 1000);
-    return () => clearInterval(t);
-  }, []);
+  const elapsed = useAgeSecs(snapQ.dataUpdatedAt);
 
   const [query, setQuery] = useState("");
   const [epic, setEpic] = useState("");
@@ -270,10 +267,6 @@ export function Board() {
     matchesQuery(boardFields(i), query),
   );
 
-  const elapsed = Math.max(
-    0,
-    Math.floor((Date.now() - snapQ.dataUpdatedAt) / 1000),
-  );
   const isOld = (i: BoardItem) => i.stage === "done" && (i.baseSecs ?? 0) > DAY;
   const searching = query.trim() !== "";
   const collapsed = !searching ? visible.filter(isOld).length : 0;

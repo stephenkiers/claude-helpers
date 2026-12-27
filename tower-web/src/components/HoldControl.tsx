@@ -73,7 +73,7 @@ export function HoldControl({ repo, scope, target, held }: Props) {
 
   const receiptId = cmd.record?.receipt_id ?? null;
   const receipt = useReceipt(repo, receiptId, {
-    enabled: receiptId !== null,
+    enabled: true,
     pollUntilData: false,
   });
 

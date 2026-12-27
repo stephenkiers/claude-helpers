@@ -44,7 +44,7 @@ function useReplyFlow(entry: NeedsEntry) {
   });
   const receiptId = cmd.id === null ? null : (cmd.record?.receipt_id ?? cmd.id);
   const receipt = useReceipt(entry.repo, receiptId, {
-    enabled: receiptId !== null && cmd.phase !== "failed",
+    enabled: cmd.phase !== "failed",
     pollUntilData: true,
   });
   const arrived: ReceiptData | undefined = receipt.data;

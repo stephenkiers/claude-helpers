@@ -1,5 +1,5 @@
 import { type ReactNode, useState } from "react";
-import { useFlow } from "../queries";
+import { useCheckQueue, useFlow } from "../queries";
 import { formatAgo, formatDuration, formatExact } from "../time";
 import type {
   FlowDetail as Detail,
@@ -7,7 +7,7 @@ import type {
   FlowCheck,
   TicketLink,
 } from "../types";
-import { flowTestsLine, useCheckQueue } from "./CheckLineup";
+import { flowTestsLine } from "./CheckLineup";
 import { isReused, MakeRuleButton, ReusedAnswers } from "./EpicRules";
 import { CheckLogView, StopActions, StopSummary } from "./StopDetail";
 

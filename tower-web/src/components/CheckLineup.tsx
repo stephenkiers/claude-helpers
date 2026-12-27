@@ -11,8 +11,6 @@ import { formatDuration } from "../time";
 import type { CheckLimit, CommandRecord, LineupTicket, MoveTo } from "../types";
 import { COMMAND_POLL_MS, isTerminal } from "../useCommand";
 
-export { useCheckLimits, useCheckQueue };
-
 const SOURCE_TEXT: Record<string, string> = {
   env: "environment variable",
   "flow.yaml": "flow.yaml",
