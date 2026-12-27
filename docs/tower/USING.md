@@ -542,12 +542,17 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   same confirmed **Put away**. `GET /api/snapshot` carries these entries in `needs.waiting` (each with
   `waiting_on`, the blocking issue or null) and their count in `counts.needs_waiting`.
 - **Readable stops.** A stop card (in Needs you and on the flow page) leads with plain wording: a headline,
-  what happened, a recommended next step and the choices you have (#1396). The wording comes from
+  what happened, a recommended next step and the choices you have (#1396). The class wording comes from
   `scripts/flow3/stop_copy.py`, one entry per stop class plus `driver-died`, worked out when the stop is read, so
-  stops already on disk get it too; no model call. It never quotes the raw reason, a log or a path. The raw
+  stops already on disk get it too; reading a stop never makes a model call. It never quotes the raw reason, a log
+  or a path. The raw
   reason, worktree, last refused attempt and evidence are under a collapsed **Details**. A class with no wording
   gets the generic headline "This ticket stopped". The field is `copy` on the stop's Needs you entry and on
-  `stop` in the flow detail.
+  `stop` in the flow detail. A stop may instead carry a card of its own (#1420), which flow3 writes when the ticket
+  stops: **Why it stopped**, **Why it matters**, **Your decision** and **Recommended**, with the reason. flow3 writes
+  most of these from fixed text; for a stop it has no wording for, one small model call writes it (see "When a flow
+  stops" in `docs/v3/USING.md`). A card written by a model can quote the stop's facts. The field is `card` beside
+  `copy`, null when there is none.
 - **Ways forward.** A stop card in Needs you shows one row per action the stop carries, each with what it does, and
   marks the recommended one (#1398). The actions come from one closed table, `scripts/flow3/stop_actions.py`, by
   stop class; a stop may add its own entries from the same table, and what a button does is always the table's to
@@ -571,7 +576,10 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   nothing runs until you confirm it. **No, just save my words** keeps them instead. Words that name no action, or
   that could not be read (a dead driver, the usage limit, a spent budget), are saved with `flow3 say`, and the next
   step gets them when the ticket resumes. On a merge gate or a finished card the box only saves the words, and says
-  so: typed text never merges and never sends a ticket back.
+  so: typed text never merges and never sends a ticket back. When the stop's card has a suggestion, **The model
+  suggests** shows it, and **Use as a starting text** puts it in the box after anything you typed; it sends nothing.
+  Words that started from a suggestion are never saved on their own: if they name no action or cannot be read, the
+  card says that nothing was saved.
 - **Out of date.** A stop whose worktree has commits after the HEAD recorded when it stopped says so at the top
   of its card: "The code has changed since this stopped: N new commits" (#1395). The count is
   `git rev-list --count <stopped head>..HEAD` in the flow's worktree; when stop.json has no usable head, it

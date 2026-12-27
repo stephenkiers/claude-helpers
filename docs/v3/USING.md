@@ -901,6 +901,21 @@ stderr; `/cleanup` never waits for the sweep and never fails because of it. `--s
 Exit code 2 means a human stop. `stop-screen <issue>` explains why and what the options are. `why <issue>
 <query>` searches the flow's decisions and events. Fix the cause, then `resume`.
 
+Many stops carry a card of their own (#1420): why the ticket is blocked, why that matters, what you have to decide,
+what each choice does, and which one is recommended and why. `inbox` prints it, and the JSON has it as `card` (null
+when there is none). flow3 writes the card for the stops it knows from fixed text. For a stop it has no wording for,
+one small model call writes it, and code checks the result before it is stored. When the call fails or the result
+breaks a rule, the stop keeps the usual wording for its class. Stops with a plain cause (a usage limit, the budget,
+the config, a hold, a split, `not_fit`, a failed model call) have no card and make no call.
+
+- **Cost.** At most one call per stop, on the `stop_card` role (`sonnet`). Change its model with `models.stop_card`.
+  No call is made during a usage limit or when the ticket has spent its hard limit.
+- **Time.** The stop is recorded first, then the card. The flow can stay busy for up to about 105 seconds after an
+  unplanned stop (15 to get a slot, 90 for the call), and a `resume` in that time is refused as already running.
+- **Off switch.** `FLOW3_STOP_CARD=0` turns the model call off. Cards from fixed text are still written.
+- **Suggestion.** The model may add a suggested note. It is only text on the card: nothing applies it or saves it as a
+  direction until you confirm it.
+
 A stop on `other_file` (the implement fixer is blocked on a file it may not edit) shows the blocked spec
 files, the worktree and, when recorded, the check log. Its `resume` is refused while nothing has changed
 since the stop (same HEAD and same working tree, including untracked files), with:
@@ -1010,7 +1025,8 @@ not above what is already spent is accepted, with a line saying a resume will st
 `read-note <issue>` reads the words on stdin into one of the stop's own actions, with the same reader as a typed
 answer, and prints JSON: `action` (or null), `heard`, `saved` and `why` (#1398). It is a proposal only: it never
 resumes, raises, rechecks or puts away the flow. When no action fits, or no model call is possible, the words are
-saved as `say` does, so the next step gets them. Tower's stop cards use it.
+saved as `say` does, so the next step gets them. Tower's stop cards use it. `--from-suggestion` marks words that
+started as the card's suggestion: when no action fits, those are not saved, and `why` says so.
 
 `flow3 inbox` lists each stop with its `actions` (from the closed table in `scripts/flow3/stop_actions.py`) and
 `made_at`, the commit it stopped at.
