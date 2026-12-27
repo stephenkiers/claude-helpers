@@ -174,7 +174,7 @@ the opposers of an option) and `Expert.stance`, from lane A's `questions.py`; ca
 - **Repos.** A chip per repo: show or hide (view only) and pause (the orchestrator starts nothing new).
 - **Disk.** Worktree sizes beside ticket state, with a suggested action. Nothing is deleted.
 - **Copy command.** Each ticket has the shell line that opens Claude in its worktree.
-- **Notifications.** A browser notification when a shown repo, or a priority-100 ticket anywhere, gains an item. Items come from the ticket row's `needs_you` (the same rule as the Board, the tab count and Needs you); hidden repos never notify.
+- **Notifications.** A browser notification when a shown repo gains an item. Items come from the ticket row's `needs_you` (the same rule as the Board, the tab count and Needs you); hidden repos never notify, whatever the priority.
 
 ## Building it safely
 
