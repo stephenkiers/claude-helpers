@@ -23,11 +23,6 @@ export function evidenceText(evidence: unknown): string {
     : text;
 }
 
-/** Where a stop's flow is shown in full. */
-export function flowHref(repo: string, flow: string): string {
-  return `/flow/${encodeURIComponent(repo)}/${encodeURIComponent(flow)}`;
-}
-
 /** One check log of a flow, fetched only when it is mounted. */
 export function CheckLogView({
   repo,

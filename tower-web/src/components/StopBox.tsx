@@ -1,5 +1,6 @@
 import type { NeedsEntry } from "../types";
-import { flowHref, StopActions, StopSummary } from "./StopDetail";
+import { flowUrl } from "../links";
+import { StopActions, StopSummary } from "./StopDetail";
 
 export function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
   const { entry, disabled } = props;
@@ -19,7 +20,7 @@ export function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
       {entry.flow ? (
         <a
           className="text-sm text-blue-700 underline"
-          href={flowHref(entry.repo, entry.flow)}
+          href={flowUrl(entry.repo, entry.flow)}
         >
           Open flow
         </a>

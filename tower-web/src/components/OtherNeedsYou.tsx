@@ -1,4 +1,4 @@
-import { issueUrl } from "../links";
+import { ticketHref } from "../links";
 import { useRepoMeta } from "../ticketRef";
 import { needsYouKind, needsYouLabel } from "../ticketStatus";
 import type { TicketRow } from "../types";
@@ -6,17 +6,14 @@ import { PriorityBadge } from "./PriorityBadge";
 import { RepoPill } from "./RepoPill";
 import { TicketTitle } from "./TicketTitle";
 
-/** The issue page on GitHub, derived from the repo name (owner.name) as ticketHref does without a base. */
-function issueHref(repo: string, issue: number): string | null {
-  const m = /^([^.]+)\.(.+)$/.exec(repo);
-  return m ? `https://github.com/${m[1]}/${m[2]}/issues/${issue}` : null;
-}
-
 function OtherRow({ repo, row }: { repo: string; row: TicketRow }) {
   const meta = useRepoMeta(repo);
   const kind = needsYouKind(row);
-  const base = meta?.issue_url_base ?? null;
-  const href = base ? issueUrl(base, row.issue) : issueHref(repo, row.issue);
+  const href = ticketHref(
+    repo,
+    { issue: row.issue },
+    meta?.issue_url_base ?? null,
+  );
   return (
     <li className="flex min-w-0 items-center gap-2">
       <RepoPill repo={repo} color={meta?.color ?? null} />
