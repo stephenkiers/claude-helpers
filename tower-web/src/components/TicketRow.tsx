@@ -33,6 +33,7 @@ import { Receipt } from "./Receipt";
 import { RefRepo } from "./RefLink";
 import { flowHref, StopActions, StopSummary } from "./StopDetail";
 import { TicketHeader } from "./TicketHeader";
+import { WaysForward } from "./WaysForward";
 
 /** A receipt the server sent for a reply that did not go through (not ok, or a dry run). */
 function refusedText(r: ReceiptData): string {
@@ -399,6 +400,7 @@ function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
         gitInProgress={entry.git_in_progress}
         disabled={disabled}
       />
+      <WaysForward entry={entry} disabled={disabled} />
     </div>
   );
 }

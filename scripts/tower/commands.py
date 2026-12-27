@@ -60,6 +60,8 @@ KINDS: dict[str, tuple[str, ...]] = {
     "commit_resume": ("issue",),
     "commit_release_resume": ("issue",),
     "abandon": ("issue",),
+    "recheck": ("issue",),
+    "resume_note": ("issue", "text"),
     "add": ("issue", "title"),
     "set_priority": ("issue", "priority"),
     "set_requires": ("issue", "requires"),
@@ -208,6 +210,13 @@ def validate(kind: Any, payload: Any) -> None:
         if len(text) > RULE_TEXT_MAX or _RULE_CONTROL_RE.search(text):
             raise ValueError("make_rule: text must be at most %d characters with no control characters"
                              % RULE_TEXT_MAX)
+    if kind == "resume_note":
+        text = payload["text"]
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("resume_note: text must be a non-blank string")
+        if len(text) > HOLD_TEXT_MAX or _HOLD_CONTROL_RE.search(text):
+            raise ValueError("resume_note: text must be at most %d characters with no control characters other "
+                             "than newline" % HOLD_TEXT_MAX)
     if kind in ("hold", "release"):
         _validate_scope(kind, payload)
     if kind == "hold":

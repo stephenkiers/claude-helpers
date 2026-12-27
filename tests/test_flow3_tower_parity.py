@@ -18,7 +18,7 @@ os.environ["FLOW3_HOME"] = str(TMP / "home")
 os.environ["HOME"] = str(TMP / "userhome")
 (TMP / "userhome").mkdir()
 
-from scripts.flow3 import inbox, questions  # noqa: E402
+from scripts.flow3 import inbox, questions, stop_copy  # noqa: E402
 from scripts.tower import needs, reader  # noqa: E402
 
 REPO = "proj"
@@ -151,13 +151,10 @@ EXPECTED_GATES = [scored(item("5-merge-gate", 5, "merge", ts(4), see="python3 -m
 EXPECTED_STOPS = [scored(item("6-stopped", 6, "implement", ts(5), cls="runner", reason="the call failed",
                               evidence="exit 1", resume_command="python3 -m scripts.flow3 resume proj 6",
                               stale=False, blocked=None, worktree=None, dirty=[], dirty_protected=[],
-                              git_in_progress="", last_refusal=None, last_answer="", commits_since=None,
-                              copy={"headline": "A model call failed",
-                                    "what_happened": "A call to the model failed or came back in a form the flow "
-                                                     "could not use, more times than it retries by itself.",
-                                    "recommended": "Resume. This is usually a one-off; if it stops the same way "
-                                                   "again, look at Details.",
-                                    "choices": ["Resume", "Put it away if the work is no longer wanted"]}), 242)]
+                              git_in_progress="", last_refusal=None, last_answer="",
+                              # #1395 commit count, #1396 plain wording, #1398 recheck and flow folder
+                              commits_since=None, copy=stop_copy.describe("runner", "the call failed"),
+                              recheck=None, flow_dir=str(TMP / "home" / REPO / "6-stopped")), 242)]
 
 h = Harness("Flow v3 and Tower parity")
 

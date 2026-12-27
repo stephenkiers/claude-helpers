@@ -84,7 +84,7 @@ LAUNCH_GRACE_SECS = 300
 # 5 s poll). A flow started while the registry lock was held gets no row at creation; this recovers it.
 BACKFILL_EVERY_TICKS = 12
 GATEWAY_KINDS = ("resume", "release_resume", "commit_resume", "commit_release_resume", "reply", "answer_option", "merge",
-                 "abandon")
+                 "abandon", "recheck", "resume_note")
 # Flow statuses that may wait on the human; their issues' states are looked up each tick (#1394).
 WAITING_STATUSES = ("stopped", "waiting_human", "merge_gate")
 log = logging.getLogger("tower")
@@ -454,6 +454,19 @@ class Orchestrator:
                            **({"entries": entries} if entries else {})})
         out["receipt"] = cid
 
+    def _resume_note(self, issue: int, text: str, priority: int) -> dict[str, Any]:
+        """Resume with a note (#1398): `flow3 say` the note, then resume. A held ticket is refused before the note is
+        saved, so a refused resume leaves no direction behind; a failed say does not resume."""
+        if _launch_held(self.repo, issue):
+            return {"ok": False, "error": "#%d is held; release it before resuming" % issue}
+        said = self._gw(self.gateway.say, self.repo, issue, text)
+        if not said.get("ok"):
+            return {"ok": False, "error": "the note was not saved, so the flow was not resumed: %s" % said.get("error"),
+                    "gateway": said.get("gateway")}
+        out = self._gw(self.gateway.resume, self.repo, issue, priority=priority)
+        out["say"] = said.get("gateway")
+        return out
+
     def _reply(self, cid: str, issue: int, text: str, priority: int) -> dict[str, Any]:
         before = [c for c in self._questions(issue) if c.get("status") == "open"]
         try:
@@ -689,6 +702,10 @@ class Orchestrator:
                     out = self._gw(self.gateway.resume, repo, issue, priority=prio)
                 elif kind == "abandon":  # Put away (#1394): flow3 refuses any flow that is not stopped
                     out = self._gw(self.gateway.abandon, repo, issue)
+                elif kind == "recheck":  # #1398: flow3 refuses a held or unstopped flow, as resume does
+                    out = self._gw(self.gateway.recheck, repo, issue)
+                elif kind == "resume_note":
+                    out = self._resume_note(issue, p["text"], prio)
                 elif kind == "commit_resume":
                     out = self._gw(self.gateway.commit_resume, repo, issue, priority=prio)
                 elif kind == "release_resume":

@@ -22,8 +22,8 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
-from scripts.flow3 import (agents, dead_driver, hold, mainsweep, paths, questions, record, reply_state, score, shutdown,
-                           state, stop_copy, tickets)
+from scripts.flow3 import (agents, dead_driver, hold, mainsweep, paths, questions, recheck, record, reply_state, score,
+                           shutdown, state, stop_copy, tickets)
 from scripts.flow3.types import HUMAN_ANSWER
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
@@ -243,10 +243,21 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
             # The check's view: looks-like, reason, suggestion and the copy prompt (built in code, see record.not_fit_view).
             item["suitability"] = record.not_fit_view(flow) or {}
         item["copy"] = stop_copy.describe(item["cls"], item["reason"])  # plain wording (#1396)
+        item["recheck"] = recheck_view(recheck.current(flow, stop_event_at))  # #1398
+        item["flow_dir"] = str(flow.path)
         return ("stops", item)
     if row["status"] == "running":
         return _dead_driver_item(flow, row, events, base, now or datetime.now(timezone.utc))
     return None
+
+
+def recheck_view(rec: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    """What a stop card shows of a `flow3 recheck` run against this stop; None when there is none (#1398)."""
+    if not rec:
+        return None
+    return {"at": str(rec.get("at") or ""), "ok": bool(rec.get("ok")), "summary": recheck.summary(rec),
+            "first_errors": [str(e) for e in rec.get("first_errors") or []], "tree": str(rec.get("tree") or ""),
+            "output": str(rec.get("output") or ""), "command": str(rec.get("command") or "")}
 
 
 def _dead_driver_item(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]], base: Dict[str, Any],
@@ -271,6 +282,8 @@ def _dead_driver_item(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str,
                 last_answer="")
     item["dirty_protected"] = record.protected_dirty(flow, item["dirty"])
     item["copy"] = stop_copy.describe(stop_copy.DRIVER_DIED)
+    item["recheck"] = None
+    item["flow_dir"] = str(flow.path)
     return ("stops", item)
 
 

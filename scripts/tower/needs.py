@@ -188,6 +188,9 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
                 "commits_since": item.get("commits_since") if type(item.get("commits_since")) is int else None,
                 # Plain wording for a stop card (#1396), computed by flow3 at read time.
                 "copy": item.get("copy") if kind == "stop" else None,
+                # Ways forward (#1398): the last recheck of this stop, and the flow's folder for its logs.
+                "recheck": item.get("recheck") if kind == "stop" else None,
+                "flow_dir": item.get("flow_dir") if kind == "stop" else None,
             }
             if kind == "merge_gate":
                 best[issue]["head"] = item.get("head")
