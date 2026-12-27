@@ -435,7 +435,7 @@ def _refresh_steps(repo: str, doc: dict[str, Any], cands: list[dict[str, Any]], 
     Only adds steps (``gateway.step_sync``); it never completes or removes one. Each issue is re-read at most once
     per ``STEP_SYNC_SECS``, at most ``STEP_SYNC_MAX`` per run, longest waiting first. A failed read is noted in
     ``step_failed`` and retried after the same interval. Entries for flows that moved on are dropped. Returns the
-    issues refreshed this run. Nothing is read while paused.
+    issues successfully re-read this run. Nothing is read while paused.
     """
     live: dict[int, dict[str, Any]] = {}
     for item in cands:
@@ -460,13 +460,13 @@ def _refresh_steps(repo: str, doc: dict[str, Any], cands: list[dict[str, Any]], 
     due.sort()
     for _, issue in due[:STEP_SYNC_MAX]:
         synced[str(issue)] = _iso(now)
-        refreshed.add(issue)
         try:
             res = gateway.step_sync(repo, issue)
         except Exception as exc:  # noted, retried after the same interval
             log.warning("tower: %s: step refresh of #%d failed: %s", repo, issue, exc_line(exc))
             res = None
         if _sent(res):
+            refreshed.add(issue)
             failed.pop(str(issue), None)
         else:
             failed[str(issue)] = _iso(now)
