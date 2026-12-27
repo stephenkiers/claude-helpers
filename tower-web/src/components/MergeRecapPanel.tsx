@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { getMergeRecap } from "../api";
+import { mergeRecapQuery } from "../queries";
 import type { MergeRecap, NeedsEntry } from "../types";
 import { UnfixedList } from "./UnfixedList";
 
@@ -52,8 +52,7 @@ function rows(recap: MergeRecap): [string, string][] {
 /** One recap per merge gate, shared by the panel and the buttons. */
 export function useMergeRecap(entry: NeedsEntry, enabled: boolean) {
   return useQuery({
-    queryKey: ["merge-recap", entry.repo, entry.flow],
-    queryFn: () => getMergeRecap(entry.repo, entry.flow),
+    ...mergeRecapQuery(entry.repo, entry.flow),
     refetchInterval: 30_000,
     retry: false,
     enabled,

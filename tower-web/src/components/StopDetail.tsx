@@ -1,7 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
-import { getFlowLog, holdPreview } from "../api";
-import { qk, useInvalidateSnapshot } from "../queries";
+import {
+  flowLogQuery,
+  heldStopQuery,
+  qk,
+  useInvalidateSnapshot,
+} from "../queries";
 import { isPlacedHold, type StopBlocked } from "../types";
 import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
@@ -34,10 +38,7 @@ export function CheckLogView({
   flow: string;
   name: string;
 }) {
-  const q = useQuery({
-    queryKey: qk.flowLog(repo, flow, name),
-    queryFn: () => getFlowLog(repo, flow, name),
-  });
+  const q = useQuery(flowLogQuery(repo, flow, name));
   if (q.isError) return <p className="text-red-700">Log unavailable.</p>;
   if (!q.data) return <p className="text-slate-500">Loading log...</p>;
   return (
@@ -376,8 +377,7 @@ function HeldActions(props: {
 }) {
   const { repo, issue, uncovered } = props;
   const q = useQuery({
-    queryKey: qk.heldStop(repo, issue),
-    queryFn: () => holdPreview(repo, "ticket", issue),
+    ...heldStopQuery(repo, issue),
     // A release, from here or from the CLI, shows up without a reload.
     refetchInterval: 5000,
   });

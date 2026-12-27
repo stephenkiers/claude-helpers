@@ -1,7 +1,7 @@
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { getPrecedents } from "../api";
 import { useShownRepos } from "../components/useShownRepos";
+import { precedentsQuery, qk } from "../queries";
 import type { Decision } from "../types";
 import { useCommand } from "../useCommand";
 
@@ -22,7 +22,7 @@ function RetireCell(props: {
   const qc = useQueryClient();
   const cmd = useCommand(repo, {
     onSettled: () =>
-      void qc.invalidateQueries({ queryKey: ["precedents", repo] }),
+      void qc.invalidateQueries({ queryKey: qk.precedents(repo) }),
   });
   const failed = cmd.phase === "failed";
   useEffect(() => {
@@ -104,8 +104,7 @@ export function Precedents() {
   const anyPending = Object.keys(pending).length > 0;
   const qs = useQueries({
     queries: repos.map((repo) => ({
-      queryKey: ["precedents", repo],
-      queryFn: () => getPrecedents(repo),
+      ...precedentsQuery(repo),
       refetchInterval: anyPending ? PENDING_POLL_MS : false,
     })),
   });

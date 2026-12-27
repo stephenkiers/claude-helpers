@@ -4,24 +4,55 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useCallback } from "react";
-import { getSnapshot } from "./api";
-import type { Snapshot } from "./types";
+import {
+  getCheckLimits,
+  getCheckQueue,
+  getCommand,
+  getDisk,
+  getFlow,
+  getFlowLog,
+  getMergeRecap,
+  getPrecedents,
+  getRef,
+  getReceipt,
+  getSnapshot,
+  getTimeline,
+  holdPreview,
+} from "./api";
+import type {
+  CheckLimit,
+  CommandRecord,
+  HoldScope,
+  LineupTicket,
+  Receipt,
+  Snapshot,
+} from "./types";
 
 /** The command query family's key prefix (see useCommand and inflight.ts). */
 export const COMMAND_KEY = "command";
+
+/** Poll interval for a command's status, in ms. */
+export const COMMAND_POLL_MS = 1000;
 
 /** Every query key the UI uses, built in one place so the tuples stay identical everywhere. */
 export const qk = {
   snapshot: ["snapshot"],
   flow: (repo: string, flow: string) => ["flow", repo, flow],
   flowPrefix: (repo: string) => ["flow", repo],
-  receipt: (repo: string, id: string) => ["receipt", repo, id],
-  command: (repo: string, id: string) => ["command", repo, id],
+  receipt: (repo: string, id: string | null) => ["receipt", repo, id],
+  command: (repo: string | undefined, id: string | undefined) => [
+    COMMAND_KEY,
+    repo,
+    id,
+  ],
   checkQueue: ["check-queue"],
   checkLimits: ["check-limits"],
   timeline: (repo: string, flow: string) => ["timeline", repo, flow],
-  holdPreview: (repo: string, scope: string, target: string | number) =>
-    ["hold-preview", repo, scope, target],
+  holdPreview: (
+    repo: string,
+    scope: string,
+    target: string | number | null,
+  ) => ["hold-preview", repo, scope, target],
   mergeRecap: (repo: string, flow: string) => ["merge-recap", repo, flow],
   ref: (repo: string, target: string, number: number) =>
     ["ref", repo, target, number],
@@ -56,4 +87,141 @@ export function useInvalidateSnapshot(): () => Promise<void> {
     () => qc.invalidateQueries({ queryKey: qk.snapshot }),
     [qc],
   );
+}
+
+/** One flow's detail, re-fetched every 5 s. */
+export function useFlow(repo: string, flow: string) {
+  return useQuery({
+    queryKey: qk.flow(repo, flow),
+    queryFn: () => getFlow(repo, flow),
+    refetchInterval: 5000,
+  });
+}
+
+/** One flow's timeline of transitions. */
+export function useTimeline(repo: string, flow: string) {
+  return useQuery({
+    queryKey: qk.timeline(repo, flow),
+    queryFn: () => getTimeline(repo, flow),
+  });
+}
+
+function isLimit(x: unknown): x is CheckLimit {
+  if (!x || typeof x !== "object") return false;
+  const o = x as Record<string, unknown>;
+  return (
+    typeof o.repo === "string" &&
+    typeof o.value === "number" &&
+    typeof o.source === "string" &&
+    typeof o.editable === "boolean" &&
+    typeof o.min === "number" &&
+    typeof o.max === "number"
+  );
+}
+
+/** The check limits of every repo, re-fetched every 5 s. */
+export function useCheckLimits() {
+  return useQuery({
+    queryKey: qk.checkLimits,
+    queryFn: async () => (await getCheckLimits()).filter(isLimit),
+    refetchInterval: 5000,
+  });
+}
+
+/** One shared query: the panel and every open flow drawer read the same cached answer. */
+export function useCheckQueue(): UseQueryResult<LineupTicket[]> {
+  return useQuery({
+    queryKey: qk.checkQueue,
+    queryFn: getCheckQueue,
+    refetchInterval: 5000,
+  });
+}
+
+const pollUntilData = (q: { state: { data: unknown } }) =>
+  q.state.data ? false : COMMAND_POLL_MS;
+
+/**
+ * One receipt. Disabled while `id` is null; with `pollUntilData` it is re-read every COMMAND_POLL_MS
+ * until it arrives.
+ */
+export function useReceipt(
+  repo: string,
+  id: string | null,
+  options: { enabled: boolean; pollUntilData: boolean },
+): UseQueryResult<Receipt> {
+  return useQuery({
+    queryKey: qk.receipt(repo, id),
+    queryFn: () => getReceipt(repo, id ?? ""),
+    enabled: options.enabled,
+    retry: false,
+    refetchInterval: options.pollUntilData ? pollUntilData : undefined,
+  });
+}
+
+/** Key and fetcher of one command's status; spread it into a query and add the caller's options. */
+export function commandQuery(repo: string | undefined, id: string | undefined) {
+  return {
+    queryKey: qk.command(repo, id),
+    queryFn: () => getCommand(repo ?? "", id ?? ""),
+  };
+}
+
+/** Key and fetcher of one hold preview. */
+export function holdPreviewQuery(
+  repo: string,
+  scope: HoldScope,
+  target: number | null,
+) {
+  return {
+    queryKey: qk.holdPreview(repo, scope, target),
+    queryFn: () => holdPreview(repo, scope, target),
+  };
+}
+
+/** Key and fetcher of one held stop's hold preview (scope "ticket"). */
+export function heldStopQuery(repo: string, issue: number) {
+  return {
+    queryKey: qk.heldStop(repo, issue),
+    queryFn: () => holdPreview(repo, "ticket", issue),
+  };
+}
+
+/** Key and fetcher of one ref check. */
+export function refQuery(repo: string, target: string, number: number) {
+  return {
+    queryKey: qk.ref(repo, target, number),
+    queryFn: () => getRef(repo, target, number),
+  };
+}
+
+/** Key and fetcher of one flow's check log. */
+export function flowLogQuery(repo: string, flow: string, name: string) {
+  return {
+    queryKey: qk.flowLog(repo, flow, name),
+    queryFn: () => getFlowLog(repo, flow, name),
+  };
+}
+
+/** Key and fetcher of one merge recap. */
+export function mergeRecapQuery(repo: string, flow: string) {
+  return {
+    queryKey: qk.mergeRecap(repo, flow),
+    queryFn: () => getMergeRecap(repo, flow),
+  };
+}
+
+/** Key and fetcher of one repo's worktree disk usage. */
+export function diskQuery(repo: string) {
+  return {
+    queryKey: qk.disk(repo),
+    queryFn: () => getDisk(repo),
+  };
+}
+
+/** Key and fetcher of one repo's precedents. */
+export function precedentsQuery(repo: string) {
+  return {
+    queryKey: qk.precedents(repo),
+    queryFn: () => getPrecedents(repo),
+  };
 }

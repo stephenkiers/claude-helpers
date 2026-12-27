@@ -9,6 +9,7 @@ import type {
   NeedsEntry,
   Snapshot,
 } from "./types";
+import { COMMAND_KEY, qk } from "./queries";
 import { isTerminal, SEND_KEY } from "./useCommand";
 
 /** How long after an "ok" the old entry may still be in the snapshot before the row is shown again. */
@@ -171,7 +172,7 @@ export function useInFlight(
   useEffect(
     () =>
       qc.getQueryCache().subscribe((event) => {
-        if (event.type === "updated" && event.query.queryKey[0] === "command") {
+        if (event.type === "updated" && event.query.queryKey[0] === COMMAND_KEY) {
           setPolled((n) => n + 1);
         }
       }),
@@ -192,11 +193,7 @@ export function useInFlight(
     const polled =
       sent.id === null
         ? undefined
-        : qc.getQueryData<CommandRecord | null>([
-            "command",
-            sent.repo,
-            sent.id,
-          ]);
+        : qc.getQueryData<CommandRecord | null>(qk.command(sent.repo, sent.id));
     const listedRecord = sent.id === null ? undefined : records.get(sent.id);
     const record =
       polled && isTerminal(polled)

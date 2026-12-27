@@ -1,6 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { getReceipt } from "../api";
 import {
   composeReply,
   draftKey,
@@ -11,7 +9,7 @@ import {
   useRejected,
 } from "../drafts";
 import { sanitizeId, ticketDomId, useJump } from "../focus";
-import { useInvalidateSnapshot } from "../queries";
+import { useInvalidateSnapshot, useReceipt } from "../queries";
 import {
   type Hold,
   isPlacedHold,
@@ -20,7 +18,7 @@ import {
   type Receipt as ReceiptData,
   type Similar,
 } from "../types";
-import { COMMAND_POLL_MS, isTerminal, useCommand } from "../useCommand";
+import { isTerminal, useCommand } from "../useCommand";
 import { Card } from "./Card";
 import { CommandState } from "./CommandState";
 import { HoldControl } from "./HoldControl";
@@ -45,12 +43,9 @@ function useReplyFlow(entry: NeedsEntry) {
     onAccepted: (id) => saveSendId(entry.repo, entry.issue, id),
   });
   const receiptId = cmd.id === null ? null : (cmd.record?.receipt_id ?? cmd.id);
-  const receipt = useQuery({
-    queryKey: ["receipt", entry.repo, receiptId],
-    queryFn: () => getReceipt(entry.repo, receiptId ?? ""),
+  const receipt = useReceipt(entry.repo, receiptId, {
     enabled: receiptId !== null && cmd.phase !== "failed",
-    retry: false,
-    refetchInterval: (q) => (q.state.data ? false : COMMAND_POLL_MS),
+    pollUntilData: true,
   });
   const arrived: ReceiptData | undefined = receipt.data;
   // Success is a receipt that is not refused (ok not false) and not a dry run. The server always sends

@@ -1,6 +1,5 @@
-import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
-import { getFlow } from "../api";
+import { useFlow } from "../queries";
 import { formatAgo, formatDuration, formatExact } from "../time";
 import type {
   FlowDetail as Detail,
@@ -261,11 +260,7 @@ export function FlowDetail({
   /** Base URL for GitHub issue links, e.g., https://github.com/owner/repo */
   issueUrlBase?: string | null;
 }) {
-  const q = useQuery({
-    queryKey: ["flow", repo, flow],
-    queryFn: () => getFlow(repo, flow),
-    refetchInterval: 5000,
-  });
+  const q = useFlow(repo, flow);
   const lineupQ = useCheckQueue();
   const testsLine = flowTestsLine(
     lineupQ.data,

@@ -1,7 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { getCommand, postCommand } from "./api";
-import { useInvalidateSnapshot } from "./queries";
+import { postCommand } from "./api";
+import { COMMAND_POLL_MS, commandQuery, useInvalidateSnapshot } from "./queries";
 import type { CommandInput, CommandRecord, CommandStatus } from "./types";
 
 /**
@@ -71,8 +71,8 @@ export const PHASE_TEXT: Record<CommandPhase, string> = {
 /** Every send carries this mutation key, so a page can see what is on its way (see inflight.ts). */
 export const SEND_KEY = ["command-send"];
 
-/** Poll interval for a command's status, in ms. */
-export const COMMAND_POLL_MS = 1000;
+/** COMMAND_POLL_MS lives in queries.ts; re-exported so existing imports keep working. */
+export { COMMAND_POLL_MS };
 
 /**
  * Send one command at a time and follow it through GET /api/command until it settles.
@@ -105,8 +105,7 @@ export function useCommand(
     },
   });
   const status = useQuery({
-    queryKey: ["command", target?.repo, target?.id],
-    queryFn: () => getCommand(target?.repo ?? "", target?.id ?? ""),
+    ...commandQuery(target?.repo, target?.id),
     enabled: target !== null,
     retry: false,
     refetchInterval: (q) =>
