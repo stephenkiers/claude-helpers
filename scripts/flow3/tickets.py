@@ -712,7 +712,7 @@ def set_requires(repo: str, issue: int, requires: Iterable[int]) -> Ticket:
             raise ValueError(f"issue {issue} is {state}; its requirements cannot be changed")
         if _has_cycle(rows, issue, deps):
             raise ValueError(f"requirement cycle: issue {issue} cannot require {deps}")
-        if state == "ready_to_close" and deps != _int_list(row.get("requires")):
+        if state == "ready_to_close" and set(deps) != set(_int_list(row.get("requires"))):
             row["state"] = "queued"
         row["requires"] = deps
         row.pop("requires_source", None)
