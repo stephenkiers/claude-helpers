@@ -563,6 +563,13 @@ def put_back_typed(ctx: Ctx, stage: str, gated: Callable[[str], bool]) -> bool
 def read_free_text(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer, gated: bool = False) -> FreeTextReading
 def followup_card(card: Dict[str, Any], answer: Answer, reading: FreeTextReading) -> Dict[str, Any]
 def clarify_card(card: Dict[str, Any], answer: Answer, reading: FreeTextReading) -> Dict[str, Any]
+def settle_typed(ctx: Ctx, stage: str, decide: Callable[[Dict[str, Any], FreeTextReading], Tuple[str, str]],
+                 only: Callable[[str], bool] = lambda qid: True) -> bool
+    # Before take_answers on a review: follow, check or follow up each typed answer. True: wait again.
+def reply_entries(flow: FlowDir, before: Sequence[Mapping[str, Any]],
+                  after: Sequence[Mapping[str, Any]]) -> List[Dict[str, str]]
+    # {question_id, how, text} per card a reply touched, for Tower's receipt. how: option, read_as, own_words,
+    # sent_back, followup or reposed
 def render_md(batch: Dict[str, Any]) -> str
 ```
 

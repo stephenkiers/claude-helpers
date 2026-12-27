@@ -185,6 +185,7 @@ export function TicketCard({
   // buttons of their own), so the card is always a wrapper around them. A click on the
   // wrapper itself opens the card, as a click on the card's button does.
   return (
+    // biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: a mouse-only convenience; the card's own button inside is the keyboard path
     <div
       data-testid={`card-${id}`}
       className="relative space-y-1"
