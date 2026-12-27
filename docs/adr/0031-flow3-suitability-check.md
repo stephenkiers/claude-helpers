@@ -82,8 +82,12 @@ verdicts, and the check judges whether a flow suits the ticket, not whether the 
 
 ADR-0032 amends this ADR. An errand ticket (`human_action`, or a `mixed` ticket with a human part) now offers
 its human steps as a checklist instead of only a card. A checklist-only body skips the check and gets the
-panel. The `has_human_steps` check card is replaced by the steps panel. The verdict table above is otherwise
-unchanged.
+panel. The `has_human_steps` check card is replaced by the steps panel.
+
+The verdict mapping changes for `human_action`. In the table above, `human_action` maps to `not_fit`, and
+that still holds when the model lists no steps and none are found. When the model lists steps for a
+`human_action` ticket, `derive` now returns `has_human_steps` instead, so the ticket gets the steps panel.
+`mixed` still maps to `has_human_steps`, and the other rows of the table are unchanged.
 
 ## Consequences
 
