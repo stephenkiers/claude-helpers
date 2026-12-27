@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { OrchestratorNotice } from "../components/OrchestratorNotice";
+import { OtherNeedsYou } from "../components/OtherNeedsYou";
 import { SearchBox } from "../components/SearchBox";
 import { TicketRow } from "../components/TicketRow";
 import { type Drafts, isPicked } from "../drafts";
@@ -15,11 +16,44 @@ import {
 import { insertAtRank, useInFlight } from "../inflight";
 import { PRIORITY_URGENT } from "../priority";
 import { matchesQuery, type SearchFields } from "../search";
-import type { NeedsEntry, Snapshot } from "../types";
+import { ENTRY_STATUS, needsYouKind } from "../ticketStatus";
+import type { NeedsEntry, Snapshot, TicketRow as TicketRowData } from "../types";
 
 function visible(snapshot: Snapshot, e: NeedsEntry): boolean {
   // A hidden repo is never shown, stops and priority 100 included (#1130).
   return snapshot.view.repos[e.repo]?.shown !== false;
+}
+
+/** Live ticket rows that need a human, in shown repos, with no entry in needs.entries and not on screen. */
+function otherTickets(
+  snapshot: Snapshot,
+  taken: ReadonlySet<string>,
+): { repo: string; row: TicketRowData }[] {
+  if (snapshot.needs.entries === undefined) return [];
+  const out: { repo: string; row: TicketRowData }[] = [];
+  for (const [repo, rows] of Object.entries(snapshot.tickets ?? {})) {
+    if (snapshot.view.repos[repo]?.shown === false) continue;
+    for (const row of rows) {
+      if ((row.registry_state ?? row.state) === "removed") continue;
+      if (row.needs_you !== true) continue;
+      if (taken.has(keyOf({ repo, issue: row.issue }))) continue;
+      out.push({ repo, row });
+    }
+  }
+  return out;
+}
+
+function otherFields(repo: string, row: TicketRowData): SearchFields {
+  return {
+    issue: row.issue,
+    title: row.title,
+    stage: row.stage ?? "",
+    repo,
+    epic: row.epic ?? null,
+    kind: needsYouKind(row),
+    status: null,
+    reason: null,
+  };
 }
 
 function hasDraft(key: string): boolean {
@@ -38,13 +72,6 @@ function worktreeOf(snapshot: Snapshot, e: NeedsEntry): string | null {
   return rows.find((r) => r.name === e.flow)?.worktree ?? null;
 }
 
-// The flow statuses the Board search uses, so `status:` means the same on both pages.
-const STATUS_OF: Record<NeedsEntry["kind"], string> = {
-  question: "waiting_human",
-  merge_gate: "merge_gate",
-  stop: "stopped",
-};
-
 function needsFields(e: NeedsEntry): SearchFields {
   return {
     issue: e.issue,
@@ -53,7 +80,7 @@ function needsFields(e: NeedsEntry): SearchFields {
     repo: e.repo,
     epic: e.epic ?? null,
     kind: e.kind,
-    status: STATUS_OF[e.kind],
+    status: ENTRY_STATUS[e.kind],
     reason: e.reason,
   };
 }
@@ -193,6 +220,18 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
     (d) => flights.has(d.key) || matching.includes(d),
   );
 
+  // Tickets that need a human but have no entry: not in needs.entries, on screen, or in flight.
+  const taken = new Set<string>([
+    ...serverKeys,
+    ...listed.map((d) => d.key),
+    ...flights.keys(),
+  ]);
+  const others = otherTickets(snapshot, taken);
+  // Filtered by the search, but not counted in the search totals.
+  const othersShown = others.filter(({ repo, row }) =>
+    matchesQuery(otherFields(repo, row), query),
+  );
+
   const row = ({ key, entry, readOnly }: (typeof matching)[number]) => (
     <div
       key={key}
@@ -252,7 +291,7 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
         />
         Group by epic
       </label>
-      {waiting.length === 0 && !isSearching && (
+      {waiting.length === 0 && others.length === 0 && !isSearching && (
         <p className="text-slate-500">Nothing is waiting on you.</p>
       )}
       {hasChanges && (
@@ -284,6 +323,7 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
             ],
           )
         : matchingOrSent.map(row)}
+      <OtherNeedsYou tickets={othersShown} />
       {flights.size > 0 && (
         <section aria-label="In progress" className="text-sm text-slate-600">
           <h2 className="text-xs font-semibold uppercase text-slate-500">

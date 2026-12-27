@@ -1,42 +1,52 @@
 import { PRIORITY_DEFAULT } from "./priority";
+import { needsYouKind } from "./ticketStatus";
 import {
   isReadable,
   type NeedsKind,
+  type NeedsYouKind,
   type Priority,
   type Snapshot,
+  type TicketRow,
 } from "./types";
 
-/** One thing waiting on the human, from needs.top or from a flow row. */
+/** One thing waiting on the human, from a ticket row's needs_you, needs.top, or a flow row. */
 export interface NeedItem {
   repo: string;
   issue: number;
-  kind: NeedsKind;
+  kind: NeedsKind | "information";
   priority: Priority;
   title: string;
 }
 
-const KIND_OF_STATUS: Record<string, NeedsKind> = {
-  waiting_human: "question",
-  merge_gate: "merge_gate",
-  stopped: "stop",
+// The notification key words (kept from before needs_you, so keys do not change).
+const KEY_OF_KIND: Record<NeedsYouKind, NeedItem["kind"]> = {
+  decision: "question",
+  merge: "merge_gate",
+  problem: "stop",
+  information: "information",
 };
 
-// Same preference as scripts/tower/needs.py when one issue has several needs.
-const KIND_RANK: Record<NeedsKind, number> = {
+// Same preference as scripts/tower/needs.py when one issue has several needs; information last.
+const KIND_RANK: Record<NeedItem["kind"], number> = {
   merge_gate: 0,
   question: 1,
   stop: 2,
+  information: 3,
 };
 
 function keyOf(e: { repo: string; issue: number; kind: string }): string {
   return `${e.repo}#${e.issue}:${e.kind}`;
 }
 
+function isLive(t: TicketRow): boolean {
+  return (t.registry_state ?? t.state) !== "removed";
+}
+
 /**
- * The full needs set, hidden repos included: needs.top (only the first few, with hidden repos left out by the
- * server) plus every flow waiting on the human. One item per repo#issue, preferring merge_gate > question > stop.
- * Hidden repos are kept here only so that showing a repo again does not announce what was already waiting; they
- * are never notified or counted (isNotifiable).
+ * The full needs set, hidden repos included. A live ticket row with a boolean needs_you decides for its issue
+ * alone. Other issues take needs.top plus every flow waiting on the human. One item per repo#issue, preferring
+ * merge_gate > question > stop > information. Hidden repos are kept here only so that showing a repo again does
+ * not announce what was already waiting; they are never notified or counted (isNotifiable).
  */
 export function allNeeds(snapshot: Snapshot): NeedItem[] {
   const byIssue = new Map<string, NeedItem>();
@@ -47,7 +57,26 @@ export function allNeeds(snapshot: Snapshot): NeedItem[] {
       byIssue.set(id, item);
     }
   };
+
+  const decided = new Set<string>();
+  for (const [repo, rows] of Object.entries(snapshot.tickets ?? {})) {
+    for (const t of rows) {
+      if (!isLive(t) || typeof t.needs_you !== "boolean") continue;
+      decided.add(`${repo}#${t.issue}`);
+      const kind = needsYouKind(t);
+      if (kind === null) continue;
+      put({
+        repo,
+        issue: t.issue,
+        kind: KEY_OF_KIND[kind],
+        priority: t.priority,
+        title: t.title,
+      });
+    }
+  }
+
   for (const e of snapshot.needs.top) {
+    if (decided.has(`${e.repo}#${e.issue}`)) continue;
     put({
       repo: e.repo,
       issue: e.issue,
@@ -60,13 +89,14 @@ export function allNeeds(snapshot: Snapshot): NeedItem[] {
     const tickets = snapshot.tickets?.[repo] ?? [];
     for (const r of rows) {
       if (!isReadable(r)) continue;
-      const kind = KIND_OF_STATUS[r.status];
+      if (decided.has(`${repo}#${r.issue}`)) continue;
+      const kind = needsYouKind(undefined, r);
       if (!kind) continue;
       const ticket = tickets.find((t) => t.issue === r.issue);
       put({
         repo,
         issue: r.issue,
-        kind,
+        kind: KEY_OF_KIND[kind],
         priority: ticket?.priority ?? r.priority ?? PRIORITY_DEFAULT,
         title: r.title,
       });
