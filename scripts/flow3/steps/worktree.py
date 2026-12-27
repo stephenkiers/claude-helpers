@@ -59,10 +59,12 @@ def _check_card(ctx: Ctx, j: suitability.Judgement) -> Dict[str, Any]:
         why = ("This ticket mixes work flow3 can do with steps only a person can do. The steps:\n"
                + "\n".join("- %s" % s for s in j.steps))
         recommended = BUILD
-    else:
+    elif j.verdict == "unsure":
         why = ("The check could not tell what kind of work this ticket asks for. The reason given: \"%s\"."
                % (j.reason or "none given"))
         recommended = DONT_BUILD
+    else:
+        raise ValueError("a %s verdict has no suitability card" % j.verdict)
     title = str(ctx.flow.get("title") or "")
     return {
         "id": SUITABILITY_CARD,
@@ -135,7 +137,7 @@ def _answered(ctx: Ctx, rec: Dict[str, Any], text: str, truncated: bool, text_sh
     ctx.flow.event(HUMAN_ANSWER, stage="worktree", question=SUITABILITY_CARD, option="", note=note[:200])
     if j.verdict == "fit":
         return None
-    return _park(ctx, j)
+    return _act(ctx, j)
 
 
 def _suitability_gate(ctx: Ctx, issue: Issue) -> Optional[StageResult]:

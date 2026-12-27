@@ -13,7 +13,7 @@ import hashlib
 import re
 import unicodedata
 from dataclasses import dataclass
-from typing import Any, Dict, Literal, Mapping, Optional, Tuple
+from typing import Any, Dict, Literal, Mapping, Optional, Tuple, cast
 
 from scripts.flow3 import comments, heal, prompts, schemas
 from scripts.flow3.context import Ctx
@@ -28,7 +28,7 @@ State = Literal["pending", "judged", "overridden", "declined"]
 
 VERDICTS: Tuple[str, ...] = ("fit", "not_fit", "has_human_steps", "unsure")
 STATES: Tuple[str, ...] = ("pending", "judged", "overridden", "declined")
-NOT_FIT_KINDS: Tuple[str, ...] = ("experiment", "investigation", "human_action")
+NOT_FIT_KINDS: Tuple[NotFitKind, ...] = ("experiment", "investigation", "human_action")
 # What the model may answer besides the kinds above: it cannot tell.
 MODEL_UNSURE = "unsure"
 
@@ -94,7 +94,7 @@ def derive(raw: Mapping[str, Any]) -> Judgement:
     if kind in NOT_FIT_KINDS:
         if not reason:
             return _check_failed("the model gave no reason for %s" % kind)
-        return Judgement("not_fit", kind, reason, (), "")  # type: ignore[arg-type]
+        return Judgement("not_fit", cast(NotFitKind, kind), reason, (), "")
     if kind == "mixed":
         if steps:
             return Judgement("has_human_steps", "mixed", reason, steps, "")
@@ -170,7 +170,7 @@ def judge(ctx: Ctx, text: str, truncated: bool, note: str = "") -> Judgement:
     try:
         result = heal.call(ctx, spec)
     except FlowStop as exc:
-        if exc.cls not in ("runner", "environment"):
+        if exc.cls in ("limit", "budget", "held", "shutdown"):
             raise
         return _check_failed(exc.reason)
     except (OSError, ValueError) as exc:
