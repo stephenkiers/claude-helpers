@@ -152,7 +152,7 @@ export function useReceipt(
   return useQuery({
     queryKey: qk.receipt(repo, id),
     queryFn: () => getReceipt(repo, id ?? ""),
-    enabled: options.enabled,
+    enabled: options.enabled && id !== null,
     retry: false,
     refetchInterval: options.pollUntilData ? pollUntilData : undefined,
   });
