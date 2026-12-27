@@ -176,6 +176,8 @@ function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
         blocked={entry.blocked ?? null}
         lastRefusal={entry.last_refusal ?? null}
         copy={entry.copy ?? null}
+        card={entry.card ?? null}
+        actions={entry.actions ?? null}
       />
       {entry.flow ? (
         <a

@@ -45,6 +45,12 @@ export function claudePrompt(entry: NeedsEntry): string {
     facts.push(`In short: ${asData(entry.copy.headline)}`);
   if (entry.copy?.what_happened)
     facts.push(`What happened: ${asData(entry.copy.what_happened)}`);
+  if (entry.card) {
+    facts.push(
+      `Why it stopped: ${asData(entry.card.why_blocked)} ${asData(entry.card.why_matters)}`,
+    );
+    facts.push(`Decision needed: ${asData(entry.card.decision)}`);
+  }
   if (entry.reason)
     facts.push(`flow3's reason: ${asData(entry.reason, PROMPT_FIELD_MAX)}`);
   const evidence = evidenceText(entry.evidence);

@@ -152,9 +152,10 @@ EXPECTED_STOPS = [scored(item("6-stopped", 6, "implement", ts(5), cls="runner", 
                               evidence="exit 1", resume_command="python3 -m scripts.flow3 resume proj 6",
                               stale=False, blocked=None, worktree=None, dirty=[], dirty_protected=[],
                               git_in_progress="", last_refusal=None, last_answer="",
-                              # #1395 commit count, #1396 plain wording, #1398 recheck and flow folder
+                              # #1395 commit count, #1396 plain wording, #1398 recheck and flow folder, #1420 the
+                              # stop's own card (None: this stop.json has none)
                               commits_since=None, copy=stop_copy.describe("runner", "the call failed"),
-                              actions=stop_actions.actions_for("runner", "the call failed"), made_at="",
+                              actions=stop_actions.actions_for("runner", "the call failed"), card=None, made_at="",
                               recheck=None, flow_dir=str(TMP / "home" / REPO / "6-stopped")), 242)]
 
 h = Harness("Flow v3 and Tower parity")

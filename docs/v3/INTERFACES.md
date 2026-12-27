@@ -281,7 +281,8 @@ def why(flow: FlowDir, query: str) -> str                            # decision 
 ## runner.py
 
 ```python
-def run(spec: CallSpec, flow: Optional[FlowDir] = None, overrides: Optional[Mapping[str, str]] = None) -> CallResult
+def run(spec: CallSpec, flow: Optional[FlowDir] = None, overrides: Optional[Mapping[str, str]] = None,
+        max_wait_secs: Optional[float] = None) -> CallResult
 def build_argv(spec: CallSpec, model: str) -> List[str]
 def parse_events(stdout: str) -> Optional[Dict[str, Any]]            # the last "result" event, or None
 def rate_limit_info(stdout: str) -> Optional[Dict[str, Any]]
@@ -297,6 +298,9 @@ with `schemas.validate`, writes `calls/<nnn>-<role>/` (`prompt.md`, `argv.json`,
 `raw.txt`, `output.json`, `stderr.txt`, `meta.json`) when `flow` is given, and appends a `call` event
 (`role`, `label`, `model`, `cost_usd`, `duration_ms`, `num_turns`, `ok`, `subtype`, `session_id`,
 `call_dir`). The child gets `FLOW3_ROLE` and `FLOW3_LABEL` in its environment.
+
+`max_wait_secs` bounds the wait before the launch (#1420): during a usage-limit back-off, or when no slot is free in
+that time, `run` launches and records nothing and returns `ok=False` with subtype `no_slot`.
 
 **Slot order (every model call, every flow3 process on the machine).** Who tries a free slot next is
 ordered across processes by score (#1131), the same score the check queue uses:
@@ -610,8 +614,35 @@ def render(name: str, **values: str) -> str     # prompts/flow3/<name>.md with {
   (`budget_raise.effective`, used by `heal.admit_stage` and the per-call budget check). Written under `.run.lock`,
   only for a flow stopped on `budget`.
 - `read-note <issue>` (`stop_note.py`): words on stdin, one JSON object on stdout (`action`, `heard`, `saved`,
-  `why`). The action is a proposal from the closed table; its label is the table's. Nothing is run.
+  `why`). The action is a proposal from the closed table; its label is the table's. Nothing is run. With
+  `--from-suggestion` (the words started as the model's suggestion on the card), words that name no action are not
+  saved as a direction: `saved` is false and `why` says so.
 - `abandon <issue>` marks the ticket's registry row `removed` for any stop class, so Tower does not relaunch it.
+
+### A stop's own card (`stop_card.py`, #1420)
+
+A stop may carry its own `headline`, `actions` and `card` in `stop.json`. `StopInfo`, `FlowStop` and the `stop` event
+do not have these fields; read them from `record.read_stop`.
+
+- **Who writes it.** Only `stop_card.write(flow, stop, build_ctx)`, which the engine calls once the stop is recorded,
+  through `record.attach_stop_card`. That refuses (returns False) when the stop on disk is missing or has another
+  class, reason or stage. `write_stop` replaces the whole file, so a new stop drops the old card. `write` never raises
+  an `Exception` and never changes the stop's class, reason or stage. Each attempt leaves one `stop_card` event with
+  `outcome` (`attached`, `skipped`, `failed` or `rejected`) and `reason`.
+- **Which stops.** `planned(cls, reason, stage, blocked)` returns `"fixed"` (the class wording is enough, no card), the
+  id of a card composed from fixed sentences and the stop's facts, or None for a stop nobody planned for. Only None
+  makes a model call. To give a new kind of stop a written card, add it to `planned` and `_CARDS`.
+- **Shape.** `headline` is one line of at most 120 characters. `card` is `source` (`code` or `model`), `why_blocked`,
+  `why_matters`, `decision`, `recommended_why` (each at most 600) and an optional `suggestion` (at most 2000, may have
+  several lines). `actions` has 2 to 8 entries of exactly `kind`, `label`, `effect` (at most 300) and `recommended`.
+- **Checks.** `problems()` runs before the card is stored. It allows only kinds offered for that stop, each once,
+  with the table's label, and exactly one recommended; no control or format characters; no recommended resume while
+  one would be refused; and a model may not recommend `abandon` or `raise_budget`. `view(stop)` runs the same checks
+  on every read, as far as the stop record alone can show, and returns None for a card that fails. Readers then use
+  the class wording and actions.
+- **The call.** `draft` calls `runner.run` directly, a deliberate exception to the model-call rule under Stage
+  contracts: `heal.call` may retry, escalate or raise a stop, and none of those may happen while a stop is being
+  recorded. It makes one launch with no tools, waits at most 15 seconds for a slot and does not retry.
 
 Tower's API appends `$TOWER_HOME/card-feedback.jsonl` (`scripts/tower/feedback.py`), the one file under
 `$TOWER_HOME` besides `commands/` that the orchestrator does not write.
@@ -672,8 +703,8 @@ Every stage is `run(ctx: Ctx) -> StageResult` in `scripts/flow3/steps/<stage>.py
 - **Model calls** go through `heal.call(ctx, spec)` (read-only) or
   `heal.write_call(ctx, spec, allowed, protected, message, done_when=None)` (edits files; reverts
   out-of-bounds paths, keeps partial work, continues on a turn-cap stop that made progress, escalates
-  once otherwise, stops verifying when `done_when()` is true, commits; see PROGRESS decision 60). Never `runner.run` directly, never `subprocess` to
-  `claude`. Parallel read-only calls use a `ThreadPoolExecutor` (max 6); writing calls are sequential.
+  once otherwise, stops verifying when `done_when()` is true, commits; see PROGRESS decision 60). Never `runner.run` directly (the one exception is
+  `stop_card.draft`, see "A stop's own card"), never `subprocess` to `claude`. Parallel read-only calls use a `ThreadPoolExecutor` (max 6); writing calls are sequential.
 - **Checks** go through `heal.check(ctx, mode, fixer, raise_on_fail)`; base syncing through
   `heal.sync_base(ctx)`. Git through `gitops`. The PR and issue through `ctx.provider`.
 - **Prompts** live in `prompts/flow3/<name>.md` and are rendered with `prompts.render(name, **values)`

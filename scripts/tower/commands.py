@@ -229,6 +229,8 @@ def validate(kind: Any, payload: Any) -> None:
         if len(text) > HOLD_TEXT_MAX or _HOLD_CONTROL_RE.search(text):
             raise ValueError("%s: text must be at most %d characters with no control characters other "
                              "than newline" % (kind, HOLD_TEXT_MAX))
+    if kind == "read_note" and not isinstance(payload.get("from_suggestion", False), bool):
+        raise ValueError("read_note: from_suggestion must be true or false")
     if kind in ("hold", "release"):
         _validate_scope(kind, payload)
     if kind == "hold":

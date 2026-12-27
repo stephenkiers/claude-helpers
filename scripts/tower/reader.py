@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from scripts.flow3 import hold as flow_hold
-from scripts.flow3 import inbox, record, stop_copy
+from scripts.flow3 import budget_raise, inbox, record, stop_actions, stop_card, stop_copy
 from scripts.flow3.state import FlowDir
 
 
@@ -484,13 +484,21 @@ def flow_detail(repo: str, flow: str) -> Dict[str, Any]:
     out["split_complete"] = _split_complete(split)
     stop = record.read_stop(fd) if row["status"] == "stopped" else None
     if isinstance(stop, dict):
-        stop = dict(stop)
+        raw, stop = stop, dict(stop)
         stop["blocked"] = inbox.blocked_view(stop.get("blocked"), stop.get("released"))
         stop["dirty"] = record.uncommitted(str(stop.get("worktree") or doc.get("worktree") or ""))
         stop["dirty_protected"] = record.protected_dirty(fd, stop["dirty"])
         stop["git_in_progress"] = record.git_in_progress(fd)
         stop["last_refusal"] = inbox.last_refusal(stop.get("tried"))
         stop["copy"] = stop_copy.describe(stop.get("cls"), stop.get("reason"))  # plain wording (#1396)
+        # The stop's own headline, actions and card only leave here checked (#1420).
+        headline = stop_actions.headline_for(raw)
+        if headline:
+            stop["copy"]["headline"] = headline
+        stop.pop("headline", None)
+        stop["actions"] = stop_actions.actions_for(raw.get("cls"), raw.get("reason"), raw,
+                                                   raised_usd=budget_raise.raised_usd(fd))
+        stop["card"] = stop_card.view(raw)
     out["stop"] = stop if isinstance(stop, dict) else None
     return out
 
