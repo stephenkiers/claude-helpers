@@ -79,3 +79,11 @@ export const ENTRY_STATUS: Record<NeedsKind, string> = {
   merge_gate: "merge_gate",
   stop: "stopped",
 };
+
+/** The notification and search words for each needs-you kind (kept so keys do not change). */
+export const KEY_OF_KIND: Record<NeedsYouKind, NeedsKind | "information"> = {
+  decision: "question",
+  merge: "merge_gate",
+  problem: "stop",
+  information: "information",
+};

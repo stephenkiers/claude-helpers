@@ -1,13 +1,11 @@
 import { ticketTitleText } from "./components/TicketTitle";
 import { PRIORITY_DEFAULT } from "./priority";
 import { ticketIndex, ticketKey } from "./ticketRef";
-import { needsYouKind } from "./ticketStatus";
+import { KEY_OF_KIND, needsYouKind } from "./ticketStatus";
 import {
   isReadable,
   type NeedsKind,
-  type NeedsYouKind,
   type Priority,
-  type ReadableFlowRow,
   type Snapshot,
   type TicketRow,
 } from "./types";
@@ -20,14 +18,6 @@ export interface NeedItem {
   priority: Priority;
   title: string;
 }
-
-// The notification key words (kept from before needs_you, so keys do not change).
-const KEY_OF_KIND: Record<NeedsYouKind, NeedItem["kind"]> = {
-  decision: "question",
-  merge: "merge_gate",
-  problem: "stop",
-  information: "information",
-};
 
 // Same preference as scripts/tower/needs.py when one issue has several needs; information last.
 const KIND_RANK: Record<NeedItem["kind"], number> = {
@@ -61,22 +51,12 @@ export function allNeeds(snapshot: Snapshot): NeedItem[] {
     }
   };
 
-  // The first readable flow of each issue, so a ticket's kind is judged with its flow (needsYouKind).
-  const flowOf = new Map<string, ReadableFlowRow>();
-  for (const [repo, rows] of Object.entries(snapshot.flows)) {
-    for (const r of rows) {
-      if (!isReadable(r)) continue;
-      const k = ticketKey(repo, r.issue);
-      if (!flowOf.has(k)) flowOf.set(k, r);
-    }
-  }
-
   const decided = new Set<string>();
   for (const [repo, rows] of Object.entries(snapshot.tickets ?? {})) {
     for (const t of rows) {
       if (!isLive(t) || typeof t.needs_you !== "boolean") continue;
       decided.add(ticketKey(repo, t.issue));
-      const kind = needsYouKind(t, flowOf.get(ticketKey(repo, t.issue)));
+      const kind = needsYouKind(t);
       if (kind === null) continue;
       put({
         repo,

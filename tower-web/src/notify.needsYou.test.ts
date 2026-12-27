@@ -1,6 +1,12 @@
 // notify.ts with the server's ticket-row fields (needs_you, needs_you_kind).
 import { afterEach, expect, test, vi } from "vitest";
-import { allNeeds, createNotifier, needsCount, needsKeys } from "./notify";
+import {
+  allNeeds,
+  createNotifier,
+  needsCount,
+  needsKeys,
+  newNeedsKeys,
+} from "./notify";
 import type {
   FlowRow,
   FlowStatus,
@@ -89,6 +95,19 @@ test.each(CASES)(
     expect([...needsKeys(s)]).toEqual([`alpha#12:${kind}`]);
   },
 );
+
+test("a done flow listed before a waiting flow does not hide the server's need", () => {
+  const s = snap(
+    { alpha: [needing("decision")] },
+    {
+      alpha: [flow("alpha", "done"), flow("alpha", "waiting_human")],
+    },
+  );
+  const items = allNeeds(s);
+  expect(items).toHaveLength(1);
+  expect(items[0]).toMatchObject({ repo: "alpha", issue: 12, kind: "question" });
+  expect(newNeedsKeys(new Set(), s)).toEqual(["alpha#12:question"]);
+});
 
 test("needs_you false suppresses the ticket's stopped flow", () => {
   const s = snap(

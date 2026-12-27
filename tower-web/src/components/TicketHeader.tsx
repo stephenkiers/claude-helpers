@@ -40,7 +40,7 @@ export function TicketHeader(props: {
 
   const ref = useTicketRef(entry.repo, entry.issue);
   const tagText: string[] = [];
-  if (entry.priority >= PRIORITY_URGENT) {
+  if ((ref?.priority_reason?.effective ?? entry.priority) >= PRIORITY_URGENT) {
     tagText.push("Urgent");
   }
   tagText.push(entry.stage);

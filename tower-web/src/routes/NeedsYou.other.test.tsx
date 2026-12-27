@@ -1,7 +1,9 @@
 // The Needs you page also lists tickets that need you but have no entry (a failed launch, a ready epic).
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { screen, within } from "@testing-library/react";
+import { fireEvent } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { qk } from "../queries";
 import { renderInRouter } from "../test-router";
 import type { NeedsEntry, Snapshot, TicketRow } from "../types";
 import { NeedsYou } from "./NeedsYou";
@@ -52,6 +54,8 @@ async function show(
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
+  // The row's own priority and effective priority come from the cached snapshot (useTicketRef).
+  client.setQueryData(qk.snapshot, snapshot);
   await renderInRouter(
     <QueryClientProvider client={client}>
       <NeedsYou snapshot={snapshot} />
@@ -139,4 +143,48 @@ test("a ticket that is already an entry, or in a hidden repo, is not listed", as
 test("with no such ticket the section is absent", async () => {
   await show({ alpha: [ticket(14)] });
   expect(screen.queryByTestId("other-needs-you")).toBeNull();
+});
+
+function search(text: string) {
+  fireEvent.change(screen.getByLabelText("Search"), {
+    target: { value: text },
+  });
+}
+
+test("status:stopped and kind:stop keep a launch-failed row, kind:question hides it", async () => {
+  await show({ alpha: [launchFailed(11, "Broken launch")] });
+  search("status:stopped");
+  expect(screen.getByTestId("other-needs-you")).toHaveTextContent("Broken launch");
+  search("kind:stop");
+  expect(screen.getByTestId("other-needs-you")).toHaveTextContent("Broken launch");
+  search("kind:question");
+  expect(screen.queryByTestId("other-needs-you")).toBeNull();
+});
+
+test("a row with stored priority 30 and effective 100 shows Urgent and counts as urgent hidden", async () => {
+  const raised = ticket(15, {
+    title: "Raised ticket",
+    needs_you: true,
+    needs_you_kind: "problem",
+    state: "stopped",
+    registry_state: "stopped",
+    priority_reason: { own: 30, effective: 100, inherited_from: [16] },
+  });
+  const entry: NeedsEntry = {
+    repo: "alpha",
+    issue: 15,
+    kind: "stop",
+    priority: 30,
+    cards: [],
+    waiting_secs: 60,
+    title: "Raised ticket",
+    flow: "15-thing-aaaa",
+    stage: "implement",
+    since: "2026-12-01T10:00:00+00:00",
+    reason: "check failed",
+  };
+  await show({ alpha: [raised] }, [entry]);
+  expect(screen.getByText(/Urgent/)).toBeInTheDocument();
+  search("kind:question");
+  expect(screen.getByText(/1 urgent hidden/)).toBeInTheDocument();
 });

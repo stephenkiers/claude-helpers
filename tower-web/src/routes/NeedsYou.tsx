@@ -16,7 +16,9 @@ import {
 import { insertAtRank, useInFlight } from "../inflight";
 import { PRIORITY_URGENT } from "../priority";
 import { matchesQuery, type SearchFields } from "../search";
-import { ENTRY_STATUS, needsYouKind } from "../ticketStatus";
+import { PRIORITY_URGENT } from "../priority";
+import { ticketIndex, ticketKey } from "../ticketRef";
+import { ENTRY_STATUS, KEY_OF_KIND, needsYouKind } from "../ticketStatus";
 import type { NeedsEntry, Snapshot, TicketRow as TicketRowData } from "../types";
 
 function visible(snapshot: Snapshot, e: NeedsEntry): boolean {
@@ -44,14 +46,17 @@ function otherTickets(
 }
 
 function otherFields(repo: string, row: TicketRowData): SearchFields {
+  // The same words the entry rows use (kind:question, status:stopped ...), so the search means one thing.
+  const needs = needsYouKind(row);
+  const kind = needs ? KEY_OF_KIND[needs] : null;
   return {
     issue: row.issue,
     title: row.title,
     stage: row.stage ?? "",
     repo,
     epic: row.epic ?? null,
-    kind: needsYouKind(row),
-    status: null,
+    kind,
+    status: kind && kind !== "information" ? ENTRY_STATUS[kind] : null,
     reason: null,
   };
 }
@@ -206,9 +211,14 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   const hasChanges = changed > 0;
 
   // Count urgent entries that are hidden by the search
+  // Urgent is the effective priority, as the row's badge and Urgent tag show it.
+  const index = ticketIndex(snapshot);
+  const effectiveOf = (entry: NeedsEntry) =>
+    index.get(ticketKey(entry.repo, entry.issue))?.priority_reason?.effective ??
+    entry.priority;
   const urgentHidden = waiting.filter(
     ({ entry }) =>
-      entry.priority >= PRIORITY_URGENT &&
+      effectiveOf(entry) >= PRIORITY_URGENT &&
       !matchesQuery(needsFields(entry), query),
   ).length;
 
