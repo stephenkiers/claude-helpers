@@ -6,6 +6,7 @@ import _test_harness  # noqa: F401  (isolates direct runs)
 
 import os
 import json
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,7 +23,7 @@ from _test_harness import Harness  # noqa: E402
 from scripts.flow3 import engine, human_steps as hs, mergegate, paths, record, suitability  # noqa: E402
 from scripts.flow3.provider import Issue  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
-from scripts.flow3.steps import plan_split_step, review_route  # noqa: E402
+from scripts.flow3.steps import common, plan_split_step, review_route, worktree  # noqa: E402
 from scripts.flow3.types import Event, FlowStop, StageResult  # noqa: E402
 
 h = Harness("flow3 human steps: review fixes")
@@ -98,7 +99,10 @@ def ticket_text_and_prompt():
           and last.endswith("step done 20 %s --confirmed" % step_id), last)
     asking = new_flow(21, "Create the project\n  Bring back: the ID")
     prompt = hs.claude_prompt(asking, hs.load(asking).steps[0].id)
-    check("a step that asks records through a quoted heredoc", "--confirmed <<'EOF'" in prompt, prompt)
+    ending = re.search(r"--confirmed <<'(RESULT_[0-9a-f]{16})'\n<the result the user brought back>\n"
+                       r"(RESULT_[0-9a-f]{16})\Z", prompt)
+    check("a step that asks records through a quoted heredoc, closed by the same word",
+          ending is not None and ending.group(1) == ending.group(2), prompt)
 
 
 def drop_and_complete():
@@ -251,8 +255,123 @@ def low_tracker_lines():
           done == set() and item.get("no_low_stakes") is True and "low_tracker" not in cur, (done, item, cur))
 
 
+def results_through_rewrites():
+    value = "ops-admin@vendor.example"
+    flow = new_flow(120, "Create the project\n  Bring back: the admin login")
+    step_id = hs.load(flow).steps[0].id
+    hs.complete(flow, step_id, value, now=NOW)
+    sanitized = common.sanitize_body("Ask " + value + " to renew.")
+    check("the sanitised text no longer holds the raw value", value not in sanitized and "[at]" in sanitized, sanitized)
+    check("the '[at]' form of a stored result is a hit", hs.private_hits(flow, sanitized) == (step_id,), sanitized)
+    check("the raw form is still a hit", hs.private_hits(flow, "Ask " + value) == (step_id,))
+
+    flow = new_flow(121, "Create the project\n  Bring back: the code")
+    step_id = hs.load(flow).steps[0].id
+    lines = "Project code alpha-99\nDepends on #12"
+    hs.complete(flow, step_id, lines, now=NOW)
+    defused = plan_split_step.plan_split.defuse(lines)
+    check("a multi-line result whose line gets the '> ' prefix is still a hit",
+          "> Depends on #12" in defused and hs.private_hits(flow, defused) == (step_id,), defused)
+
+
+def follow_up_text_is_guarded():
+    value = "ops-admin@vendor.example"
+    flow = new_flow(122, "Create the project\n  Bring back: the admin login")
+    hs.complete(flow, hs.load(flow).steps[0].id, value, now=NOW)
+    body = common.sanitize_body("Please ask " + value + " to renew.")
+    try:
+        common.guard_issue_text(SimpleNamespace(flow=flow), "Renewal", body)
+        stopped, message = False, ""
+    except FlowStop as exc:
+        stopped, message = True, str(exc)
+    check("a follow-up body already passed through sanitize_body is stopped", stopped)
+    check("the stop does not name the value", value not in message and "[at]" not in message, message)
+
+
+def composed_child_drops_results():
+    value = "ops-admin@vendor.example"
+    flow = new_flow(123, "Create the project\n  Bring back: the admin login")
+    hs.complete(flow, hs.load(flow).steps[0].id, value, now=NOW)
+    body = "Use " + value + " and also ops-admin[at]vendor.example for the vendor."
+    ps = plan_split_step.plan_split
+    saved = (ps.ticket_bodies, ps.inherited_from_log, plan_split_step.principles.read_decisions)
+    ps.ticket_bodies = lambda *a, **k: [{"title": "Child", "body": body, "after": []}]
+    ps.inherited_from_log = lambda *a, **k: []
+    plan_split_step.principles.read_decisions = lambda *a, **k: []
+    try:
+        tickets, _rows = plan_split_step._compose(SimpleNamespace(flow=flow, issue=123, repo="proj"), {"split": {}})
+    finally:
+        ps.ticket_bodies, ps.inherited_from_log, plan_split_step.principles.read_decisions = saved
+    out = tickets[0]["body"]
+    check("a composed child body holds neither the raw nor the '[at]' form",
+          value not in out and common.sanitize_body(value) not in out and "kept on this machine" in out, out)
+
+
+def two_open_steps(number):
+    flow = new_flow(number, "Create the project\n  Bring back: the ID", "Turn on billing")
+    return flow, [s.id for s in hs.load(flow).steps]
+
+
+def dont_build_then_run_anyway():
+    flow, ids = two_open_steps(141)
+    sha = "text-1"
+    ctx = SimpleNamespace(flow=flow)
+    hs.propose(flow, [], preselect_build=False, text_sha=sha)
+    hs.confirm(flow, [], "dont_build")
+    suitability.write(flow, {"state": "overridden", "verdict": "not_fit", "ticket_kind": None, "reason": "",
+                             "steps": [], "more": False, "text_sha": sha, "override_sha": sha})
+    result = worktree._steps_gate(ctx, issue(141, ""), sha)
+    book = hs.load(flow)
+    check("run anyway: the steps gate needs a person", result is not None and result.kind == "needs_human", result)
+    check("run anyway: not resumable, and the answer is 'build'",
+          not hs.resumable(flow) and book.build == "build" and book.proposal is None, book)
+    hs.complete(flow, ids[0], "ID-12345", now=NOW)
+    check("run anyway: still not resumable after one step", not hs.resumable(flow))
+    hs.complete(flow, ids[1], None, now=NOW)
+    check("run anyway: resumable after both steps", hs.resumable(flow))
+
+
+def dont_build_then_text_edit():
+    flow, ids = two_open_steps(142)
+    ctx = SimpleNamespace(flow=flow)
+    hs.propose(flow, [], preselect_build=False, text_sha="text-2")
+    hs.confirm(flow, [], "dont_build")
+    result = worktree._steps_gate(ctx, issue(142, ""), "text-2-edited")
+    book = hs.load(flow)
+    check("text edit: the steps gate needs a person", result is not None and result.kind == "needs_human", result)
+    check("text edit: the answer is cleared and asked_sha kept",
+          book.build is None and book.asked_sha == "text-2" and not hs.resumable(flow), book)
+    hs.complete(flow, ids[0], "ID-12345", now=NOW)
+    check("text edit: still not resumable after one step", not hs.resumable(flow))
+    hs.complete(flow, ids[1], None, now=NOW)
+    check("text edit: resumable after both steps", hs.resumable(flow))
+
+
+def checklist_only_run_anyway_no_new_panel():
+    body = "## Human steps\n- [ ] Create the project\n  Bring back: the ID\n"
+    flow = FlowDir.create("proj", 143, "Errand ticket", TMP / "proj")
+    iss = issue(143, body)
+    hs.sync(flow, iss)
+    ctx = SimpleNamespace(flow=flow, cfg=SimpleNamespace(comments_trust_org_members=False), issue=143)
+    sha = suitability.text_sha(suitability.ticket_text(iss, False)[0])
+    worktree._suitability_gate(ctx, iss, 1)
+    check("checklist-only: the first run asks the panel", hs.load(flow).proposal is not None)
+    hs.confirm(flow, [], "dont_build")
+    suitability.write(flow, {"state": "overridden", "verdict": "not_fit", "ticket_kind": None, "reason": "",
+                             "steps": [], "more": False, "text_sha": sha, "override_sha": sha})
+    result = worktree._steps_gate(ctx, iss, sha)
+    check("checklist-only run anyway: the steps gate needs a person", result is not None and result.kind == "needs_human",
+          result)
+    worktree._suitability_gate(ctx, iss, 1)
+    book = hs.load(flow)
+    check("checklist-only run anyway: the next run asks no new panel",
+          book.proposal is None and book.build == "build", book)
+
+
 for scenario in (parsing, secrets_and_records, ticket_text_and_prompt, drop_and_complete, late_steps, gates,
-                 results_stay_private, splitting, the_check, low_tracker_lines):
+                 results_stay_private, splitting, the_check, low_tracker_lines, results_through_rewrites,
+                 follow_up_text_is_guarded, composed_child_drops_results, dont_build_then_run_anyway,
+                 dont_build_then_text_edit, checklist_only_run_anyway_no_new_panel):
     try:
         scenario()
     except Exception as exc:  # report a crash as a failure and still run the other scenarios

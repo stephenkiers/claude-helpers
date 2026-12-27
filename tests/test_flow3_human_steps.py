@@ -190,7 +190,13 @@ def t8_prompt():
     for part in (BEFORE, "the project ID", "Wire up payments for the app."):
         check("T8 contains " + part, part in text, text)
     command = "step done %d %s --confirmed" % (number, ids[0])
-    check("T8 ends with command", text.rstrip().endswith("python3 -m scripts.flow3 " + command + " <<'EOF'\n<the result the user brought back>\nEOF"), text[-200:])
+    ending = re.search(r"python3 -m scripts\.flow3 " + re.escape(command)
+                       + r" <<'(RESULT_[0-9a-f]{16})'\n<the result the user brought back>\n(RESULT_[0-9a-f]{16})\Z", text)
+    check("T8 ends with command, quoted delimiter, same opening and closing words",
+          ending is not None and ending.group(1) == ending.group(2), text[-200:])
+    fence = re.search(r"<step-([0-9a-f]{16})>(.*?)</step-\1>", text, re.S)
+    check("T8 step and bring-back text sit inside the step fence",
+          fence is not None and BEFORE in fence.group(2) and "the project ID" in fence.group(2), text)
     yes = [m.start() for m in re.finditer(r"\byes\b", text, re.IGNORECASE)]
     check("T8 asks for yes before command", yes and yes[0] < text.rfind("step done"), text)
 

@@ -258,6 +258,12 @@ def _steps_gate(ctx: Ctx, issue: Issue, text_sha: str) -> Optional[StageResult]:
             suitability.write(ctx.flow, rec)
             ctx.flow.event(HUMAN_ANSWER, stage="worktree", question=SUITABILITY_CARD, option=DONT_BUILD)
             raise FlowStop("not_fit", "Not something to run in flow3: you chose not to build this.")
+        # Run anyway overrode the answer: store 'build', not None, so the panel is not asked again for this text.
+        book = _guard(human_steps.replace_dont_build, ctx.flow, BUILD)
+    elif book.build == DONT_BUILD:
+        # The ticket text changed after the answer, so the decline does not apply: clear the answer, so the open
+        # steps block the gate again and the flow is not resumable as a turned-down ticket.
+        book = _guard(human_steps.replace_dont_build, ctx.flow, None)
     blocked = _guard(human_steps.enter_gate, ctx.flow, "before_build")
     book = _guard(human_steps.load, ctx.flow)
     if blocked or book.proposal is not None:

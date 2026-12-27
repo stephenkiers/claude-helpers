@@ -205,10 +205,14 @@ def _without_results(ctx: Ctx, text: str) -> str:
     except human_steps.StepError as exc:
         raise FlowStop("human", "the human steps record cannot be read: %s" % exc)
     stored = [str(s.result) for s in book.steps if s.result] + [str(e["result"]) for e in book.inherited]
-    for result in sorted(stored, key=len, reverse=True):
+    # Each result and its sanitised form (what sanitize_body leaves of '@' and closing keywords), longest first.
+    forms = set(stored) | {common.sanitize_body(r) for r in stored}
+    for result in sorted(forms, key=len, reverse=True):
         words = result.split()
         if len(" ".join(words)) >= 12:  # the same rule as human_steps.private_hits
-            text = re.sub(r"\s+".join(re.escape(w) for w in words), "(result kept on this machine)", text)
+            # A line break may be followed by the '> ' prefix that plan_split.defuse adds.
+            pattern = r"\s+(?:>\s*)*".join(re.escape(w) for w in words)
+            text = re.sub(pattern, "(result kept on this machine)", text)
     return text
 
 
@@ -238,7 +242,10 @@ def _compose(ctx: Ctx, d: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[sp
         tickets[chosen]["body"] = _with_steps(tickets[chosen]["body"], _open_before_merge(ctx))
     for ticket in tickets:
         ticket["title"] = _without_results(ctx, ticket["title"])
-        ticket["body"] = _cut(_without_results(ctx, plan_split.defuse(common.sanitize_body(ticket["body"]))))
+        # Before and after the rewrites: the rewrites can change a result's form (a '@' or a dependency line).
+        body = _without_results(ctx, ticket["body"])
+        body = _without_results(ctx, plan_split.defuse(common.sanitize_body(body)))
+        ticket["body"] = _cut(body)
     return tickets, list(rows) + gaps
 
 
