@@ -12,9 +12,9 @@ const WHEN_LABEL: Record<HumanStep["when"], string> = {
 };
 const RESULT_PLACEHOLDER = "paste result here";
 const MARK: Record<HumanStep["status"], string> = {
-  open: "☐",
-  done: "☑",
-  dropped: "☒",
+  open: "○",
+  done: "✓",
+  dropped: "✕",
 };
 const BUTTON =
   "rounded border border-slate-400 px-3 py-1 text-sm disabled:opacity-50";
@@ -209,6 +209,11 @@ export function HumanSteps({
               issue={issue}
               step={step}
               waiting={waiting}
+              locked={
+                view.gate === "before_build" &&
+                !view.steps_only &&
+                step.when === "before_merge"
+              }
               askFinish={askFinish}
               text={textOf(step.id)}
               onText={(value) => setText(step.id, value)}
@@ -360,6 +365,8 @@ function StepRow(props: {
   issue: number;
   step: HumanStep;
   waiting: boolean;
+  /** A before-the-merge step while the flow is still parked before the build: nothing exists to do it against. */
+  locked: boolean;
   askFinish: boolean;
   text: string;
   onText: (value: string) => void;
@@ -420,10 +427,14 @@ function StepRow(props: {
 
   return (
     <li
-      className={`human-step human-step-${step.status} space-y-2 rounded border border-slate-300 p-3 text-sm ${step.status === "open" ? "" : "text-slate-500"}`}
+      className={`human-step human-step-${step.status} rounded border border-slate-300 text-sm ${step.status === "open" ? "space-y-2 p-3" : "flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-slate-500"}`}
     >
       <div className="flex flex-wrap items-center gap-2">
-        <span aria-hidden="true" className="text-lg leading-none">
+        <span
+          aria-hidden="true"
+          title="Status only. Press Done to finish this step."
+          className="text-lg leading-none"
+        >
           {MARK[step.status]}
         </span>{" "}
         <span
@@ -468,8 +479,9 @@ function StepRow(props: {
                 value={props.text}
                 onChange={(e) => props.onText(e.target.value)}
                 aria-describedby={needsResult ? hintId : undefined}
+                disabled={props.locked}
               />
-              {needsResult && (
+              {needsResult && !props.locked && (
                 <span id={hintId} className="text-xs text-amber-700">
                   Paste the result to finish
                 </span>
@@ -484,7 +496,7 @@ function StepRow(props: {
             <button
               type="button"
               className={PRIMARY}
-              disabled={props.saving || needsResult}
+              disabled={props.saving || needsResult || props.locked}
               aria-describedby={needsResult ? hintId : undefined}
               onClick={() => props.onDone(props.text.trim())}
             >
@@ -493,7 +505,7 @@ function StepRow(props: {
             <button
               type="button"
               className={BUTTON}
-              disabled={props.saving}
+              disabled={props.saving || props.locked}
               onClick={() => void copyPrompt()}
             >
               Do it with Claude
@@ -506,6 +518,12 @@ function StepRow(props: {
             >
               Drop...
             </button>
+            {props.locked && (
+              <span className={HINT}>
+                {" "}
+                Available once the build is done. You can still drop it.
+              </span>
+            )}
             {props.waiting && (
               <span className={HINT}> Answer the question above first</span>
             )}

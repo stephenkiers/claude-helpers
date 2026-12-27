@@ -151,6 +151,16 @@ test("shows the checklist in the ticket's wording", () => {
     expect(buttons(name).length).toBeGreaterThan(0);
 });
 
+test("a before-the-merge step is locked while the flow waits before the build", () => {
+  setup(view([step("aaaa1111"), step("bbbb2222", { when: "before_merge" })]));
+  // Done and Do it with Claude: the build step is live, the merge step is locked; Drop stays open.
+  expect(buttons("Done")[0]).toBeEnabled();
+  expect(buttons("Done")[1]).toBeDisabled();
+  expect(buttons("Do it with Claude")[1]).toBeDisabled();
+  expect(buttons("Drop...")[1]).toBeEnabled();
+  expect(pageText()).toContain("Available once the build is done");
+});
+
 test("Done waits for a required result, and typed text survives a remount", () => {
   const first = setup(view([step("aaaa1111", { asks: "the client ID" })]));
   expect(buttons("Done")[0]).toBeDisabled();
