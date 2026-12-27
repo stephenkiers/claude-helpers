@@ -16,7 +16,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, List, Mapping, NoReturn, Optional, Sequence, Tuple
 
-from scripts.flow3 import agents, checks, codepin, dead_driver, driver, gitops, heal, hold, record, shutdown, stop_card
+from scripts.flow3 import (agents, checks, codepin, dead_driver, driver, gitops, heal, hold, human_steps, record,
+                           shutdown, stop_card)
 from scripts.flow3.gitops import GitError
 from scripts.flow3.stages import StageFn
 from scripts.flow3.state import FlowDir
@@ -131,6 +132,54 @@ def _blocked_of(ctx: Any, stop: FlowStop) -> Optional[dict]:
         return {"needs": needs, "files": [], "what": str(getattr(stop, "what", "") or "")} if needs == OTHER_FILE else None
 
 
+def _steps_names(steps: Sequence[Any]) -> str:
+    """The open steps by id and text: never a result, which a step keeps only in the local flow data."""
+    return _bounded("; ".join("%s (%s)" % (s.text, s.id) for s in steps))
+
+
+def _steps_ready(flow: FlowDir) -> bool:
+    """True when a flow parked on human steps has every blocking step done and no panel waiting."""
+    if flow.flow_state().status != "waiting_human":
+        return False
+    try:
+        return human_steps.ready(flow)
+    except human_steps.StepError:
+        return False
+
+
+def _steps_refusal(flow: FlowDir) -> Optional[str]:
+    """The refusal for a resume of a flow parked on human steps that are not all done, or None. Read-only. A flow
+    parked on a question (no steps gate) is not judged here."""
+    if flow.flow_state().status != "waiting_human":
+        return None
+    try:
+        book = human_steps.load(flow)
+    except human_steps.StepError as exc:
+        return "resume refused: the human steps record cannot be read (%s). Fix it, then resume." % _bounded(str(exc))
+    if book.parked is None or human_steps.ready(flow):
+        return None
+    step_list = "python3 -m scripts.flow3 step list %s --repo %s" % (flow.get("issue"), flow.get("repo"))
+    if book.proposal is not None:
+        return ("resume refused: the steps panel is waiting for your answer first (`%s`), then resume."
+                % step_list)
+    open_steps = human_steps.blocking(book.steps, book.parked, steps_only=book.steps_only)
+    return ("resume refused: %s is parked on human steps still open: %s. Finish them (`%s`), then resume."
+            % (flow.name, _steps_names(open_steps), step_list))
+
+
+def _merge_steps_refusal(flow: FlowDir) -> Optional[str]:
+    """The refusal for a merge while a before-the-merge step is open, or its record is corrupt. None when merge may go on."""
+    try:
+        open_steps = human_steps.blocking(human_steps.load(flow).steps, "before_merge")
+    except human_steps.StepError as exc:
+        return "%s: the human steps record cannot be read (%s); fix it before merging" % (flow.name, _bounded(str(exc)))
+    if not open_steps:
+        return None
+    step_list = "python3 -m scripts.flow3 step list %s --repo %s" % (flow.get("issue"), flow.get("repo"))
+    return ("%s: merge is off: %d step(s) left for you: %s. Finish them (`%s`), then merge."
+            % (flow.name, len(open_steps), _steps_names(open_steps), step_list))
+
+
 def resume_refusal(flow: FlowDir, event: Event, build_ctx: Callable[[FlowDir], Any]) -> Tuple[Optional[str], Optional[str]]:
     """
     Decide, read-only, whether a resume is refused and whether it carries a notice. Returns (refusal, notice).
@@ -142,6 +191,10 @@ def resume_refusal(flow: FlowDir, event: Event, build_ctx: Callable[[FlowDir], A
         # done has nothing left to ship. A parked flow at any stage would commit and then only park again. Decided
         # before any git read, so a finished flow whose worktree was removed gets this message, not a git error.
         return _commit_refused_for_status(state.status, flow), None
+    steps_refusal = _steps_refusal(flow)
+    if steps_refusal is not None:
+        # A flow parked on human steps that are not all done: the resume waits for the steps, and names them.
+        return steps_refusal, None
     if stopped or state.stage in MERGE_STAGES or event.commit:
         # An unfinished git operation or a wrong branch refuses the resume whether or not files are dirty. A commit
         # reads git strictly, so a git failure refuses rather than committing blind.
@@ -888,10 +941,16 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
         status = flow.flow_state().status
         if status != "merge_gate":
             raise ValueError("%s is %s, not at the merge gate" % (flow.name, status))
+        merge_refusal = _merge_steps_refusal(flow)
+        if merge_refusal is not None:
+            raise ValueError(merge_refusal)
         # With no head from the caller, the approved head is the one the gate showed (#915): a hand commit made at the
         # gate, or while the merge stage runs, is then shipped again and asked about instead of merged unseen.
         expect = event.expect_head or record.merge_reference(flow)
         flow.set_data("merge_expect", {"head": expect} if expect else {})
+    if event.kind == "resume" and _steps_ready(flow):
+        # A flow parked on human steps whose blocking steps are all done: a plain resume acts as the answer.
+        event = Event("answered")
     if event.kind == "resume":
         if _dead_driver_possible(flow):
             # The run lock is held, so the driver that was running is dead, and its agent may have left edits no one
@@ -941,6 +1000,7 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
             _sweep_leftover_release(flow)
     attempt_released: Tuple[str, ...] = ()
     parked_by_hold = False  # the stop about to be written comes from the hold check below, not from a stage
+    steps_resumed = False  # set when a park found its human steps all done; cleared when a stage starts
     while True:
         before = flow.flow_state()
         command = resume_command(flow)
@@ -968,6 +1028,7 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
         continuing = False
 
         if action.kind == "run_stage":
+            steps_resumed = False
             # The step boundary: uncommitted changes are never run over. This check passes when git cannot
             # say what is dirty (_dirty_files gives []); that is intentional, because heal.require_clean still
             # raises before any revert or reset.
@@ -1072,6 +1133,14 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
                 event = Event("resume", release=bool(granted), release_paths=granted)
                 continue
         else:
+            if action.kind == "park" and not steps_resumed and _steps_ready(flow):
+                # Parked, but the last blocking human step was done while this park was being written: resume now,
+                # or nothing would. Journaled without any step text or result.
+                steps_resumed = True
+                record.journal(flow, "Human steps all done: resuming.")
+                flow.event("human_steps_resumed", stage=state.stage)
+                event = Event("answered")
+                continue
             record.journal(flow, {
                 "park": f"Parked at {state.stage}: waiting for the human's answers.",
                 "merge_gate": "At the merge gate: waiting for the human's decision.",
