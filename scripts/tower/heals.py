@@ -11,6 +11,10 @@ For every registry ticket:
   is sent on (``gateway.drive_answered``) once the later of the batch's ``answered_at`` (else the
   questions.json mtime) and the last send is ``ANSWERED_GRACE_SECS`` old, at most ``MAX_ANSWERED`` times per
   batch. ``ANSWERED_GRACE_SECS`` after the last of those it is listed ``stalled``.
+- Checklist refresh: flows waiting on steps or at a merge gate have their issue re-read (``gateway.step_sync``)
+  at most every ``STEP_SYNC_SECS``, three per run, held ones included and not counted as slots. Steps are only added.
+- Steps resume: a flow whose steps no longer block and whose panel is not waiting is sent on
+  (``gateway.drive_answered``) with the same checks as the answered heal.
 - Epic sweep: for each epic group whose ledger exists and has parked cards not checked against its newest
   ruling, ``gateway.epic_sweep`` starts one detached sweep (throttled per epic). Tower makes no model call.
 
@@ -66,6 +70,8 @@ MAX_FAILED = 3  # failed resumes of one stop before Tower gives it to the human 
 INFLIGHT_SECS = 30  # a send holds its slot this long while its flow still reads stopped or parked
 FRESH_SECS = 120  # Needs you hides a pending stop only while heals.json is this fresh
 SWEEP_EVERY_SECS = 30  # one sweep per epic per this, unless the ledger has a new ruling
+STEP_SYNC_SECS = 120  # a flow waiting on steps (or at its merge gate) is re-read this often
+STEP_SYNC_MAX = 3  # checklist refreshes per run, longest waiting first; held flows do not count as slots
 EXHAUSTED_NOTE = "Tower retried and will not again."
 STALLED_REASON = ("answered but not resumed: every question is answered and Tower sent the flow on "
                   "%d times; nothing picked it up" % MAX_ANSWERED)
@@ -109,6 +115,8 @@ def _clean(doc: dict[str, Any]) -> dict[str, Any]:
                      for k, v in _dict(doc.get("failed")).items() if isinstance(v, dict)}
     out["inflight"] = {str(k): v for k, v in _dict(doc.get("inflight")).items() if isinstance(v, str)}
     out["sweeps"] = {str(k): v for k, v in _dict(doc.get("sweeps")).items() if isinstance(v, dict)}
+    for key in ("step_synced", "step_failed", "steps_resumed"):
+        out[key] = {str(k): v for k, v in _dict(doc.get(key)).items() if isinstance(v, str)}
     return out
 
 
@@ -420,6 +428,85 @@ def _heal_answered(repo: str, doc: dict[str, Any], waiting: list[dict[str, Any]]
     return sent
 
 
+def _refresh_steps(repo: str, doc: dict[str, Any], cands: list[dict[str, Any]], ok: Callable[[dict[str, Any]], bool],
+                   gateway: Any, now: datetime, paused: bool) -> set[int]:
+    """Re-read the issues of flows waiting on steps or at a merge gate, so ticked boxes and added steps show.
+
+    Only adds steps (``gateway.step_sync``); it never completes or removes one. Each issue is re-read at most once
+    per ``STEP_SYNC_SECS``, at most ``STEP_SYNC_MAX`` per run, longest waiting first. A failed read is noted in
+    ``step_failed`` and retried after the same interval. Entries for flows that moved on are dropped. Returns the
+    issues refreshed this run. Nothing is read while paused.
+    """
+    live: dict[int, dict[str, Any]] = {}
+    for item in cands:
+        issue = item.get("issue")
+        if isinstance(issue, int) and issue not in live and ok(item):
+            live[issue] = item
+    keep = {str(i) for i in live}
+    synced: dict[str, str] = doc.setdefault("step_synced", {})
+    failed: dict[str, str] = doc.setdefault("step_failed", {})
+    for key in [k for k in synced if k not in keep]:
+        synced.pop(key, None)
+    for key in [k for k in failed if k not in keep]:
+        failed.pop(key, None)
+    refreshed: set[int] = set()
+    if paused:
+        return refreshed
+    due: list[tuple[float, int]] = []
+    for issue in live:
+        last = parse_iso(synced.get(str(issue)))
+        if last is None or not 0 <= (now - last).total_seconds() < STEP_SYNC_SECS:
+            due.append((last.timestamp() if last is not None else 0.0, issue))
+    due.sort()
+    for _, issue in due[:STEP_SYNC_MAX]:
+        synced[str(issue)] = _iso(now)
+        refreshed.add(issue)
+        try:
+            res = gateway.step_sync(repo, issue)
+        except Exception as exc:  # noted, retried after the same interval
+            log.warning("tower: %s: step refresh of #%d failed: %s", repo, issue, exc_line(exc))
+            res = None
+        if _sent(res):
+            failed.pop(str(issue), None)
+        else:
+            failed[str(issue)] = _iso(now)
+    return refreshed
+
+
+def _resume_steps(repo: str, doc: dict[str, Any], items: list[dict[str, Any]], ok: Callable[[dict[str, Any]], bool],
+                  gateway: Any, prio: Callable[[int], int], now: datetime, paused: bool, room: int,
+                  refreshed: set[int]) -> int:
+    """Send on a flow whose steps no longer block and whose panel is not waiting (like ``_heal_answered``)."""
+    sent = 0
+    resumed: dict[str, str] = doc.setdefault("steps_resumed", {})
+    live = {str(item.get("issue")) for item in items if isinstance(item.get("issue"), int)}
+    for key in [k for k in resumed if k not in live]:
+        resumed.pop(key, None)
+    for item in items:
+        issue = item.get("issue")
+        path = _flow_path(repo, item)
+        if path is None or not isinstance(issue, int) or not ok(item) or issue in refreshed:
+            continue  # a checklist just re-read may have new steps: judged next tick
+        steps = item.get("steps") if isinstance(item.get("steps"), dict) else {}
+        if int(steps.get("open") or 0) or steps.get("proposal"):
+            continue  # a step still blocks, or the panel waits
+        if paused or sent >= room or _held(repo, issue) or _driver_running(path):
+            continue
+        last = parse_iso(resumed.get(str(issue)))
+        if last is not None and 0 <= (now - last).total_seconds() < ANSWERED_GRACE_SECS:
+            continue
+        try:
+            res = gateway.drive_answered(repo, issue, priority=prio(issue))
+        except Exception as exc:  # tried again next tick
+            log.warning("tower: %s: resuming #%d after steps failed: %s", repo, issue, exc_line(exc))
+            continue
+        if _sent(res):
+            resumed[str(issue)] = _iso(now)
+            doc.setdefault("inflight", {})[str(issue)] = _iso(now)
+            sent += 1
+    return sent
+
+
 def _sweep_epics(repo: str, doc: dict[str, Any], gateway: Any, now: datetime) -> None:
     sweeps = doc.setdefault("sweeps", {})
     for epic in sorted(set(epic_rulings.groups(repo).values())):
@@ -465,8 +552,12 @@ def run(repo: str, snap: dict[str, Any], rows: list[dict[str, Any]], gateway: An
     room = max(0, room - busy)
     stops = [s for s in snap.get("stops") or [] if isinstance(s, dict)]
     waiting = [q for q in snap.get("questions") or [] if isinstance(q, dict)]
+    steps_items = [h for h in snap.get("human_steps") or [] if isinstance(h, dict)]
+    merge_cands = [{"issue": f.get("issue"), "flow": f.get("name")} for f in flows if f.get("status") == "merge_gate"]
+    refreshed = _refresh_steps(repo, doc, steps_items + merge_cands, ok, gateway, now, paused)  # no slot
     sent = _heal_stops(repo, doc, stops, ok, gateway, prio, now, paused, room)
     sent += _heal_answered(repo, doc, waiting, ok, gateway, prio, now, paused, room - sent)
+    sent += _resume_steps(repo, doc, steps_items, ok, gateway, prio, now, paused, room - sent, refreshed)
     if not paused:
         _sweep_epics(repo, doc, gateway, now)
     doc["updated"] = _iso(now)
