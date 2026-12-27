@@ -379,6 +379,7 @@ function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
         worktree={entry.worktree ?? null}
         blocked={entry.blocked ?? null}
         lastRefusal={entry.last_refusal ?? null}
+        copy={entry.copy ?? null}
       />
       {entry.flow ? (
         <a

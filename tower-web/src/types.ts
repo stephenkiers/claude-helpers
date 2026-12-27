@@ -248,6 +248,8 @@ export interface NeedsEntry {
   stale?: boolean;
   /** How many commits came after the stop, or null when git cannot say. */
   commits_since?: number | null;
+  /** Plain wording for a stop card (scripts/flow3/stop_copy.py), computed when the stop is read. */
+  copy?: StopCopy | null;
   /** scripts/tower/needs.py `group_of`: needs (waits on you), finished (work already done) or waiting. */
   group?: NeedsGroup;
   /** Why an entry is finished or waiting, in plain words. */
@@ -870,6 +872,14 @@ export interface CheckLimit {
 }
 
 /** GET /api/flow: scripts/tower/reader.py `flow_detail` plus the server's priority, epic and head. */
+/** scripts/flow3/stop_copy.py `describe`: what a stop card says, in plain English. */
+export interface StopCopy {
+  headline: string;
+  what_happened: string;
+  recommended: string;
+  choices: string[];
+}
+
 export interface FlowDetail {
   name: string;
   repo: string;
@@ -922,6 +932,7 @@ export interface FlowDetail {
     git_in_progress?: string | null;
     last_refusal?: string | null;
     suitability?: Suitability | null;
+    copy?: StopCopy | null;
   } | null;
   open_questions: {
     id: string;

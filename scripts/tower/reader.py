@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from scripts.flow3 import hold as flow_hold
-from scripts.flow3 import inbox, record
+from scripts.flow3 import inbox, record, stop_copy
 from scripts.flow3.state import FlowDir
 
 
@@ -490,6 +490,7 @@ def flow_detail(repo: str, flow: str) -> Dict[str, Any]:
         stop["dirty_protected"] = record.protected_dirty(fd, stop["dirty"])
         stop["git_in_progress"] = record.git_in_progress(fd)
         stop["last_refusal"] = inbox.last_refusal(stop.get("tried"))
+        stop["copy"] = stop_copy.describe(stop.get("cls"), stop.get("reason"))  # plain wording (#1396)
     out["stop"] = stop if isinstance(stop, dict) else None
     return out
 

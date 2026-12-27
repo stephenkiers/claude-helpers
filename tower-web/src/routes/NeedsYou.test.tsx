@@ -657,13 +657,17 @@ test("a stop shows its reason and a Resume button that sends resume", async () =
     ),
   );
   const t = within(screen.getByTestId("ticket-alpha-30"));
-  expect(t.getByText(/\(check\): check failed twice/)).toBeInTheDocument();
+  // The raw reason is kept, under the collapsed Details (#1396).
+  const details = within(t.getByTestId("stop-details"));
+  expect(
+    details.getByText(/\(check\): check failed twice/),
+  ).toBeInTheDocument();
   expect(t.getByRole("link", { name: "Open flow" })).toHaveAttribute(
     "href",
     "/flow/alpha/30-alpha-thirty-aaaa",
   );
   // The evidence is shown whole, not cut at 4000 characters.
-  expect(t.getByText("x".repeat(5000))).toBeInTheDocument();
+  expect(details.getByText("x".repeat(5000))).toBeInTheDocument();
   await userEvent.click(t.getByRole("button", { name: "Resume" }));
   await waitFor(() => expect(commandsPosted()).toHaveLength(1));
   expect(commandsPosted()[0]).toEqual({

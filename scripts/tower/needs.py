@@ -180,6 +180,8 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
                 # A stop whose branch moved since it stopped (#1395); not the board's age-based `stale`.
                 "stale": bool(item.get("stale")),
                 "commits_since": item.get("commits_since") if type(item.get("commits_since")) is int else None,
+                # Plain wording for a stop card (#1396), computed by flow3 at read time.
+                "copy": item.get("copy") if kind == "stop" else None,
             }
             if kind == "merge_gate":
                 best[issue]["head"] = item.get("head")

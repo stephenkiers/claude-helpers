@@ -527,6 +527,13 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   finished question, merge gate or dead driver cannot be abandoned; the group says why and shows a
   `merged-elsewhere` command to copy. `GET /api/snapshot` carries these entries in `needs.finished` and their
   count in `counts.needs_finished`.
+- **Readable stops.** A stop card (in Needs you and on the flow page) leads with plain wording: a headline,
+  what happened, a recommended next step and the choices you have (#1396). The wording comes from
+  `scripts/flow3/stop_copy.py`, one entry per stop class plus `driver-died`, worked out when the stop is read, so
+  stops already on disk get it too; no model call. It never quotes the raw reason, a log or a path. The raw
+  reason, worktree, last refused attempt and evidence are under a collapsed **Details**. A class with no wording
+  gets the generic headline "This ticket stopped". The field is `copy` on the stop's Needs you entry and on
+  `stop` in the flow detail.
 - **Out of date.** A stop whose worktree has commits after the HEAD recorded when it stopped says so at the top
   of its card: "The code has changed since this stopped: N new commits" (#1395). The count is
   `git rev-list --count <stopped head>..HEAD` in the flow's worktree; when stop.json has no usable head, it
