@@ -585,8 +585,10 @@ def render(name: str, **values: str) -> str     # prompts/flow3/<name>.md with {
 Suitability check (ADR-0031). The model role is `suitability` (`config.py`, `schemas.py`): `ticket_kind` enum
 `build`, `experiment`, `investigation`, `human_action`, `mixed`, `unsure`; `reason`; `steps` (array of strings).
 
-- `derive(raw) -> Judgement`: `Judgement(verdict, ticket_kind, reason, steps, cause)`. Verdict is one of `fit`,
-  `not_fit`, `has_human_steps`, `unsure`. `cause` is `""`, `"model"` or `"check_failed"`. Kind table: build → fit;
+- `derive(raw) -> Judgement`: `Judgement(verdict, ticket_kind, reason, steps, cause, error="")`. Verdict is one of `fit`,
+  `not_fit`, `has_human_steps`, `unsure`. `cause` is `""`, `"model"` or `"check_failed"`. `error` is a defaulted
+  field holding the failure text when the check failed (read by `scripts/flow3-suitability-eval.py`); it is not part
+  of the verdict. Kind table: build → fit;
   experiment, investigation, human_action → not_fit; mixed → has_human_steps; unsure → unsure. Never `not_fit` by guess.
 - `judge(ctx, text, truncated, note="") -> Judgement`: limit, budget, held and shutdown stops propagate; any other
   call failure is `unsure` with cause `check_failed`.
