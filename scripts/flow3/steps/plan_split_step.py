@@ -174,12 +174,42 @@ def _ticket_of(ruling: split_record.InheritedRuling) -> Optional[int]:
     return plan_split.gap_ticket(str(ruling.get("question_id") or ""))
 
 
-def _cut(text: str) -> str:
-    """The body within GitHub's limit. A longer body is cut at the end, and the cut says so."""
-    if len(text) <= plan_split.MAX_BODY:
+def _cut_end(text: str, limit: int) -> str:
+    """The text within `limit`. A longer text is cut at the end, and the cut says so."""
+    if len(text) <= limit:
         return text
     note = "Shortened to fit GitHub: left out the end of the text.\n"
-    return text[: plan_split.MAX_BODY - len(note) - 1] + "\n" + note
+    return text[: max(0, limit - len(note) - 1)] + "\n" + note
+
+
+def _cut(text: str) -> str:
+    """The body within GitHub's limit. The '## Human steps' section is kept whole: the rest is cut to leave it room."""
+    if len(text) <= plan_split.MAX_BODY:
+        return text
+    rest, section = human_steps.split_body(text)
+    if section.strip():
+        tail = "\n\n" + HUMAN_SECTION + "\n" + section.strip("\n") + "\n"
+        head = _cut_end(rest, plan_split.MAX_BODY - len(tail) - 8).rstrip()
+        # A cut inside a code fence or comment would hide the heading, so it is closed first.
+        for closer in ("", "\n```", "\n~~~", "\n````", "\n-->"):
+            body = head + closer + tail
+            if len(body) <= plan_split.MAX_BODY and human_steps.split_body(body)[1].strip():
+                return body
+    return _cut_end(text, plan_split.MAX_BODY)
+
+
+def _without_results(ctx: Ctx, text: str) -> str:
+    """The text with every pasted human-step result in it replaced: one never goes into an issue."""
+    try:
+        book = human_steps.load(ctx.flow)
+    except human_steps.StepError as exc:
+        raise FlowStop("human", "the human steps record cannot be read: %s" % exc)
+    stored = [str(s.result) for s in book.steps if s.result] + [str(e["result"]) for e in book.inherited]
+    for result in sorted(stored, key=len, reverse=True):
+        words = result.split()
+        if len(" ".join(words)) >= 12:  # the same rule as human_steps.private_hits
+            text = re.sub(r"\s+".join(re.escape(w) for w in words), "(result kept on this machine)", text)
+    return text
 
 
 def _compose(ctx: Ctx, d: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[split_record.InheritedRuling]]:
@@ -207,7 +237,8 @@ def _compose(ctx: Ctx, d: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[sp
     if isinstance(chosen, int) and 0 <= chosen < len(tickets):
         tickets[chosen]["body"] = _with_steps(tickets[chosen]["body"], _open_before_merge(ctx))
     for ticket in tickets:
-        ticket["body"] = _cut(plan_split.defuse(common.sanitize_body(ticket["body"])))
+        ticket["title"] = _without_results(ctx, ticket["title"])
+        ticket["body"] = _cut(_without_results(ctx, plan_split.defuse(common.sanitize_body(ticket["body"]))))
     return tickets, list(rows) + gaps
 
 
@@ -222,14 +253,16 @@ def _open_before_merge(ctx: Ctx) -> List[human_steps.Step]:
     return [s for s in book.steps if s.status == "open" and s.when == "before_merge"]
 
 
-def _parent_results(ctx: Ctx) -> List[Dict[str, str]]:
-    """The parent's completed steps with their pasted results. Local only: never written to an issue."""
+def _parent_results(ctx: Ctx) -> List[Dict[str, Any]]:
+    """The parent's completed steps with their pasted results, and the results it inherited itself (each keeping
+    the parent it came from). Local only: never written to an issue."""
     try:
         book = human_steps.load(ctx.flow)
     except human_steps.StepError as exc:
         raise FlowStop("human", "the human steps record cannot be read: %s" % exc)
-    return [{"step": s.id, "text": s.text, "result": str(s.result)} for s in book.steps
-            if s.status == "done" and s.result]
+    own = [{"step": s.id, "text": s.text, "result": str(s.result)} for s in book.steps
+           if s.status == "done" and s.result]
+    return own + [dict(e) for e in book.inherited]
 
 
 def _one_line(text: str) -> str:
@@ -297,7 +330,7 @@ def _results_dir(repo: str) -> Path:
     return path
 
 
-def _write_results(ctx: Ctx, number: int, results: List[Dict[str, str]]) -> None:
+def _write_results(ctx: Ctx, number: int, results: List[Dict[str, Any]]) -> None:
     """The parent's results for one child, saved locally with mode 0600. Overwritten each time, so it is re-entrant."""
     path = _results_dir(ctx.repo) / ("%d.json" % number)
     tmp = path.with_name(path.name + ".tmp")
@@ -645,10 +678,14 @@ def file_and_stop(ctx: Ctx, d: Dict[str, Any], save: Save) -> NoReturn:
                 # A pasted result never goes into an issue: a ticket that would carry one is not filed.
                 hits = human_steps.private_hits(ctx.flow, "\n".join([ticket["title"], ticket["body"]]))
                 if hits:
+                    fix = "Remove it and resume."
+                    if not any(r.get("number") for r in filed):
+                        st.pop("bodies", None)
+                        st["filed"] = []
+                        fix = "Resume to write the tickets again without it."
                     save(d)
                     raise FlowStop("human", "ticket %d of %d was not filed: its text holds a pasted human-step result "
-                                   "(step %s). Remove it and resume." % (k + 1, len(tickets), ", ".join(hits)),
-                                   tried=done_so_far)
+                                   "(step %s). %s" % (k + 1, len(tickets), ", ".join(hits), fix), tried=done_so_far)
                 try:
                     # An intent saved by an earlier run with no number may have been filed before that run ended.
                     number = None if fresh else _find_open(ctx, str(rec.get("title") or ticket["title"]))

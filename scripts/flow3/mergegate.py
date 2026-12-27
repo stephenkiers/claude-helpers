@@ -563,17 +563,20 @@ def _steps_gate(ctx: Ctx) -> None:
 
 
 def _clear_merge_passed(ctx: Ctx) -> None:
-    """A merge attempt that did not end in a merge re-opens the before-merge gate, so a step can be reopened."""
+    """A merge attempt that did not end in a merge re-opens the before-merge gate, so a step can be reopened, and
+    the flow no longer waits on that gate's steps."""
     def apply(doc: Dict[str, Any]) -> None:
         data = doc.get("data")
         rec = data.get(human_steps.KEY) if isinstance(data, dict) else None
         if isinstance(rec, dict) and "before_merge" in (rec.get("passed") or []):
             rec["passed"] = [g for g in rec["passed"] if g != "before_merge"]
     ctx.flow.update(apply)
+    human_steps.leave_gate(ctx.flow, "before_merge")
 
 
 def _merge_locked(ctx: Ctx) -> Optional[Dict[str, Any]]:
     """Merge the PR. None means nothing was merged because the branch left the approved head."""
+    _clear_merge_passed(ctx)  # a merge run that was killed may have left the gate marked passed
     _steps_gate(ctx)
     wt = ctx.worktree
     branch = str(ctx.flow.get("branch"))
@@ -735,7 +738,7 @@ def run(ctx: Ctx) -> StageResult:
                 "- Merged head `%s`; the provider reports the PR merged." % won["head"][:12],
                 "- Base is now at `%s`." % (merged_sha[:12] or "unknown"),
             ] + ["- Warning: " + w for w in warnings])),
-        ])
+        ] + record.human_steps_sections(ctx.flow))
         record.journal(ctx.flow, "Merged PR #%d after %d attempt(s)%s." % (
             pr, won["attempts"], " with %d warning(s)" % len(warnings) if warnings else ""))
         return StageResult("done", {"warnings": warnings})

@@ -45,7 +45,8 @@ the build can do. Each step has three fields:
   needed before the change merges.
 
 Do not repeat steps the ticket already lists in its `## Human steps` section. A note in the prompt may
-say how many are listed; that is a count, not a list to copy.
+say how many are listed; that is a count, not a list to copy. When every errand of a `mixed` ticket is
+already listed there, leave `steps` empty.
 
 ## Rules
 

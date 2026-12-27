@@ -20,12 +20,15 @@ asked on these conditions only:
   `## Human steps` checklist (plus blank lines, headings, HTML comments and `Depends on #N` lines) skips the
   suitability check and goes straight to the panel. The rule is `listed > 0` and `checklist_only`.
 - **Listed checklist with other text:** the suitability check decides. The panel is asked when the check
-  calls the ticket an errand (`human_action`) or cannot tell (`unsure`). A `build` verdict does not ask it.
-- **Errand ticket with no steps section:** the panel is asked when the check finds steps. Those found steps
-  are offered for the person to keep or remove before they are added; none is added silently.
+  calls the ticket an errand (`human_action`) or cannot tell (`unsure`).
+- **Found steps:** the panel is asked whenever the check finds steps the checklist does not list, on a `mixed`
+  ticket too and with no steps section at all. Those found steps are offered for the person to keep or remove
+  before they are added; none is added silently.
 
-The answer holds for the ticket text it was given for. The hash of that text (`asked_sha`) is stored with the
-answer. An edit that changes the hash asks the panel again. A sync with the same hash keeps the answer. The
+The answer holds for the ticket text it was given for. The hash of that text (`asked_sha`), which leaves out
+the `## Human steps` section, is stored with the answer. The panel is asked again only before the build gate
+passes, and only for a checklist-only ticket, after a steps-only answer, or when the new check calls for the
+panel. An edit after "Don't build" runs the check again. A sync with the same hash keeps the answer. The
 answer is one of `build`, `steps_only` or `dont_build`, and it is always the person's, never a model's.
 
 **Who may mark a step done.** A step is completed by exactly one of these:

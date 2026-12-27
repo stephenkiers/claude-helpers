@@ -3049,7 +3049,7 @@ def _start_answered(flow: FlowDir) -> None:
 
 def _after_step_change(flow: FlowDir, args: Any) -> None:
     """After done, drop or confirm: when the ticket waits on the human and no step blocks it, resume it."""
-    if not human_steps.ready(flow):
+    if not human_steps.resumable(flow):
         return
     if hold.holds_for(str(flow.get("repo")), int(flow.get("issue") or 0)):
         print("%s: the last step is done. The ticket is held, so it resumes when the hold is lifted." % flow.name)
@@ -3116,6 +3116,8 @@ def cmd_step_sync(args: Any) -> int:
 
 
 def cmd_step_done(args: Any) -> int:
+    if not args.repo:  # the copied "Do it with Claude" command names the repo here (human_steps.claude_prompt)
+        args.repo = os.environ.get("FLOW3_REPO") or None
     flow = _find(args, args.issue)
     sid = _need_step_id(args)
     via = _via(args, "done")

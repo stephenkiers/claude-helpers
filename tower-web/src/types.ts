@@ -113,7 +113,6 @@ export interface HumanStepProposalItem {
   text: string;
   asks: string | null;
   when: "before_build" | "before_merge";
-  source: "issue" | "check";
 }
 
 export interface HumanStepsProposal {
@@ -125,7 +124,8 @@ export interface HumanStepsProposal {
 
 /** GET flow human steps (scripts/flow3/human_steps.py `view`). */
 export interface HumanStepsView {
-  gate: "before_build" | "before_merge" | string;
+  /** The gate the flow is parked on, or null. */
+  gate: HumanStep["when"] | null;
   total: number;
   done: number;
   dropped: number;

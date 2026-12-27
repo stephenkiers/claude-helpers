@@ -13,8 +13,9 @@ For every registry ticket:
   batch. ``ANSWERED_GRACE_SECS`` after the last of those it is listed ``stalled``.
 - Checklist refresh: flows waiting on steps or at a merge gate have their issue re-read (``gateway.step_sync``)
   at most every ``STEP_SYNC_SECS``, three per run, held ones included and not counted as slots. Steps are only added.
-- Steps resume: a flow whose steps no longer block and whose panel is not waiting is sent on
-  (``gateway.drive_answered``) with the same checks as the answered heal.
+  A read that times out ends the refreshes for that run.
+- Steps resume: a parked flow the inbox marks ``ready`` is sent on (``gateway.drive_answered``) with the same
+  checks as the answered heal, at most ``MAX_ANSWERED`` times while it stays parked; then it is listed ``stalled``.
 - Epic sweep: for each epic group whose ledger exists and has parked cards not checked against its newest
   ruling, ``gateway.epic_sweep`` starts one detached sweep (throttled per epic). Tower makes no model call.
 
@@ -75,6 +76,8 @@ STEP_SYNC_MAX = 3  # checklist refreshes per run, longest waiting first; held fl
 EXHAUSTED_NOTE = "Tower retried and will not again."
 STALLED_REASON = ("answered but not resumed: every question is answered and Tower sent the flow on "
                   "%d times; nothing picked it up" % MAX_ANSWERED)
+STEPS_STALLED_REASON = ("steps done but not resumed: nothing is left for you to do and Tower sent the flow on "
+                        "%d times; nothing picked it up" % MAX_ANSWERED)
 
 log = logging.getLogger("tower")
 
@@ -115,8 +118,10 @@ def _clean(doc: dict[str, Any]) -> dict[str, Any]:
                      for k, v in _dict(doc.get("failed")).items() if isinstance(v, dict)}
     out["inflight"] = {str(k): v for k, v in _dict(doc.get("inflight")).items() if isinstance(v, str)}
     out["sweeps"] = {str(k): v for k, v in _dict(doc.get("sweeps")).items() if isinstance(v, dict)}
-    for key in ("step_synced", "step_failed", "steps_resumed"):
+    for key in ("step_synced", "step_failed"):
         out[key] = {str(k): v for k, v in _dict(doc.get(key)).items() if isinstance(v, str)}
+    out["steps_resumed"] = {str(k): {"count": _int(v.get("count")) or 0, "last": str(v.get("last") or "")}
+                            for k, v in _dict(doc.get("steps_resumed")).items() if isinstance(v, dict)}
     return out
 
 
@@ -470,39 +475,47 @@ def _refresh_steps(repo: str, doc: dict[str, Any], cands: list[dict[str, Any]], 
             failed.pop(str(issue), None)
         else:
             failed[str(issue)] = _iso(now)
+            if isinstance(res, dict) and res.get("timed_out"):
+                break  # the issue host is not answering: the rest wait for a later tick
     return refreshed
 
 
 def _resume_steps(repo: str, doc: dict[str, Any], items: list[dict[str, Any]], ok: Callable[[dict[str, Any]], bool],
                   gateway: Any, prio: Callable[[int], int], now: datetime, paused: bool, room: int,
                   refreshed: set[int]) -> int:
-    """Send on a flow whose steps no longer block and whose panel is not waiting (like ``_heal_answered``)."""
+    """Send on a parked flow the inbox marks ``ready`` (nothing left for the person), like ``_heal_answered``:
+    at most ``MAX_ANSWERED`` tries, failed ones included, while it stays parked; then it is listed ``stalled``."""
     sent = 0
-    resumed: dict[str, str] = doc.setdefault("steps_resumed", {})
+    resumed: dict[str, dict[str, Any]] = doc.setdefault("steps_resumed", {})
     live = {str(item.get("issue")) for item in items if isinstance(item.get("issue"), int)}
     for key in [k for k in resumed if k not in live]:
         resumed.pop(key, None)
     for item in items:
         issue = item.get("issue")
         path = _flow_path(repo, item)
-        if path is None or not isinstance(issue, int) or not ok(item) or issue in refreshed:
-            continue  # a checklist just re-read may have new steps: judged next tick
-        steps_raw = item.get("steps")
-        steps: dict[str, Any] = steps_raw if isinstance(steps_raw, dict) else {}
-        if int(steps.get("open") or 0) or steps.get("proposal"):
-            continue  # a step still blocks, or the panel waits
-        if paused or sent >= room or _held(repo, issue) or _driver_running(path):
+        if path is None or not isinstance(issue, int) or not ok(item) or not item.get("ready"):
             continue
-        last = parse_iso(resumed.get(str(issue)))
+        entry = resumed.get(str(issue)) or {}
+        count = int(entry.get("count") or 0)
+        last = parse_iso(entry.get("last"))
         if last is not None and 0 <= (now - last).total_seconds() < ANSWERED_GRACE_SECS:
             continue
+        if count >= MAX_ANSWERED:
+            doc.setdefault("stalled", []).append(issue)
+            continue
+        if issue in refreshed:
+            continue  # a checklist just re-read may have new steps: judged next tick
+        if paused or sent >= room or _held(repo, issue) or _driver_running(path):
+            continue
+        res: Any = None
         try:
             res = gateway.drive_answered(repo, issue, priority=prio(issue))
-        except Exception as exc:  # tried again next tick
+        except Exception as exc:  # tried again after the grace period
             log.warning("tower: %s: resuming #%d after steps failed: %s", repo, issue, exc_line(exc))
+        if isinstance(res, dict) and res.get("dry_run"):
             continue
+        resumed[str(issue)] = {"count": count + 1, "last": _iso(now)}
         if _sent(res):
-            resumed[str(issue)] = _iso(now)
             doc.setdefault("inflight", {})[str(issue)] = _iso(now)
             sent += 1
     return sent
@@ -638,8 +651,17 @@ def overlay(repo: str, snap: dict[str, Any], now: datetime) -> dict[str, Any]:
                 stops.append(entry)
             else:
                 questions.append(item)
+        waiting_steps: list[dict[str, Any]] = []
+        for item in snap.get("human_steps") or []:
+            if item.get("issue") in stalled and item.get("ready"):
+                stops.append(dict(item, cls="answered", reason=STEPS_STALLED_REASON))
+            else:
+                waiting_steps.append(item)
         stops.sort(key=lambda r: str(r.get("since") or ""))
-        return dict(snap, stops=stops, questions=questions)
+        out = dict(snap, stops=stops, questions=questions)
+        if "human_steps" in snap:
+            out["human_steps"] = waiting_steps
+        return out
     except Exception as exc:  # Needs you must still render
         log.warning("tower: %s: heals overlay skipped: %s", repo, exc_line(exc))
         return snap

@@ -210,8 +210,9 @@ class Gateway:
         return self._go(["merge", str(issue), "--repo", repo] + decision, env_extra=self._prio(priority))
 
     # ---- human steps: the result is only ever sent on stdin --------------------------------------
-    def _step(self, args: List[str], stdin_bytes: Optional[bytes] = None) -> Dict[str, Any]:
-        return self._go(["step"] + args, stdin_bytes=stdin_bytes, unset_env=STEP_UNSET_ENV)
+    def _step(self, args: List[str], stdin_bytes: Optional[bytes] = None,
+              timeout: Optional[float] = None) -> Dict[str, Any]:
+        return self._go(["step"] + args, stdin_bytes=stdin_bytes, unset_env=STEP_UNSET_ENV, timeout=timeout)
 
     def step_done(self, repo: str, issue: int, step: str, result: Optional[str] = None) -> Dict[str, Any]:
         """Mark a step done. A pasted result goes on stdin; it is never an argument, so it is never in argv."""
@@ -238,4 +239,5 @@ class Gateway:
         return self._step(["prompt", str(issue), step, "--repo", repo])
 
     def step_sync(self, repo: str, issue: int) -> Dict[str, Any]:
-        return self._step(["sync", str(issue), "--repo", repo])
+        # Run inside the orchestrator tick, so it gets a short limit.
+        return self._step(["sync", str(issue), "--repo", repo], timeout=20.0)

@@ -85,6 +85,9 @@ def put_away(kind: str, item: dict[str, Any], repo: str) -> dict[str, Any]:
         why = "Its driver died while running, so the flow is not marked stopped and cannot be put away from here."
     elif kind == "merge_gate":
         why = "It is at the merge gate, so it still has a decision open and cannot be put away from here."
+    elif kind == "human_steps":
+        why = ("It is waiting on steps for you to do, so it cannot be put away from here. "
+               "Finish or drop those steps first.")
     else:
         why = "It has a question open, so it cannot be put away from here."
     return {"can": False, "why": why + " If its pull request was merged, this closes it:",

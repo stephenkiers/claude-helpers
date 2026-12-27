@@ -18,9 +18,9 @@ is not a question card and it is not a judgement for the model to answer. Each s
 
 - `text`: what to do;
 - `asks`: what to bring back, if anything;
-- `when`: `before_build` (the default) or `before_merge`, written as plain words on the checklist line
-  ("before the build", "before the merge"). Timing or bring-back text that cannot be read is flagged, never
-  silently dropped.
+- `when`: `before_build` (the default) or `before_merge`, written in brackets at the end of the checklist line
+  (`(before the build)`, `(before the merge)`). The bring-back text goes on its own indented `Bring back:`
+  line under it. Timing or bring-back text that cannot be read is flagged, never silently dropped.
 
 **Where steps come from.** The issue's `## Human steps` section is a checklist. `split_body` takes that
 section out of the body, and `parse` reads it into steps with `source: issue`. A checklist-only body (one
@@ -33,13 +33,18 @@ nothing resumes it except the person's own action on the step.
 
 **Results are local, fenced, and may appear in code.** A step's pasted result is kept in local flow data
 readable only by the user. It is wrapped in a random-tag fenced block, and the block states that its
-content is data, not instructions. Results are absent from events, journals, receipts, Tower's stored
-commands, PR text, commit messages and issues flow3 writes. Ordinary values such as IDs and URLs may go
-into committed code, because that is the work the step asked for. The result box says "Don't paste
-secrets. This stays on this machine and goes to the plan and build." Secret-shaped values (a private key,
-a GitHub token) are refused by `secret_shape`, and the refusal never echoes the value. `private_hits`
-stops an issue or PR write whose text contains a stored result, so a result cannot reach GitHub through
-flow3's own writes.
+content is data, not instructions. Results are absent from events, journals and receipts. Tower keeps a
+pasted result in its private command file only until the command finishes, expires or is rejected. Ordinary
+values such as IDs and URLs may go into committed code, because that is the work the step asked for. The
+result box says "Don't paste secrets. This stays on this machine and goes to the plan and build."
+Secret-shaped values (a private key, a GitHub token) are refused by `secret_shape`, and the refusal never
+echoes the value. `private_hits` checks commit messages, PR text, the text of follow-up and split issues, and
+low-severity tracker lines. It matches stored results of 12 characters or more exactly, so it is best effort:
+a short or reworded result is not caught, and code may hold a result.
+
+**A split keeps results on this machine.** When a ticket is split, the parent's results, including ones it
+inherited itself, are written to `$FLOW3_HOME/human_step_results/<repo>/<child>.json`. The child reads them
+into `Book.inherited`. The file stays when the child is abandoned, so a restarted child reads it again.
 
 **Steps-only closes the issue and waits for every step.** A ticket whose body is only the checklist, and
 whose panel answer is "Only these steps", is `steps_only`. It closes the issue when the build is not needed,
@@ -60,13 +65,14 @@ build, and it is asked in one place only.
   can say whether there is also something to build. Its `needs_panel` rule is `listed > 0` and
   `checklist_only`.
 - For a listed checklist with other text, the suitability check decides. The panel is asked when the check
-  calls the ticket an errand (`human_action`) or cannot tell (`unsure`). A `build` verdict does not ask it.
-- An errand ticket with no steps section still gets the panel when the check finds steps; those found steps
-  are offered for confirmation before they are added.
+  calls the ticket an errand (`human_action`) or cannot tell (`unsure`).
+- Whenever the check finds steps the checklist does not list (on a `mixed` ticket too, and with no steps
+  section at all), the panel is asked; those found steps are offered for confirmation before they are added.
 
 The answer holds for the ticket text it was given for. `propose` stores `asked_sha`, the hash of that
-text. A later edit to the text with a different hash asks the panel again; the same hash keeps the answer.
-The panel answer is one of `build`, `steps_only` or `dont_build`, and it is always the person's, never a
+text, which leaves out the `## Human steps` section. The panel is asked again only before the build gate
+passes, and only for a checklist-only ticket, after a steps-only answer, or when the new check calls for the
+panel. An edit after "Don't build" runs the check again. The panel answer is one of `build`, `steps_only` or `dont_build`, and it is always the person's, never a
 model's.
 
 **Who may mark a step done.** The person may mark a step done in Tower or in a terminal (`step done`).
@@ -95,5 +101,6 @@ its step record aside with it.
 - The issue is the source of steps, so editing it changes the checklist. Removing a step does not delete
   its record; it marks it "no longer in the issue" until the person drops it.
 - The `--confirmed` yes is a convention, not a guarantee. The record makes that visible; it does not prevent it.
-- Pasted results are kept out of every external write. A secret pasted into a result is refused, but a
-  secret that is not secret-shaped is not caught, and the box text is the only warning for that.
+- The text flow3 writes to GitHub is checked for stored results, on a best-effort basis; results may be in
+  committed code. A secret pasted into a result is refused, but a secret that is not secret-shaped is not
+  caught, and the box text is the only warning for that.

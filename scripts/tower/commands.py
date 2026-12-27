@@ -92,7 +92,7 @@ STEP_KINDS = ("step_done", "step_drop", "step_reopen", "step_confirm")
 STEP_OUTCOMES = ("finished", "not_happening")
 STEP_BUILDS = ("build", "steps_only", "dont_build")
 STEP_KEEP_MAX = 50
-_STEP_ID_RE = re.compile(r"^[0-9a-f]{6,32}$")
+_STEP_ID_RE = human_steps.STEP_ID_RE
 # Words a person typed on a card. Only resume_note resumes; read_note proposes and say_note saves (#1398).
 NOTE_KINDS = ("resume_note", "read_note", "say_note")
 REQUIRE_SOURCES = ("github-link", "body", "sub-issue", "task-list")

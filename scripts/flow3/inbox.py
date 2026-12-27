@@ -282,11 +282,13 @@ def recheck_view(rec: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
 def _steps_item(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
                 base: Dict[str, Any]) -> Dict[str, Any]:
     """The inbox item for a flow waiting on the human's steps: the steps view (steps, panel question and the open
-    gate) and the time it was parked. The view never holds a pasted result."""
+    gate) and the time it was parked, and `ready`: nothing is left for the person, so the flow can be resumed.
+    The view never holds a pasted result."""
     book = human_steps.load(flow)
     item: Dict[str, Any] = dict(base)
     item.update(since=last_ts(events, "park") or row["last_activity"], steps=human_steps.view(flow) or {},
-                gate=book.parked or "", cards=[], markdown="", note="", last_answer="", answered_at="")
+                gate=book.parked or "", cards=[], markdown="", note="", last_answer="", answered_at="",
+                ready=human_steps.resumable(flow) and questions.open_batch(flow) is None)
     return item
 
 

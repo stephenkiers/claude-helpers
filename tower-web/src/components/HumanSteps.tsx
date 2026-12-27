@@ -32,25 +32,13 @@ function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** The Tower board card's label for a ticket with human steps: "your turn (1/3)". */
+/**
+ * The Tower board card's label for a ticket with human steps: "your turn (1/3)", counting steps done or dropped.
+ * No count when there are no steps yet (only the panel waits).
+ */
 export function yourTurnLabel(view: HumanStepsView): string {
-  return `your turn (${view.done}/${view.total})`;
-}
-
-/** The merge screen's warning: steps left, and steps whose code changed after they were done. */
-export function MergeHumanSteps({ view }: { view: HumanStepsView }) {
-  const stale = view.steps.filter((s) => s.stale).length;
-  if (view.open === 0 && stale === 0) return null;
-  return (
-    <div className="human-steps-merge">
-      {view.open > 0 && (
-        <p>
-          {`Merge is off: ${view.open} ${view.open === 1 ? "step" : "steps"} left for you`}
-        </p>
-      )}
-      {stale > 0 && <p>The code changed since you did this</p>}
-    </div>
-  );
+  if (view.total === 0) return "your turn";
+  return `your turn (${view.done + view.dropped}/${view.total})`;
 }
 
 export function HumanSteps({
@@ -134,18 +122,32 @@ export function HumanSteps({
       ? "You need to do this 1 thing"
       : `You need to do these ${total} things`;
   const collapsed = `${total} ${total === 1 ? "thing" : "things"} for you to do, ${view.done} done`;
+  // With only the panel waiting there is nothing to count yet.
+  const panelOnly = total === 0 && waiting;
+  // Only a flow parked before the build carries on by itself; a merge card never says so.
+  const resuming =
+    view.gate === "before_build" &&
+    !waiting &&
+    total > 0 &&
+    !view.steps.some(
+      (s) => s.status === "open" && (view.steps_only || s.when === "before_build"),
+    );
 
   return (
     <details className="human-steps" open>
       <summary>
-        <span className="tag">your turn</span> {collapsed}
+        <span className="tag">your turn</span> {panelOnly ? null : collapsed}
       </summary>
-      <h3>{heading}</h3>
-      <p>{count}</p>
+      {!panelOnly && (
+        <>
+          <h3>{heading}</h3>
+          <p>{count}</p>
+        </>
+      )}
 
-      {view.notes.map((note) => (
-        <p key={note} className="human-steps-note">
-          {`Could not read: ${note}`}
+      {view.notes.map((note, i) => (
+        <p key={i} className="human-steps-note">
+          {note}
         </p>
       ))}
 
@@ -214,9 +216,7 @@ export function HumanSteps({
         })}
       </ol>
 
-      {view.open === 0 && view.total > 0 && !waiting && (
-        <p className="human-steps-resuming">All done, resuming</p>
-      )}
+      {resuming && <p className="human-steps-resuming">All done, resuming</p>}
     </details>
   );
 }
@@ -315,6 +315,7 @@ function StepRow(props: {
   const [askOutcome, setAskOutcome] = useState(false);
   const [copied, setCopied] = useState(false);
   const [promptText, setPromptText] = useState<string | null>(null);
+  const [promptError, setPromptError] = useState<string | null>(null);
   const hintId = `result-hint-${step.id}`;
 
   // The prompt loads when the checklist opens, so a click can copy at once.
@@ -330,6 +331,7 @@ function StepRow(props: {
   async function copyPrompt() {
     setCopied(false);
     setPromptText(null);
+    setPromptError(null);
     try {
       const text = prompt.data ?? (await stepPrompt(props.repo, props.issue, step.id)).prompt;
       try {
@@ -339,7 +341,7 @@ function StepRow(props: {
         setPromptText(text);
       }
     } catch (err) {
-      setPromptText(messageOf(err));
+      setPromptError(messageOf(err));
     }
   }
 
@@ -370,6 +372,7 @@ function StepRow(props: {
             <div>
               <textarea
                 placeholder={RESULT_PLACEHOLDER}
+                aria-label={`Result for: ${step.text}`}
                 value={props.text}
                 onChange={(e) => props.onText(e.target.value)}
                 aria-describedby={needsResult ? hintId : undefined}
@@ -400,6 +403,7 @@ function StepRow(props: {
           </button>
           {props.waiting && <span> Answer the question above first</span>}
           {copied && <p>Copied. Claude records the result after your yes.</p>}
+          {promptError && <p role="alert">{promptError}</p>}
           {promptText && (
             <textarea readOnly value={promptText} aria-label="Prompt for Claude" />
           )}
@@ -408,12 +412,14 @@ function StepRow(props: {
             <div>
               {!askOutcome ? (
                 <>
-                  <input
-                    type="text"
-                    aria-label="Reason"
-                    value={reason}
-                    onChange={(e) => setReason(e.target.value)}
-                  />
+                  <label>
+                    Reason{" "}
+                    <input
+                      type="text"
+                      value={reason}
+                      onChange={(e) => setReason(e.target.value)}
+                    />
+                  </label>
                   <button type="button" disabled={!reason.trim()} onClick={confirmDrop}>
                     Confirm
                   </button>{" "}

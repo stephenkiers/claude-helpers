@@ -15,6 +15,7 @@ import {
 import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
 import { HoldControl } from "./HoldControl";
+import { yourTurnLabel } from "./HumanSteps";
 import { PriorityBadge } from "./PriorityBadge";
 import { TicketTitle } from "./TicketTitle";
 
@@ -153,7 +154,7 @@ export function TicketCard({
               ? needsYouLabel("problem", true)
               : `${
                   steps
-                    ? `your turn (${steps.done + steps.dropped}/${steps.total})`
+                    ? yourTurnLabel(steps)
                     : needs === null || needs === "your_steps"
                       ? "your turn"
                       : needsYouLabel(needs)

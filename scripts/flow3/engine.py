@@ -16,8 +16,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, List, Mapping, NoReturn, Optional, Sequence, Tuple
 
-from scripts.flow3 import (agents, checks, codepin, dead_driver, driver, gitops, heal, hold, human_steps, record,
-                           shutdown, stop_card)
+from scripts.flow3 import (agents, checks, codepin, dead_driver, driver, gitops, heal, hold, human_steps, questions,
+                           record, shutdown, stop_card)
 from scripts.flow3.gitops import GitError
 from scripts.flow3.stages import StageFn
 from scripts.flow3.state import FlowDir
@@ -138,11 +138,11 @@ def _steps_names(steps: Sequence[Any]) -> str:
 
 
 def _steps_ready(flow: FlowDir) -> bool:
-    """True when a flow parked on human steps has every blocking step done and no panel waiting."""
-    if flow.flow_state().status != "waiting_human":
+    """True when a run may carry a flow parked on human steps on (human_steps.resumable) and no question waits."""
+    if flow.flow_state().status != "waiting_human" or questions.open_batch(flow) is not None:
         return False
     try:
-        return human_steps.ready(flow)
+        return human_steps.resumable(flow)
     except human_steps.StepError:
         return False
 
@@ -156,7 +156,7 @@ def _steps_refusal(flow: FlowDir) -> Optional[str]:
         book = human_steps.load(flow)
     except human_steps.StepError as exc:
         return "resume refused: the human steps record cannot be read (%s). Fix it, then resume." % _bounded(str(exc))
-    if book.parked is None or human_steps.ready(flow):
+    if book.parked is None or human_steps.resumable(flow):
         return None
     step_list = "python3 -m scripts.flow3 step list %s --repo %s" % (flow.get("issue"), flow.get("repo"))
     if book.proposal is not None:
@@ -1000,7 +1000,7 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
             _sweep_leftover_release(flow)
     attempt_released: Tuple[str, ...] = ()
     parked_by_hold = False  # the stop about to be written comes from the hold check below, not from a stage
-    steps_resumed = False  # set when a park found its human steps all done; cleared when a stage starts
+    steps_resumed = False  # set when a park found its human steps all done; once per run, so it can't loop
     while True:
         before = flow.flow_state()
         command = resume_command(flow)
@@ -1028,7 +1028,6 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
         continuing = False
 
         if action.kind == "run_stage":
-            steps_resumed = False
             # The step boundary: uncommitted changes are never run over. This check passes when git cannot
             # say what is dirty (_dirty_files gives []); that is intentional, because heal.require_clean still
             # raises before any revert or reset.

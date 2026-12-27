@@ -55,7 +55,6 @@ function found(id: string, text: string) {
     text,
     asks: null,
     when: "before_build" as const,
-    source: "check" as const,
   };
 }
 
@@ -247,6 +246,39 @@ test("only a stale step warns that the code changed", () => {
   fresh.unmount();
   setup(view([step("aaaa1111", { ...done, stale: true })]));
   expect(pageText()).toContain(warning);
+});
+
+test("'All done, resuming' shows only for a flow parked before the build", () => {
+  const done = [step("aaaa1111", { status: "done" })];
+  const parked = setup(view(done));
+  expect(pageText()).toContain("All done, resuming");
+  parked.unmount();
+  const merge = setup(view(done, { gate: "before_merge" }));
+  expect(pageText()).not.toContain("All done, resuming");
+  merge.unmount();
+  setup(view(done, { gate: null }));
+  expect(pageText()).not.toContain("All done, resuming");
+});
+
+test("a waiting panel with no steps shows no counts, and notes show as written", () => {
+  setup(
+    view([], {
+      notes: ["Could not read this line: x", "Could not read this line: x"],
+      proposal: { found: [], preselect_build: false, more: false },
+    }),
+  );
+  expect(pageText()).not.toContain("0 things");
+  expect(pageText()).not.toContain("0 of 0");
+  expect(screen.getAllByText("Could not read this line: x")).toHaveLength(2);
+});
+
+test("the result box and the drop reason have names", () => {
+  setup(view([step("aaaa1111", { asks: "the client ID" })]));
+  expect(
+    screen.getByRole("textbox", { name: "Result for: Task aaaa1111" }),
+  ).toBeInTheDocument();
+  fireEvent.click(buttons("Drop...")[0]!);
+  expect(screen.getByRole("textbox", { name: "Reason" })).toBeInTheDocument();
 });
 
 test("the panel asks about building with no found steps, and waits for a choice", async () => {

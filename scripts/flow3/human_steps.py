@@ -15,7 +15,9 @@ import json
 import os
 import re
 import secrets
+import shlex
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Sequence, Tuple
 
 from scripts.flow3 import paths
@@ -85,13 +87,54 @@ _BRING_BACK = re.compile(r"^\s+Bring back:(.*)$", re.I)
 _TIMING = re.compile(r"\s*\(before (?:the )?(merge|build)\)\s*$", re.I)
 _ANY_BEFORE = re.compile(r"\(before\b[^)]*\)\s*$", re.I)
 _DEPENDS = re.compile(r"^depends on #\d+\.?$", re.I)
+_INLINE_BRING_BACK = re.compile(r"\bBring back:", re.I)
+_BARE_TIMING = re.compile(r"\bbefore (?:the )?(?:merge|build)\s*\.?$", re.I)
+
+# The shape of a step id (step_id, plus '-2', '-3'... for a repeated line). Tower validates with the same one.
+STEP_ID_RE = re.compile(r"^[0-9a-f]{10}(?:-[0-9]{1,4})?$")
+
+
+def _mask_comments(lines: Sequence[str]) -> List[str]:
+    """The same number of lines with closed HTML comments blanked out. A '<!--' inside a code fence is text."""
+    out: List[str] = []
+    fence: Optional[str] = None
+    in_comment = False
+    for i, line in enumerate(lines):
+        if not in_comment:
+            m = _FENCE.match(line)
+            if m:
+                char = m.group(1)[0]
+                fence = char if fence is None else (None if char == fence else fence)
+                out.append(line)
+                continue
+            if fence is not None:
+                out.append(line)
+                continue
+        kept, rest = "", line
+        while True:
+            if in_comment:
+                end = rest.find("-->")
+                if end < 0:
+                    break
+                rest, in_comment = rest[end + 3:], False
+                continue
+            start = rest.find("<!--")
+            closes = start >= 0 and ("-->" in rest[start + 4:] or any("-->" in x for x in lines[i + 1:]))
+            if not closes:
+                kept += rest
+                break
+            kept += rest[:start]
+            rest, in_comment = rest[start + 4:], True
+        out.append(kept)
+    return out
 
 
 def _section_bounds(lines: Sequence[str]) -> Optional[Tuple[int, int]]:
-    """(heading index, index after the section) for the first '## Human steps' outside code fences."""
+    """(heading index, index after the section) for the first '## Human steps' outside code fences and
+    HTML comments."""
     fence: Optional[str] = None
     start: Optional[int] = None
-    for i, line in enumerate(lines):
+    for i, line in enumerate(_mask_comments(lines)):
         m = _FENCE.match(line)
         if m:
             char = m.group(1)[0]
@@ -172,6 +215,14 @@ def parse(body: str) -> Tuple[Tuple[Step, ...], Tuple[str, ...]]:
                 um = _ANY_BEFORE.search(text)
                 if um:
                     notes.append(f"Could not read the timing '{um.group(0).strip()}'; the step blocks before the build.")
+                else:
+                    bare = _BARE_TIMING.search(text)
+                    if bare:
+                        notes.append(f"The timing '{bare.group(0).strip()}' is not in brackets, so the step blocks "
+                                     "before the build. Write it as '(before the merge)' or '(before the build)'.")
+            if _INLINE_BRING_BACK.search(text):
+                notes.append("'Bring back:' on the step's own line is not read. Put it on its own indented line "
+                             "under the step.")
             if not text:
                 notes.append("A checklist line has no text, so it was skipped.")
                 cur = None
@@ -255,7 +306,7 @@ def is_stale(step: Step, ship_head: Optional[str]) -> bool:
 
 _SECRET_PATTERNS: Tuple[Tuple[re.Pattern, str], ...] = (
     (re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"), "a private key"),
-    (re.compile(r"\bghp_[A-Za-z0-9]{36,}\b"), "a GitHub token"),
+    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b"), "a GitHub token"),
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{22,}\b"), "a GitHub token"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"), "an API key"),
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "an AWS access key ID"),
@@ -380,6 +431,21 @@ def _inherited_from(d: Any) -> Dict[str, Any]:
     return {"parent": parent, "step": d.get("step", ""), "text": d["text"], "result": d["result"]}
 
 
+def _proposal_from(d: Any) -> Optional[Dict[str, Any]]:
+    bad = StepError("The human steps record has an unreadable proposal.")
+    if d is None:
+        return None
+    if not isinstance(d, dict) or not isinstance(d.get("found"), list):
+        raise bad
+    for f in d["found"]:
+        if (not isinstance(f, dict) or not isinstance(f.get("id"), str) or not isinstance(f.get("text"), str)
+                or not (f.get("asks") is None or isinstance(f.get("asks"), str)) or f.get("when") not in WHENS):
+            raise bad
+    if not isinstance(d.get("preselect_build", False), bool) or not isinstance(d.get("more", False), bool):
+        raise bad
+    return d
+
+
 def _unpack(raw: Any) -> Tuple[Book, str, str]:
     """(Book, stored issue title, stored issue body) from a stored record. StepError when it cannot be read."""
     if not isinstance(raw, dict):
@@ -390,9 +456,10 @@ def _unpack(raw: Any) -> Tuple[Book, str, str]:
     steps_raw = raw.get("steps", [])
     if not isinstance(steps_raw, list):
         raise StepError("The human steps record has unreadable steps.")
-    proposal = raw.get("proposal")
-    if proposal is not None and not isinstance(proposal, dict):
-        raise StepError("The human steps record has an unreadable proposal.")
+    proposal = _proposal_from(raw.get("proposal"))
+    inherited = raw.get("inherited", [])
+    if not isinstance(inherited, list):
+        raise StepError("The human steps record has unreadable inherited results.")
     book = Book(
         steps=tuple(_step_from(s) for s in steps_raw),
         proposal=proposal,
@@ -403,7 +470,7 @@ def _unpack(raw: Any) -> Tuple[Book, str, str]:
         passed=tuple(_choice(g, WHENS, "passed gate") for g in _str_list(raw.get("passed", []), "passed list")),
         outcome=_choice(raw.get("outcome"), (None,) + OUTCOMES, "outcome"),
         notes=_str_list(raw.get("notes", []), "notes"),
-        inherited=tuple(_inherited_from(e) for e in raw.get("inherited", [])),
+        inherited=tuple(_inherited_from(e) for e in inherited),
     )
     title = raw.get("issue_title", "")
     body = raw.get("issue_body", "")
@@ -500,8 +567,11 @@ def _read_inherited(flow: FlowDir) -> Tuple[Optional[int], Tuple[Dict[str, Any],
                 or not isinstance(r.get("result"), str) or not isinstance(r.get("step", ""), str)):
             return None, (), bad
         if r["result"].strip():
-            entries.append({"parent": parent, "step": r.get("step", ""), "text": r["text"],
-                            "result": r["result"]})
+            # A result the parent had itself inherited names the ticket it first came from.
+            first = r.get("parent", parent)
+            if not isinstance(first, int) or isinstance(first, bool):
+                return None, (), bad
+            entries.append({"parent": first, "step": r.get("step", ""), "text": r["text"], "result": r["result"]})
     return parent, tuple(entries), ()
 
 
@@ -515,16 +585,11 @@ def sync(flow: FlowDir, issue: Any) -> Book:
     title = str(_field(issue, "title") or "")
     parsed, notes = parse(body)
     parent, inherit, inherit_notes = _read_inherited(flow)
-    book = load(flow)
-    if not parsed and not notes and not inherit and not inherit_notes and not book.steps and not book.inherited:
-        return book
     notes = notes + inherit_notes
 
     def change(current: Book) -> Book:
-        have = {e["parent"] for e in current.inherited}
-        added: Tuple[Dict[str, Any], ...] = ()
-        if parent is not None and parent not in have:
-            added = inherit
+        have = {(e["parent"], e["step"], e["text"]) for e in current.inherited}
+        added = tuple(e for e in inherit if (e["parent"], e["step"], e["text"]) not in have)
         return replace(current, steps=merge_parsed(current.steps, parsed), notes=notes,
                        inherited=current.inherited + added)
 
@@ -593,13 +658,24 @@ def _passed(book: Book, step: Step) -> bool:
     return book.steps_only and "before_build" in book.passed
 
 
+def _too_late(book: Book, step: Step) -> bool:
+    """Whether a step can no longer be finished or dropped. An open step that turned up after its gate was passed
+    still blocks the merge, so it stays answerable until nothing can block on it any more."""
+    if step.status == "open":
+        return "before_merge" in book.passed or (book.steps_only and "before_build" in book.passed)
+    return _passed(book, step)
+
+
 def complete(flow: FlowDir, step_id: str, result: Optional[str], *, now: str,
              head: Optional[str] = None, via: Literal["person", "claude_session"] = "person") -> Book:
     def change(book: Book) -> Book:
         step = _find(book.steps, step_id)
-        if step.status != "done" and _passed(book, step):
+        if step.status != "done" and _too_late(book, step):
             raise StepError("The ticket has passed the point this step blocked, so it can't be marked done.")
-        return replace(book, steps=mark_done(book.steps, step_id, result, now=now, head=head, via=via))
+        new = replace(book, steps=mark_done(book.steps, step_id, result, now=now, head=head, via=via))
+        if step.status == "dropped":
+            new = replace(new, outcome=None)
+        return new
 
     return _update(flow, change)
 
@@ -610,7 +686,7 @@ def drop(flow: FlowDir, step_id: str, reason: str, *, now: str,
         if book.proposal is not None:
             raise StepError("The panel is waiting for an answer. Answer it first.")
         step = _find(book.steps, step_id)
-        if step.status != "dropped" and _passed(book, step):
+        if step.status != "dropped" and _too_late(book, step):
             raise StepError("The ticket has passed the point this step blocked, so it can't be dropped.")
         steps = mark_dropped(book.steps, step_id, reason, now=now)
         new = replace(book, steps=steps)
@@ -659,6 +735,29 @@ def ready(flow: FlowDir) -> bool:
         return False
     return (book.parked == "before_build" and book.proposal is None
             and not blocking(book.steps, "before_build", steps_only=book.steps_only))
+
+
+def resumable(flow: FlowDir) -> bool:
+    """True when a run may carry a flow parked before the build on: it is ready, or the panel was answered
+    "don't build" (the next run turns the ticket down). A corrupt record is blocked."""
+    if ready(flow):
+        return True
+    try:
+        book = load(flow)
+    except StepError:
+        return False
+    return book.parked == "before_build" and book.proposal is None and book.build == "dont_build"
+
+
+def leave_gate(flow: FlowDir, gate: str) -> None:
+    """The flow no longer waits on this gate's steps (it waits on something else, or left the stage): clear
+    parked when it names the gate. A corrupt record is left as it is."""
+    try:
+        if load(flow).parked != gate:
+            return
+        _update(flow, lambda book: replace(book, parked=None) if book.parked == gate else book)
+    except StepError:
+        return
 
 
 def view(flow: FlowDir) -> Optional[Dict[str, Any]]:
@@ -710,13 +809,13 @@ def results_block(flow: FlowDir) -> str:
 
 
 def private_hits(flow: FlowDir, text: str) -> Tuple[str, ...]:
-    """Ids of done steps (and inherited results) whose stored result (12 or more characters, whitespace-normalised)
-    occurs in text."""
+    """Ids of steps (whatever their status) and inherited results whose stored result (12 or more characters,
+    whitespace-normalised) occurs in text."""
     norm_text = " ".join(text.split())
     hits: List[str] = []
     book = load(flow)
     for s in book.steps:
-        if s.status != "done" or not s.result:
+        if not s.result:
             continue
         norm = " ".join(s.result.split())
         if len(norm) >= 12 and norm in norm_text:
@@ -730,10 +829,16 @@ def private_hits(flow: FlowDir, text: str) -> Tuple[str, ...]:
 
 def claude_prompt(flow: FlowDir, step_id: str) -> str:
     """The prompt Do it with Claude copies: the step, its bring-back text and the ticket as data, the rules,
-    and the command that records the result. The command is the last line."""
+    and the command that records the result. The command is the last line.
+
+    The command works from any directory: it moves to the helpers checkout (where scripts.flow3 lives) and names
+    the ticket's repo in FLOW3_REPO."""
     doc = flow.load()
     repo = doc.get("repo", "")
     issue = doc.get("issue", "")
+    helpers = shlex.quote(str(Path(__file__).resolve().parents[2]))
+    env = "FLOW3_REPO=%s " % shlex.quote(str(repo)) if repo else ""
+    command = f"cd {helpers} && {env}python3 -m scripts.flow3 step done {issue} {step_id} --confirmed"
     book, title, body = _raw(flow)
     step = _find(book.steps, step_id)
     tag = secrets.token_hex(8)
@@ -764,14 +869,14 @@ def claude_prompt(flow: FlowDir, step_id: str) -> str:
     if step.asks:
         lines += [
             "Once the user has said yes, record it with the result on stdin (quoted heredoc):",
-            f"python3 -m scripts.flow3 step done {issue} {step.id} --confirmed <<'EOF'",
+            f"{command} <<'EOF'",
             "<the result the user brought back>",
             "EOF",
         ]
     else:
         lines += [
             "Once the user has said yes, record it with:",
-            f"python3 -m scripts.flow3 step done {issue} {step.id} --confirmed",
+            command,
         ]
     return "\n".join(lines)
 

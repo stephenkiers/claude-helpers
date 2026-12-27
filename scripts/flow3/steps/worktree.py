@@ -117,6 +117,7 @@ def _check_card(ctx: Ctx, j: suitability.Judgement) -> Dict[str, Any]:
 
 def _park(ctx: Ctx, j: suitability.Judgement) -> StageResult:
     """Save the human-only card for this verdict and wait for the answer."""
+    human_steps.leave_gate(ctx.flow, "before_build")  # the flow now waits on the card, not on its steps
     questions.save_human_cards(ctx, "worktree", [_check_card(ctx, j)])
     return StageResult("needs_human")
 
@@ -140,20 +141,20 @@ def _act(ctx: Ctx, j: suitability.Judgement, text_sha: str, listed: int) -> Opti
     return _park(ctx, j)
 
 
-def _fresh_check(ctx: Ctx, text: str, truncated: bool, text_sha: str) -> suitability.Judgement:
+def _fresh_check(ctx: Ctx, issue: Issue, text: str, truncated: bool, text_sha: str) -> suitability.Judgement:
     """One check on this text; the record is stored before the verdict is acted on."""
-    j = suitability.judge(ctx, text, truncated)
+    j = suitability.judge(ctx, text, truncated, note=suitability.note_for(issue))
     suitability.write(ctx.flow, _record_of(text_sha, j, "judged"), cause=j.cause, error=j.error)
     return j
 
 
-def _answered(ctx: Ctx, rec: Dict[str, Any], text: str, truncated: bool, text_sha: str,
+def _answered(ctx: Ctx, issue: Issue, rec: Dict[str, Any], text: str, truncated: bool, text_sha: str,
               answer: Any, listed: int) -> Optional[StageResult]:
     """The card was answered. The answer counts only for the text that was judged."""
     if rec.get("text_sha") != text_sha:
         ctx.flow.event("suitability", note="answer discarded: ticket changed", text_sha=text_sha,
                        judged_sha=rec.get("text_sha"))
-        return _act(ctx, _fresh_check(ctx, text, truncated, text_sha), text_sha, listed)
+        return _act(ctx, _fresh_check(ctx, issue, text, truncated, text_sha), text_sha, listed)
     option = str(getattr(answer, "option_id", "") or "")
     if option == BUILD:
         suitability.write(ctx.flow, dict(rec, state="overridden", override_sha=text_sha))
@@ -166,7 +167,7 @@ def _answered(ctx: Ctx, rec: Dict[str, Any], text: str, truncated: bool, text_sh
     note = str(getattr(answer, "text", "") or "").strip() if not option else ""
     if not note:
         return _act(ctx, _judgement_of(rec), text_sha, listed)  # no written answer: the card is asked again
-    j = suitability.judge(ctx, text, truncated, note=note)
+    j = suitability.judge(ctx, text, truncated, note=suitability.note_for(issue, note))
     suitability.write(ctx.flow, _record_of(text_sha, j, "judged"), cause=j.cause, error=j.error)
     ctx.flow.event(HUMAN_ANSWER, stage="worktree", question=SUITABILITY_CARD, option="", note=note[:200])
     if j.verdict == "fit":
@@ -197,15 +198,22 @@ def _suitability_gate(ctx: Ctx, issue: Issue, listed: int) -> Optional[StageResu
         if any(c.get("status") == "open" for c in batch["cards"]):
             return StageResult("needs_human")
         answer = questions.take_answers(ctx, "worktree").get(SUITABILITY_CARD)
-        return _answered(ctx, rec, text, truncated, text_sha, answer, listed)
+        return _answered(ctx, issue, rec, text, truncated, text_sha, answer, listed)
     if state in ("judged", "declined") and rec.get("text_sha") == text_sha:
         if state == "declined":
             raise FlowStop("not_fit", "Not something to run in flow3: you chose not to build this.")
         return _act(ctx, _judgement_of(rec), text_sha, listed)
-    return _act(ctx, _fresh_check(ctx, text, truncated, text_sha), text_sha, listed)
+    return _act(ctx, _fresh_check(ctx, issue, text, truncated, text_sha), text_sha, listed)
 
 
 # -- the steps gate ---------------------------------------------------------------------------
+
+def _write_steps_record(ctx: Ctx) -> None:
+    """The audit record of a steps-only ticket: each step and how it ended (never a pasted result)."""
+    sections = record.human_steps_sections(ctx.flow)
+    if sections:
+        record.write_step_record(ctx.flow, "worktree", sections)
+
 
 def _finish_steps_only(ctx: Ctx, issue: Issue, book: human_steps.Book) -> StageResult:
     """A steps-only ticket with no open step is finished by closing its issue. Never a worktree, never a model."""
@@ -215,6 +223,7 @@ def _finish_steps_only(ctx: Ctx, issue: Issue, book: human_steps.Book) -> StageR
                        % (book.outcome or "none"),
                        tried=["left the ticket open for the steps to be done"])
     if (issue.state or "").lower() == "closed":
+        _write_steps_record(ctx)
         return StageResult("done", {"steps_only": True})
     try:
         ctx.provider.close_issue(ctx.issue)
@@ -226,6 +235,7 @@ def _finish_steps_only(ctx: Ctx, issue: Issue, book: human_steps.Book) -> StageR
         if (state or "").lower() != "closed":
             raise FlowStop("environment", "could not close issue #%d (%s); resume will try again" % (ctx.issue, exc),
                            tried=["close issue #%d" % ctx.issue], resumable=True)
+    _write_steps_record(ctx)
     return StageResult("done", {"steps_only": True})
 
 
@@ -243,6 +253,8 @@ def _steps_gate(ctx: Ctx, issue: Issue, text_sha: str) -> Optional[StageResult]:
                    **(suitability.read(ctx.flow) or {}))
         if not (rec.get("state") == "overridden" and rec.get("override_sha") == text_sha):
             rec.update(state="declined", text_sha=text_sha)
+            if rec.get("verdict") not in suitability.VERDICTS:
+                rec["verdict"] = "not_fit"  # never judged: a declined record still needs a readable verdict
             suitability.write(ctx.flow, rec)
             ctx.flow.event(HUMAN_ANSWER, stage="worktree", question=SUITABILITY_CARD, option=DONT_BUILD)
             raise FlowStop("not_fit", "Not something to run in flow3: you chose not to build this.")

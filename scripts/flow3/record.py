@@ -217,6 +217,12 @@ def human_steps_section(flow: FlowDir) -> str:
     return "\n".join(lines) + "\n"
 
 
+def human_steps_sections(flow: FlowDir) -> List[Tuple[str, str]]:
+    """human_steps_section as write_step_record sections (it writes the heading itself); [] when no steps."""
+    text = human_steps_section(flow)
+    return [("Human steps", text.split("\n", 2)[2].rstrip("\n"))] if text else []
+
+
 # -- decisions -------------------------------------------------------------------------------
 
 def _decision_path(flow: FlowDir, question_id: str) -> Path:
