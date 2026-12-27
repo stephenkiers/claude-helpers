@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useShownRepos } from "../components/useShownRepos";
 import { precedentsQuery, qk } from "../queries";
 import type { Decision } from "../types";
+import { formatDay } from "../time";
 import { useCommand } from "../useCommand";
 
 /** While a retire/restore waits for the orchestrator, the precedents are polled this often (ms). */
@@ -227,7 +228,7 @@ export function Precedents() {
               className={d.retired ? "text-slate-400 line-through" : ""}
             >
               <td className="px-2 py-1">{d.repo}</td>
-              <td className="px-2 py-1">{d.ts.slice(0, 10)}</td>
+              <td className="px-2 py-1">{formatDay(d.ts)}</td>
               <td className="px-2 py-1">{d.issue ?? ""}</td>
               <td className="px-2 py-1">{d.kind ?? ""}</td>
               <td className="px-2 py-1">{(d.themes ?? []).join(", ")}</td>
