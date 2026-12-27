@@ -51,7 +51,7 @@ from scripts.flow3.steps import common
 from scripts.flow3.steps import implement as implement_stage
 from scripts.flow3.steps import review as review_stage
 from scripts.flow3.steps import work
-from scripts.flow3.types import CallResult, CallSpec, FlowStop, StageResult
+from scripts.flow3.types import Answer, CallResult, CallSpec, FlowStop, StageResult
 
 STAGE = "fix"
 PROGRESS = "fix_progress"
@@ -311,12 +311,78 @@ class _Stage:
         for g in groups:
             ids = [i for i in g["ids"] if i in todo]
             if ids:
-                out.append(dict(g, ids=ids))
+                files = list(g["files"])
+                if files:  # an empty list means no file limit, which a grant must not turn into one
+                    files += [f for f in self._granted(ids) if f not in files]
+                out.append(dict(g, ids=ids, files=files))
         notes = [i for i in p["todo"] if p["items"][i].get("sendback")]
         if notes:
             # A send-back note's points are one unit with no file limit: a human's note rarely names files reliably.
             out.append({"id": SENDBACK_UNIT if p["attempt"] == 1 else "%s-a%d" % (SENDBACK_UNIT, p["attempt"]),
                         "files": [], "ids": notes})
+        return out
+
+    # -- files an answered option adds to a unit ----------------------------------------------
+
+    def _granted(self, ids: List[str]) -> List[str]:
+        """The files already added for these items. Kept by item, so a park, a stop and a second attempt keep them."""
+        granted = self.p.get("granted") or {}
+        return list(dict.fromkeys(str(f) for i in ids for f in granted.get(i) or []))
+
+    def cannot_add(self, path: str) -> str:
+        """Why the driver cannot add this file to a unit's list, or "" when it can. The file need not exist yet."""
+        parts = path.split("/")
+        if not path or path != _norm_path(path) or path.startswith(("/", "~")) or ".." in parts or path == ".":
+            return "not a plain path inside the repository"
+        why = entries.shape_error(path, [])
+        if why:
+            return why
+        if entries.has_glob(path):  # the path guard reads a listed entry as a pattern, so this could cover more files
+            return "has characters the file list reads as a pattern"
+        if ".git" in (part.lower() for part in parts):
+            return "is inside .git"
+        if gitops.match_protected(path, work.protected_paths(self.ctx, role="fixer")):
+            return "is a protected path, which needs a release"
+        target = self.wt / path
+        if target.is_dir():
+            return "is a directory: name one file"
+        if self.wt.resolve() not in target.resolve().parents:
+            return "is outside the repository"
+        if gitops.git(["check-ignore", "--", path], self.wt, check=False):
+            return "is ignored by git, so it would never be committed"
+        return ""
+
+    def grant(self, unit: Doc, answers: Dict[str, Answer]) -> Dict[str, Answer]:
+        """
+        Add the files the chosen options promise to the unit's list, and return the answers as the worker should
+        read them. Each file is checked again: one that became protected since the card was shown is not added, and
+        the answer says so. Nothing is added to a unit with no file limit.
+        """
+        out: Dict[str, Answer] = {}
+        for qid, a in answers.items():
+            if not a.adds_files:
+                out[qid] = a
+                continue
+            refused = {f: why for f, why in ((f, self.cannot_add(f)) for f in a.adds_files) if why}
+            good = [f for f in a.adds_files if f not in refused]
+            new = [f for f in good if unit["files"] and not gitops.match_any(f, unit["files"])]
+            if new:
+                unit["files"] = list(unit["files"]) + new
+                for i in unit["ids"]:
+                    rows = self.p.setdefault("granted", {}).setdefault(i, [])
+                    rows += [f for f in new if f not in rows]
+                self.log("Fix %s may also change %s: option %s of question %s (answered by: %s)." % (
+                    unit["id"], ", ".join(new), a.option_id, qid, a.source))
+                if a.source != "human":  # the merge gate lists what was added without asking
+                    listed = list(self.ctx.flow.data("fix_widened").get("rows") or [])
+                    listed.append({"role": "fixer", "files": new, "reason": "%s: %s" % (qid, a.text)})
+                    self.ctx.flow.set_data("fix_widened", {"rows": listed})
+                self.save()
+                self.ctx.flow.event("release", paths=new, stage=STAGE, via="answer", unit=str(unit["id"]), question=qid)
+            note = "".join(" The driver could not add %s: %s. Do not change it." % r for r in refused.items())
+            if note:
+                self.log("Fix %s:%s" % (unit["id"], note))
+            out[qid] = dataclasses.replace(a, adds_files=tuple(good), reason=(a.reason + note).strip())
         return out
 
     def prompt(self, unit: Doc) -> str:
@@ -434,8 +500,11 @@ class _Stage:
             u["asked"] = 0
             result = work.held_result("fixer", pend.get("session"), pend["questions"])
         elif pend.get("unit") == uid:
-            implement_stage.check_revisit(STAGE, questions.peek_answers(ctx, STAGE))
-            answers = questions.take_answers(ctx, STAGE)
+            peeked = questions.peek_answers(ctx, STAGE)
+            implement_stage.check_revisit(STAGE, peeked)
+            granted = self.grant(unit, peeked)  # saved before the batch is consumed, so a crash cannot lose it
+            prompt = self.prompt(unit)
+            answers = {**questions.take_answers(ctx, STAGE), **granted}
             answered, blocked = work.guard_blocked(
                 work.resume_worker, ctx, "fixer", pend.get("session"), prompt,
                 questions.answers_for_prompt(answers), unit["files"], message, "unit-%s-answers" % uid,
@@ -457,7 +526,8 @@ class _Stage:
                 raise work.question_cap_stop("implement", "the fix for %s kept asking questions instead of finishing"
                                              % uid, qs, u["asked"] - 1)
             auto, cards = questions.resolve(ctx, STAGE, qs, owner={
-                "unit": uid, "files": [str(f) for f in unit["files"]], "unit_ids": [uid]}, propose=True,
+                "unit": uid, "files": [str(f) for f in unit["files"]], "unit_ids": [uid],
+                "cannot_add": self.cannot_add}, propose=True,
                 repair=implement_stage.worker_repair(ctx, "fixer", result.session_id, prompt,
                                                      [str(f) for f in unit["files"]], message, "fix-unit-%s-repair" % uid))
             if cards:
@@ -466,6 +536,8 @@ class _Stage:
                 self.save()
                 return None
             p["pending"] = {}
+            auto = self.grant(unit, auto)
+            prompt = self.prompt(unit)
             result_new, blocked = work.guard_blocked(
                 work.resume_worker, ctx, "fixer", result.session_id, prompt,
                 questions.answers_for_prompt(auto), unit["files"], message, "unit-%s-answers" % uid,

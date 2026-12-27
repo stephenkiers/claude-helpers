@@ -243,9 +243,11 @@ def _test_edits(ctx: Ctx) -> List[str]:
 
 
 def _widened(ctx: Ctx) -> List[str]:
-    """Files a worker was given outside its list for one attempt without asking (#923)."""
+    """Files a worker was given outside its list for one attempt without asking (#923), and files an option the human did not
+    pick added to a fixer's list (#1473)."""
+    rows = list(ctx.flow.data("implement").get("widened") or []) + list(ctx.flow.data("fix_widened").get("rows") or [])
     return ["  - %s (%s): %s" % (", ".join(str(f) for f in w.get("files") or []), w.get("role"), w.get("reason") or "")
-            for w in ctx.flow.data("implement").get("widened") or [] if isinstance(w, dict)]
+            for w in rows if isinstance(w, dict)]
 
 
 def _panel_decided(ctx: Ctx) -> Tuple[List[panel_decided.PanelDecision], List[str]]:

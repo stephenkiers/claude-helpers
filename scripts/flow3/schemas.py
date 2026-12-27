@@ -75,6 +75,9 @@ QUESTION: Schema = _obj(
                     "risk": _STR,
                     # affects: other tickets this option changes, {issue, how}; optional; the driver keeps only issues in the flow's sibling set (questions.filter_affects)
                     "affects": _arr(_obj({"issue": _INT, "how": _TEXT})),
+                    # adds_files: files this option adds to the asking worker's allowed list; optional. Only the fix
+                    # stage grants them; the driver drops an option whose files it cannot add (questions.check_adds)
+                    "adds_files": _arr(_TEXT),
                 },
                 required=["id", "label", "consequence"],
             ),
