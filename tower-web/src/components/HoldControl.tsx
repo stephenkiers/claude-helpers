@@ -10,6 +10,7 @@ import {
   type HoldScope,
 } from "../types";
 import { CommandState } from "./CommandState";
+import { TicketTitle } from "./TicketTitle";
 
 interface Props {
   repo: string;
@@ -42,7 +43,7 @@ function TicketList(props: {
       <ul>
         {props.tickets.map((c) => (
           <li key={c.issue}>
-            #{c.issue} {c.title}
+            <TicketTitle variant="plain" issue={c.issue} title={c.title} />
           </li>
         ))}
       </ul>

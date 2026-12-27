@@ -1,6 +1,7 @@
 import { type ReactNode, useState } from "react";
 import { useCheckQueue, useFlow } from "../queries";
 import { issueUrlFromPr, prUrl, ticketHref } from "../links";
+import { useTicketRef } from "../ticketRef";
 import {
   formatAgo,
   formatExact,
@@ -14,7 +15,9 @@ import type {
 } from "../types";
 import { flowTestsLine } from "./CheckLineup";
 import { isReused, MakeRuleButton, ReusedAnswers } from "./EpicRules";
+import { PriorityBadge } from "./PriorityBadge";
 import { CheckLogView, StopActions, StopSummary } from "./StopDetail";
+import { TicketTitle } from "./TicketTitle";
 
 function Ago({ iso }: { iso: string | null | undefined }) {
   if (!iso) return null;
@@ -92,14 +95,12 @@ function LinkList({
               data-testid={`link-${kind}-${l.issue}`}
               className={l.met ? "line-through" : undefined}
             >
-              {href ? (
-                <a className="text-blue-700 underline" href={href}>
-                  #{l.issue}
-                </a>
-              ) : (
-                <span>#{l.issue}</span>
-              )}{" "}
-              {l.title}
+              <TicketTitle
+                variant="link"
+                issue={l.issue}
+                title={l.title ?? ""}
+                href={href}
+              />
               {l.stage ? (
                 <span className="text-slate-500"> ({l.stage})</span>
               ) : null}
@@ -216,6 +217,66 @@ function Calls({ calls }: { calls: FlowCall[] }) {
   );
 }
 
+/** The flow's heading and summary lines. Its own component so the ticket lookup runs once the flow has loaded. */
+function FlowHeader({
+  d,
+  repo,
+  hideTitle,
+  issueHref,
+  testsLine,
+  actions,
+}: {
+  d: Detail;
+  repo: string;
+  hideTitle: boolean;
+  issueHref: string | null;
+  testsLine: string | null;
+  actions: ReactNode;
+}) {
+  const ref = useTicketRef(d.repo || repo, d.issue);
+  return (
+    <header className="space-y-1">
+      <h3 className={hideTitle ? "sr-only" : "font-semibold"}>
+        <TicketTitle
+          variant="flow"
+          repo={d.repo}
+          issue={d.issue}
+          title={d.title}
+          href={issueHref}
+        />
+      </h3>
+      <p className="flex flex-wrap gap-x-3 text-sm text-slate-600">
+        <PriorityBadge
+          priority={d.priority}
+          reason={ref?.priority_reason}
+          testId="detail-priority"
+        />
+        <span data-testid="detail-state">
+          {d.stage} / {d.status}
+        </span>
+        <span data-testid="detail-in-state">
+          in this state {formatOptionalDuration(d.in_state_secs)}
+        </span>
+        <span data-testid="detail-total">
+          total {formatOptionalDuration(d.total_secs)}
+        </span>
+        <span data-testid="detail-cost">{usd(d.cost_usd ?? 0)}</span>
+      </p>
+      {testsLine ? (
+        <p data-testid="detail-tests" className="text-sm text-slate-600">
+          {testsLine}
+        </p>
+      ) : null}
+      {d.shutdown_skip && d.status !== "done" ? (
+        <p data-testid="detail-shutdown-skip" className="text-sm text-amber-800">
+          Not restarted after shutdown: {d.shutdown_skip}
+        </p>
+      ) : null}
+      {actions}
+    </header>
+  );
+}
+
 /** The whole detail of one flow. Used in the Board drawer and on /flow/<repo>/<flow>. */
 export function FlowDetail({
   repo,
@@ -261,43 +322,14 @@ export function FlowDetail({
   const stop = d.stop ?? null;
   return (
     <div data-testid="flow-detail" className="space-y-3">
-      <header className="space-y-1">
-        <h3 className={hideTitle ? "sr-only" : "font-semibold"}>
-          {d.repo}{" "}
-          {issueHref ? (
-            <a className="text-blue-700 underline" href={issueHref}>
-              #{d.issue}
-            </a>
-          ) : (
-            <span>#{d.issue}</span>
-          )}
-          : {d.title}
-        </h3>
-        <p className="flex flex-wrap gap-x-3 text-sm text-slate-600">
-          <span data-testid="detail-priority">{d.priority}</span>
-          <span data-testid="detail-state">
-            {d.stage} / {d.status}
-          </span>
-          <span data-testid="detail-in-state">
-            in this state {formatOptionalDuration(d.in_state_secs)}
-          </span>
-          <span data-testid="detail-total">
-            total {formatOptionalDuration(d.total_secs)}
-          </span>
-          <span data-testid="detail-cost">{usd(d.cost_usd ?? 0)}</span>
-        </p>
-        {testsLine ? (
-          <p data-testid="detail-tests" className="text-sm text-slate-600">
-            {testsLine}
-          </p>
-        ) : null}
-        {d.shutdown_skip && d.status !== "done" ? (
-          <p data-testid="detail-shutdown-skip" className="text-sm text-amber-800">
-            Not restarted after shutdown: {d.shutdown_skip}
-          </p>
-        ) : null}
-        {actions}
-      </header>
+      <FlowHeader
+        d={d}
+        repo={repo}
+        hideTitle={hideTitle}
+        issueHref={issueHref}
+        testsLine={testsLine}
+        actions={actions}
+      />
 
       <LinkList
         repo={d.repo || repo}

@@ -1,11 +1,14 @@
 import { cardPrompt, claudeCommand } from "../claudePrompts";
 import { PRIORITY_URGENT } from "../priority";
+import { useTicketRef } from "../ticketRef";
 import { formatWaited } from "../time";
 import type { NeedsEntry } from "../types";
 import { CopyFlowCommand } from "./CopyFlowCommand";
 import { IssueLink } from "./IssueLink";
+import { PriorityBadge } from "./PriorityBadge";
 import { PrioritySelect } from "./PrioritySelect";
 import { RepoPill } from "./RepoPill";
+import { TicketTitle } from "./TicketTitle";
 
 export function TicketHeader(props: {
   entry: NeedsEntry;
@@ -35,6 +38,7 @@ export function TicketHeader(props: {
     unsent,
   } = props;
 
+  const ref = useTicketRef(entry.repo, entry.issue);
   const tagText: string[] = [];
   if (entry.priority >= PRIORITY_URGENT) {
     tagText.push("Urgent");
@@ -82,12 +86,7 @@ export function TicketHeader(props: {
           >
             ▸
           </span>
-          <span
-            className="block min-w-0 truncate font-semibold"
-            title={entry.title}
-          >
-            {entry.title}
-          </span>
+          <TicketTitle variant="row" title={entry.title} />
         </span>
         <span className="block text-sm text-slate-500">
           {tagText.join(" · ")} · {summary}
@@ -96,6 +95,10 @@ export function TicketHeader(props: {
       </button>
       <div className="relative z-10 flex items-center gap-2">
         <RepoPill repo={entry.repo} color={color} />
+        <PriorityBadge
+          priority={entry.priority}
+          reason={ref?.priority_reason}
+        />
         <PrioritySelect
           repo={entry.repo}
           issue={entry.issue}

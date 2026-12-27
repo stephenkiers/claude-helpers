@@ -1,3 +1,4 @@
+import { ticketTitleText } from "./components/TicketTitle";
 import { PRIORITY_DEFAULT } from "./priority";
 import { ticketIndex, ticketKey } from "./ticketRef";
 import { needsYouKind } from "./ticketStatus";
@@ -195,9 +196,12 @@ export function createNotifier(): { update(snapshot: Snapshot): void } {
         const items = allNeeds(snapshot);
         for (const k of newNeedsKeys(prev, snapshot)) {
           const e = items.find((x) => keyOf(x) === k);
-          new Notification(`Tower: ${e?.title ?? k}`, {
+          const text = e
+            ? ticketTitleText(e)
+            : { title: k, label: " #" };
+          new Notification(`Tower: ${text.title}`, {
             tag: k,
-            body: `${e?.repo ?? ""} #${e?.issue ?? ""} needs you`,
+            body: `${text.label} needs you`,
           });
         }
       }

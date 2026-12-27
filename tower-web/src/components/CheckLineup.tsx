@@ -11,6 +11,7 @@ import { qk, useCheckLimits, useCheckQueue } from "../queries";
 import { formatDuration } from "../time";
 import type { CheckLimit, CommandRecord, LineupTicket, MoveTo } from "../types";
 import { COMMAND_POLL_MS, isTerminal } from "../useCommand";
+import { TicketTitle } from "./TicketTitle";
 
 const SOURCE_TEXT: Record<string, string> = {
   env: "environment variable",
@@ -383,13 +384,13 @@ export function CheckLineup({
                   {t.state === "running" ? "running" : `#${t.position}`}
                 </span>
                 {t.flow ? (
-                  <a
-                    className="text-blue-700 underline"
+                  <TicketTitle
+                    variant="lineup"
+                    issue={t.flow.issue}
+                    name={t.flow.name}
+                    title={t.flow.title}
                     href={flowUrl(t.flow.repo, t.flow.name)}
-                  >
-                    {t.flow.issue !== null ? `#${t.flow.issue}` : t.flow.name}
-                    {t.flow.title ? ` ${t.flow.title}` : ""}
-                  </a>
+                  />
                 ) : (
                   <span>
                     {t.label || "check"}{" "}
