@@ -44,7 +44,8 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple, cast
 
-from scripts.flow3 import config, entries, gitops, heal, mustdo, plan_interfaces, prompts, questions, record, schemas, spec_weaken, voice
+from scripts.flow3 import (config, entries, gitops, heal, human_steps, mustdo, plan_interfaces, prompts, questions, record,
+                           schemas, spec_weaken, voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import common
 from scripts.flow3.steps import implement as implement_stage
@@ -331,7 +332,8 @@ class _Stage:
         return prompts.render("fix_unit", items=body, allowed=allowed,
                               protected=work.list_text(work.protected_paths(self.ctx, role="fixer")),
                               interfaces=plan_interfaces.interfaces_text(plan_interfaces.plan_of(self.ctx)),
-                              directions=voice.directions_text(self.ctx.flow))
+                              directions=voice.directions_text(self.ctx.flow),
+                              human_results=human_steps.results_block(self.ctx.flow))
 
     def run_unit(self, unit: Doc) -> bool:
         """Run one unit. True when the stage parked for the human."""

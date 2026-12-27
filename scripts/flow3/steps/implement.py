@@ -17,8 +17,8 @@ import re
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
-from scripts.flow3 import (config, entries, gitops, heal, plan_interfaces, prompts, questions, record, repoconfig,
-                           schemas, spec_weaken, voice)
+from scripts.flow3 import (config, entries, gitops, heal, human_steps, plan_interfaces, prompts, questions, record,
+                           repoconfig, schemas, spec_weaken, voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import work
 from scripts.flow3.types import Answer, CallResult, CallSpec, CheckRun, FlowStop, StageResult
@@ -96,7 +96,8 @@ def _unit_prompt(ctx: Ctx, plan: Dict[str, Any], unit: Dict[str, Any],
         steps="\n".join("%d. %s" % (n, s) for n, s in enumerate(unit.get("steps") or [], 1)) or "(none)",
         acceptance=_acceptance_text(plan, unit), interfaces=plan_interfaces.interfaces_text(plan),
         protected=work.list_text(work.protected_paths(ctx, role="implementer")), directions=voice.directions_text(ctx.flow),
-        handoffs=_handoffs_text(handoffs or [], str(unit["id"])))
+        handoffs=_handoffs_text(handoffs or [], str(unit["id"])),
+        human_results=human_steps.results_block(ctx.flow))
 
 
 def _heal_count(ctx: Ctx) -> int:
