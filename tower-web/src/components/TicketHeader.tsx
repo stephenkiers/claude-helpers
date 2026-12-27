@@ -1,16 +1,11 @@
 import { cardPrompt, claudeCommand } from "../claudePrompts";
 import { PRIORITY_URGENT } from "../priority";
+import { formatWaited } from "../time";
 import type { NeedsEntry } from "../types";
 import { CopyFlowCommand } from "./CopyFlowCommand";
 import { IssueLink } from "./IssueLink";
 import { PrioritySelect } from "./PrioritySelect";
 import { RepoPill } from "./RepoPill";
-
-function waited(secs: number): string {
-  if (secs < 90) return `${Math.round(secs)}s`;
-  if (secs < 5400) return `${Math.round(secs / 60)}m`;
-  return `${(secs / 3600).toFixed(1)}h`;
-}
 
 export function TicketHeader(props: {
   entry: NeedsEntry;
@@ -58,7 +53,7 @@ export function TicketHeader(props: {
   // A vanished (read-only) row says so in the header, which shows even while the row is collapsed.
   const waiting = readOnly
     ? "no longer waiting"
-    : `waiting ${waited(entry.waiting_secs)}`;
+    : `waiting ${formatWaited(entry.waiting_secs)}`;
   let summary = "";
   if (entry.kind === "question") {
     const n = entry.cards.length;

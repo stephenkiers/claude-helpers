@@ -5,7 +5,7 @@ import { OrchestratorControl } from "../components/OrchestratorControl";
 import { REPO_COLORS, type RepoColor } from "../components/repoColors";
 import { useRepoControls } from "../mutations";
 import { useInvalidateSnapshot, useLiveSnapshot } from "../queries";
-import { formatDuration } from "../time";
+import { formatAgoFrom } from "../time";
 import {
   type CommandRecord,
   isReadable,
@@ -27,13 +27,6 @@ function liveFlowCount(snap: Snapshot, repo: string): number {
 function openCommandCount(records: CommandRecord[] | undefined): number {
   return (records ?? []).filter((c) => OPEN_COMMAND_STATUSES.has(c.status))
     .length;
-}
-
-function ago(iso: string | null): string {
-  if (!iso) return "never";
-  const ms = Date.parse(iso);
-  if (Number.isNaN(ms)) return iso;
-  return `${formatDuration((Date.now() - ms) / 1000)} ago`;
 }
 
 function stateLabel(state: OrchestratorState | undefined): string {
@@ -124,7 +117,7 @@ function Card(props: {
         </div>
         <div>
           <dt className="inline text-slate-500">Last tick: </dt>
-          <dd className="inline">{ago(state?.last_tick ?? null)}</dd>
+          <dd className="inline">{formatAgoFrom(state?.last_tick ?? null, Date.now())}</dd>
         </div>
         {state?.last_error && (
           <div className="text-red-700">Last error: {state.last_error}</div>

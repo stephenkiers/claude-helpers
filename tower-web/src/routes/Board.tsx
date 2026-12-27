@@ -5,6 +5,7 @@ import { CheckLineup } from "../components/CheckLineup";
 import { FlowDetail } from "../components/FlowDetail";
 import { HoldControl } from "../components/HoldControl";
 import { PrioritySelect } from "../components/PrioritySelect";
+import { flowUrl } from "../links";
 import { useLiveSnapshot } from "../queries";
 import { SearchBox } from "../components/SearchBox";
 import { type BoardItem, isHeld, TicketCard } from "../components/TicketCard";
@@ -428,7 +429,7 @@ export function Board() {
             <>
               <a
                 className="text-sm text-blue-700 underline"
-                href={`/flow/${encodeURIComponent(open.repo)}/${encodeURIComponent(open.flow)}`}
+                href={flowUrl(open.repo, open.flow)}
               >
                 Open as a page
               </a>

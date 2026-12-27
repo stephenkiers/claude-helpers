@@ -6,6 +6,7 @@ import {
   moveCheck,
   setCheckLimit,
 } from "../api";
+import { flowUrl } from "../links";
 import { qk, useCheckLimits, useCheckQueue } from "../queries";
 import { formatDuration } from "../time";
 import type { CheckLimit, CommandRecord, LineupTicket, MoveTo } from "../types";
@@ -384,7 +385,7 @@ export function CheckLineup({
                 {t.flow ? (
                   <a
                     className="text-blue-700 underline"
-                    href={`/flow/${encodeURIComponent(t.flow.repo)}/${encodeURIComponent(t.flow.name)}`}
+                    href={flowUrl(t.flow.repo, t.flow.name)}
                   >
                     {t.flow.issue !== null ? `#${t.flow.issue}` : t.flow.name}
                     {t.flow.title ? ` ${t.flow.title}` : ""}

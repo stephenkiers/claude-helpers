@@ -1,6 +1,11 @@
 import { type ReactNode, useState } from "react";
 import { useCheckQueue, useFlow } from "../queries";
-import { formatAgo, formatDuration, formatExact } from "../time";
+import { issueUrlFromPr, prUrl, ticketHref } from "../links";
+import {
+  formatAgo,
+  formatExact,
+  formatOptionalDuration,
+} from "../time";
 import type {
   FlowDetail as Detail,
   FlowCall,
@@ -22,11 +27,6 @@ function Ago({ iso }: { iso: string | null | undefined }) {
 
 function usd(n: number): string {
   return `$${n.toFixed(2)}`;
-}
-
-function dur(secs: number | null | undefined, estimated = false): string {
-  if (secs === null || secs === undefined) return "";
-  return `${estimated ? "~" : ""}${formatDuration(secs)}`;
 }
 
 function Copy({ text, label }: { text: string; label: string }) {
@@ -67,33 +67,6 @@ function Section({
   );
 }
 
-function prUrl(pr: Detail["pr"]): string | null {
-  if (typeof pr === "string") return pr || null;
-  if (pr && typeof pr === "object" && typeof pr.url === "string") return pr.url;
-  return null;
-}
-
-/** https://github.com/<owner>/<repo>/issues/<n>, derived from the PR link; null when there is none. */
-function issueUrl(pr: string | null, issue: number): string | null {
-  const m = pr
-    ? /^(https:\/\/github\.com\/[^/]+\/[^/]+)\/pull\//.exec(pr)
-    : null;
-  return m ? `${m[1]}/issues/${issue}` : null;
-}
-
-/** The linked ticket's flow page, else its GitHub issue when the repo key is <owner>.<name> or issue_url_base is known. */
-function linkHref(
-  repo: string,
-  link: TicketLink,
-  issueUrlBase: string | null = null,
-): string | null {
-  if (link.has_flow)
-    return `/flow/${encodeURIComponent(repo)}/${encodeURIComponent(link.flow ?? String(link.issue))}`;
-  if (issueUrlBase) return `${issueUrlBase}/issues/${link.issue}`;
-  const m = /^([^.]+)\.(.+)$/.exec(repo);
-  return m ? `https://github.com/${m[1]}/${m[2]}/issues/${link.issue}` : null;
-}
-
 function LinkList({
   repo,
   kind,
@@ -112,7 +85,7 @@ function LinkList({
     <Section title={title} testid={`links-${kind}`}>
       <ul>
         {links.map((l) => {
-          const href = linkHref(repo, l, issueUrlBase ?? null);
+          const href = ticketHref(repo, l, issueUrlBase ?? null);
           return (
             <li
               key={l.issue}
@@ -175,7 +148,7 @@ function Checks({
                 </span>
                 <span>{c.mode}</span>
                 <span className="text-slate-500">
-                  {dur(c.duration_secs, c.duration_estimated)}
+                  {formatOptionalDuration(c.duration_secs, c.duration_estimated)}
                 </span>
                 {c.waited ? (
                   <span className="text-xs text-slate-500">
@@ -229,7 +202,7 @@ function Calls({ calls }: { calls: FlowCall[] }) {
                 >
                   <td>{r.role}</td>
                   <td>{r.model}</td>
-                  <td>{dur(r.duration_secs)}</td>
+                  <td>{formatOptionalDuration(r.duration_secs)}</td>
                   <td>{r.turns ?? ""} turns</td>
                   <td>{usd(r.cost_usd)}</td>
                   <td>{r.ok ? "ok" : "failed"}</td>
@@ -283,7 +256,7 @@ export function FlowDetail({
   const checks = d.checks ?? [];
   const waits = d.waits ?? [];
   const pr = prUrl(d.pr ?? null);
-  const issueHref = issueUrl(pr, d.issue);
+  const issueHref = issueUrlFromPr(pr, d.issue);
   const nowIdx = stages.reduce((last, s, i) => (s.end === null ? i : last), -1);
   const stop = d.stop ?? null;
   return (
@@ -306,9 +279,11 @@ export function FlowDetail({
             {d.stage} / {d.status}
           </span>
           <span data-testid="detail-in-state">
-            in this state {dur(d.in_state_secs)}
+            in this state {formatOptionalDuration(d.in_state_secs)}
           </span>
-          <span data-testid="detail-total">total {dur(d.total_secs)}</span>
+          <span data-testid="detail-total">
+            total {formatOptionalDuration(d.total_secs)}
+          </span>
           <span data-testid="detail-cost">{usd(d.cost_usd ?? 0)}</span>
         </p>
         {testsLine ? (
@@ -406,7 +381,7 @@ export function FlowDetail({
                 </div>
                 <div>
                   {s.end === null ? "running " : ""}
-                  {dur(
+                  {formatOptionalDuration(
                     s.duration_secs ??
                       (s.start
                         ? Math.max(0, (Date.now() - Date.parse(s.start)) / 1000)
