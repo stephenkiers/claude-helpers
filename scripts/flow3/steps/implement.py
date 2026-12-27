@@ -375,6 +375,8 @@ class _Stage:
         if not wanted or d.get("edits_done"):
             return False
         if d["phase"] == "waiting_edits":
+            if questions.put_back_typed(ctx, STAGE, {str(p["qid"]) for p in d["pending_edits"]}.__contains__):
+                return True
             answers = questions.take_answers(ctx, STAGE)
             self._settle_edits(answers)
             return False
@@ -507,8 +509,11 @@ class _Stage:
             if not apply:
                 entry["kept"] = True  # the human kept the test: work.protected_paths guards it from now on (#812)
             d["test_edits"].append(entry)
-            record.journal(ctx.flow, "Edit to %s %s." % (p["file"], "applied after approval" if apply
-                                                           else "not applied; the test is unchanged"))
+            did = "applied after approval" if apply else "not applied; the test is unchanged"
+            if ans is not None and ans.option_id == questions.GO_AHEAD:
+                # Agreeing to another plan does not approve this edit; the plan reaches the units as a direction.
+                did += ". You agreed to this instead: %s" % ans.plan_instead
+            record.journal(ctx.flow, "Edit to %s %s." % (p["file"], did.rstrip(".")))
         d["pending_edits"] = []
         d["edits_done"] = True
         d.pop("edit_base", None)
@@ -614,10 +619,14 @@ class _Stage:
         message = "flow3 #%d unit %s: %s" % (ctx.issue, uid, unit.get("title"))
         if pend.get("kind") == "judge" and pend.get("unit") == uid:
             return self._after_judge_answers(unit)
-        if pend.get("kind") == "worker" and pend.get("unit") == uid:
+        if pend.get("kind") == "worker" and pend.get("unit") == uid and pend.get("questions"):
+            # The last run stopped at the question-round cap with these still open: ask them, on a fresh budget.
+            u["asked"] = 0
+            result = work.held_result("implementer", pend.get("session"), pend["questions"])
+        elif pend.get("kind") == "worker" and pend.get("unit") == uid:
             check_revisit(STAGE, questions.peek_answers(ctx, STAGE))
             answers = questions.take_answers(ctx, STAGE)
-            result, blocked = work.guard_blocked(
+            answered, blocked = work.guard_blocked(
                 work.resume_worker, ctx, "implementer", pend.get("session"), prompt,
                 questions.answers_for_prompt(answers), unit["files"], message, "unit-%s-answers" % uid,
                 # done_when reads u['base']; it is set by `u['base'] = gitops.head_sha(self.wt)`
@@ -625,7 +634,7 @@ class _Stage:
                 done_when=lambda: work.unit_files_touched(ctx, unit["files"], str(u.get("base") or "")))
             if blocked:
                 return self._blocked(unit, blocked, final)
-            result = cast(CallResult, result)
+            result = cast(CallResult, answered)
             d["pending"] = {}
         else:
             u["base"] = gitops.head_sha(self.wt)
@@ -638,10 +647,12 @@ class _Stage:
                 return self._blocked(unit, stop, final)
         while work.needs_answers(result):
             u["asked"] += 1
+            qs = work.asked_questions(result)
             if u["asked"] > MAX_QUESTION_ROUNDS:
-                raise FlowStop("implement", "unit %s kept asking questions instead of finishing" % uid,
-                               tried=["answered %d rounds of questions" % (u["asked"] - 1)])
-            qs = [q for q in (result.output or {}).get("questions") or [] if isinstance(q, dict)]
+                d["pending"] = {"kind": "worker", "unit": uid, "session": result.session_id, "questions": qs}
+                self.save()
+                raise work.question_cap_stop("implement", "unit %s kept asking questions instead of finishing" % uid,
+                                             qs, u["asked"] - 1)
             auto, cards = questions.resolve(
                 ctx, STAGE, qs, owner=self._owner(unit), propose=True,
                 repair=worker_repair(ctx, "implementer", result.session_id, prompt, [str(f) for f in unit["files"]],
@@ -650,6 +661,7 @@ class _Stage:
                 d["pending"] = {"kind": "worker", "unit": uid, "session": result.session_id}
                 self.park("waiting_unit")
                 return True
+            d["pending"] = {}
             result_new, blocked = work.guard_blocked(
                 work.resume_worker, ctx, "implementer", result.session_id, prompt,
                 questions.answers_for_prompt(auto), unit["files"], message, "unit-%s-answers" % uid,
@@ -914,6 +926,9 @@ class _Stage:
         return self._apply_judge_answers(unit, auto)
 
     def _after_judge_answers(self, unit: Dict[str, Any]) -> bool:
+        qid = str(self.d["pending"]["qid"])
+        if questions.put_back_typed(self.ctx, STAGE, lambda q: q == qid):
+            return True
         # A human answered the judge's card, so this resume begins a fresh attempt. The budget counts the
         # automatic rounds since the last human ruling; a stop at the cap is not a dead end for a human
         # who resumes the flow after it. (Nothing is parked at a cap stop, so that resume goes through run().)
@@ -950,9 +965,14 @@ class _Stage:
             for f in row["files"]:
                 d["test_edits"].append({"file": f, "verdict": "weakens", "reason": row["reason"],
                                         "applied": str(f) in partial})
-            self._fix_code(unit, str(pend.get("failure") or "(none)"),
-                           "The spec tests are red. The human ruled the test right, so the code must satisfy it as "
-                           "written: %s" % row["reason"])
+            if ans is not None and ans.option_id == questions.GO_AHEAD:
+                lead = ('The spec tests are red. Asked about the test, the person said: "%s". They agreed to this plan: '
+                        "%s\nCarry that plan out in the code. The test files stay as they are. What the judge said of the "
+                        "test: %s" % (ans.text, ans.plan_instead, row["reason"]))
+            else:
+                lead = ("The spec tests are red. The human ruled the test right, so the code must satisfy it as "
+                        "written: %s" % row["reason"])
+            self._fix_code(unit, str(pend.get("failure") or "(none)"), lead)
         d["pending"] = {}
         d["phase"] = "units"
         self.save()
@@ -1301,6 +1321,11 @@ def _settle_blocked_card(ctx: Ctx, stage: "_Stage", answers: Optional[Dict[str, 
             ctx.flow.event("release", paths=files, stage=STAGE, via="card")
             record.journal(ctx.flow, "Released for one attempt (card): %s." % ", ".join(files))
             return True
+    if ans is not None and choice == questions.GO_AHEAD:
+        # Nothing is released. The agreed plan is a direction, so the attempt that starts now is told it.
+        record.journal(ctx.flow, "Nothing was released for the blocked file(s). The stage tries again with the plan you "
+                                 "agreed to: %s" % ans.plan_instead)
+        return False
     raise _rebuilt_stop(pend)
 
 
@@ -1324,6 +1349,10 @@ def run(ctx: Ctx) -> StageResult:
     result: Optional[StageResult] = None
     try:
         if stage.d.get("blocked_card"):
+            qid = str(stage.d["blocked_card"].get("qid"))
+            if questions.put_back_typed(ctx, STAGE, lambda q: q == qid):
+                result = StageResult("needs_human", {})
+                return result
             released = _settle_blocked_card(ctx, stage) or released
         try:
             result = _body(stage)

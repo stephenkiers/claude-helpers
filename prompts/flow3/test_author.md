@@ -61,3 +61,5 @@ Set `status` to `done` when every behaviour has a test, `partial` if you ran out
 left in `remaining`), or `needs_answers` if a behaviour is too unclear to test (put each question in
 `questions`, each with options, a recommendation, and `impact`: one sentence, in business terms, on what the human gains or risks depending on the answer, not what the code does). Put a short plain-words account of what you wrote in `summary`, and fill `over_budget_reason` only
 when the budget left a behaviour untested.
+
+An answer in the person's own words is the decision. Follow it. If you disagree, doubt it, or cannot tell what it means for your work, do not override or ignore it: return a question (status needs_answers, in `questions`) that quotes their words and says what you would do instead.

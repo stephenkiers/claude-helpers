@@ -49,6 +49,7 @@ MODELS: Dict[str, str] = {
     "proposer": "sonnet",
     "voice": "sonnet",
     "reposer": "sonnet",
+    "free_text_reader": "sonnet",
     "pr_text": "haiku",
     "finding_summary": "sonnet",
 }
@@ -95,6 +96,7 @@ LIMITS: Dict[str, Tuple[int, int]] = {
     "proposer": (15, 300),
     "voice": (6, 300),
     "reposer": (20, 600),
+    "free_text_reader": (20, 600),
     "pr_text": (6, 180),
     "finding_summary": (6, 180),
 }

@@ -2,12 +2,14 @@
 `python3 -m scripts.testctl guard --base <rev> [--reasons <path>] [--config <json>] [--json] [--inform]`
 `python3 -m scripts.testctl mutation [--paths ...] [--budget-min 30] [--new] [--report [RUN_FILE]]`
 `python3 -m scripts.testctl sweep [--level scan|mechanical|full] (--repo <path> | --all) [--max N] [--no-check]`
+`python3 -m scripts.testctl time --repo <path> [--cmd '<runner> {file}'] [--glob G] [--out <tsv>] [--no-queue]`
 
 `guard` reports what this branch adds to the test suite against the per-ticket caps (see guard.py). `scan`
 classifies every unit at a revision, for timing the scan and sampling precision. `mutation` runs (or continues) the
 periodic mutation run and prints its report (see mutation.py); `mutation --report` only prints the newest report.
 `sweep` is the cleanup command for any repo: `scan` prints one table and writes nothing, `mechanical` tidies the
-tests on a new local branch and never pushes (see sweep.py).
+tests on a new local branch and never pushes (see sweep.py). `time` runs every test file on its own, records wall and
+child CPU per file, and flags the files that wait or set the time of a parallel run (see timing.py).
 """
 import argparse
 import json
@@ -15,7 +17,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
-from scripts.testctl import guard, mutation, sweep
+from scripts.testctl import guard, mutation, sweep, timing
 from scripts.testctl.inventory import GitError
 
 
@@ -65,10 +67,26 @@ def main(argv: Optional[List[str]] = None) -> int:
     w.add_argument("--no-deps", action="store_true",
                    help="skip deps ensure in the new worktree (it refuses a worktree outside the repo's worktree parent)")
     w.add_argument("--json", action="store_true", help="scan rows as JSON")
+    time_help = "serial per-file wall and CPU timing; flags waiting and floor-setting files"
+    t = sub.add_parser("time", help=time_help, description=time_help)
+    t.add_argument("--repo", required=True)
+    t.add_argument("--cmd", dest="file_cmd", help="shell command for one file, with a {file} placeholder "
+                                                  "(default: this Python, then {file})")
+    t.add_argument("--glob", default=timing.DEFAULT_GLOB, help="test files, relative to --repo (default %(default)s)")
+    t.add_argument("--jobs", type=int, default=1, help="only 1 is supported")
+    t.add_argument("--timeout", type=float, default=timing.DEFAULT_TIMEOUT, help="seconds per file (default 600)")
+    t.add_argument("--cores", type=int, help="cores for the floor threshold (default: this machine's)")
+    t.add_argument("--out", type=Path, help="TSV outside --repo; an existing one is resumed "
+                                            "(default ~/.claude/testctl/time/<owner>.<name>/<time>.tsv)")
+    t.add_argument("--force", action="store_true", help="continue an --out written with another configuration")
+    t.add_argument("--no-queue", action="store_true", help="do not take a turn of the repo's check queue")
     args = ap.parse_args(argv)
 
     if args.cmd == "mutation":
         return _mutation(args)
+    if args.cmd == "time":
+        return timing.run(Path(args.repo), args.file_cmd, args.glob, args.jobs, args.timeout, args.cores, args.out,
+                          force=args.force, queue=not args.no_queue)
     if args.cmd == "sweep":
         return sweep.main(args.level, args.repo, args.all, args.max, run_check=not args.no_check,
                           worktree_dir=args.worktree_dir, as_json=args.json, queue=not args.no_queue,
