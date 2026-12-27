@@ -141,6 +141,8 @@ def snapshot(repo: str) -> Dict[str, Any]:
             continue
         if item is not None and item[0] == "stops":
             row["stop_cls"] = item[1].get("cls")  # the Board tells a parked (held) stop from one to act on
+            if item[1].get("cls") == "not_fit":  # the Board's card shows the same "not for flow3" tag
+                row["suitability"] = item[1].get("suitability") or {}
         out["flows"].append(row)
         if item is not None:
             out[item[0]].append(item[1])

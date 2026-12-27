@@ -235,6 +235,9 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
                     resume_command=str(stop.get("resume_command") or ""),
                     last_answer=last_human_answer(events, stop_event_at) if stop_event_at else "")
         item["dirty_protected"] = record.protected_dirty(flow, item["dirty"])
+        if item["cls"] == "not_fit":
+            # The check's view: looks-like, reason, suggestion and the copy prompt (built in code, see record.not_fit_view).
+            item["suitability"] = record.not_fit_view(flow) or {}
         return ("stops", item)
     if row["status"] == "running":
         return _dead_driver_item(flow, row, events, base, now or datetime.now(timezone.utc))
@@ -558,7 +561,11 @@ def render(data: Dict[str, Any]) -> str:
     for s in stops:
         out.append("  #%s %s (stopped %s, score %s)" % (s["issue"], s["title"], s["since"][:19], s.get("score", 0)))
         out.append("    class: %s" % s["cls"])
-        out.append("    why:   %s" % s["reason"])
+        if s["cls"] == "not_fit":
+            # Not a resume: the choices are run anyway, remove, or edit the ticket and run again.
+            out += ["    " + line if line else "" for line in record.not_fit_lines(s.get("suitability"), int(s["issue"]), DRIVER)]
+        else:
+            out.append("    why:   %s" % s["reason"])
         out.append("    evidence: %s" % (s["evidence"] or "none recorded"))
         tail = s.get("log_tail") or []
         if tail:
@@ -566,7 +573,8 @@ def render(data: Dict[str, Any]) -> str:
             out += ["      %s" % line for line in tail[-8:]]
         if s.get("stale"):
             out.append("    note: %s" % record.STALE_NOTE)
-        out.append("    resume: %s" % s["resume_command"])
+        if s["cls"] != "not_fit":
+            out.append("    resume: %s" % s["resume_command"])
     if not stops:
         out.append("  (none)")
     if hidden_line:

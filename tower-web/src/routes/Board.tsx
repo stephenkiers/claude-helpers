@@ -11,7 +11,12 @@ import { type BoardItem, isHeld, TicketCard } from "../components/TicketCard";
 import { Timeline } from "../components/Timeline";
 import { BANDS, band, toPriority } from "../priority";
 import { matchesQuery, type SearchFields } from "../search";
-import { isReadable, type Snapshot, type UnreadableFlowRow } from "../types";
+import {
+  isNotFit,
+  isReadable,
+  type Snapshot,
+  type UnreadableFlowRow,
+} from "../types";
 
 const COLUMNS = [
   "needs_action",
@@ -94,6 +99,7 @@ function buildItems(snap: Snapshot): BoardItem[] {
         held: r.held_by ?? [],
         shutdownSkip: r.shutdown_skip,
         stopCls: (r as { stop_cls?: string }).stop_cls,
+        suitability: r.suitability ?? null,
         ...links(rrepo, r.issue),
       });
     }
@@ -157,6 +163,7 @@ function boardFields(i: BoardItem): SearchFields {
     epic: i.epic,
     requires: i.requires?.map((r) => r.issue),
     required_by: i.requiredBy,
+    not_fit: isNotFit(i),
   };
 }
 

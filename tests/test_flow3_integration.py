@@ -371,7 +371,9 @@ h.test_result("C: a red base stops with class base-red and exit 2",
               rc == 2 and stop.get("cls") == "base-red" and status_of(RED_REPO, 1) == "stopped", out[-800:] + err + str(stop))
 rc, out, err = call(["stop-screen", "1", "--repo", RED_REPO])
 h.test_result("C: stop-screen explains the base-red stop", rc == 0 and "base-red" in out and "Resume:" in out, out)
-h.test_result("C: no model call ran for a red base", invocations() == [], str(invocations())[:300])
+# The suitability check (#1291) is one small model call made before the worktree exists; it is the only call allowed.
+red_calls = [r for r in invocations() if r.get("role") != "suitability"]
+h.test_result("C: no model call ran for a red base, other than the suitability check", red_calls == [], str(red_calls)[:300])
 
 # ---- Scenario D: send back from the merge gate -------------------------------------------------------
 script(plan_calls() + work_calls("4") + review_finding_calls("4"))

@@ -25,6 +25,7 @@ FAILURE_CLASSES: Tuple[str, ...] = (
 STOP_CLASSES: Tuple[str, ...] = (
     "limit", "runner", "environment", "conflict", "check", "implement", "permission", "protected",
     "base-red", "budget", "merge-contended", "merge", "dependency", "config", "human", "held", "split",
+    "not_fit",
 )
 
 # What a failure class becomes once its heal budget is spent. "check-flaky" and "cleanup" never stop.

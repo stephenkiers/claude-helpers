@@ -144,6 +144,14 @@ class Gateway:
                         stdin_bytes=("%s: %s\n" % (card, option)).encode(), env_extra=self._prio(priority),
                         timeout=self.answer_timeout)
 
+    def run_anyway(self, repo: str, issue: int, text_sha: str, priority: Optional[int] = None) -> Dict[str, Any]:
+        """Record an override for a not_fit flow bound to the judged text hash, then resume it (flow3 refuses a stale hash)."""
+        return self._go(["run-anyway", str(issue), "--text-sha", text_sha], env_extra=self._prio(priority))
+
+    def remove_not_fit(self, repo: str, issue: int) -> Dict[str, Any]:
+        """Move a stopped not_fit flow aside (flow3 refuses any other flow)."""
+        return self._go(["remove", str(issue)])
+
     def merge(self, repo: str, issue: int, action: str, notes: str,
               priority: Optional[int] = None, expect_head: Optional[str] = None) -> Dict[str, Any]:
         if action == "merge":

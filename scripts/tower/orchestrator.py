@@ -626,6 +626,24 @@ class Orchestrator:
         self._receipt(cid, kind, target or 0, out, output="\n".join(printed.strip().splitlines()[-10:])[-1000:])
         return out
 
+    def _not_fit_command(self, cid: str, kind: str, p: dict[str, Any]) -> dict[str, Any]:
+        """Run anyway or remove a not_fit flow through flow3, with a receipt. flow3 does the refusing.
+
+        A refusal from flow3 (a stale hash, a flow that is not stopped as not_fit) is a non-zero exit, so it
+        is recorded as an error receipt, never raised.
+        """
+        issue = p["issue"]
+        try:
+            if kind == "run_anyway":
+                prio = tickets.priority_of(self.repo, issue)
+                out = self._gw(self.gateway.run_anyway, self.repo, issue, p["text_sha"], priority=prio)
+            else:
+                out = self._gw(self.gateway.remove_not_fit, self.repo, issue)
+        except Exception as exc:  # the receipt is still written, so the human sees what happened
+            out = {"ok": False, "error": _one_line(exc)}
+        self._receipt(cid, kind, issue, out)
+        return out
+
     def _handle(self, cmd: dict[str, Any]) -> dict[str, Any]:
         kind, p, cid = cmd.get("kind"), cmd.get("payload") or {}, str(cmd.get("id"))
         commands.validate(kind, p)
@@ -653,6 +671,8 @@ class Orchestrator:
             return self._make_rule(cid, p)
         elif kind in ("hold", "release"):
             return self._hold_command(cid, kind, p)
+        elif kind in ("run_anyway", "remove_not_fit"):
+            return self._not_fit_command(cid, kind, p)
         elif kind in GATEWAY_KINDS:
             issue = p["issue"]
             prio = tickets.priority_of(repo, issue)

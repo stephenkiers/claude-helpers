@@ -41,6 +41,8 @@ MODELS: Dict[str, str] = {
     "fix_review": "sonnet",
     "resolver": "sonnet",
     "epic_matcher": "sonnet",
+    # Reads a ticket once at the start and says whether flow3 should build it (suitability.py).
+    "suitability": "sonnet",
     "card_matcher": "sonnet",
     "dup_judge": "haiku",
     "fact_scout": "haiku",
@@ -88,6 +90,8 @@ LIMITS: Dict[str, Tuple[int, int]] = {
     "fix_review": (20, 600),
     "resolver": (10, 300),
     "epic_matcher": (10, 300),
+    # One ticket, no tools: a reading and a short answer.
+    "suitability": (3, 120),
     "card_matcher": (10, 300),
     "dup_judge": (6, 120),
     "fact_scout": (15, 300),
