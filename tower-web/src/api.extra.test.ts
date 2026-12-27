@@ -1,15 +1,14 @@
 import { beforeEach, vi } from "vitest";
 import { captureToken, registerRepo, TOKEN_KEY } from "./api";
 
-// `python3 -m scripts.tower up` prints http://127.0.0.1:<port>/#<token> (a bare fragment, fixed by the CLI's tests).
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   window.location.hash = "";
 });
 
+// `python3 -m scripts.tower up` prints http://127.0.0.1:<port>/#<token> (a bare fragment, fixed by the CLI's tests).
 test("captureToken accepts the bare-fragment token that tower up prints", () => {
-  localStorage.clear();
   window.location.hash = "#abc-XYZ_9";
   captureToken();
   expect(localStorage.getItem(TOKEN_KEY)).toBe("abc-XYZ_9");
