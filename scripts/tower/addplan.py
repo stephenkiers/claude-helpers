@@ -249,3 +249,25 @@ def build(repo: str, issue: int, provider: Any, *, title: Optional[str] = None, 
             "accept": [payload(n, sources[n]) for n in ordered],
             "decline": [] if epic else [payload(issue, dict.fromkeys(given, "given"))], "warnings": warnings,
             "incomplete": incomplete}
+
+
+def check_requires(repo: str, issue: int, requires: list[int]) -> list[int]:
+    """Refuse a ``requires`` replacement for ``issue`` that could not be queued; return its current requires.
+
+    ValueError for an unknown ticket, a launched or done one (same wording as ``tickets.set_requires``), or a
+    cycle against the registry plus pending adds. Nothing is written.
+    """
+    known = _known(repo)
+    row = known.get(issue)
+    if row is None:
+        raise ValueError(f"#{issue} is not recorded in {repo}")
+    state = row.get("state")
+    if state == "launched":
+        raise ValueError(f"issue {issue} is already launched; changing its requirements would not stop it "
+                         f"(hold it with: tower hold {issue} --repo <repo>)")
+    if state == "done":
+        raise ValueError(f"issue {issue} is already done")
+    graph = {n: [d for d in r.get("requires") or [] if isinstance(d, int)] for n, r in known.items()}
+    graph[issue] = [int(n) for n in requires]
+    _check_cycle(graph, issue)
+    return [d for d in row.get("requires") or [] if isinstance(d, int)]

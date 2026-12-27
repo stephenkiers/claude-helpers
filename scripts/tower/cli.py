@@ -48,7 +48,7 @@ class _Parser(argparse.ArgumentParser):
 def _build_parser() -> argparse.ArgumentParser:
     p = _Parser(prog="tower", description="Tower: a local control surface over flow3 orchestrators.")
     sub = p.add_subparsers(dest="cmd", parser_class=_Parser,
-                           metavar="{up,add,hold,release,status,timings,token}")
+                           metavar="{up,add,requires,hold,release,status,timings,token}")
     up = sub.add_parser("up", help="serve the web UI and run one orchestrator per repo (dry run unless --live)")
     up.add_argument("--port", type=int, default=DEFAULT_PORT, help="port on 127.0.0.1 (default %(default)s)")
     up.add_argument("--live", action="store_true", help="really run flow3 commands")
@@ -70,6 +70,11 @@ def _build_parser() -> argparse.ArgumentParser:
     add.add_argument("--title", default=None)
     add.add_argument("--yes", action="store_true",
                      help="queue the open requirements and apply the GitHub links without asking")
+    rq = sub.add_parser("requires", help="replace a queued ticket's requirements")
+    rq.add_argument("issue", type=int)
+    rq.add_argument("--repo", default=None, help="repo name (required)")
+    rq.add_argument("--on", default=None, help="comma-separated issue numbers this one waits for")
+    rq.add_argument("--none", action="store_true", help="clear its requirements")
     for verb, text in (("hold", "queue a hold: flows in scope park at their next stage boundary"),
                        ("release", "queue the release of a hold")):
         cmd = sub.add_parser(verb, help=text)
@@ -261,6 +266,46 @@ def _cmd_add(args: argparse.Namespace, out: IO[str]) -> int:
     return 0
 
 
+def _issues_text(nums: list[int]) -> str:
+    return "(none)" if not nums else ", ".join("#%d" % n for n in nums)
+
+
+def _cmd_requires(args: argparse.Namespace, out: IO[str]) -> int:
+    """Queue a replacement of a queued ticket's requirements, after checking it could be queued."""
+    if not args.repo:
+        raise _UsageError("requires needs --repo")
+    if sum([args.on is not None, bool(args.none)]) != 1:
+        raise _UsageError("give exactly one of --on A,B or --none")
+    if args.none:
+        new: list[int] = []
+    else:
+        new = _issue_list(args.on, "--on")
+        if not new:
+            raise _UsageError("--on needs at least one issue number; use --none to clear")
+    payload: dict[str, Any] = {"issue": args.issue, "requires": new}
+    commands.validate("set_requires", payload)  # refuse bad input before anything is queued
+    old = addplan.check_requires(args.repo, args.issue, new)
+    provider = addplan.provider_for(args.repo)
+    if provider is None:
+        if new:
+            out.write("warning: no issue provider for %s; issue numbers were not checked\n" % args.repo)
+    else:
+        for n in new:
+            if n in old:
+                continue
+            try:
+                found = provider.get_issue(n)
+            except Exception as exc:  # not-found and gh failures both refuse: nothing is queued
+                raise ValueError("#%d could not be looked up: %s; nothing was queued "
+                                 "(retry when the provider is reachable)" % (n, one_line(exc))) from None
+            if found is None:
+                raise ValueError("#%d could not be looked up: not found; nothing was queued "
+                                 "(retry when the provider is reachable)" % n)
+    out.write("#%d requires: %s -> %s\n" % (args.issue, _issues_text(old), _issues_text(new)))
+    out.write("%s\n" % commands.submit(args.repo, "set_requires", payload, ttl_secs=None))
+    return 0
+
+
 def _cmd_hold_release(args: argparse.Namespace, kind: str, out: IO[str]) -> int:
     """Queue a hold or release for one scope (a ticket, an epic group or the whole repo)."""
     if not args.repo:
@@ -290,6 +335,7 @@ def _planned(args: argparse.Namespace, payload: dict[str, Any], out: IO[str]) ->
     provider = addplan.provider_for(args.repo)
     if provider is None:
         if not args.epic:
+            out.write("warning: no issue provider for %s; body requirements were not read\n" % args.repo)
             return [payload]
         if not payload["requires"]:
             raise ValueError("--epic needs an issue provider to find sub-issues, or --requires")
@@ -449,6 +495,8 @@ def main(argv: Optional[Sequence[str]] = None, *, make_server: Optional[Callable
             return _cmd_up(args, out, make_server, gateway_factory)
         if args.cmd == "add":
             return _cmd_add(args, out)
+        if args.cmd == "requires":
+            return _cmd_requires(args, out)
         if args.cmd in ("hold", "release"):
             return _cmd_hold_release(args, args.cmd, out)
         if args.cmd == "status":
