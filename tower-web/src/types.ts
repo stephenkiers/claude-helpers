@@ -76,7 +76,7 @@ export type Suitability =
 export function isNotFit(
   entry: { suitability?: Suitability | null } | null | undefined,
 ): entry is { suitability: Suitability } {
-  return !!entry && !!entry.suitability;
+  return !!entry?.suitability?.state;
 }
 
 /** A whole number 0-100 (scripts/flow3/tickets.py); higher runs first. */
