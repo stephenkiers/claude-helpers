@@ -16,7 +16,6 @@ import {
 import { insertAtRank, useInFlight } from "../inflight";
 import { PRIORITY_URGENT } from "../priority";
 import { matchesQuery, type SearchFields } from "../search";
-import { PRIORITY_URGENT } from "../priority";
 import { ticketIndex, ticketKey } from "../ticketRef";
 import { ENTRY_STATUS, KEY_OF_KIND, needsYouKind } from "../ticketStatus";
 import type { NeedsEntry, Snapshot, TicketRow as TicketRowData } from "../types";
