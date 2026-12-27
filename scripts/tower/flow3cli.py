@@ -81,6 +81,10 @@ class Gateway:
         return self._go(["resume", repo, str(issue), "--detach"] + (["--auto"] if auto else []),
                         env_extra=self._prio(priority))
 
+    def abandon(self, repo: str, issue: int) -> Dict[str, Any]:
+        """`flow3 abandon`: put a stopped flow away (Tower's confirmed Put away, #1394). flow3 refuses any other."""
+        return self._go(["abandon", str(issue), "--repo", repo])
+
     def commit_resume(self, repo: str, issue: int, priority: Optional[int] = None) -> Dict[str, Any]:
         return self._go(["resume", repo, str(issue), "--commit", "--detach"],
                         env_extra=self._prio(priority))

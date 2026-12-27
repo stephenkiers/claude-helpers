@@ -59,6 +59,7 @@ KINDS: dict[str, tuple[str, ...]] = {
     "release_resume": ("issue",),
     "commit_resume": ("issue",),
     "commit_release_resume": ("issue",),
+    "abandon": ("issue",),
     "add": ("issue", "title"),
     "set_priority": ("issue", "priority"),
     "set_requires": ("issue", "requires"),

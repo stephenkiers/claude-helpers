@@ -982,6 +982,7 @@ and branch are left in place, and a new `run` for the issue reuses them, so it s
 For a fresh start from the base, first remove them: `git worktree remove <path>` and `git branch -D <branch>`
 (`abandon` prints each of these commands that still applies, with the real path: `git worktree remove` only if the
 worktree still exists, and `git branch -D` only if the branch exists in the flow's repo). Only a stopped flow can be abandoned.
+Tower's Needs you offers it as **Put away** on a finished stop, after confirmation (#1394).
 
 `merged-elsewhere <issue> [--repo R | --repo-root PATH] [--branch B] [--pr N] [--quiet]` records a PR that was merged
 outside flow3 (by hand, or by another tool) and marks the flow done. It checks the PR itself through the provider and

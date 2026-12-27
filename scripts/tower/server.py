@@ -435,6 +435,8 @@ class TowerApp:
             repo_t0 = timings.clock()
             try:  # one repo's bad state must not take the whole board down
                 snap = reader.snapshot(repo)
+                # The saved issue states (never a GitHub call here): Needs you leaves finished work out (#1394).
+                snap["issue_states"] = orchestrator.saved_issue_states(repo)
                 rows = _with_links(repo, [t for t in tickets.load(repo) if isinstance(t, dict)],
                                    snap.get("flows") or [])
                 by_issue = {t.get("issue"): t for t in rows}
@@ -498,6 +500,7 @@ class TowerApp:
             "by_status": by_status,
             "needs_top": len(queue.get("top") or []),
             "needs_rest": sum(n for kinds in rest.values() for n in kinds.values()),
+            "needs_finished": len(queue.get("finished") or []),
             "stale": sum(1 for rs in flows.values() for r in rs if r.get("stale")),
         }
         paused: Dict[str, bool] = {}

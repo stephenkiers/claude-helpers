@@ -1,0 +1,53 @@
+import type { NeedsEntry, Snapshot } from "../types";
+import { PutAway } from "./PutAway";
+
+/**
+ * Entries that are parked but do not wait on you (#1394): finished work (issue closed, pull request
+ * already merged). Shown collapsed under the Needs you list and never counted in it.
+ */
+export function SetAsideList(props: {
+  snapshot: Snapshot;
+  entries: NeedsEntry[] | undefined;
+  title: string;
+  testId: string;
+  /** Whether each entry offers Put away. */
+  putAway?: boolean;
+}) {
+  const { snapshot, title, testId, putAway } = props;
+  const entries = (props.entries ?? []).filter(
+    (e) => snapshot.view.repos[e.repo]?.shown !== false,
+  );
+  if (entries.length === 0) return null;
+  return (
+    <details
+      className="rounded border border-slate-200 p-2"
+      data-testid={testId}
+    >
+      <summary className="cursor-pointer text-sm text-slate-600">
+        {title} ({entries.length})
+      </summary>
+      <ul className="mt-2 space-y-3">
+        {entries.map((e) => (
+          <li
+            key={`${e.repo}#${e.issue}`}
+            className="space-y-1"
+            data-testid={`${testId}-${e.repo}-${e.issue}`}
+          >
+            <p className="text-sm">
+              <span className="text-slate-500">
+                {e.repo} #{e.issue}
+              </span>{" "}
+              {e.title}
+            </p>
+            {e.group_why ? (
+              <p className="text-xs text-slate-600">{e.group_why}</p>
+            ) : null}
+            {putAway ? (
+              <PutAway repo={e.repo} issue={e.issue} info={e.put_away} />
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}

@@ -202,6 +202,8 @@ queued ticket has a requirement no done flow meets, and saves the result to
 fails, the orchestrator logs a warning and treats every requirement it could not check as unmet, so a
 ticket never launches early. The launcher never launches a ticket while a requirement is unmet, including when that requirement's flow has stopped.
 A met requirement stays on the row; the board strikes it through.
+The same lookup also covers the issue of every flow that is waiting on you (stopped, waiting for an answer or
+at the merge gate), so Needs you can tell finished work apart from work that still needs you (#1394).
 
 `--related` lists issues that are related but impose no order. It never affects launching and is not
 part of the cycle check; adding a ticket whose requirements would form a cycle is refused.
@@ -517,6 +519,14 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   merge, send back and stop; a conflicting one offers update from main instead of merge. The repo chips at
   the top hide a repo's items: a hidden repo is never shown, counted or notified, whatever its priority, stops
   and orchestrator banner included. Each tab has a search box to find a ticket by number, text or state.
+- **Finished.** An entry whose issue is closed (from the saved issue states above), or a stop of class
+  `merge` whose reason says the pull request is already merged, is finished work: it is not a row in Needs
+  you and is not counted, but is listed in a collapsed **Finished** group under the list with the reason. An
+  issue whose state is unknown stays in the list. A finished stop has a **Put away** button that asks for
+  confirmation and then runs `flow3 abandon` through the orchestrator. Nothing is put away by itself. A
+  finished question, merge gate or dead driver cannot be abandoned; the group says why and shows a
+  `merged-elsewhere` command to copy. `GET /api/snapshot` carries these entries in `needs.finished` and their
+  count in `counts.needs_finished`.
 - **Board.** One column per stage (queued, worktree, plan, spec tests, implement, review, fix, ship,
   merge gate, done, stopped), one card per ticket, with the time in its current state counting
   live. Change a ticket's priority from its card (presets urgent 100, high 65, normal 30, low 10; any other number shows as is); the priority filter picks a band (100 urgent, 65-99 high, 30-64 normal, 0-29 low); open a card to see its timeline of state changes.

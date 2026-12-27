@@ -26,7 +26,8 @@ apply only to Tower-sourced rows (``source == "tower"``). The tickets live in fl
 Requirements: a queued ticket starts only when every issue it ``requires`` is met, meaning its flow is
 ``done`` or its issue is closed. Issue states come from one batched lookup per tick (``issue_states``, by
 default the repo's flow3 provider), asked only for requirements of live tickets that no done flow already
-meets, and not at all when there are none. A failed lookup is logged and leaves those requirements unmet
+meets, epic issues, and the issues of flows waiting on the human (``WAITING_STATUSES``, so Needs you can set
+a closed issue's card aside, #1394), and not at all when there are none. A failed lookup is logged and leaves those requirements unmet
 (fail closed). The result is saved to ``$TOWER_HOME/<repo>/issue_states.json`` for the server, which never
 calls GitHub itself (``saved_issue_states``).
 
@@ -82,7 +83,10 @@ LAUNCH_GRACE_SECS = 300
 # In live mode, record any flow dir that has no registry row every this many ticks (about 1 min at a
 # 5 s poll). A flow started while the registry lock was held gets no row at creation; this recovers it.
 BACKFILL_EVERY_TICKS = 12
-GATEWAY_KINDS = ("resume", "release_resume", "commit_resume", "commit_release_resume", "reply", "answer_option", "merge")
+GATEWAY_KINDS = ("resume", "release_resume", "commit_resume", "commit_release_resume", "reply", "answer_option", "merge",
+                 "abandon")
+# Flow statuses that may wait on the human; their issues' states are looked up each tick (#1394).
+WAITING_STATUSES = ("stopped", "waiting_human", "merge_gate")
 log = logging.getLogger("tower")
 
 
@@ -683,6 +687,8 @@ class Orchestrator:
             try:
                 if kind == "resume":
                     out = self._gw(self.gateway.resume, repo, issue, priority=prio)
+                elif kind == "abandon":  # Put away (#1394): flow3 refuses any flow that is not stopped
+                    out = self._gw(self.gateway.abandon, repo, issue)
                 elif kind == "commit_resume":
                     out = self._gw(self.gateway.commit_resume, repo, issue, priority=prio)
                 elif kind == "release_resume":
@@ -738,7 +744,9 @@ class Orchestrator:
 
     def _lookup_states(self, rows: list[dict[str, Any]], flows: list[dict[str, Any]],
                        now: datetime) -> dict[int, str]:
-        """One batched issue-state lookup for the requirements of live tickets no done flow meets.
+        """One batched issue-state lookup for the requirements of live tickets no done flow meets, the epics,
+        and the issue of every flow that waits on the human (stopped, waiting or at the merge gate), so Needs
+        you can set finished work aside without a GitHub call of its own (#1394).
 
         No call when there are none. A raised lookup is logged and returns cached result briefly (back off,
         do not demote). The result, or the error, is saved for the server when it differs from what is saved.
@@ -752,6 +760,8 @@ class Orchestrator:
                           if isinstance(n, int) and not isinstance(n, bool) and n not in merged)
             if tk.get("kind") == "epic":
                 wanted.add(tk["issue"])  # an epic closed elsewhere is done
+        wanted.update(f["issue"] for f in flows if f.get("status") in WAITING_STATUSES
+                      and isinstance(f.get("issue"), int) and not isinstance(f.get("issue"), bool))
         states: dict[int, str] = {}
         error: Optional[str] = None
         if wanted:

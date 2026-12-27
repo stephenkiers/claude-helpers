@@ -8,6 +8,7 @@ export type CommandKind =
   | "release_resume"
   | "commit_resume"
   | "commit_release_resume"
+  | "abandon"
   | "add"
   | "close_epic"
   | "set_priority"
@@ -242,6 +243,20 @@ export interface NeedsEntry {
   last_answer?: string;
   /** Set on a not_fit stop entry: why flow3 will not run it. */
   suitability?: Suitability | null;
+  /** scripts/tower/needs.py `group_of`: needs (waits on you), finished (work already done) or waiting. */
+  group?: NeedsGroup;
+  /** Why an entry is finished or waiting, in plain words. */
+  group_why?: string;
+  /** Whether Put away (flow3 abandon) can stop this flow; if not, why and the command to copy instead. */
+  put_away?: PutAway;
+}
+
+export type NeedsGroup = "needs" | "finished" | "waiting";
+
+export interface PutAway {
+  can: boolean;
+  why: string;
+  command: string;
 }
 
 /** GET /api/merge-gate, from scripts/tower/mergecard.py `build`. */
@@ -394,6 +409,7 @@ export interface CommandPayloads {
   release_resume: { issue: number };
   commit_resume: { issue: number };
   commit_release_resume: { issue: number };
+  abandon: { issue: number };
   add: {
     issue: number;
     title: string;
@@ -478,6 +494,10 @@ export interface Snapshot {
     top: NeedsEntry[];
     rest: Record<string, Record<string, number>>;
     entries?: NeedsEntry[];
+    /** Entries whose work is already finished (issue closed, PR already merged): not counted as needing you. */
+    finished?: NeedsEntry[];
+    /** Entries waiting on something other than you (another ticket): not counted as needing you. */
+    waiting?: NeedsEntry[];
   };
   counts: Record<string, unknown>;
   /** Optional: true when the gateway only records commands instead of running flow3. */

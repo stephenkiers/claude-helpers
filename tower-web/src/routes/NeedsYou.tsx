@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { OrchestratorNotice } from "../components/OrchestratorNotice";
 import { SearchBox } from "../components/SearchBox";
+import { SetAsideList } from "../components/SetAsideList";
 import { TicketRow } from "../components/TicketRow";
 import { type Drafts, isPicked } from "../drafts";
 import { groupByEpic } from "../epicGroups";
@@ -316,6 +317,13 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
             ],
           )
         : matchingOrSent.map(row)}
+      <SetAsideList
+        snapshot={snapshot}
+        entries={snapshot.needs.finished}
+        title="Finished"
+        testId="needs-finished"
+        putAway
+      />
       {flights.size > 0 && (
         <section aria-label="In progress" className="text-sm text-slate-600">
           <h2 className="text-xs font-semibold uppercase text-slate-500">
