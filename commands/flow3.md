@@ -64,6 +64,17 @@ Pass the human's arguments through to the driver as they typed them. The surface
 - `overrule <issue> <question> <option> --reason TEXT`
 - `stop-screen <issue>`, `why <issue> <query>`
 - `abandon <issue>`: put a stopped flow away (its record is moved, not deleted). Only when the human asks.
+  Its human-step record is moved with it.
+- `step list|sync|done|drop|reopen|confirm|prompt <issue> [<step id>] [--confirmed] [--reason TEXT] [--outcome finished|not_happening] [--keep ID ...] [--build build|steps_only|dont_build]`:
+  human steps (ADR-0032). `list` and `sync` read the issue again and add new steps; they never complete or remove one.
+  `done` reads the result from stdin, through a quoted heredoc, and never takes it on the command line. `drop`,
+  `reopen` and `confirm` are refused in a Claude session; only the person runs them. `prompt` prints the Do it
+  with Claude prompt for one step. Only when the human asks for these, except as the rule below allows.
+  - **Run `step done <issue> <step id> --confirmed` only right after the user says yes to that step**, in this
+    session, to the step's own description and what to bring back. Never on your own initiative, never on a
+    previous answer, and never for a step the user did not confirm. flow3 cannot verify the yes; the step records
+    that it came from a confirmed Claude session.
+  - Never run `step done` without `--confirmed`, and never answer the panel (`step confirm`) for the human.
 - `merged-elsewhere <issue> [--repo R | --repo-root P] [--branch B] [--pr N] [--quiet]`: record that the flow's PR was merged outside flow3 (by hand, or by another tool) and mark the flow done. It checks the PR itself and asks the provider for its state. The PR is `--pr N`, else the flow's recorded PR; if neither is known the flow is left in place (exit 3). `--branch B` is only a safety check: it refuses a flow that records a different branch. `/cleanup` runs this only when its HEAD-SHA check says the branch was merged, and passes the PR number that check verified as `--pr`. Otherwise it leaves the flow in place, says so, and prints the command to run later. It closes the flow only if that PR is merged. Exit codes: 0 closed, or nothing to do (already done, or no flow for the issue); 3 left in place, with a reason and the command to run later; 1 error. The flow stays in `status`: its stage and status both become done; the previous stage and status are kept in the `merged_elsewhere` data (`previous_stage`, `previous_status`) and in the events.jsonl row; there is no undo command. Post-merge commands are listed as not run, never run. It works for a flow whose worktree is already gone, so it is how to clear any flow whose PR was merged by hand. It records a merge that already happened; it never answers a merge gate on the human's behalf (`merge <issue> --merge` is still the only way through the gate, and this command does not replace it). `--quiet` suppresses only the no-flow and already-done lines. `/cleanup` closes flow3 records only through this command, which checks the PR itself. `/cleanup` never deletes or moves a flow record, and never edits one directly. A flow closed this way carries `merged_elsewhere` data, not `merge` data.
 
 With no arguments, run `inbox` and show it.

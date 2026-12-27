@@ -78,6 +78,13 @@ ticket kind, looks-like, reason, suggestion, copy prompt, text hash), built by `
 **Naming.** This is the suitability check. It is never called a fit check: `fit` is only one of its
 verdicts, and the check judges whether a flow suits the ticket, not whether the ticket fits a repo.
 
+## Amendment — human steps (ADR-0032)
+
+ADR-0032 amends this ADR. An errand ticket (`human_action`, or a `mixed` ticket with a human part) now offers
+its human steps as a checklist instead of only a card. A checklist-only body skips the check and gets the
+panel. The `has_human_steps` check card is replaced by the steps panel. The verdict table above is otherwise
+unchanged.
+
 ## Consequences
 
 - A ticket that cannot succeed as a flow stops before any build spend, and it stays visible rather than

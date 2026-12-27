@@ -142,6 +142,16 @@ The stop classes, all of them, as `STOP_CLASSES` lists them today:
 - `not_fit`: the suitability check judged the ticket not something to run in flow3 (experiment,
   investigation, or human action). A deliberate non-failure stop: never healed, a person's decision to
   run it anyway or remove it (ADR-0031).
+- `waiting_human`: a human step is open at the gate the flow has reached (ADR-0032). Its kind names the step, so
+  Tower can show "your turn". A person's errand, never a failure: nothing heals it, and only the person's action
+  on the step (done, drop, or a confirmed Claude session's done) or a sync that adds steps moves it on. Only
+  `before_build` steps block the build gate; a `before_merge` step blocks the merge gate; steps-only blocks the
+  build gate on every open step.
+
+Driver results for human steps (`scripts/flow3/driver.py`): a `worktree` stage that finishes with
+`steps_only` set is done and ends the flow (`Action('finish')`); a `merge` stage that finishes with
+`human_steps` set is a `merge_gate` stage, so Merge stays off until every open step is done or dropped.
+Pasted results are kept out of events, journals, receipts and every external write (ADR-0032).
 
 Every failure is classified by `heal.py` before anything else happens:
 

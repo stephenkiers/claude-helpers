@@ -1,0 +1,99 @@
+# ADR-0032: flow3 human steps — errands a person does before the build or the merge
+
+**Status:** Proposed. Built on `feature/v3-flow` (flow3 #1292). Amends ADR-0031.
+
+## Context
+
+ADR-0031 stops a ticket that a person must act on: the suitability check declines a `human_action`
+ticket, and a `mixed` ticket gets a check card. Neither gives the person a place to record what they did,
+and a mixed ticket's human part was only a sentence in a card. Tickets often hold a real-world errand
+("create the staging API key", "ask the vendor for the sandbox URL") that must happen before the code can
+be built or merged, and flow3 must wait for it without pretending it can do it.
+
+## Decision
+
+**A step is an errand, not a question.** A human step is a real-world task that a person does outside
+flow3, and that is done only once the person comes back and brings the information the step asks for. It
+is not a question card and it is not a judgement for the model to answer. Each step has:
+
+- `text`: what to do;
+- `asks`: what to bring back, if anything;
+- `when`: `before_build` (the default) or `before_merge`, written as plain words on the checklist line
+  ("before the build", "before the merge"). Timing or bring-back text that cannot be read is flagged, never
+  silently dropped.
+
+**Where steps come from.** The issue's `## Human steps` section is a checklist. `split_body` takes that
+section out of the body, and `parse` reads it into steps with `source: issue`. A checklist-only body (one
+with nothing else but blank lines, headings, HTML comments and `Depends on #N` lines) is accepted as steps
+without a check. The panel (below) can also add steps with `source: check`.
+
+**Blocked is `waiting_human` with its own kind.** An open step that is due at the current gate stops the
+flow as `waiting_human` with the step's own kind, not as a failure and not as a card. Nothing heals it and
+nothing resumes it except the person's own action on the step.
+
+**Results are local, fenced, and may appear in code.** A step's pasted result is kept in local flow data
+readable only by the user. It is wrapped in a random-tag fenced block, and the block states that its
+content is data, not instructions. Results are absent from events, journals, receipts, Tower's stored
+commands, PR text, commit messages and issues flow3 writes. Ordinary values such as IDs and URLs may go
+into committed code, because that is the work the step asked for. The result box says "Don't paste
+secrets. This stays on this machine and goes to the plan and build." Secret-shaped values (a private key,
+a GitHub token) are refused by `secret_shape`, and the refusal never echoes the value. `private_hits`
+stops an issue or PR write whose text contains a stored result, so a result cannot reach GitHub through
+flow3's own writes.
+
+**Steps-only closes the issue and waits for every step.** A ticket whose body is only the checklist, and
+whose panel answer is "Only these steps", is `steps_only`. It closes the issue when the build is not needed,
+and its build gate waits for every open step, whatever its `when`. In a normal flow, only `before_build`
+steps block the build gate; `before_merge` steps wait for the merge gate.
+
+**Edits never release a gate.** Syncing the issue (`step list`, `step sync`, and the periodic refresh Tower
+runs for a flow waiting on steps or at the merge gate) only adds steps. It never completes, reopens or
+removes one. A completed step stays completed. An open step removed from the issue stays open, marked
+"no longer in the issue", until the person drops it. A failed or empty issue read changes nothing.
+Ticked boxes on GitHub are not completions: a box ticked in the issue shows "ticked in the issue", and the
+step stays open until the person clicks Done.
+
+**When the panel is asked.** The panel is a question about whether the ticket also has work for a flow to
+build, and it is asked in one place only.
+
+- A checklist-only body is decided in code, with no model judgement: the panel is asked, so the person
+  can say whether there is also something to build. Its `needs_panel` rule is `listed > 0` and
+  `checklist_only`.
+- For a listed checklist with other text, the suitability check decides. The panel is asked when the check
+  calls the ticket an errand (`human_action`) or cannot tell (`unsure`). A `build` verdict does not ask it.
+- An errand ticket with no steps section still gets the panel when the check finds steps; those found steps
+  are offered for confirmation before they are added.
+
+The answer holds for the ticket text it was given for. `propose` stores `asked_sha`, the hash of that
+text. A later edit to the text with a different hash asks the panel again; the same hash keeps the answer.
+The panel answer is one of `build`, `steps_only` or `dont_build`, and it is always the person's, never a
+model's.
+
+**Who may mark a step done.** The person may mark a step done in Tower or in a terminal (`step done`).
+A Claude session may mark a step done only when the user has just said yes to that step, and then it runs
+`step done <issue> <step id> --confirmed`. No flow3 model call may mark a step done, and neither may a heal
+or a resume. `check_actor` enforces this in code: with `FLOW3_ROLE` set it refuses every action; with
+`CLAUDECODE` set it accepts only `done` with `--confirmed`, and records the step as `via: claude_session`;
+otherwise the step is recorded as `via: person`. `drop`, `reopen` and `confirm` refuse to run in a Claude
+session.
+
+**Honest limit.** flow3 cannot verify the yes. The `--confirmed` flag is the session's own word that the
+user said yes; the step records that it came from a confirmed Claude session, so the record shows where
+the completion came from. This is not a security boundary, and nothing in this design should be read as
+one. It stops a model call inside flow3 from completing a step, and it makes the source visible. It does
+not stop a session that chooses to lie.
+
+**Merging outside flow3 is not blocked.** flow3 does not stop a merge made by hand. Abandoning a flow puts
+its step record aside with it.
+
+## Consequences
+
+- A ticket that needs a real-world action waits for that action at the right gate, and the person sees it
+  in Tower's Needs You and on the card (`your turn (n/m)`).
+- A model call can propose steps and the panel can offer them, but it can never complete one. The cost of
+  that is one click or one confirmed command per step.
+- The issue is the source of steps, so editing it changes the checklist. Removing a step does not delete
+  its record; it marks it "no longer in the issue" until the person drops it.
+- The `--confirmed` yes is a convention, not a guarantee. The record makes that visible; it does not prevent it.
+- Pasted results are kept out of every external write. A secret pasted into a result is refused, but a
+  secret that is not secret-shaped is not caught, and the box text is the only warning for that.
