@@ -8,10 +8,11 @@ import { PrioritySelect } from "../components/PrioritySelect";
 import { flowUrl } from "../links";
 import { useLiveSnapshot } from "../queries";
 import { SearchBox } from "../components/SearchBox";
-import { type BoardItem, isHeld, TicketCard } from "../components/TicketCard";
+import { type BoardItem, TicketCard } from "../components/TicketCard";
 import { Timeline } from "../components/Timeline";
 import { BANDS, band, toPriority } from "../priority";
 import { matchesQuery, type SearchFields } from "../search";
+import { needsYouKind } from "../ticketStatus";
 import { isReadable, type Snapshot, type UnreadableFlowRow } from "../types";
 
 const COLUMNS = [
@@ -30,17 +31,8 @@ const COLUMNS = [
 ] as const;
 const COLUMN_LABEL: Record<string, string> = { needs_action: "Needs action" };
 const DAY = 86400;
-/** Statuses that wait on the human ("Needs me only"); ready_to_close is an epic's ticket state. */
-const NEEDS_ME = new Set([
-  "waiting_human",
-  "merge_gate",
-  "stopped",
-  "ready_to_close",
-]);
-
-/** A held ticket is not waiting on the human: it waits on the hold, so it is not pinned or counted. */
-const waitsOnHuman = (i: BoardItem) =>
-  i.status !== null && NEEDS_ME.has(i.status) && !isHeld(i);
+/** Whether the ticket waits on the human, by the server's needs_you ("Needs me only"). */
+const waitsOnHuman = (i: BoardItem) => i.needsYou !== null;
 
 /** The pinned column: every ticket waiting on the human (question, merge gate or stop). */
 const columnOf = (i: BoardItem) => (waitsOnHuman(i) ? "needs_action" : i.stage);
@@ -71,6 +63,11 @@ function buildItems(snap: Snapshot): BoardItem[] {
           .map((t) => t.issue),
     };
   };
+  // The live ticket row for an issue (the lookup skips removed rows).
+  const liveRow = (repo: string, issue: number) =>
+    (snap.tickets?.[repo] ?? []).find(
+      (t) => t.issue === issue && t.state !== "removed",
+    );
   for (const [repo, rows] of Object.entries(snap.flows)) {
     for (const r of rows) {
       if (!isReadable(r)) continue;
@@ -78,6 +75,7 @@ function buildItems(snap: Snapshot): BoardItem[] {
       running.add(`${rrepo}-${r.issue}`);
       // A split flow is finished: its sub-tickets carry the work, so it is no card on the board.
       if (r.split_into && r.split_into.length > 0) continue;
+      const stopCls = (r as { stop_cls?: string }).stop_cls;
       items.push({
         // One issue can have several flow dirs (a redo, a relaunch): key on the flow name.
         key: `${rrepo}/${r.name}`,
@@ -94,7 +92,13 @@ function buildItems(snap: Snapshot): BoardItem[] {
         baseSecs: r.in_state_secs ?? 0,
         held: r.held_by ?? [],
         shutdownSkip: r.shutdown_skip,
-        stopCls: (r as { stop_cls?: string }).stop_cls,
+        stopCls,
+        needsYou: needsYouKind(liveRow(rrepo, r.issue), {
+          status: r.status,
+          held_by: r.held_by,
+          shutdown_skip: r.shutdown_skip,
+          stop_cls: stopCls,
+        }),
         ...links(rrepo, r.issue),
       });
     }
@@ -102,8 +106,11 @@ function buildItems(snap: Snapshot): BoardItem[] {
   for (const [repo, rows] of Object.entries(snap.tickets ?? {})) {
     for (const t of rows) {
       const ready = t.kind === "epic" && t.state === "ready_to_close";
-      if (!ready && (t.state !== "queued" || running.has(`${repo}-${t.issue}`)))
-        continue;
+      const notRunning = !running.has(`${repo}-${t.issue}`);
+      const queued = t.state === "queued" && notRunning;
+      // A ticket the server says needs a human, with no flow in `running` (a launch failure), also gets a card.
+      const needsCard = t.needs_you === true && notRunning;
+      if (!ready && !queued && !needsCard) continue;
       items.push({
         key: `${repo}-queued-${t.issue}`,
         repo,
@@ -112,7 +119,11 @@ function buildItems(snap: Snapshot): BoardItem[] {
         epic: t.epic,
         priority: toPriority(t.priority),
         created: t.added,
-        status: ready ? "ready_to_close" : null,
+        status: ready
+          ? "ready_to_close"
+          : queued
+            ? null
+            : (t.registry_state ?? null),
         isEpic: t.kind === "epic",
         stage: "queued",
         flow: null,
@@ -122,6 +133,7 @@ function buildItems(snap: Snapshot): BoardItem[] {
         requiredBy: t.required_by ?? [],
         held: t.held_by ?? [],
         shutdownSkip: t.shutdown_skip,
+        needsYou: needsYouKind(t),
       });
     }
   }

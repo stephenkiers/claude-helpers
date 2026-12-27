@@ -1,8 +1,10 @@
 import { useState } from "react";
 import { formatDuration } from "../time";
+import { needsYouLabel } from "../ticketStatus";
 import {
   type Hold,
   isPlacedHold,
+  type NeedsYouKind,
   type Priority,
   type RequirementLink,
 } from "../types";
@@ -35,21 +37,8 @@ export interface BoardItem {
   shutdownSkip?: string;
   /** A stopped flow's stop class; "held" means it parked on a hold. */
   stopCls?: string;
-}
-
-/**
- * Whether a hold keeps this card from waiting on the human. A shutdown's hold does not take a
- * question, merge gate or real stop away from them; only a placed hold does.
- */
-export function isHeld(item: BoardItem): boolean {
-  const heldBy = item.held ?? [];
-  if (heldBy.some(isPlacedHold)) return true;
-  const onHuman =
-    item.status === "merge_gate" ||
-    item.status === "waiting_human" ||
-    item.status === "ready_to_close" ||
-    (item.status === "stopped" && item.stopCls !== "held");
-  return heldBy.length > 0 && !onHuman;
+  /** Why a human is needed on this card, or null; from the server's needs_you (see ticketStatus.ts). */
+  needsYou: NeedsYouKind | null;
 }
 
 export function TicketCard({
@@ -76,6 +65,9 @@ export function TicketCard({
     (h) => h.scope === holdScope && h.target === item.issue,
   );
   const done = item.stage === "done" || item.status === "done";
+  const needs = item.needsYou;
+  // A launch failure with no flow reads "launch failed" alone.
+  const launchFailed = item.flow === null && item.status === "launch_failed";
   const card = (
     <button
       type="button"
@@ -127,20 +119,14 @@ export function TicketCard({
             Not restarted: {item.shutdownSkip}
           </span>
         ) : null}
-        {!isHeld(item) &&
-        (item.status === "stopped" ||
-          item.status === "merge_gate" ||
-          item.status === "waiting_human") ? (
+        {needs !== null && needs !== "information" ? (
           <span
             data-testid={`need-${id}`}
-            className={`rounded px-1 ${item.status === "stopped" ? "bg-amber-100 text-amber-800" : "bg-blue-100 text-blue-800"}`}
+            className={`rounded px-1 ${needs === "problem" ? "bg-amber-100 text-amber-800" : "bg-blue-100 text-blue-800"}`}
           >
-            {item.status === "stopped"
-              ? "stopped"
-              : item.status === "merge_gate"
-                ? "merge gate"
-                : "question"}{" "}
-            · {item.stage.replace("_", " ")}
+            {launchFailed
+              ? needsYouLabel(needs, true)
+              : `${needsYouLabel(needs)} · ${item.stage.replace("_", " ")}`}
           </span>
         ) : null}
         {item.stale ? (
