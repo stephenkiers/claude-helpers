@@ -184,7 +184,12 @@ test("saving one step sends its result and leaves the others usable", async () =
   expect(posts[0]).toMatchObject({
     repo: "alpha",
     kind: "step_done",
-    payload: { issue: 12, step: "aaaa1111", result: "client-42" },
+    payload: {
+      repo: "alpha",
+      issue: 12,
+      step: "aaaa1111",
+      result: "client-42",
+    },
   });
   const other = at(resultBoxes(), -1);
   expect(other).toBeEnabled();
@@ -202,7 +207,12 @@ test("Drop... needs a reason", async () => {
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0]).toMatchObject({
     kind: "step_drop",
-    payload: { issue: 12, step: "aaaa1111", reason: "not needed any more" },
+    payload: {
+      repo: "alpha",
+      issue: 12,
+      step: "aaaa1111",
+      reason: "not needed any more",
+    },
   });
 });
 
@@ -337,7 +347,7 @@ test("the panel asks about building with no found steps, and waits for a choice"
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0]).toMatchObject({
     kind: "step_confirm",
-    payload: { issue: 12, keep: [], build: "steps_only" },
+    payload: { repo: "alpha", issue: 12, keep: [], build: "steps_only" },
   });
 });
 

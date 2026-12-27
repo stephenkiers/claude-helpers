@@ -557,15 +557,17 @@ export interface CommandPayloads {
   run_anyway: { issue: number; text_sha: string };
   remove_not_fit: { issue: number };
   /** Record a step done; `result` only when the step asks for one. */
-  step_done: { issue: number; step: string; result?: string };
+  step_done: { repo: string; issue: number; step: string; result?: string };
   step_drop: {
+    repo: string;
     issue: number;
     step: string;
     reason: string;
     outcome?: "finished" | "not_happening";
   };
-  step_reopen: { issue: number; step: string };
+  step_reopen: { repo: string; issue: number; step: string };
   step_confirm: {
+    repo: string;
     issue: number;
     keep: string[];
     build: "build" | "steps_only" | "dont_build";

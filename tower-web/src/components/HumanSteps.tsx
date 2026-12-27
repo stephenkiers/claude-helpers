@@ -193,7 +193,7 @@ export function HumanSteps({
           saving={!!pending.panel && !pending.panel.error}
           onConfirm={(keep, build) =>
             track("panel", "step_confirm", () =>
-              postCommand(repo, "step_confirm", { issue, keep, build }),
+              postCommand(repo, "step_confirm", { repo, issue, keep, build }),
             )
           }
         />
@@ -225,6 +225,7 @@ export function HumanSteps({
                   "step_done",
                   () =>
                     postCommand(repo, "step_done", {
+                      repo,
                       issue,
                       step: step.id,
                       ...(step.asks ? { result } : {}),
@@ -235,6 +236,7 @@ export function HumanSteps({
               onDrop={(reason, outcome) =>
                 track(step.id, "step_drop", () =>
                   postCommand(repo, "step_drop", {
+                    repo,
                     issue,
                     step: step.id,
                     reason,
@@ -244,7 +246,11 @@ export function HumanSteps({
               }
               onReopen={() =>
                 track(step.id, "step_reopen", () =>
-                  postCommand(repo, "step_reopen", { issue, step: step.id }),
+                  postCommand(repo, "step_reopen", {
+                    repo,
+                    issue,
+                    step: step.id,
+                  }),
                 )
               }
             />
