@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
-from scripts.flow3 import awake, detach, driver as driver_mod, engine, epic, hold, inbox, record, repoconfig, voice
+from scripts.flow3 import awake, detach, driver as driver_mod, engine, epic, hold, human_steps, inbox, record, repoconfig, voice
 from scripts.flow3 import mainsweep, mustdo, principles, questions, scratch, ticket_metrics, tickets, tower_view, watch
 from scripts.flow3 import agents, budget_raise, recheck, shutdown, stop_note, suitability
 from scripts.flow3 import profile as profile_mod
@@ -261,6 +261,45 @@ def _parser() -> argparse.ArgumentParser:
     p = sub.add_parser("reply", help="answer several flows at once; stdin blocks start with `#<issue>:`")
     _common(p)
     p.add_argument("--wait", action="store_true")
+    ps = sub.add_parser("step", help="a ticket's human steps (the '## Human steps' checklist): list, sync, done, "
+                                     "drop, reopen, confirm, prompt")
+    stsub = ps.add_subparsers(dest="stepcmd", parser_class=_Parser)
+    p = stsub.add_parser("list", help="show the steps (reads the issue first; a failed read still shows the stored steps)")
+    p.add_argument("issue", type=int)
+    _common(p)
+    p = stsub.add_parser("sync", help="add the issue's new steps; never starts a run")
+    p.add_argument("issue", type=int)
+    _common(p)
+    p = stsub.add_parser("done", help="mark a step done; a step that asks for a result reads it on stdin")
+    p.add_argument("issue", type=int)
+    p.add_argument("step_id", nargs="?", default=None, metavar="STEP")
+    p.add_argument("--confirmed", action="store_true",
+                   help="for a Claude session, after a clear yes from the user (the only way Claude can record a step)")
+    _common(p)
+    p = stsub.add_parser("drop", help="drop a step with a reason")
+    p.add_argument("issue", type=int)
+    p.add_argument("step_id", nargs="?", default=None, metavar="STEP")
+    p.add_argument("--reason", default=None, metavar="TEXT")
+    p.add_argument("--outcome", choices=("finished", "not_happening"), default=None,
+                   help="asked when the last step of a steps-only ticket is dropped")
+    p.add_argument("--confirmed", action="store_true", help=argparse.SUPPRESS)
+    _common(p)
+    p = stsub.add_parser("reopen", help="reopen a done or dropped step, until the ticket passes its gate")
+    p.add_argument("issue", type=int)
+    p.add_argument("step_id", nargs="?", default=None, metavar="STEP")
+    p.add_argument("--confirmed", action="store_true", help=argparse.SUPPRESS)
+    _common(p)
+    p = stsub.add_parser("confirm", help="answer the check's panel: which found steps to keep, and what to build")
+    p.add_argument("issue", type=int)
+    p.add_argument("--keep", nargs="*", default=[], metavar="ID", help="the found steps to keep")
+    p.add_argument("--build", choices=("build", "steps_only", "dont_build"), default=None)
+    p.add_argument("--confirmed", action="store_true", help=argparse.SUPPRESS)
+    _common(p)
+    p = stsub.add_parser("prompt", help="the prompt Do it with Claude copies for one step")
+    p.add_argument("issue", type=int)
+    p.add_argument("step_id", nargs="?", default=None, metavar="STEP")
+    _common(p)
+
     p = sub.add_parser("say", help="give a flow a direction that binds every later step")
     # `issue` is read as text: with --epic, a first word of the direction lands here, so cmd_say rejoins it.
     p.add_argument("issue", nargs="?", default=None, help="the ticket's issue number")
@@ -1781,6 +1820,7 @@ def _apply(flow: FlowDir, text: str, build_ctx: BuildCtx) -> Tuple[str, bool]:
 
 def cmd_answer(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx) -> int:
     flow = _find(args, args.issue)
+    _refuse_if_parked_on_steps(flow)
     text = _read_stdin("your answer")
     message, send = _apply(flow, text, build_ctx)
     print(message)
@@ -1828,6 +1868,9 @@ def cmd_reply(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
             raise CliError("issue #%d has two blocks in the reply" % n)
         seen.add(n)
     flows = [(_find(args, n), body) for n, body in blocks]  # find them all before changing any
+    for flow, body in flows:  # refuse before changing any flow
+        if body.strip():
+            _refuse_if_parked_on_steps(flow)
     worst = 0
     for flow, body in flows:
         if not body.strip():
@@ -2204,6 +2247,7 @@ def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
     if args.while_red and not args.do_merge:
         raise CliError("--while-red goes with --merge")
     if args.do_merge:
+        _refuse_open_steps(flow)  # not bypassed by --while-red
         _refuse_if_held(str(flow.get("repo")), int(flow.get("issue") or 0))
         red = _merge_hold(flow)
         if red and not args.while_red:
@@ -2806,6 +2850,8 @@ def cmd_drive(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
     flow = FlowDir.find(args.repo, args.issue)
     if flow is None:
         raise CliError("no flow for issue %d in %s" % (args.issue, args.repo))
+    if args.event == "merge_decision" and args.decision == "merge":
+        _refuse_open_steps(flow)
     if args.detach:
         extra = [args.event, "--decision", args.decision, "--notes", args.notes]
         extra += ["--release"] if args.release else []
@@ -2821,6 +2867,340 @@ def cmd_drive(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
         event = Event(args.event)
     with _flow_priority(flow):
         return _run(flow, event, stages, build_ctx)
+
+
+# -- human steps -----------------------------------------------------------------------------
+
+_MARKS = {"open": "[ ]", "done": "[x]", "dropped": "[-]"}
+_WHEN_TEXT = {"before_build": "before the build", "before_merge": "before the merge"}
+
+
+@contextlib.contextmanager
+def _steps_refusals() -> Iterator[None]:
+    """A human-steps refusal (StepError, the message is safe to show) becomes a one-line CliError."""
+    try:
+        yield
+    except human_steps.StepError as exc:
+        raise CliError(str(exc)) from None
+
+
+def _via(args: Any, action: str) -> str:
+    """check_actor for a step command: 'person' or 'claude_session', or a CliError saying what to do."""
+    confirmed = bool(getattr(args, "confirmed", False))
+    try:
+        return human_steps.check_actor(os.environ, action, confirmed=confirmed)  # type: ignore[arg-type]
+    except human_steps.StepError as exc:
+        if (action == "done" and os.environ.get("CLAUDECODE") and not os.environ.get("FLOW3_ROLE")
+                and not confirmed):
+            raise CliError("Ask the user to confirm this step is done and what will be recorded, then run it "
+                           "again with --confirmed.") from None
+        raise CliError(str(exc)) from None
+
+
+def _need_step_id(args: Any) -> str:
+    sid = getattr(args, "step_id", None)
+    if not sid:
+        raise CliError("give the step id: `%s step list %d` shows them" % (DRIVER, args.issue))
+    return str(sid)
+
+
+def _step_for(book: human_steps.Book, sid: str) -> human_steps.Step:
+    for s in book.steps:
+        if s.id == sid:
+            return s
+    raise CliError("There is no step %s on this ticket. `%s step list` shows the steps." % (sid, DRIVER))
+
+
+def _step_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _finished(flow: FlowDir) -> bool:
+    return flow.flow_state().status == "done"
+
+
+def _flow_root(flow: FlowDir, args: Any) -> Path:
+    root = flow.get("repo_root")
+    return Path(str(root)) if root else _root(args)
+
+
+def _read_issue(flow: FlowDir, args: Any) -> Tuple[Any, Optional[str]]:
+    """(the issue, None) or (None, a short reason) when the provider could not read it."""
+    try:
+        from scripts.flow3 import provider as provider_mod  # lazy, as _title_for does
+        root = _flow_root(flow, args)
+        cfg = repoconfig.load(root)
+        return provider_mod.for_repo(root, cfg).get_issue(int(flow.get("issue"))), None
+    except Exception as exc:  # any failed read: the caller changes nothing
+        return None, "%s: %s" % (type(exc).__name__, str(exc)[:200])
+
+
+def _refresh_steps(flow: FlowDir, args: Any) -> Optional[str]:
+    """Read the issue and add its new steps. None when done; the reason when the read failed (nothing changed)."""
+    issue, why = _read_issue(flow, args)
+    if why is not None:
+        return why
+    human_steps.sync(flow, issue)
+    return None
+
+
+def _count_line(v: Optional[Dict[str, Any]]) -> str:
+    if not v:
+        return "No human steps."
+    text = "%d of %d done" % (v["done"], v["total"])
+    if v["dropped"]:
+        text += ", %d dropped" % v["dropped"]
+    return text
+
+
+def _step_lines(v: Dict[str, Any], issue: int) -> List[str]:
+    out: List[str] = []
+    for s in v["steps"]:
+        out.append("%s %s  %s  %s" % (_MARKS[s["status"]], s["id"], _WHEN_TEXT[s["when"]], s["text"]))
+        if s["asks"]:
+            out.append("      Bring back: %s" % s["asks"])
+        bits = ["from the check" if s["source"] == "check" else "from the issue"]
+        if s["ticked_in_issue"]:
+            bits.append("ticked in the issue")
+        if not s["in_issue"]:
+            bits.append("no longer in the issue")
+        if s["via"] == "claude_session":
+            bits.append("recorded from a Claude session")
+        if s["has_result"]:
+            bits.append("result recorded")
+        out.append("      " + "; ".join(bits))
+        if s["stale"]:
+            out.append("      The code changed since you did this")
+        if s["status"] == "dropped" and s["reason"]:
+            out.append("      Dropped: %s" % s["reason"])
+        if s["can_reopen"] and s["status"] != "open":
+            out.append("      Reopen: %s step reopen %d %s" % (DRIVER, issue, s["id"]))
+    return out
+
+
+def _panel_lines(v: Dict[str, Any], issue: int) -> List[str]:
+    p = v["proposal"] or {}
+    found = p.get("found", [])
+    out = ["The check found these steps:"]
+    for f in found:
+        out.append("  %s  %s  (%s)" % (f["id"], f["text"], _WHEN_TEXT.get(f.get("when"), "before the build")))
+        if f.get("asks"):
+            out.append("      Bring back: %s" % f["asks"])
+    if not found:
+        out.append("  (none)")
+    out += [
+        "Is there also something to build?",
+        "  --build build        Build it",
+        "  --build steps_only   Only these steps",
+        "  --build dont_build   Don't build",
+        "Confirm with: %s step confirm %d [--keep ID ...] --build build|steps_only|dont_build" % (DRIVER, issue),
+    ]
+    return out
+
+
+def _refuse_open_steps(flow: FlowDir) -> None:
+    """Refuse a merge while any human step is open, and name them. --while-red does not bypass this."""
+    with _steps_refusals():
+        open_steps = human_steps.blocking(human_steps.load(flow).steps, "before_merge")
+    if not open_steps:
+        return
+    n = len(open_steps)
+    issue = int(flow.get("issue") or 0)
+    lines = ["Merge is off: %d step%s left for you:" % (n, "" if n == 1 else "s")]
+    for s in open_steps:
+        lines.append("  %s  %s" % (s.id, s.text))
+    lines.append("Finish one with `%s step done %d <step id>`, or drop it with `%s step drop %d <step id> --reason "
+                 "TEXT`. `%s step list %d` shows them all." % (DRIVER, issue, DRIVER, issue, DRIVER, issue))
+    raise CliError("\n".join(lines))
+
+
+def _refuse_if_parked_on_steps(flow: FlowDir) -> None:
+    """Refuse an answer to a flow that is parked on open human steps, and point at the step command."""
+    with _steps_refusals():
+        book = human_steps.load(flow)
+        if book.parked not in human_steps.WHENS:
+            return
+        waiting = human_steps.blocking(book.steps, book.parked, steps_only=book.steps_only)  # type: ignore[arg-type]
+    if not waiting:
+        return
+    issue = int(flow.get("issue") or 0)
+    raise CliError("%s is waiting on %d human step%s, so this answer can't go in yet. Finish a step with `%s step "
+                   "done %d <step id>`, or drop it with `%s step drop %d <step id> --reason TEXT`; `%s step list %d` "
+                   "shows them." % (flow.name, len(waiting), "" if len(waiting) == 1 else "s", DRIVER, issue,
+                                    DRIVER, issue, DRIVER, issue))
+
+
+def _start_answered(flow: FlowDir) -> None:
+    """Start the 'answered' run detached, once. Under .run-anyway.lock, so two quick commands start one run."""
+    try:
+        with nonblocking_flock(flow.path / ".run-anyway.lock"):
+            if _resume_just_launched(flow) or watch.launch_pending(flow):
+                print("%s: already starting; nothing more was launched." % flow.name)
+                return
+            if inbox.is_busy(flow):
+                print("%s: still running; nothing more was launched." % flow.name)
+                return
+            print("All done, resuming")
+            with _flow_priority(flow):
+                _detach(flow, ["answered"])
+    except LockHeld:
+        print("%s: already starting; nothing more was launched." % flow.name)
+
+
+def _after_step_change(flow: FlowDir, args: Any) -> None:
+    """After done, drop or confirm: when the ticket waits on the human and no step blocks it, resume it."""
+    if not human_steps.ready(flow):
+        return
+    if hold.holds_for(str(flow.get("repo")), int(flow.get("issue") or 0)):
+        print("%s: the last step is done. The ticket is held, so it resumes when the hold is lifted." % flow.name)
+        return
+    if flow.flow_state().status != "waiting_human":
+        return
+    _start_answered(flow)
+
+
+def _step_result(step: human_steps.Step) -> str:
+    """The result a step asks for: read from stdin when it is not a terminal, else prompted for."""
+    if not sys.stdin.isatty():
+        return _read_stdin("the result")
+    print("Bring back: %s" % step.asks)
+    print("Paste the result to finish (a blank line ends it). Don't paste secrets. This stays on this machine and "
+          "goes to the plan and build.")
+    lines: List[str] = []
+    while True:
+        try:
+            line = input()
+        except EOFError:
+            break
+        if not line.strip():
+            break
+        lines.append(line)
+    if not lines:
+        raise CliError("no result was pasted, so the step was not marked done")
+    return "\n".join(lines)
+
+
+def cmd_step_list(args: Any) -> int:
+    flow = _find(args, args.issue)
+    with _steps_refusals():
+        why = None if _finished(flow) else _refresh_steps(flow, args)
+        v = human_steps.view(flow)
+    if why is not None:
+        print("#%d: the issue could not be read (%s), so the steps below are the stored ones. Nothing changed."
+              % (args.issue, why))
+    if v is None:
+        print("No human steps on #%d." % args.issue)
+        return 0
+    for line in _step_lines(v, args.issue):
+        print(line)
+    if v["proposal"]:
+        for line in _panel_lines(v, args.issue):
+            print(line)
+    for note in v["notes"]:
+        print("Note: %s" % note)
+    print(_count_line(v))
+    return 0
+
+
+def cmd_step_sync(args: Any) -> int:
+    flow = _find(args, args.issue)
+    if _finished(flow):
+        print("%s is finished: nothing to sync." % flow.name)
+        return 0
+    with _steps_refusals():
+        why = _refresh_steps(flow, args)
+    if why is not None:
+        raise CliError("#%d: the issue could not be read, so nothing changed (%s)." % (args.issue, why))
+    print("#%d: steps synced. %s" % (args.issue, _count_line(human_steps.view(flow))))
+    return 0
+
+
+def cmd_step_done(args: Any) -> int:
+    flow = _find(args, args.issue)
+    sid = _need_step_id(args)
+    via = _via(args, "done")
+    with _steps_refusals():
+        step = _step_for(human_steps.load(flow), sid)
+        result = _step_result(step) if step.asks else None  # read after the check, never as an argument
+        head = (flow.data("ship").get("head") or None) if step.when == "before_merge" else None
+        human_steps.complete(flow, sid, result, now=_step_now(), head=head, via=via)
+    print("step %s done. %s" % (sid, _count_line(human_steps.view(flow))))
+    _after_step_change(flow, args)
+    return 0
+
+
+def _ask_outcome() -> str:
+    answer = input("That was the last step. Is the ticket finished or not happening? [finished / not happening]: ")
+    word = answer.strip().lower().replace(" ", "_")
+    if word in human_steps.OUTCOMES:
+        return word
+    raise CliError("answer finished or not_happening; nothing was dropped")
+
+
+def cmd_step_drop(args: Any) -> int:
+    flow = _find(args, args.issue)
+    sid = _need_step_id(args)
+    _via(args, "drop")
+    reason = (args.reason or "").strip()
+    if not reason:
+        raise CliError("give a reason with --reason TEXT")
+    with _steps_refusals():
+        book = human_steps.load(flow)
+        _step_for(book, sid)
+        last = book.steps_only and not any(s.status in ("open", "done") and s.id != sid for s in book.steps)
+    outcome = args.outcome
+    if last and outcome is None:
+        if not sys.stdin.isatty():
+            raise CliError("That was the last step. Say whether the ticket is finished or not happening: add "
+                           "--outcome finished or --outcome not_happening.")
+        outcome = _ask_outcome()
+    with _steps_refusals():
+        human_steps.drop(flow, sid, reason, now=_step_now(), outcome=outcome)  # type: ignore[arg-type]
+    print("step %s dropped. %s" % (sid, _count_line(human_steps.view(flow))))
+    _after_step_change(flow, args)
+    return 0
+
+
+def cmd_step_reopen(args: Any) -> int:
+    flow = _find(args, args.issue)
+    sid = _need_step_id(args)
+    _via(args, "reopen")
+    with _steps_refusals():
+        human_steps.reopen(flow, sid)
+    print("step %s reopened. %s" % (sid, _count_line(human_steps.view(flow))))
+    return 0
+
+
+def cmd_step_confirm(args: Any) -> int:
+    flow = _find(args, args.issue)
+    _via(args, "confirm")
+    if args.build is None:
+        raise CliError("choose what to build: --build build, steps_only or dont_build")
+    with _steps_refusals():
+        human_steps.confirm(flow, list(args.keep or []), args.build)
+    print("Recorded: build %s. %s" % (args.build, _count_line(human_steps.view(flow))))
+    _after_step_change(flow, args)
+    return 0
+
+
+def cmd_step_prompt(args: Any) -> int:
+    flow = _find(args, args.issue)
+    sid = _need_step_id(args)
+    with _steps_refusals():
+        text = human_steps.claude_prompt(flow, sid)
+    print(text)
+    return 0
+
+
+def cmd_step(args: Any) -> int:
+    handlers = {
+        "list": cmd_step_list, "sync": cmd_step_sync, "done": cmd_step_done, "drop": cmd_step_drop,
+        "reopen": cmd_step_reopen, "confirm": cmd_step_confirm, "prompt": cmd_step_prompt,
+    }
+    handler = handlers.get(getattr(args, "stepcmd", None) or "")
+    if handler is None:
+        raise CliError("step needs a subcommand: list, sync, done, drop, reopen, confirm or prompt")
+    return handler(args)
 
 
 def main(argv: Optional[List[str]] = None,
@@ -2907,6 +3287,8 @@ def main(argv: Optional[List[str]] = None,
         if cmd == "why":
             print(record.why(_find(args, args.issue), args.query))
             return 0
+        if cmd == "step":
+            return cmd_step(args)
         if cmd == "drive":
             return cmd_drive(args, stage_map, ctx_fn)
         if cmd == "epic":
