@@ -996,7 +996,9 @@ the flow's working data under `recheck`, logged as a `recheck` event, and printe
 or "still failing" with the first errors. The inbox and Tower show it on the stop's card while it belongs to that
 stop; a later stop makes it stale. It is refused, like `resume`, for a held ticket, a flow that is not stopped, a
 flow whose worktree is gone, and a flow whose run lock is held (busy). `--detach` checks those refusals, then runs
-the check in the background and logs to `recheck.log` in the flow folder.
+the check in the background and logs to `recheck.log` in the flow folder. While it runs, `resume` is refused as
+busy. A pass is shown as "passed, but the worktree has changed since; recheck again" once the worktree differs
+from the tree that was checked.
 
 `raise-budget <issue> --usd N` raises the hard spending limit of one ticket that stopped on its budget (#1398). The
 new limit is kept in that flow's own working data and used in place of `budget.hard_usd` for that flow only, when it
@@ -1015,7 +1017,7 @@ saved as `say` does, so the next step gets them. Tower's stop cards use it.
 
 `abandon <issue>` puts a stopped flow away when you will not resume it. Its record is moved, whole, to
 `_abandoned/` under the flow home, so it leaves `status` and the inbox. Nothing is deleted. The ticket's worktree
-and branch are left in place, and a new `run` for the issue reuses them, so it starts on the abandoned work.
+and branch are left in place (the ticket's registry row is marked removed, so Tower does not start it again), and a new `run` for the issue reuses them, so it starts on the abandoned work.
 For a fresh start from the base, first remove them: `git worktree remove <path>` and `git branch -D <branch>`
 (`abandon` prints each of these commands that still applies, with the real path: `git worktree remove` only if the
 worktree still exists, and `git branch -D` only if the branch exists in the flow's repo). Only a stopped flow can be abandoned.

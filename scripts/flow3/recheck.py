@@ -18,15 +18,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
-from scripts.flow3 import checks, record, repoconfig
+from scripts.flow3 import checks, gitops, record, repoconfig
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
 
 DATA_KEY = "recheck"
+RUNNING_KEY = "recheck_running"
 MODE = "fast"
 FIRST_ERRORS = 5
 LINE_CHARS = 300
 PASSES = "passes now, ready to resume"
+CHANGED = "passed, but the worktree has changed since; recheck again"
 FAILS = "still failing"
 
 # A line that reports a failure, in the shapes the common tools print (ruff, mypy, tsc, pytest, vitest, our runner).
@@ -77,7 +79,26 @@ def current(flow: FlowDir, stop_at: str) -> Optional[Dict[str, Any]]:
         return None
     if str(rec.get("stop_at") or "") != (stop_at or ""):
         return None
+    seen = str(rec.get("fingerprint") or "")
+    # Only a pass is re-checked: it is the one result that invites a resume.
+    if rec.get("ok") and seen and fingerprint(str(flow.get("worktree") or "")) != seen:
+        return dict(rec, changed=True)
     return rec
+
+
+def fingerprint(worktree: str) -> str:
+    """The worktree's fingerprint (HEAD, edits and untracked files); "" when there is none or git cannot say."""
+    if not worktree or not Path(worktree).is_dir():
+        return ""
+    try:
+        return gitops.worktree_fingerprint(Path(worktree))
+    except (gitops.GitError, OSError):
+        return ""
+
+
+def running_marked(flow: FlowDir) -> bool:
+    """True when a recheck marked itself as running. A killed one leaves the mark, so also check the run lock."""
+    return bool(flow.data(RUNNING_KEY).get("at"))
 
 
 def run(flow: FlowDir, load_config: Optional[LoadConfig] = None, runner: Optional[Runner] = None,
@@ -101,21 +122,27 @@ def run(flow: FlowDir, load_config: Optional[LoadConfig] = None, runner: Optiona
             def on_wait(position: int, limit: int) -> None:
                 flow.event("check-wait", mode=MODE, position=position, limit=limit)
 
-            result = runner(command, Path(worktree), MODE, int(cfg.check_timeout_secs), out, on_wait=on_wait,
-                            agents_dir=flow.path / "agents", flow=flow)
-            stamp = (now or (lambda: datetime.now(timezone.utc)))().isoformat(timespec="seconds")
-            output = _read(result.output_path)
-            rec: Dict[str, Any] = {
-                "at": stamp, "stop_at": _stop_at(flow), "ok": bool(result.ok), "command": command,
-                "tree": result.tree, "exit_code": result.exit_code, "timed_out": bool(result.timed_out),
-                "output": result.output_path, "duration_secs": round(float(result.duration_secs), 1),
-                "first_errors": [] if result.ok else first_errors(output),
-            }
-            flow.set_data(DATA_KEY, rec)
-            flow.event("recheck", ok=rec["ok"], tree=rec["tree"], exit_code=rec["exit_code"],
-                       timed_out=rec["timed_out"], output=rec["output"], command=command,
-                       **checks.timing_fields(result))
-            return rec
+            flow.set_data(RUNNING_KEY, {"at": (now or (lambda: datetime.now(timezone.utc)))().isoformat(
+                timespec="seconds")})
+            try:
+                result = runner(command, Path(worktree), MODE, int(cfg.check_timeout_secs), out, on_wait=on_wait,
+                                agents_dir=flow.path / "agents", flow=flow)
+                stamp = (now or (lambda: datetime.now(timezone.utc)))().isoformat(timespec="seconds")
+                output = _read(result.output_path)
+                rec: Dict[str, Any] = {
+                    "at": stamp, "stop_at": _stop_at(flow), "ok": bool(result.ok), "command": command,
+                    "tree": result.tree, "fingerprint": fingerprint(worktree),
+                    "exit_code": result.exit_code, "timed_out": bool(result.timed_out),
+                    "output": result.output_path, "duration_secs": round(float(result.duration_secs), 1),
+                    "first_errors": [] if result.ok else first_errors(output),
+                }
+                flow.set_data(DATA_KEY, rec)
+                flow.event("recheck", ok=rec["ok"], tree=rec["tree"], exit_code=rec["exit_code"],
+                           timed_out=rec["timed_out"], output=rec["output"], command=command,
+                           **checks.timing_fields(result))
+                return rec
+            finally:
+                flow.set_data(RUNNING_KEY, {})
     except LockHeld:
         raise RecheckBusy("another process is already running %s" % flow.name) from None
 
@@ -123,7 +150,7 @@ def run(flow: FlowDir, load_config: Optional[LoadConfig] = None, runner: Optiona
 def summary(rec: Mapping[str, Any]) -> str:
     """The one-line verdict a card or a terminal shows."""
     if rec.get("ok"):
-        return PASSES
+        return CHANGED if rec.get("changed") else PASSES
     if rec.get("timed_out"):
         return FAILS + " (the check timed out)"
     return FAILS

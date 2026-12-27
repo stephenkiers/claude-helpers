@@ -251,6 +251,9 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
         item["made_at"] = str(stop.get("head") or "")  # the commit the stop, and any action it proposes, was made at
         item["recheck"] = recheck_view(recheck.current(flow, stop_event_at))  # #1398
         item["flow_dir"] = str(flow.path)
+        # The run lock is only probed when a recheck marked itself, so a plain read takes no lock.
+        if recheck.running_marked(flow) and is_busy(flow, "stopped"):
+            item["recheck_running"] = True
         return ("stops", item)
     if row["status"] == "running":
         return _dead_driver_item(flow, row, events, base, now or datetime.now(timezone.utc))
@@ -262,7 +265,7 @@ def recheck_view(rec: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
     if not rec:
         return None
     return {"at": str(rec.get("at") or ""), "ok": bool(rec.get("ok")), "summary": recheck.summary(rec),
-            "first_errors": [str(e) for e in rec.get("first_errors") or []], "tree": str(rec.get("tree") or ""),
+            "first_errors": [str(e) for e in rec.get("first_errors") or []], "tree": str(rec.get("tree") or ""), "changed": bool(rec.get("changed")),
             "output": str(rec.get("output") or ""), "command": str(rec.get("command") or "")}
 
 

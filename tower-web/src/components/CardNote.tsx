@@ -7,7 +7,7 @@ import { COMMAND_POLL_MS, useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
 import { CopyFlowCommand } from "./CopyFlowCommand";
 import { RaiseLimit, ResumeWithNote } from "./StopActionForms";
-import { claudePrompt } from "./WaysForward";
+import { claudePrompt, resumeBlocker } from "./WaysForward";
 
 const NOTE_MAX = 2000;
 const BUTTON = "rounded border border-slate-400 px-3 py-1 disabled:opacity-50";
@@ -34,15 +34,16 @@ function ConfirmButton(props: {
   entry: NeedsEntry;
   kind: "resume" | "recheck" | "abandon";
   label: string;
+  disabled?: boolean;
 }) {
-  const { entry, kind, label } = props;
+  const { entry, kind, label, disabled } = props;
   const cmd = useCommand(entry.repo);
   return (
     <div className="space-y-1">
       <button
         type="button"
         className={BUTTON}
-        disabled={cmd.busy || cmd.sent}
+        disabled={disabled || cmd.busy || cmd.sent}
         onClick={() => cmd.send({ kind, payload: { issue: entry.issue } })}
       >
         Yes: {label}
@@ -53,15 +54,29 @@ function ConfirmButton(props: {
 }
 
 /** The confirm step of a proposed action. A kind this page does not know gets no button. */
-function confirmFor(action: StopAction, entry: NeedsEntry): ReactNode {
+function confirmFor(
+  action: StopAction,
+  entry: NeedsEntry,
+  disabled: boolean | undefined,
+): ReactNode {
   const { repo, issue } = entry;
-  const form = { repo, issue, label: action.label, open: true };
+  const form = { repo, issue, label: action.label, open: true, disabled };
+  const blocker =
+    action.kind === "resume" || action.kind === "resume_note"
+      ? resumeBlocker(entry)
+      : null;
+  if (blocker) return <p className="text-sm text-slate-600">{blocker}</p>;
   switch (action.kind) {
     case "resume":
     case "recheck":
     case "abandon":
       return (
-        <ConfirmButton entry={entry} kind={action.kind} label={action.label} />
+        <ConfirmButton
+          entry={entry}
+          kind={action.kind}
+          label={action.label}
+          disabled={disabled}
+        />
       );
     case "resume_note":
       return <ResumeWithNote {...form} note={action.note} />;
@@ -88,8 +103,9 @@ function Proposal(props: {
   proposal: NoteProposal;
   text: string;
   onAgain: () => void;
+  disabled?: boolean;
 }) {
-  const { entry, proposal, text, onAgain } = props;
+  const { entry, proposal, text, onAgain, disabled } = props;
   const save = useCommand(entry.repo);
   const { action } = proposal;
   const again = (
@@ -116,12 +132,18 @@ function Proposal(props: {
         Proposed: <strong>{action.label}</strong>. {action.effect} Nothing has
         been run.
       </p>
-      {confirmFor(action, entry)}
+      {action.kind === "resume_note" ? null : (
+        <p className="text-slate-700">
+          Confirming runs only this action. Your words are not passed to the
+          ticket; to keep them, use "just save my words".
+        </p>
+      )}
+      {confirmFor(action, entry, disabled)}
       <div className="flex items-center gap-3">
         <button
           type="button"
           className="text-sm underline disabled:opacity-50"
-          disabled={save.busy || save.sent}
+          disabled={disabled || save.busy || save.sent}
           onClick={() =>
             save.send({
               kind: "say_note",
@@ -183,6 +205,7 @@ export function CardNote(props: { entry: NeedsEntry; disabled?: boolean }) {
         proposal={proposal}
         text={sentText}
         onAgain={again}
+        disabled={disabled}
       />
     );
   if (mode !== "stop" && cmd.phase === "ok")

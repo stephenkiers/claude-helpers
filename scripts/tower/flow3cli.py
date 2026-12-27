@@ -81,6 +81,10 @@ class Gateway:
         return self._go(["resume", repo, str(issue), "--detach"] + (["--auto"] if auto else []),
                         env_extra=self._prio(priority))
 
+    def resume_check(self, repo: str, issue: int) -> Dict[str, Any]:
+        """`flow3 resume --check-only`: exit 0 when a resume would be accepted now. It starts nothing."""
+        return self._go(["resume", repo, str(issue), "--check-only"])
+
     def abandon(self, repo: str, issue: int) -> Dict[str, Any]:
         """`flow3 abandon`: put a stopped flow away (Tower's confirmed Put away, #1394). flow3 refuses any other."""
         return self._go(["abandon", str(issue), "--repo", repo])

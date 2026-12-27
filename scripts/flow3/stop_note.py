@@ -67,7 +67,8 @@ def propose(actions: List[Dict[str, Any]], reading: questions.FreeTextReading, t
         kind = "resume_note"
     if kind not in known:
         return None
-    out = dict(known[kind])
+    # The confirm button says what the action is from the table: a stop's own label could name another one.
+    out = dict(known[kind], label=stop_actions.KINDS[kind][0])
     if kind == "resume_note":
         out["note"] = text
     if kind == "raise_budget":

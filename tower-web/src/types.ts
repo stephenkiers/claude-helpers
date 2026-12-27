@@ -263,6 +263,8 @@ export interface NeedsEntry {
   waiting_on?: number | null;
   /** The last `flow3 recheck` run against this stop, or null when none (#1398). */
   recheck?: RecheckResult | null;
+  /** True while a recheck of this stop is running; a resume is refused until it ends. */
+  recheck_running?: boolean;
   /** What a person can do about a stop, in order (scripts/flow3/stop_actions.py `actions_for`; #1398). */
   actions?: StopAction[] | null;
   /** The commit the stop and its actions were made at, or null when none was recorded. */
@@ -931,6 +933,8 @@ export interface RecheckResult {
   /** "passes now, ready to resume" or "still failing" (with "(the check timed out)" when it did). */
   summary: string;
   first_errors: string[];
+  /** True when a passed check's worktree has changed since, so it no longer says "ready". */
+  changed?: boolean;
   tree: string;
   output: string;
   command: string;

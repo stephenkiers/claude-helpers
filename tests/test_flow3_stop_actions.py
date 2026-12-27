@@ -273,6 +273,14 @@ def test_note_proposals():
     h.test_result("a proposed raise is not recorded", not FlowDir.find("acme.widgets", 11).data("budget_raise"))
 
 
+def test_bounds_and_labels():
+    h.test_result("an integer too large for a float is refused, not raised", stop_actions.valid_usd(10 ** 400) is False)
+    mislabeled = [dict(a, label="Recheck") for a in stop_actions.actions_for("check") if a["kind"] == "resume"]
+    got = stop_note.propose(mislabeled, reading("resume"), "go")
+    h.test_result("a proposed action is labelled from the table, not by the stop's own label",
+                  got is not None and got["label"] == stop_actions.KINDS["resume"][0], repr(got))
+
+
 def test_note_saved():
     cases = {
         "unclear words": dict(got=reading("resume", clear=False)),
@@ -319,5 +327,6 @@ if __name__ == "__main__":
     test_inbox_item()
     test_note_proposals()
     test_note_saved()
+    test_bounds_and_labels()
     test_note_refused()
     h.summarize_and_exit()

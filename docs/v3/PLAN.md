@@ -128,7 +128,8 @@ State lives in `~/.claude/flow3/<repo>/<issue>-<slug>/`:
 
 A flow stops for a human decision, the merge gate, or a failure that survived its heal budget. Every stop
 carries exactly one class from `STOP_CLASSES` (`scripts/flow3/types.py`). Finishing a step
-is never a reason to stop. A `flow3 shutdown` parks flows with the same `held` class, and Tower resumes those
+is never a reason to stop. A stop offers actions from a closed table (`scripts/flow3/stop_actions.py`), and
+`flow3 recheck` runs the fast check again on a stopped flow and records the result without resuming it (#1398). A `flow3 shutdown` parks flows with the same `held` class, and Tower resumes those
 without a release (ADR-0030).
 
 The stop classes, all of them, as `STOP_CLASSES` lists them today:
@@ -762,7 +763,9 @@ with step, role, and model. `flow3 status` and the inbox show cost and elapsed t
 step, and a running total for the day. A repo sets a soft budget per ticket (default 15 USD): crossing
 it adds a line to the inbox and does not stop the flow. A hard ceiling (default 40 USD) is a stop
 (`budget`) between stages: a stage that started under the ceiling runs to its end, including after a
-park or a resume, and may go over it by up to 25%; past the ceiling plus 25% it stops before its next call. The next stage that needs a model call stops. On a subscription these are notional figures; they are still the honest measure of which
+park or a resume, and may go over it by up to 25%; past the ceiling plus 25% it stops before its next call. The next stage that needs a model call stops. A person can
+raise the ceiling for one ticket stopped on `budget` with `flow3 raise-budget` (#1398); it is kept in that flow's own
+data (`budget_raise`), the higher of it and `budget.hard_usd` applies to that flow only, and `flow.yaml` is not edited. On a subscription these are notional figures; they are still the honest measure of which
 steps are expensive. Per-call limits (turns, wall clock) are in the config table.
 
 **Speed.** Experts run in parallel, reviewers run in parallel, tickets run in parallel. Mid-flow
@@ -819,7 +822,8 @@ models: {}                   # overrides for the table in section 7
   safe values (`trust: low`, `epic_answers` no higher than `suggest`, `confirm_plan` on, `consensus`
   `show`, `trust_org_members` off, budgets capped at the defaults). `flow3 doctor`, `flow3 run` and
   Tower's ticket start warn loudly about each ignored key, and say where to put it to use it. Commands
-  and `protected_paths` are still read from the committed file, with a warning. `.claude/flow.yaml`
+  and `protected_paths` are still read from the committed file, with a warning. A ticket's own raise
+  (`flow3 raise-budget`, section 8) is a person's command recorded in the flow's data, not a config key. `.claude/flow.yaml`
   and the principles file are always protected from agents, whatever the config says.
 - `flow3 doctor` proves the file works before any ticket runs: installs, runs both checks on the
   untouched base, and dry-runs the merge procedure as far as it safely can. A repo that fails doctor

@@ -155,6 +155,16 @@ buf = io.StringIO()
 feedback.write_list(buf, TMP / "empty-store")
 h.test_result("an empty store says so", "no card feedback yet" in buf.getvalue())
 
+bad = []
+for value in ("a\x00b", "a\x1b[31mb", "a\x07", "a\x7f"):
+    try:
+        feedback.clean_text(value)
+        bad.append(value)
+    except ValueError:
+        pass
+h.test_result("feedback text with control characters is refused; line breaks collapse",
+              bad == [] and feedback.clean_text("a\n\tb") == "a b", repr(bad))
+
 # --- the endpoint ---------------------------------------------------------------------------------------
 TOWER = TMP / "tower"
 (TOWER / "alpha").mkdir()

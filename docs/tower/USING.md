@@ -545,7 +545,8 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   say. The kinds are: **Recheck**, which runs `flow3 recheck` (the fast check again in the worktree, no model call,
   no resume) and then shows "passes now, ready to resume" or "still failing" with the first errors; **Resume**;
   **Resume with a note**, which saves your note with `flow3 say` (a direction that binds every later step) and then
-  resumes, and does not resume if the note could not be saved; **Raise this ticket's limit**, on a budget stop only,
+  resumes, and neither saves nor resumes when the flow cannot be resumed now (it is not offered for a dirty tree or an
+  unfinished git operation); **Raise this ticket's limit**, on a budget stop only,
   which asks you to confirm the amount and runs `flow3 raise-budget` for this ticket (`flow.yaml` is not edited and
   the ticket is not resumed); **Copy a Claude prompt**, a prompt with the stop's facts, the worktree, the flow folder
   with its logs and the last recheck's errors, which asks for a fix and a commit but no resume, merge or push; and

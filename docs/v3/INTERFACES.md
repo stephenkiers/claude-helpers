@@ -225,7 +225,10 @@ and cleared when that attempt ends. A leftover `resume`-owned release is swept a
 
 `cli.py` `resume <repo> <issue> [--release] [--path=P]... [--commit]` (`--path` needs `--release`) runs `resume_refusal` before
 the kick and before any detached driver starts. A refusal prints to stderr and exits 1. The detached `drive`
-subcommand forwards `--release`, `--path` and `--commit`, and the engine re-checks under the lock. Tower runs `resume --release --detach`
+subcommand forwards `--release`, `--path` and `--commit`, and the engine re-checks under the lock. With `--detach`,
+and with `--check-only` (which runs the refusal checks and then exits without resuming), a held `.run.lock` (a running
+recheck or driver) raises `FlowBusy`. Tower asks `resume --check-only` (`flow3cli.Gateway.resume_check`) before it
+saves a resume note, so a refused resume saves nothing. Tower runs `resume --release --detach`
 through `flow3cli.Gateway.release_resume`, which never passes `--path`. Tower's **Commit, release and resume**
 runs `resume --commit --release --detach` through `flow3cli.Gateway.commit_release_resume` (kind
 `commit_release_resume`), offered only where a release is offered.
@@ -595,6 +598,23 @@ direction carries that id, so a re-run of the same fan-out (`flow3 say --epic`) 
 ```python
 def render(name: str, **values: str) -> str     # prompts/flow3/<name>.md with {{key}} placeholders; raises on a missing key or file
 ```
+
+## Stop actions: `recheck`, `raise-budget`, `read-note`
+
+- `recheck <issue> [--detach]` (`recheck.py`): the flow data key `recheck` holds the last result for one stop,
+  including a fingerprint of the tree it checked. A passing result whose tree has changed since is reported with
+  `changed: true`. The key `recheck_running` is set while a recheck holds `.run.lock`; the inbox stop item carries
+  `recheck_running` only when the marker is set and the lock is held.
+- `raise-budget <issue> --usd N` (`budget_raise.py`): the flow data key `budget_raise` is `{usd, from_usd, at,
+  spent_usd}`. It is the authority for this flow's hard limit when higher than `budget.hard_usd`
+  (`budget_raise.effective`, used by `heal.admit_stage` and the per-call budget check). Written under `.run.lock`,
+  only for a flow stopped on `budget`.
+- `read-note <issue>` (`stop_note.py`): words on stdin, one JSON object on stdout (`action`, `heard`, `saved`,
+  `why`). The action is a proposal from the closed table; its label is the table's. Nothing is run.
+- `abandon <issue>` marks the ticket's registry row `removed` for any stop class, so Tower does not relaunch it.
+
+Tower's API appends `$TOWER_HOME/card-feedback.jsonl` (`scripts/tower/feedback.py`), the one file under
+`$TOWER_HOME` besides `commands/` that the orchestrator does not write.
 
 ## suitability.py, and the `not_fit` commands
 

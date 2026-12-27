@@ -37,7 +37,7 @@ from _template_repo import seeded_repo  # noqa: E402
 from scripts.flow3 import cli, detach, heal, provider, repoconfig, runner, suitability, tickets, watch  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.steps import worktree  # noqa: E402
-from scripts.flow3.types import FlowState, StageResult  # noqa: E402
+from scripts.flow3.types import FlowState, StageResult, make_stop  # noqa: E402
 from scripts.tower.orchestrator import Orchestrator  # noqa: E402
 from scripts.workflow.fsutil import nonblocking_flock  # noqa: E402
 
@@ -283,6 +283,23 @@ def test_abandon_not_fit_not_relaunched():
                   and n not in res["launched"] and not res["launch_errors"], "rc=%s %s %s %s" % (rc, row(n), res, out))
 
 
+def test_abandon_any_stop_not_relaunched():
+    n = parked()
+    flow(n).set_flow_state(FlowState(stage="implement", status="stopped",
+                                     stop=make_stop("check", "check failed", "implement", "resume")))
+    tickets.add(REPO, n, "Ticket %d" % n)
+    long_ago = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=watch.LAUNCH_GRACE_SECS + 600)
+    tickets.mark_launched(REPO, n, long_ago)
+    rc, out = abandon(n)
+    gw = FakeGateway()
+    orch = Orchestrator(REPO, str(CLONE), gw, {}, issue_states=lambda nums: {x: "open" for x in nums},
+                        close_issue=lambda x: None)
+    orch.tick(datetime.datetime.now(datetime.timezone.utc))
+    h.test_result("abandon of an ordinary stopped ticket leaves its row removed, with no relaunch after the grace",
+                  rc == 0 and [r["state"] for r in row(n)] == ["removed"] and gw.launches == [],
+                  "rc=%s %s %s %s" % (rc, row(n), gw.launches, out))
+
+
 class Spy:
     """Wraps the real provider; records whether .run.lock was held during get_issue."""
 
@@ -421,7 +438,7 @@ h.test_result("doctor passes in the sandbox", rc == 0, out)
 
 for scenario in (test_remove_registry_failure, test_run_anyway_nothing_judged, test_remove_overridden_refused,
                  test_remove_overridden_without_launch_succeeds,
-                 test_abandon_not_fit_not_relaunched, test_recheck_fetches_before_lock,
+                 test_abandon_not_fit_not_relaunched, test_abandon_any_stop_not_relaunched, test_recheck_fetches_before_lock,
                  test_recheck_flow_moved_during_fetch, test_create_pending_in_same_write,
                  test_launch_pending_public, test_forget_parked_warn_only):
     try:

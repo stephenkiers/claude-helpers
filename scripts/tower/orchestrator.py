@@ -472,10 +472,15 @@ class Orchestrator:
         out["receipt"] = cid
 
     def _resume_note(self, issue: int, text: str, priority: int) -> dict[str, Any]:
-        """Resume with a note (#1398): `flow3 say` the note, then resume. A held ticket is refused before the note is
-        saved, so a refused resume leaves no direction behind; a failed say does not resume."""
+        """Resume with a note (#1398): `flow3 say` the note, then resume. A held ticket, and a resume flow3 would
+        refuse (busy, uncommitted files, a git operation, an unchanged tree), are refused before the note is saved,
+        so a refused resume leaves no direction behind; a failed say does not resume."""
         if _launch_held(self.repo, issue):
             return {"ok": False, "error": "#%d is held; release it before resuming" % issue}
+        checked = self._gw(self.gateway.resume_check, self.repo, issue)
+        if not checked.get("ok"):
+            return {"ok": False, "error": "the note was not saved, because the flow cannot be resumed now: %s"
+                    % checked.get("error"), "gateway": checked.get("gateway")}
         said = self._gw(self.gateway.say, self.repo, issue, text)
         if not said.get("ok"):
             return {"ok": False, "error": "the note was not saved, so the flow was not resumed: %s" % said.get("error"),

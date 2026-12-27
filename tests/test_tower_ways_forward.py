@@ -75,6 +75,9 @@ h.test_result("say passes the note on stdin, never on the command line",
 raised = dry.raise_budget("alpha", 4, 40.0)
 h.test_result("a raise names one ticket and one amount",
               raised["argv"][-5:] == ["raise-budget", "4", "--repo", "alpha", "--usd=40.0"], repr(raised["argv"]))
+checked = dry.resume_check("alpha", 4)
+h.test_result("the resume pre-check starts nothing",
+              checked["argv"][-4:] == ["resume", "alpha", "4", "--check-only"], repr(checked["argv"]))
 noted = dry.read_note("alpha", 4, "--usd=900; rm -rf /")
 h.test_result("read_note passes the words on stdin, never on the command line",
               noted["argv"][-4:] == ["read-note", "4", "--repo", "alpha"] and noted["stdin"] == b"--usd=900; rm -rf /",
@@ -85,8 +88,9 @@ h.test_result("read_note passes the words on stdin, never on the command line",
 class FakeGateway:
     dry_run = False
 
-    def __init__(self, say_exit=0, reading=None):
+    def __init__(self, say_exit=0, reading=None, refusal=""):
         self.calls = []
+        self.refusal = refusal  # what `flow3 resume --check-only` refuses with
         self.say_exit = say_exit
         self.reading = reading  # what `flow3 read-note` prints; None makes it fail
 
@@ -96,6 +100,9 @@ class FakeGateway:
     def recheck(self, repo, issue):
         self.calls.append(("recheck", issue))
         return self._res()
+
+    def resume_check(self, repo, issue):
+        return self._res(1 if self.refusal else 0, self.refusal)
 
     def say(self, repo, issue, text):
         self.calls.append(("say", issue, text))
@@ -135,6 +142,12 @@ out = handle(gw, "resume_note", {"issue": 6, "text": "try again"}, cid="c3")
 h.test_result("a failed say does not resume, and the error says so",
               not out["ok"] and gw.calls == [("say", 6, "try again")] and "not resumed" in str(out.get("error")),
               repr(out))
+
+gw = FakeGateway(refusal="another process is already running it")
+out = handle(gw, "resume_note", {"issue": 5, "text": "go on"}, cid="c3b")
+h.test_result("a resume flow3 would refuse saves no note",
+              not out["ok"] and gw.calls == [] and "not saved" in str(out.get("error"))
+              and "already running" in str(out.get("error")), repr(out))
 
 hold.place("alpha", "ticket", 7, "waiting on a design")
 gw = FakeGateway()

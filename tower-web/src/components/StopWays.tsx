@@ -7,10 +7,9 @@ import { WaysForward } from "./WaysForward";
 export function StopWays(props: { entry: NeedsEntry; disabled?: boolean }) {
   const { entry, disabled } = props;
   return (
-    <div className="space-y-3">
+    // Keyed by the stop: a new one starts with its own note, amount and proposal, not the last one's.
+    <div key={`${entry.flow}-${entry.since}`} className="space-y-3">
       <WaysForward
-        // A new stop starts with its own note and amount, not with what was typed for the last one.
-        key={`${entry.flow}-${entry.since}`}
         entry={entry}
         disabled={disabled}
         resume={

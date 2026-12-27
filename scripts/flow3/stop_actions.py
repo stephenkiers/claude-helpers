@@ -98,7 +98,7 @@ def valid_usd(value: Any) -> bool:
     """True for a finite amount above 0 and at most MAX_USD (a bool is not an amount)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
-    return math.isfinite(value) and 0 < value <= MAX_USD
+    return 0 < value <= MAX_USD and math.isfinite(value)
 
 
 def _amount(pattern: "re.Pattern[str]", reason: str) -> Optional[float]:
