@@ -126,6 +126,13 @@ _COPY: Dict[str, Dict[str, Any]] = {
         "recommended": "Release the hold when you want it to continue.",
         "choices": ["Release the hold", PUT_AWAY],
     },
+    "not_fit": {
+        "headline": "Not for flow3",
+        "what_happened": "The suitability check judged this ticket to be something flow3 should not run, such as an "
+                         "experiment, an investigation or a human action.",
+        "recommended": "Run it anyway if you disagree with the check, or remove it from Tower.",
+        "choices": ["Run it anyway", "Remove it"],
+    },
     "split": {
         "headline": "Split into smaller tickets",
         "what_happened": "This ticket was split; its sub-tickets carry the work.",
