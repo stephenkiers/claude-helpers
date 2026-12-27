@@ -29,23 +29,25 @@ automatic heal is correct.
 
 The check never guesses `not_fit`. A call failure that is not a propagated stop yields `unsure` with
 cause `check_failed`, never `not_fit`. The text is built by `suitability.ticket_text`: title, body, and
-comments as chosen by `comments.select`, under the `ticket` tag. The check's truncated flag records
-whether any comment was capped.
+comments as chosen by `comments.select`, under the `ticket` tag. The check's truncated flag is true when a
+comment was left out or cut, a shown comment exceeds `MAX_COMMENT_CHARS`, or the block was cut at
+`INPUT_MAX`. A `not_fit` answer on truncated text is not trusted: it becomes `unsure`.
 
 **`not_fit` is a stop class.** It is added to `STOP_CLASSES`, bucketed as `person` (`STOP_BUCKET`),
 listed in `heals.NEVER_HEALED`, and is never a broken merge. It is a deliberate non-failure stop, like
 `held` and `split`: the flow declines to start, the record says why, and nothing is retried or healed.
 
-**Human-only cards.** When the verdict is `unsure`, or the human wants to overrule `not_fit`, the flow
-shows a check card (`must_ask: True`, `human_only: True`) with options `build` and `dont_build`, plus a
-free-text answer. Nothing answers the card on the human's behalf. A card's answer applies only to the
+**Human-only cards.** A check card is shown when the verdict is `unsure` or `has_human_steps`
+(`must_ask: True`, `human_only: True`), with options `build` and `dont_build`, plus a free-text answer.
+Nothing answers the card on the human's behalf. A `not_fit` verdict is overruled with `run-anyway`
+(Tower's "Run anyway" button), not a card. A card's answer applies only to the
 text it was judged on: each record stores `text_sha`. On re-entry, if the current text hash differs from
 the recorded one, the answer is discarded and the check runs again on the new text. Otherwise `build`
 sets state `overridden` with `override_sha` equal to the judged `text_sha`, and `dont_build` sets state
 `declined` and stops with `not_fit`.
 
 **Declined stays visible.** A `declined` ticket is kept as a row in Tower, flagged "not for flow3", until
-the human removes it (`flow3 remove <issue>`, or by abandoning the flow). The row is never removed
+the human removes it (`flow3 remove <issue>`, or by abandoning the flow, which removes its row). The row is never removed
 automatically, even when the GitHub issue is closed. The row offers a copyable prompt so the human can
 continue the work in Claude outside the flow.
 
