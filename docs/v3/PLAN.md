@@ -1,6 +1,6 @@
 # Flow v3: plan
 
-Status: built on branch `feature/v3-flow` and in use. Later decisions are recorded in ADR-0027 to ADR-0031
+Status: built on branch `feature/v3-flow`; experimental, not yet run on a real ticket (see REPORT.md). Later decisions are recorded in ADR-0027 to ADR-0031
 (the shared registry, hold, shutdown, the suitability check); the stop classes are listed in section 5. v1 (`/expert-flow`) and v2 (`scripts/flow_driver/`)
 stay untouched and keep working.
 
