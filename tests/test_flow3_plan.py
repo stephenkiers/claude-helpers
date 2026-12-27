@@ -47,14 +47,16 @@ def sh(args, cwd):
 _COUNTER = [200]
 
 
-def make_ctx(trust="normal", confirm=False, stances=False):
-    """A sandbox repo with principles, a local-provider issue, a flow, and a ready worktree."""
+def make_ctx(trust="normal", confirm=False, stances=False, signoff=True):
+    """A sandbox repo with principles, a local-provider issue, a flow, and a ready worktree. `signoff` False files
+    follow-ups without asking (questions.file_signoff), for tests about the filing itself."""
     _COUNTER[0] += 1
     issue = _COUNTER[0]
     origin = TMP / ("o%d.git" % issue)
     clone = TMP / ("c%d" % issue)
-    text = ("provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s, confirm_plan: %s%s}\n"
-            % (trust, "true" if confirm else "false", ", panel_stances: true" if stances else ""))
+    text = ("provider: local\ncheck: {full: 'true'}\nquestions: {trust: %s, confirm_plan: %s%s%s}\n"
+            % (trust, "true" if confirm else "false", ", panel_stances: true" if stances else "",
+               "" if signoff else ", file_signoff: false"))
     seeded_repo(TMP, origin, clone, {
         ".claude/flow.yaml": text, "README.md": "hi\n",
         "docs/principles.md":
@@ -742,7 +744,7 @@ def expert_with_questions():
     out[1]["output"]["questions"] = [q("rachel-q1", "detail"), q("rachel-q2", "behaviour")]
     return out
 
-ctx = make_ctx()
+ctx = make_ctx(signoff=False)
 script([router()] + expert_with_questions() + [synth_beyond()])
 res = plan.run(ctx)
 batch = questions.open_batch(ctx.flow) or {}
@@ -831,6 +833,22 @@ def read_words(plan_text, option="", **extra):
 
 # #1290: the beyond-ticket card can start or block the filed issue
 from scripts.flow3 import tickets as _tickets  # noqa: E402
+from scripts.flow3 import signoff as _signoff  # noqa: E402
+
+# by default a finding the planner would file waits for a yes; one the human answered to file is filed at once
+ctx = make_ctx()
+_before = len(list((ctx.provider.data / "issues").glob("*.md")))
+script([router()] + experts() + [synth_beyond()])
+plan.run(ctx)
+questions.apply_reply(ctx, "beyond-b1: file_it")
+script([synth_done(), AUDIT_PASS])
+plan.run(ctx)
+_items = _signoff.open_items(ctx.flow)
+_filed = [p.read_text() for p in (ctx.provider.data / "issues").glob("*.md")]
+h.test_result("by default only the issue the human chose is filed; the planner's own is listed for a yes",
+              len(_filed) == _before + 1 and any("TITLE-B1" in t for t in _filed)
+              and [r for r in _tickets.load(ctx.repo) if r["issue"] != ctx.issue] == []
+              and [i["status"] for i in _items] == ["pending"] and "TITLE-F1" in str(_items[0]), repr(_items)[:500])
 
 for _opt, _queued, _needs in (("file_start", True, []), ("file_blocked", True, "me"), ("file_it", False, [])):
     ctx = make_ctx()

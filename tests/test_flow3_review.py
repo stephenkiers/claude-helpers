@@ -55,7 +55,7 @@ def sh(args: List[str], cwd: Path) -> str:
 class Box:
     """A sandbox repo (the clone is the worktree), a flow with a plan and a base sha, and its Ctx."""
 
-    def __init__(self, stances: bool = False) -> None:
+    def __init__(self, stances: bool = False, signoff: bool = True) -> None:
         _COUNTER[0] += 1
         n = _COUNTER[0]
         origin = TMP / ("o%d.git" % n)
@@ -66,6 +66,10 @@ class Box:
             "README.md": "Nick keeps the change consistent\n",
             "docs/adr/0001.md": "NICK-SAYS-ADR keep one helper\n",
         })
+        if not signoff:  # files without asking; only the outside config file may turn the sign-off list off (#1290)
+            outside = repoconfig.external_config_file(self.clone)
+            outside.parent.mkdir(parents=True, exist_ok=True)
+            outside.write_text("provider: local\ncheck: {full: 'true'}\nquestions: {file_signoff: false}\n")
         issues = origin / "flow3" / "issues"
         issues.mkdir(parents=True)
         (issues / ("%d.md" % n)).write_text("# Review ticket\n\nBody.\n")
@@ -948,8 +952,8 @@ from scripts.flow3.steps import review_route  # noqa: E402
 
 
 def route_round(fnds: List[Dict[str, Any]], doing: Optional[List[Dict[str, Any]]] = None,
-                deferred: Optional[List[Dict[str, Any]]] = None) -> Box:
-    b = Box()
+                deferred: Optional[List[Dict[str, Any]]] = None, signoff: bool = False) -> Box:
+    b = Box(signoff=signoff)  # off by default: these tests are about the filing itself; test_flow3_signoff.py covers the list
     b.commit("src/a.py", "x = 1\n")
     script(scouts({"Uncle Bob": [{"note": "n"}]})
            + [reviewer("Uncle Bob", fnds), verdicts({"r0-%d" % (i + 1): "confirmed" for i in range(len(fnds))}),
@@ -982,6 +986,18 @@ h.test_result("#981: a high `beyond` finding is filed with a marker, and no card
 h.test_result("#981: the merge gate's deferred list shows the issue number",
               any(("filed as #%s" % new[0].stem) in line for line in mergegate._deferred(box.ctx)),
               str(mergegate._deferred(box.ctx)))
+
+# #1290: by default the same finding is listed for a yes: no issue, no Tower row, and it says so.
+from scripts.flow3 import signoff as _signoff, tickets as _tk1290  # noqa: E402
+for _sev in ("high", "low"):
+    _b = route_round([finding("b is untidy", _sev, file="src/b.py")], deferred=[dict(BEYOND)], signoff=True)
+    _n0 = issue_files(_b)
+    _res = review.run(_b.ctx)
+    _it = _signoff.open_items(_b.flow)
+    h.test_result("#1290: a %s finding for later is listed for a yes, and nothing is filed or queued" % _sev,
+                  _res.kind == "done" and issue_files(_b) == _n0
+                  and [r for r in _tk1290.load(_b.ctx.repo) if r["issue"] != _b.ctx.issue] == []
+                  and len(_it) == 1 and _it[0]["status"] == "pending", repr((_res, _it))[:500])
 
 cur: Dict[str, Any] = {}
 f1 = {"id": "r1-1", "file": "src/b.py", "title": "b is untidy", "severity": "medium", "lens": "Uncle Bob", "detail": "d"}
@@ -1930,8 +1946,8 @@ h.test_result("#1117: filing a medium finding as a follow-up issue raises no ale
               "filed as #" in got_m and alerts(box) == [], got_m + str(alerts(box)))
 
 
-def sec_round(severity: str = "high") -> Box:
-    b = Box()
+def sec_round(severity: str = "high", signoff: bool = True) -> Box:
+    b = Box(signoff=signoff)
     b.commit("src/a.py", "x = 1\n")
     script(scouts({"Uncle Bob": [{"note": "n"}], review.SAGE: [{"note": "n"}]})
            + [reviewer("Uncle Bob", []), reviewer(review.SAGE, [finding("token is logged", severity, file="src/s.py")]),
@@ -1971,7 +1987,7 @@ try:
                   "held for private handling (r0-1)" in left and "token is logged" not in left, left)
 
     review_route.repo_visibility = lambda c: "private"
-    box = sec_round()
+    box = sec_round(signoff=False)
     before = issue_files(box)
     res = review.run(box.ctx)
     h.test_result("#1117: a security finding on a private repository is filed like any other, with no card",

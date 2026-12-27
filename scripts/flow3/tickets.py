@@ -40,7 +40,7 @@ import logging
 import os
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Literal, NewType, Optional, TypedDict, get_args
+from typing import Any, Callable, Iterable, Iterator, Literal, NewType, Optional, Sequence, TypedDict, get_args
 
 from scripts.workflow.fsutil import atomic_write_text
 
@@ -1130,6 +1130,24 @@ def requirement_status(
     return out
 
 
+def waiting_on(repo: str, issue: int) -> list[int]:
+    """The queued tickets of ``repo`` that require ``issue``, sorted. Reads strictly: RegistryCorrupt (or OSError) when
+    the registry cannot be read, so a caller can say it does not know rather than say nobody waits."""
+    rows = [r for r in _load_strict(repo) if r.get("state") == "queued"]
+    return required_by(rows).get(issue, [])
+
+
+def waiting_text(issue: int, waiting: Sequence[int]) -> str:
+    """What stopping ``issue`` means for the tickets waiting on it; "" when none do."""
+    if not waiting:
+        return ""
+    names = ["#%d" % n for n in waiting]
+    who = names[0] if len(names) == 1 else "%s and %s" % (", ".join(names[:-1]), names[-1])
+    one = len(names) == 1
+    return ("%s %s on #%d. %s blocked until #%d is done or its issue is closed, even if unmerged."
+            % (who, "waits" if one else "wait", issue, "It stays" if one else "They stay", issue))
+
+
 def required_by(rows: Iterable[Ticket]) -> dict[int, list[int]]:
     """The reverse of ``requires`` over rows that are not removed: issue -> sorted issues requiring it.
 
@@ -1321,6 +1339,8 @@ __all__ = [
     "requirement_status",
     "epic_labels",
     "required_by",
+    "waiting_on",
+    "waiting_text",
     "backfill",
     "source_of",
 ]

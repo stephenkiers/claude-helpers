@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from scripts.flow3 import (entries, finding_route, gitops, low_tracker, low_tracker_issue, north_star, profile, prompts,
-                           human_steps, questions, record, recurrence, schemas, stakes)
+                           human_steps, questions, record, recurrence, schemas, signoff, stakes)
 from scripts.flow3.context import Ctx
 from scripts.flow3.followup_match import (BORDERLINE_LIMIT, Candidate, Marker, borderline, exact_match, finding_key,
                                           likely_match, likely_score, normal_title, render_marker)
@@ -350,14 +350,16 @@ def _alert(ctx: Ctx, got: Doc, fid: str, f: Doc, save: Save) -> None:
     """One `followup_alert` event and an ALERT journal line for a high or critical finding that was filed, matched or
     could not be filed; once per finding (`alerted`), so a resume never repeats it."""
     sev = str(f.get("severity") or "").strip().lower()
-    if not finding_route.is_high(sev) or got.get("alerted") or not (got.get("issue") or "error" in got):
+    if not finding_route.is_high(sev) or got.get("alerted") or not (
+            got.get("issue") or "error" in got or got.get("pending")):
         return
-    how = "failed" if not got.get("issue") else {True: "matched", "likely": "likely"}.get(got.get("matched"), "filed")
+    waiting = bool(got.get("pending")) and not got.get("issue")
+    how = "pending" if waiting else "failed" if not got.get("issue") else {True: "matched", "likely": "likely"}.get(got.get("matched"), "filed")
     issue = got.get("issue") if got.get("issue") else None
     title = str(got.get("title") or f.get("title") or "")
     ctx.flow.event("followup_alert", finding=fid, issue=issue, severity=sev, title=title, how=how)
     record.journal(ctx.flow, "ALERT: %s review finding %s (%s) %s." % (
-        sev, fid, title, "could NOT be filed" if issue is None else _tracked_as(got)))
+        sev, fid, title, "is " + signoff.PENDING_TEXT if waiting else "could NOT be filed" if issue is None else _tracked_as(got)))
     got["alerted"] = True
     save("filing")
 
@@ -483,14 +485,21 @@ def file_followup(ctx: Ctx, cur: Doc, item: Doc, f: Doc, open_followups: List[Ca
     File (or match) the follow-up issue for one auto-filed finding and return its reason line. The exact match runs
     first, then a likely title match against every open issue in `issues` (#1117); either files nothing. Records
     intent before filing and saves after each change, and re-checks `cur["filed"]` first, so a resume never files
-    twice. A high or critical finding raises one `followup_alert` (_alert).
+    twice. A high or critical finding raises one `followup_alert` (_alert). While `questions.file_signoff` is on
+    nothing is filed here: the finding goes on the sign-off list (#1290).
     """
     from scripts.flow3 import followups
     filed: Doc = cur.setdefault("filed", {})
     fid = str(f["id"])
     why = str((item.get("route") or {}).get("reason") or "filed as a follow-up")
     got = filed.setdefault(fid, {})
-    if not got.get("issue") and "error" not in got:
+    waits = ""
+    if got.get("pending") or (signoff.enabled(ctx.cfg) and not got.get("issue") and "error" not in got):
+        finding = make_finding(ctx, cur, item, f, "Filed with the human's yes: %s." % why, open_followups, issues)
+        waits = signoff.add(ctx, got, finding, lambda: save("filing"), source="review",
+                            own_change=not outside_ticket(item), severity=str(f.get("severity") or ""),
+                            files=named_files(item, f), why=why)
+    elif not got.get("issue") and "error" not in got:
         finding = make_finding(ctx, cur, item, f, "Filed without asking: %s." % why, open_followups, issues)
         followups.file_and_queue(ctx, got, finding, "later", lambda: save("filing"))
     note_recurrence(ctx, got, own_filings(ctx.flow.data(STAGE).get("rounds") or [], cur), fid, save)
@@ -498,15 +507,18 @@ def file_followup(ctx: Ctx, cur: Doc, item: Doc, f: Doc, open_followups: List[Ca
     if got.get("issue"):
         near = followups.look_alike_words(got.get("look_alikes"))
         return "%s; %s%s" % (why, _tracked_as(got), "; close titles, not the same problem: %s" % near if near else "")
+    if waits:
+        return "%s; %s" % (why, waits)
     return "%s; it could NOT be filed (%s); the draft is at %s" % (why, got.get("error"), got.get("draft"))
 
 
 def file_deferral(ctx: Ctx, cur: Doc, item: Doc, f: Doc, save: Save,
-                  timing: common.Timing = "later") -> "followups.Outcome":
+                  timing: common.Timing = "later", human: bool = True) -> "followups.Outcome":
     """
     File (or match) the issue for a deferral the human chose to track (#780) and queue it by `timing` (#1290), through
     followups.file_and_queue: a resume finishes what is left and files nothing twice. Each finding id in the body is
-    replaced by its issue number.
+    replaced by its issue number. An answer that is not the human's own (`human` off) files nothing while
+    `questions.file_signoff` is on: it goes on the sign-off list with its timing as the recommendation.
     """
     from scripts.flow3 import followups
     filed: Doc = cur.setdefault("filed", {})
@@ -519,7 +531,15 @@ def file_deferral(ctx: Ctx, cur: Doc, item: Doc, f: Doc, save: Save,
     got["dup_of"] = refs
     finding = make_finding(ctx, cur, d, f, "Filed because the human chose to track it separately.", refs=refs,
                            numbers=filed_numbers(rounds, cur))
+    if not human and signoff.enabled(ctx.cfg) and not got.get("issue"):
+        words = signoff.add(ctx, got, finding, lambda: save("filing"), source="settled", recommended=timing,
+                            own_change=not outside_ticket(d), severity=str(f.get("severity") or ""),
+                            files=named_files(d, f), why=str(d.get("reason") or ""), refs=refs)
+        return followups.Outcome(True, got.get("issue"), "settled without asking you: %s" % words)
     out = followups.file_and_queue(ctx, got, finding, timing, lambda: save("filing"))
+    if not human:
+        return dataclasses.replace(out, line="settled without asking you: %s" % out.line)
+    signoff.close_as(ctx.flow, finding.key, out.issue)
     return dataclasses.replace(out, line="you chose to file it: %s" % out.line)
 
 
@@ -664,11 +684,15 @@ def track_lows(ctx: Ctx, cur: Doc, items: List[Doc], by_id: Dict[str, Doc], foun
         return done
     keys = sorted({k for ln in lines.values() for k in low_tracker.keys_in(ln)})
     rec = cur.get("low_tracker") or {}
-    if not (rec.get("intent") == keys and type(rec.get("number")) is int):
+    waiting = rec.get("intent") == keys and bool(rec.get("pending"))
+    if not waiting and not (rec.get("intent") == keys and type(rec.get("number")) is int):
         cur["low_tracker"] = {"intent": keys}
         save("low-tracker")
         try:
-            got = low_tracker_issue.add(ctx.provider, ctx.repo_root, list(lines.values()))
+            got = low_tracker_issue.add(ctx.provider, ctx.repo_root, list(lines.values()),
+                                        create=not signoff.enabled(ctx.cfg))
+        except low_tracker_issue.TrackerMissing:
+            waiting = True  # creating it needs a yes (#1290)
         except (ProviderError, NotImplementedError, low_tracker_issue.TrackerError, OSError) as exc:
             record.journal(ctx.flow, "Could not update the low-severity tracker (%s); its %d finding(s) are asked "
                                      "as cards instead." % (exc or type(exc).__name__, len(lines)))
@@ -676,16 +700,27 @@ def track_lows(ctx: Ctx, cur: Doc, items: List[Doc], by_id: Dict[str, Doc], foun
                 if str(item["finding_id"]) in lines:
                     item["no_low_stakes"] = True
             return done
-        rec = {"intent": keys, "number": got.number, "present": sorted(got.present)}
-        cur["low_tracker"] = rec
-        save("low-tracker")
-        record.journal(ctx.flow, "Added %d line(s) to the low-severity tracker #%d." % (len(got.added), got.number))
+        if waiting:
+            rec = {"intent": keys, "pending": signoff.add_lows(ctx, lines)}
+            cur["low_tracker"] = rec
+            save("low-tracker")
+        else:
+            rec = {"intent": keys, "number": got.number, "present": sorted(got.present)}
+            cur["low_tracker"] = rec
+            save("low-tracker")
+            record.journal(ctx.flow, "Added %d line(s) to the low-severity tracker #%d." % (len(got.added), got.number))
     present = set(rec.get("present") or [])
     for item in items:
         fid = str(item["finding_id"])
         if fid not in lines:
             continue
         why = str((item.get("route") or {}).get("reason") or "an unrelated low-severity finding")
+        if waiting:
+            item["reason"] = "%s; %s (%s)" % (why, signoff.PENDING_TEXT, rec["pending"])
+            item["auto_filed"] = True
+            item.setdefault("kind", "beyond_ticket")
+            done.add(fid)
+            continue
         on = "already on" if low_tracker.keys_in(lines[fid]) & present else "added to"
         item["reason"] = "%s; %s the low-severity tracker #%d" % (why, on, rec["number"])
         item["on_tracker"] = True

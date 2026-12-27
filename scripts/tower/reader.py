@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from scripts.flow3 import hold as flow_hold
-from scripts.flow3 import budget_raise, inbox, record, stop_actions, stop_card, stop_copy
+from scripts.flow3 import budget_raise, inbox, record, signoff, stop_actions, stop_card, stop_copy
 from scripts.flow3.state import FlowDir
 
 
@@ -497,14 +497,19 @@ def flow_detail(repo: str, flow: str) -> Dict[str, Any]:
         stop["dirty_protected"] = record.protected_dirty(fd, stop["dirty"])
         stop["git_in_progress"] = record.git_in_progress(fd)
         stop["last_refusal"] = inbox.last_refusal(stop.get("tried"))
-        stop["copy"] = stop_copy.describe(stop.get("cls"), stop.get("reason"))  # plain wording (#1396)
+        stop["followups"], stop["waited_on_by"] = signoff.public_rows(fd), inbox.waited_on_by(row)
+        unsigned_split = stop.get("cls") == "split" and bool(stop["followups"])
+        stop["copy"] = (stop_copy.split_unsigned(len(stop["followups"])) if unsigned_split
+                        else stop_copy.describe(stop.get("cls"), stop.get("reason")))  # plain wording (#1396)
         # The stop's own headline, actions and card only leave here checked (#1420).
         headline = stop_actions.headline_for(raw)
-        if headline:
+        if headline and not unsigned_split:
             stop["copy"]["headline"] = headline
         stop.pop("headline", None)
         stop["actions"] = stop_actions.actions_for(raw.get("cls"), raw.get("reason"), raw,
                                                    raised_usd=budget_raise.raised_usd(fd))
+        if unsigned_split:  # its sub-tickets carry the work, so there is nothing to resume (#1290)
+            stop["actions"] = [dict(x, recommended=False) for x in stop["actions"] if x["kind"] != "resume"]
         stop["card"] = stop_card.view(raw)
     out["stop"] = stop if isinstance(stop, dict) else None
     return out

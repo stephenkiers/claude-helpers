@@ -46,7 +46,7 @@ from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple, cast
 
 from scripts.flow3 import (config, entries, followups, gitops, heal, human_steps, mustdo, plan_interfaces, prompts, questions,
-                           record, schemas, spec_weaken, voice)
+                           record, schemas, signoff, spec_weaken, voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3.followup_match import Marker, finding_key, render_marker
 from scripts.flow3.steps import common
@@ -708,6 +708,7 @@ def publish(ctx: Ctx, p: Doc) -> StageResult:
             after_last = bool(p["after_last"])
         p["after_last"] = after_last
         mustdo.mark_fixed(flow, mustdo.fixed_finding_ids(flow) + list(entry.get("sendback_fixed") or []))
+        signoff.drop_fixed(flow, mustdo.fixed_finding_ids(flow))
         if after_last:
             added = mustdo.add_cap(flow)
             if added:
@@ -859,9 +860,11 @@ def _act_on(ctx: Ctx, p: Doc) -> Optional[StageResult]:
     return done
 
 
-def _file_items(ctx: Ctx, p: Doc, ids: List[str], timing: common.Timing, named: Optional[int]) -> followups.Outcome:
+def _file_items(ctx: Ctx, p: Doc, ids: List[str], timing: common.Timing, named: Optional[int],
+                human: bool = True) -> followups.Outcome:
     """File one issue for the must-do items `ids`, or link the issue the human named, and queue it by `timing`.
-    A filing that failed on an earlier card for the same items is picked up again under its own key."""
+    A filing that failed on an earlier card for the same items is picked up again under its own key. An answer that is
+    not the human's own (`human` off) goes on the sign-off list instead: ok, with no issue yet."""
     g = p["gate"]
     card = str((g.get("applying") or {}).get("card") or g.get("card") or "mustdo")
     filed: Dict[str, Doc] = g.setdefault("filed", {})
@@ -876,10 +879,13 @@ def _file_items(ctx: Ctx, p: Doc, ids: List[str], timing: common.Timing, named: 
     body = "Left open when #%d shipped:\n\n%s" % (
         ctx.issue, "\n".join("- %s" % common.sanitize_body(mustdo.plain(rows[i])) for i in ids if i in rows))
     marker = render_marker(Marker(key=key, flow=ctx.flow.path.name, pr=None, severity="", files=()))
-    return followups.file_and_queue(
-        ctx, rec, followups.Finding(fid="mustdo-%s" % "-".join(ids)[:60], key=key, title=title, body=body, marker=marker,
-                                    what="the open must-do items", find=lambda: followups.NO_MATCH),
-        timing, lambda: _save(ctx, p))
+    finding = followups.Finding(fid="mustdo-%s" % "-".join(ids)[:60], key=key, title=title, body=body, marker=marker,
+                                what="the open must-do items", find=lambda: followups.NO_MATCH)
+    if not human and not rec.get("issue") and signoff.enabled(ctx.cfg):
+        words = signoff.add(ctx, rec, finding, lambda: _save(ctx, p), source="settled", recommended=timing,
+                            own_change=True, why="left open on this ticket's must-do list", finding_ids=ids, gate=True)
+        return followups.Outcome(True, rec.get("issue"), words)
+    return followups.file_and_queue(ctx, rec, finding, timing, lambda: _save(ctx, p))
 
 
 def _apply_gate(ctx: Ctx, p: Doc, a: Any, ids: List[str]) -> Optional[StageResult]:
@@ -899,14 +905,15 @@ def _apply_gate(ctx: Ctx, p: Doc, a: Any, ids: List[str]) -> Optional[StageResul
         timing = common.timing_of(common.safe_timing(a.option_id, True)) or "later"
         found = re.search(r"#(\d+)", words)
         named = int(found.group(1)) if found else None
-        got = _file_items(ctx, p, ids, timing, named)
-        if got.issue is None:
+        got = _file_items(ctx, p, ids, timing, named, a.source == "human")
+        if got.issue is None and not got.ok:
             g["note"] = "The follow-up was not filed: %s. Nothing was recorded; pick again to retry." % got.line
             record.journal(flow, "The must-do follow-up was not filed; asking again.")
             return None
         why = got.line if named is None else got.line.replace(
             "filed as #%d" % named, "tracked in #%d, which you named" % named, 1)
-        mustdo.dispose(flow, ids, "followup", (words + "; " if words and named is None else "") + why, got.issue)
+        mustdo.dispose(flow, ids, "followup", (words + "; " if words and named is None else "") + why, got.issue,
+                       unfiled=got.issue is None)
     elif a.option_id == GATE_HAND:
         mustdo.dispose(flow, ids, "hand", words or "you took these over by hand")
         g.pop("applying", None)

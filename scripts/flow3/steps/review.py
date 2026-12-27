@@ -827,9 +827,12 @@ def _deferral_cards(triage: Doc, by_id: Dict[str, Doc], non_goals: List[str], is
         triage["needs_you"].append({"finding_id": str(f["id"]), "deferral": dict(item), "question": q})
 
 
-def _file_deferral(ctx: Ctx, cur: Doc, item: Doc, f: Doc, timing: common.Timing) -> str:
-    """File the deferral's issue and start or queue it by `timing` (#1290); the sentence saying what happened."""
-    return review_route.file_deferral(ctx, cur, item, f, lambda phase: _save(ctx.flow, cur, phase), timing).line
+def _file_deferral(ctx: Ctx, cur: Doc, item: Doc, f: Doc, timing: common.Timing,
+                   human: bool = True) -> str:
+    """File the deferral's issue and start or queue it by `timing` (#1290), or put it on the sign-off list when the
+    answer is not the human's own; the sentence saying what happened."""
+    return review_route.file_deferral(ctx, cur, item, f, lambda phase: _save(ctx.flow, cur, phase), timing,
+                                      human).line
 
 
 # -- needs_you -------------------------------------------------------------------------------
@@ -1687,7 +1690,7 @@ def _apply_answers(ctx: Ctx, cur: Doc, triage: Doc, answers: Dict[str, Answer], 
                     "reason": "you chose to report it privately; flow3 filed nothing" if private
                     else "you answered: %s" % (a.text or a.option_id)})
             elif timing is not None and deferral:
-                triage["deferred"].append({"finding_id": fid, "reason": _file_deferral(ctx, cur, item, f, timing),
+                triage["deferred"].append({"finding_id": fid, "reason": _file_deferral(ctx, cur, item, f, timing, a.source == "human"),
                                            "kind": deferral.get("kind") or "beyond_ticket"})
             else:
                 triage["deferred"].append({"finding_id": fid,

@@ -18,7 +18,7 @@ import posixpath
 import re
 from typing import Any, Callable, Dict, Iterable, List, Literal, Optional, Tuple
 
-from scripts.flow3 import followups
+from scripts.flow3 import followups, signoff
 from scripts.flow3.context import Ctx
 from scripts.flow3.followup_match import Candidate, Marker, finding_key, render_marker
 from scripts.flow3.steps import common, review_route
@@ -189,11 +189,26 @@ def file_followup(ctx: Ctx, d: Doc, bid: str, b: Doc, save: Save, why: str,
     """File (or match) the issue for one finding and queue it by `timing`; the record is `d["filed"][bid]`. An issue
     already filed is never filed again."""
     rec: Doc = d.setdefault("filed", {}).setdefault(bid, {})
-    followups.file_and_queue(ctx, rec, make_finding(ctx, d, bid, b, why, open_followups), timing, lambda: save(d))
+    finding = make_finding(ctx, d, bid, b, why, open_followups)
+    out = followups.file_and_queue(ctx, rec, finding, timing, lambda: save(d))
+    signoff.close_as(ctx.flow, finding.key, out.issue)
+
+
+def list_followup(ctx: Ctx, d: Doc, bid: str, b: Doc, save: Save, source: str, why: str,
+                  open_followups: Optional[List[Candidate]] = None, timing: Optional[common.Timing] = None) -> None:
+    """Put one finding on the sign-off list instead of filing it (#1290); its record keeps the item's id."""
+    rec: Doc = d.setdefault("filed", {}).setdefault(bid, {})
+    if rec.get("issue") or "error" in rec:
+        return
+    finding = make_finding(ctx, d, bid, b, "Filed with the human's yes.", open_followups)
+    where = str(b.get("where") or "").strip()
+    signoff.add(ctx, rec, finding, lambda: save(d), source=source, recommended=timing,
+                severity=str(b.get("severity") or ""), files=[where] if where else [], why=why)
 
 
 def auto_decide(ctx: Ctx, d: Doc, save: Save) -> None:
-    """File or leave, without a card, every open finding not recommended "fix here". Safe to re-enter."""
+    """File or leave, without a card, every open finding not recommended "fix here". Safe to re-enter. While
+    `questions.file_signoff` is on, one to file goes on the sign-off list instead (#1290)."""
     outcomes: Doc = d.setdefault("beyond_out", {})
     found: Optional[List[Candidate]] = None
     for _, bid, b in _open(d):
@@ -204,8 +219,11 @@ def auto_decide(ctx: Ctx, d: Doc, save: Save) -> None:
         if choice == "file":
             if found is None and bid not in (d.get("filed") or {}):
                 found = review_route.open_followups(ctx)
-            file_followup(ctx, d, bid, b, save, "Filed without asking: the plan recommended filing it%s."
-                          % (" (%s)" % reason if reason else ""), found or [])
+            if signoff.enabled(ctx.cfg):
+                list_followup(ctx, d, bid, b, save, "plan", reason or "the plan recommended filing it", found or [])
+            else:
+                file_followup(ctx, d, bid, b, save, "Filed without asking: the plan recommended filing it%s."
+                              % (" (%s)" % reason if reason else ""), found or [])
         outcomes[bid] = {"choice": recommended_option(b), "auto": True, "reason": reason}
         save(d)
 
@@ -222,7 +240,9 @@ def apply_answers(ctx: Ctx, d: Doc, answers: Dict[str, Answer], save: Save) -> N
         if a is None or bid in outcomes:
             continue
         timing = common.timing_of(a.option_id)
-        if timing is not None:
+        if timing is not None and a.source != "human" and signoff.enabled(ctx.cfg):
+            list_followup(ctx, d, bid, b, save, "settled", str(b.get("reason") or "").strip(), timing=timing)
+        elif timing is not None:
             file_followup(ctx, d, bid, b, save, "Filed because the human chose to track it separately.",
                           timing=timing)
         outcomes[bid] = {"choice": a.option_id, "text": a.text, "reason": a.reason}
@@ -259,6 +279,10 @@ def outcome_text(d: Doc, bid: str) -> str:
     auto = bool(out.get("auto"))
     if out.get("choice") == common.LEAVE_OPTION and auto:
         return "left (recommended, not asked)"
+    if filed.get("pending") and not filed.get("issue"):
+        who = "filing was recommended" if auto else "settled without asking you"
+        return "%s; %s" % (who, {"declined": "you chose to leave it", "dropped": "fixed here, so not filed"}.get(
+            str(filed.get("signoff")), "%s (%s)" % (signoff.PENDING_TEXT, filed["pending"])))
     if filed.get("issue"):
         queue = str((filed.get("queue") or {}).get("message") or "")
         if filed.get("queue_error"):
@@ -266,7 +290,7 @@ def outcome_text(d: Doc, bid: str) -> str:
         tail = "; %s" % queue if queue else ""
         if filed.get("matched"):
             return "already tracked as #%s%s" % (filed["issue"], tail)
-        return ("filed as #%s (recommended, not asked)" if auto
+        return ("filed as #%s with your yes" if filed.get("pending") else "filed as #%s (recommended, not asked)" if auto
                 else "you chose to file it: filed as #%s") % filed["issue"] + tail
     who = "filing was recommended" if auto else "you chose to file it"
     if filed and "error" in filed:

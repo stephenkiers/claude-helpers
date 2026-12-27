@@ -45,7 +45,8 @@ def journal(flow: FlowDir, text: str) -> None:
 
 # -- human answers ---------------------------------------------------------------------------
 
-HUMAN_ANSWER_VIA = ("reply", "resume", "release", "commit_resume", "merge", "send_back", "run_anyway")
+HUMAN_ANSWER_VIA = ("reply", "resume", "release", "commit_resume", "merge", "send_back", "run_anyway",
+                    "signoff")
 
 
 def human_answer(flow: FlowDir, via: str) -> None:
@@ -65,13 +66,18 @@ def human_answer(flow: FlowDir, via: str) -> None:
 # -- step records ----------------------------------------------------------------------------
 
 FOLLOWUP_ALERT = "followup_alert"
-_ALERT_HOW = {"filed": "filed", "matched": "already tracked", "likely": "likely already tracked", "failed": "NOT FILED"}
+_ALERT_HOW = {"filed": "filed", "matched": "already tracked", "likely": "likely already tracked", "failed": "NOT FILED",
+              "pending": "waiting for your yes, not filed yet", "declined": "you chose to leave it"}
 
 
 def followup_alerts(events: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The `followup_alert` events of one flow (#1117): a high or critical review finding filed as a follow-up issue,
-    matched to an open one, or that could not be filed."""
-    return [ev for ev in events if ev.get("kind") == FOLLOWUP_ALERT]
+    matched to an open one, waiting for a yes (#1290), or that could not be filed. Once a waiting one is settled only
+    its outcome is listed, and nothing when the finding was fixed after all."""
+    alerts = [ev for ev in events if ev.get("kind") == FOLLOWUP_ALERT]
+    last = {str(ev.get("finding")): n for n, ev in enumerate(alerts)}
+    return [ev for n, ev in enumerate(alerts) if ev.get("how") != "dropped"
+            and (ev.get("how") != "pending" or last[str(ev.get("finding"))] == n)]
 
 
 def alert_line(flow_issue: Any, flow_name: str, ev: Dict[str, Any]) -> str:

@@ -241,6 +241,18 @@ def special_id(cls: Optional[str], reason: Optional[str] = "") -> Optional[str]:
     return special[1] if special is not None else None
 
 
+def split_unsigned(count: int) -> Dict[str, Any]:
+    """The card for a split ticket that is shown only because ``count`` issues it found still wait for a yes."""
+    many = "%d issues wait" % count if count != 1 else "1 issue waits"
+    return {
+        "headline": "%s for your yes" % many,
+        "what_happened": "This ticket was split into smaller ones, which carry its work. flow3 also found %s outside "
+                         "it and has filed nothing yet." % ("problems" if count != 1 else "a problem"),
+        "recommended": "Say what happens to each one. Nothing else is left to do on this ticket.",
+        "choices": ["File it, now or for later", "Leave it"],
+    }
+
+
 def describe(cls: Optional[str], reason: Optional[str] = "") -> Dict[str, Any]:
     """The card wording for one stop: ``headline``, ``what_happened``, ``recommended``, ``choices`` (a list).
 

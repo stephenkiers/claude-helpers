@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
 
-from scripts.flow3 import finding_summary, gate_checks, mergegate, mustdo, repoconfig
+from scripts.flow3 import finding_summary, gate_checks, inbox, mergegate, mustdo, repoconfig, signoff
 from scripts.flow3.state import FlowDir
 
 _GIT_TIMEOUT = 20
@@ -136,7 +136,7 @@ def _unfixed(flow: FlowDir) -> Dict[str, Any]:
 
 
 def _verdict(facts: Dict[str, Any], base: str, issue: int, sections: List[Dict[str, Any]],
-             head: str, shipped: str) -> Tuple[str, List[str]]:
+             head: str, shipped: str, unsigned: int = 0) -> Tuple[str, List[str]]:
     """(level, warnings). `danger`: do not merge without looking. `warn`: read first. `ok`: nothing found."""
     danger: List[str] = []
     warn: List[str] = []
@@ -161,6 +161,8 @@ def _verdict(facts: Dict[str, Any], base: str, issue: int, sections: List[Dict[s
             still = [ln for ln in section["lines"] if ln.startswith("- OPEN:")]
             if still:
                 warn.append("%d must-do item%s still open." % (len(still), "" if len(still) == 1 else "s"))
+    if unsigned:
+        warn.append("%d issue%s for your yes." % (unsigned, " waits" if unsigned == 1 else "s wait"))
     return ("danger" if danger else "warn" if warn else "ok"), danger + warn
 
 
@@ -182,7 +184,12 @@ def build(flow: FlowDir, repo: str) -> Dict[str, Any]:
         "ahead": None, "behind": None, "branched_at": None, "head_at": None, "conflicts": None,
         "base_commits_naming_issue": [], "files": [], "fetched_at": None}
     sections, errors = _record_sections(flow, repo)
-    level, warnings = _verdict(facts, base, issue, sections, head, shipped)
+    followups: List[Dict[str, Any]] = []
+    try:
+        followups = signoff.public_rows(flow)
+    except Exception as exc:  # flow3 refuses the merge while any is open, so an unread list is said out loud
+        errors.append("Could not read the issues waiting for your yes: %s" % type(exc).__name__)
+    level, warnings = _verdict(facts, base, issue, sections, head, shipped, len(followups))
     unfixed: Dict[str, Any] = {"problems": [], "items": []}
     try:
         unfixed = _unfixed(flow)
@@ -199,4 +206,5 @@ def build(flow: FlowDir, repo: str) -> Dict[str, Any]:
         cost = None
     url = str(ship.get("url") or "")
     return {"level": level, "warnings": warnings, "base": base, "head": head, "facts": facts,
-            "sections": sections, "unfixed": unfixed, "cost_usd": cost, "pr_url": url if url.startswith("https://") else None}
+            "sections": sections, "unfixed": unfixed, "followups": followups,
+            "waited_on_by": inbox.waited_on_by({"repo": repo, "issue": issue}), "cost_usd": cost, "pr_url": url if url.startswith("https://") else None}
