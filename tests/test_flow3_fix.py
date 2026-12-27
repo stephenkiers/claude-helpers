@@ -793,6 +793,63 @@ h.test_result("a clean run with every must-do item fixed ships with no stop",
               res.kind == "done" and status(b)["r0-1"]["status"] == "fixed" and gate_cards(b) == [],
               "%s %s" % (res, status(b)))
 
+# -- #1232: typed words at the gate grant nothing; a follow-up card asks first -------------------------
+def read_words(plan: str, option: str = "", **extra: Any) -> Dict[str, Any]:
+    """The reader's scripted call for a typed answer."""
+    return {"role": "free_text_reader", "output": dict(
+        {"option_id": option, "instruction": plan, "clear": True, "heard": plan, "plan_instead": plan, "pivot": "",
+         "directions": []}, **extra)}
+
+
+b = parked("gate-words")
+gate_id = gate_cards(b)[0]["id"]
+before_open = mustdo.items(b.flow)
+b.script([read_words("Rename the helper back, then try the fix once more.")])
+questions.apply_reply(b.ctx, "%s: put the old helper name back first" % gate_id)
+res = fix.run(b.ctx)
+cards = gate_cards(b)
+h.test_result("typed words at the fix gate grant nothing: no item changes and no fix round runs",
+              res.kind == "needs_human" and mustdo.items(b.flow) == before_open
+              and [x["role"] for x in b.launches()] == ["free_text_reader"], "%s %s" % (res, b.launches()))
+h.test_result("the follow-up quotes the words, says what will be done instead, and offers go_ahead plus the originals",
+              [c["id"] for c in cards] == [gate_id + "-words-1"]
+              and '"put the old helper name back first"' in cards[0]["why"]
+              and "This is what we're going to do instead: Rename the helper back" in cards[0]["why"]
+              and [o["id"] for o in cards[0]["options"]] == ["go_ahead", "retry", "file_it", "leave", "hand"], str(cards))
+b.script([w("unit-a1-1", "src/a.py", "y = 2\n"), w("unit-sendback", "src/a.py", "y = 3\n"),
+          verdicts(("r0-1", True), ("sb1-1", True))])
+questions.apply_reply(b.ctx, "%s: go_ahead" % cards[0]["id"])
+res = fix.run(b.ctx)
+fixer = next((x["prompt"] for x in b.launches() if x["label"] == "unit-sendback"), "")
+h.test_result("go_ahead runs one more fix round whose fixer gets the exact words and the agreed plan",
+              res.kind == "done" and status(b)["r0-1"]["status"] == "fixed"
+              and "put the old helper name back first" in fixer and "Rename the helper back" in fixer,
+              "%s %s" % (res, b.labels()))
+
+b = parked("gate-words-file")
+gate_id = gate_cards(b)[0]["id"]
+b.script([read_words("File it as a follow-up.", "file_it")])
+questions.apply_reply(b.ctx, "%s: just file it for later" % gate_id)
+fix.run(b.ctx)
+row = status(b)["r0-1"]
+h.test_result("words that clearly name an option still wait: nothing is filed", row["status"] == "open", str(row))
+b.script([])
+questions.apply_reply(b.ctx, "%s-words-1: go_ahead" % gate_id)
+res = fix.run(b.ctx)
+h.test_result("go_ahead on words read as an option takes that option",
+              res.kind == "done" and status(b)["r0-1"]["disposition"] == "followup", "%s %s" % (res, status(b)))
+
+b = parked("gate-words-original")
+gate_id = gate_cards(b)[0]["id"]
+b.script([read_words("Something else.")])
+questions.apply_reply(b.ctx, "%s: do something else" % gate_id)
+fix.run(b.ctx)
+b.script([])
+questions.apply_reply(b.ctx, "%s-words-1: file_it" % gate_id)
+res = fix.run(b.ctx)
+h.test_result("an original option picked on the follow-up counts as the original card's answer",
+              res.kind == "done" and status(b)["r0-1"]["disposition"] == "followup", "%s %s" % (res, status(b)))
+
 # -- regressions after the last review round: the fix check also looks for what the fix broke ----------
 
 REG = {"id": "x", "lens": "anyone", "file": "src/b.py", "line": 7, "severity": "high",

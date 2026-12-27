@@ -2635,6 +2635,8 @@ def _address(text: str, cards: Dict[str, Dict[str, Any]]) -> Addressed:
 
 def _can_repose(card: Mapping[str, Any]) -> str:
     """"" when feedback may put this card again, else why it may not."""
+    if card.get("followup"):
+        return "this card asks you to confirm what you typed; pick an option, or answer in your own words"
     if is_merged(card):
         return "this card covers several findings; pick an option or split it"
     if card.get("from_fact"):
@@ -2790,6 +2792,11 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     if batch is None:
         raise RuntimeError("there is no open question batch to answer")
     cards = {str(c["id"]): c for c in batch["cards"] if c.get("status") == "open"}
+    resent = _resent_words(flow, cards, text)
+    if resent:
+        return {"answered": [], "still_open": list(cards), "directions": [], "reposed": [], "complete": False,
+                "summary": "Already taken: these words are quoted on %s, which is still open. Answer it with "
+                           "`go_ahead` or one of its options." % ", ".join(resent)}
     if not cards:
         voice.say(flow, text, source="reply")
         return {"answered": [], "still_open": [], "directions": [text],
@@ -2900,6 +2907,10 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
         if card.get("from_fact") and answer.option_id in _AMEND_OPTIONS:
             amend.append((card, answer))
         answered.append(cid)
+        if card.get("followup"):
+            if answer.option_id == GO_AHEAD:
+                _direct_go_ahead(flow, card)
+            continue  # its options answer the person's own words, so it is not a ruling for the epic
         if answer.option_id == SPLIT_OPTION and is_merged(card):
             continue  # a split is not a decision, so it is not a ruling for the epic
         try:
@@ -3087,7 +3098,10 @@ def _answers_of(batch: Dict[str, Any]) -> Dict[str, Answer]:
     for qid, raw in (batch.get("auto") or {}).items():
         answers[str(qid)] = make(raw)
     for card in batch["cards"]:
-        answers[str(card["id"])] = make(card["answer"])
+        answer = make(card["answer"])
+        if card.get("followup"):
+            answer = _followup_answer(card, answer)
+        answers[answer.question_id if card.get("followup") else str(card["id"])] = answer
     return answers
 
 
@@ -3122,6 +3136,21 @@ def answers_for_prompt(answers: Dict[str, Answer]) -> str:
     """Plain text for resuming a step: one block per question."""
     blocks: List[str] = []
     for qid, a in answers.items():
+        if is_free_text(a):
+            lines = ["Question %s" % qid,
+                     '  The person answered in their own words (this is the decision): "%s"' % a.text]
+            if a.reason:
+                lines.append("  Reading: %s" % a.reason)
+            blocks.append("\n".join(lines + ["  Decided by: %s" % _by_who(a)]))
+            continue
+        if a.words:  # go_ahead on the follow-up to typed words
+            lines = ["Question %s" % qid,
+                     '  The person answered in their own words (this is the decision): "%s"' % a.text,
+                     "  They then agreed to this plan: %s" % a.plan_instead]
+            if a.option_id != GO_AHEAD:
+                lines.append("  Chosen option: %s" % a.option_id)
+            blocks.append("\n".join(lines + ["  Decided by: %s" % _by_who(a)]))
+            continue
         blocks.append("\n".join([
             "Question %s" % qid,
             "  Chosen option: %s" % (a.option_id or "(none; free-text answer)"),
@@ -3130,3 +3159,207 @@ def answers_for_prompt(answers: Dict[str, Answer]) -> str:
             "  Reason: %s" % (a.reason or "(none given)"),
         ]))
     return "\n\n".join(blocks)
+
+
+# -- typed answers: read, follow up, clarify (#1232) ----------------------------------------------
+
+class FreeTextReading(TypedDict):
+    """What the reader made of one typed answer (prompts/flow3/read_free_text.md)."""
+    option_id: str  # one of the card's option ids, or "" when the words do not name one
+    instruction: str
+    clear: bool
+    heard: str
+    plan_instead: str
+    pivot: str
+    directions: List[str]
+
+
+GO_AHEAD = "go_ahead"
+_CLARIFY_YES = "yes"
+_OWN_WORDS = "own_words"  # the `read_as:` outcome of a clear answer that names no option
+
+
+def is_free_text(answer: Answer) -> bool:
+    """True for an answer the human gave in words with no option. An option-less fact is not one."""
+    return answer.source == "human" and not answer.option_id
+
+
+def _root_id(card: Mapping[str, Any]) -> str:
+    """The id of the step's own question: a follow-up's original card, else the card itself."""
+    return str((card.get("followup") or {}).get("root") or card.get("id") or "")
+
+
+def _original_options(card: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The step's own options, without the one a follow-up or check card added."""
+    added = str((card.get("followup") or {}).get("added") or "")
+    return [dict(o) for o in _options(card) if not added or o.get("id") != added]
+
+
+def read_free_text(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer, gated: bool = False) -> FreeTextReading:
+    """
+    Read a typed answer against its card's options (one model call) and record the reading and what becomes of the
+    answer: `followup` on a `gated` card, which never acts on words, else `read_as:<option>` (`read_as:own_words`
+    when clear without an option) or `sent_back` when unclear. An option the card does not have is dropped, and a
+    reading with neither an option nor an instruction is never clear. A failed call is a FlowStop; the answer stays
+    in the batch, so a resume reads it again.
+    """
+    cid = str(card.get("id") or "")
+    options = _original_options(card)
+    shown = dict(_prompt_card(card), options=[{k: o.get(k) for k in ("id", "label", "consequence")} for o in options])
+    prompt = prompts.render("read_free_text", card=json.dumps(shown, indent=2, sort_keys=True), stage=stage,
+                            answer=answer.text)
+    out = _call(ctx, CallSpec(role="free_text_reader", prompt=prompt, schema=schemas.READ_FREE_TEXT,
+                              cwd=ctx.repo_root, tools=(), label=cid)).output or {}
+
+    def text(key: str) -> str:
+        return str(out.get(key) or "").strip()
+
+    option = text("option_id") if text("option_id") in {str(o.get("id") or "") for o in options} else ""
+    reading: FreeTextReading = {
+        "option_id": option, "instruction": text("instruction"),
+        "clear": out.get("clear") is True and bool(option or text("instruction")),
+        "heard": text("heard"), "plan_instead": text("plan_instead"), "pivot": text("pivot"),
+        "directions": [str(d).strip() for d in out.get("directions") or [] if str(d).strip()],
+    }
+    # The row was written when the reply was taken; the same batch, card and words give its key back.
+    key = record.note_free_text(ctx.flow, {
+        "stage": stage, "batch": _batch_id(_load_batch(ctx.flow) or {}), "question_id": cid, "entry": "own",
+        "text": answer.text, "human": answer.verbatim_path})
+    outcome = "followup" if gated else "read_as:%s" % (option or _OWN_WORDS) if reading["clear"] else "sent_back"
+    record.note_free_text_outcome(ctx.flow, key, outcome, reading)
+    return reading
+
+
+def _words_card(card: Dict[str, Any], answer: Answer, reading: FreeTextReading, first: Dict[str, Any],
+                plan: str) -> Dict[str, Any]:
+    """What a follow-up and a check card share: the next id, `first` before the card's own options, driver marks."""
+    before = card.get("followup") or {}
+    root, n = _root_id(card), int(before.get("n") or 0) + 1
+    new = dict(card, id="%s-words-%d" % (root, n), options=[first] + _original_options(card),
+               recommended=first["id"], must_ask=True, no_low_stakes=True, status="open", answer=None,
+               panel=False, principle_pick=None, revisit=None,
+               followup={"root": root, "n": n, "of": str(card.get("id") or ""), "added": first["id"],
+                         "words": answer.text, "human": answer.verbatim_path, "read_as": reading["option_id"],
+                         "plan_instead": plan, "asked_why": str(before.get("asked_why") or card.get("why") or "")})
+    for key in ("consensus_eval", "feedback_rounds", "what_changed", "low_stakes", "epic_checked", "epic_tries"):
+        new.pop(key, None)
+    return new
+
+
+def followup_card(card: Dict[str, Any], answer: Answer, reading: FreeTextReading) -> Dict[str, Any]:
+    """
+    The card that puts a plan back to the person after they typed an answer at a gate, which grants nothing: their
+    words, what the flow will do instead, any bigger pivot, then `go_ahead` and the card's own options. When the
+    words were read as an option, `go_ahead` is that option, and the card says so.
+    """
+    plan = reading["plan_instead"] or reading["instruction"] or reading["heard"] or answer.text
+    body = ['You answered in your own words: "%s"' % answer.text, "Nothing has been done on those words yet."]
+    if not reading["clear"]:
+        body.append("I am not sure I read them right. I heard: %s" % (reading["heard"] or "(nothing clear)"))
+    body.append("This is what we're going to do instead: %s" % plan)
+    if reading["pivot"]:
+        body.append("This is a bigger change than this card: %s" % reading["pivot"])
+    if reading["directions"]:
+        body.append("You also asked for: %s" % "; ".join(reading["directions"]))
+    consequence = plan
+    named = _option(card, reading["option_id"])
+    if named is not None:
+        consequence += ' This picks "%s": %s' % (named.get("label"), named.get("consequence"))
+    first = {"id": GO_AHEAD, "label": "Go ahead with this", "consequence": consequence}
+    new = _words_card(card, answer, reading, first, plan)
+    if new["followup"]["asked_why"]:
+        body.append("What was asked: %s" % new["followup"]["asked_why"])
+    new["followup"]["directions"] = list(reading["directions"])
+    new["why"] = "\n\n".join(body)
+    return new
+
+
+def clarify_card(card: Dict[str, Any], answer: Answer, reading: FreeTextReading) -> Dict[str, Any]:
+    """
+    The check card for a typed answer that could not be read clearly: "Is this what you meant? I read: ...", with
+    `yes` and the card's own options. Nothing changes until the person answers it.
+    """
+    heard = reading["heard"] or reading["instruction"] or "(nothing clear)"
+    plan = reading["plan_instead"] or reading["instruction"] or heard
+    new = _words_card(card, answer, reading,
+                      {"id": _CLARIFY_YES, "label": "Yes, that is what I meant", "consequence": plan}, plan)
+    new["decision"] = "Is this what you meant? I read: %s" % heard
+    new["why"] = 'You answered in your own words: "%s"' % answer.text
+    if new["followup"]["asked_why"]:
+        new["why"] += "\n\nWhat was asked: %s" % new["followup"]["asked_why"]
+    return new
+
+
+def put_back_typed(ctx: Ctx, stage: str, gated: Callable[[str], bool]) -> bool:
+    """
+    A gate never acts on typed words (#1232). Call this before take_answers: in the stage's fully answered batch,
+    every card answered in words whose question id `gated` accepts is replaced by its follow-up card. True when any
+    was, and the stage must wait for the person again. The other cards keep their answers in the same batch, so
+    nothing is held elsewhere, and a stop while reading leaves the batch as it was. take_answers later gives the
+    follow-up's answer under the original question id.
+    """
+    batch = open_batch(ctx.flow)
+    if not peek_answers(ctx, stage) or batch is None:
+        return False
+    new: Dict[str, Dict[str, Any]] = {}
+    for card in batch["cards"]:
+        raw = card["answer"]
+        if raw.get("source") != "human" or raw.get("option_id") or not gated(_root_id(card)):
+            continue
+        answer = Answer(str(card["id"]), "", str(raw.get("text") or ""), "human", reason=str(raw.get("reason") or ""),
+                        verbatim_path=str(raw.get("verbatim_path") or ""))
+        new[str(card["id"])] = followup_card(card, answer, read_free_text(ctx, stage, card, answer, gated=True))
+    if not new:
+        return False
+    with _batch_lock(ctx.flow):
+        latest = open_batch(ctx.flow)
+        if latest is None or _batch_id(latest) != _batch_id(batch):
+            raise RuntimeError("the question batch at %s changed while a typed answer was read" % stage)
+        latest["cards"] = [new.get(str(c["id"]), c) for c in latest["cards"]]
+        latest.pop("answered_at", None)
+        _save_batch(ctx.flow, latest)
+    for cid, card in new.items():
+        record.journal(ctx.flow, "Your words on %s granted nothing by themselves; %s asks you to confirm: %s"
+                       % (cid, card["id"], card["followup"]["plan_instead"]))
+        ctx.flow.event("typed_answer_followup", stage=stage, question=cid, card=card["id"])
+    return True
+
+
+def _followup_answer(card: Mapping[str, Any], answer: Answer) -> Answer:
+    """
+    The answer to a follow-up card as an answer to the step's own question. `go_ahead` becomes the option the words
+    were read as, or stays `go_ahead` when they named none; it carries the words and the agreed plan. An original
+    option picked instead is just that option.
+    """
+    made = card["followup"]
+    if answer.option_id != made["added"]:
+        return dataclasses.replace(answer, question_id=made["root"])
+    extra = answer.text if answer.text and answer.text != _pick_label(dict(card), made["added"]) else ""
+    return dataclasses.replace(answer, question_id=made["root"], option_id=made["read_as"] or GO_AHEAD,
+                               text="\n".join(t for t in (made["words"], extra) if t), words=made["words"],
+                               plan_instead=made["plan_instead"])
+
+
+def _direct_go_ahead(flow: FlowDir, card: Mapping[str, Any]) -> None:
+    """Bind every later step to the words and plan the person agreed to on a follow-up card."""
+    made = card["followup"]
+    text = 'On "%s" the person said: "%s". They agreed to this plan: %s' % (
+        card.get("decision"), made["words"], made["plan_instead"])
+    if made.get("directions"):
+        text += " They also asked for: %s" % "; ".join(made["directions"])
+    voice.say(flow, text, source="reply")
+
+
+def _resent_words(flow: FlowDir, cards: Mapping[str, Mapping[str, Any]], text: str) -> List[str]:
+    """
+    The open follow-up cards this reply already produced: the same reply sent again, still addressed to the card it
+    answered. It is not read a second time, where "yes" could pass for `go_ahead`.
+    """
+    found: List[str] = []
+    for cid, card in cards.items():
+        made = card.get("followup") or {}
+        earlier = flow.path / str(made.get("human") or "")
+        if made.get("human") and re.search(r"(?m)^\s*%s\s*:" % re.escape(str(made["of"])), text) \
+                and earlier.is_file() and earlier.read_text(encoding="utf-8").strip() == text.strip():
+            found.append(cid)
+    return found

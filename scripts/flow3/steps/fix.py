@@ -721,6 +721,8 @@ def _gate(ctx: Ctx, p: Doc) -> Optional[StageResult]:
     if g.get("card"):
         if not questions.peek_answers(ctx, STAGE):
             return StageResult("needs_human", {})
+        if questions.put_back_typed(ctx, STAGE, lambda qid: qid == g["card"]):
+            return StageResult("needs_human", {})  # typed words decide nothing here; the follow-up card does (#1232)
         a = questions.take_answers(ctx, STAGE).get(g["card"])
         ids = list(g.get("ids") or [])
         g["card"] = ""
@@ -781,7 +783,9 @@ def _apply_gate(ctx: Ctx, p: Doc, a: Any, ids: List[str]) -> Optional[StageResul
         raise FlowStop("human", "you chose to finish the open must-do items by hand: %s. Finish them in %s, commit "
                        "there, then resume this flow (`flow3 resume %d --commit`); it goes on without driving them."
                        % (", ".join(ids), ctx.worktree, ctx.issue))
-    elif a.option_id == GATE_RETRY:
+    elif a.option_id in (GATE_RETRY, questions.GO_AHEAD):
+        if a.option_id == questions.GO_AHEAD:  # the plan the person agreed to after answering in their own words
+            words = "%s (agreed plan: %s)" % (words, a.plan_instead)
         if words:
             added = mustdo.record_sendback(flow, words)
             record.journal(flow, "Your note at the must-do gate became send-back points: %s." % ", ".join(added))

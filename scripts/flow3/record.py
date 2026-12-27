@@ -10,7 +10,7 @@ import re
 import shlex
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from scripts.flow3 import consensus, gitops
 from scripts.flow3.state import FlowDir
@@ -167,14 +167,19 @@ def note_free_text(flow: FlowDir, row: Dict[str, Any]) -> str:
     return key
 
 
-def note_free_text_outcome(flow: FlowDir, key: str, outcome: str) -> None:
+def note_free_text_outcome(flow: FlowDir, key: str, outcome: str,
+                           reading: Optional[Mapping[str, Any]] = None) -> None:
     """
     Append what became of a kept answer: `read_as:<option>` or one of FREE_TEXT_OUTCOMES (ValueError otherwise).
+    `reading` is what a later model call made of the words; the answer's own row was written before it.
     Only the first outcome for a key is written.
     """
     if outcome not in FREE_TEXT_OUTCOMES and not (outcome.startswith(_READ_AS) and outcome != _READ_AS):
         raise ValueError("unknown free-text outcome %r" % outcome)
-    _append_free_text(flow, {"kind": "outcome", "key": key, "ts": _now().isoformat(), "outcome": outcome})
+    doc: Dict[str, Any] = {"kind": "outcome", "key": key, "ts": _now().isoformat(), "outcome": outcome}
+    if reading is not None:
+        doc["reading"] = dict(reading)
+    _append_free_text(flow, doc)
 
 
 # -- decisions -------------------------------------------------------------------------------
