@@ -1,16 +1,21 @@
 import { useState } from "react";
 import { formatDuration } from "../time";
+import { needsYouLabel } from "../ticketStatus";
 import {
   type Hold,
   isNotFit,
   isPlacedHold,
+  type NeedsYouKind,
   type Priority,
+  type PriorityReason,
   type RequirementLink,
   type Suitability,
 } from "../types";
 import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
 import { HoldControl } from "./HoldControl";
+import { PriorityBadge } from "./PriorityBadge";
+import { TicketTitle } from "./TicketTitle";
 
 export interface BoardItem {
   key: string;
@@ -19,6 +24,8 @@ export interface BoardItem {
   title: string;
   epic: string | null;
   priority: Priority;
+  /** The ticket's effective priority and what raised it; absent when the row has none. */
+  priorityReason?: PriorityReason;
   created: string;
   status: string | null;
   stage: string;
@@ -37,23 +44,10 @@ export interface BoardItem {
   shutdownSkip?: string;
   /** A stopped flow's stop class; "held" means it parked on a hold. */
   stopCls?: string;
+  /** Why a human is needed on this card, or null; from the server's needs_you (see ticketStatus.ts). */
+  needsYou: NeedsYouKind | null;
   /** Set on a ticket flow3 should not run (a not_fit stop); shown neutrally, not as stopped. */
   suitability?: Suitability | null;
-}
-
-/**
- * Whether a hold keeps this card from waiting on the human. A shutdown's hold does not take a
- * question, merge gate or real stop away from them; only a placed hold does.
- */
-export function isHeld(item: BoardItem): boolean {
-  const heldBy = item.held ?? [];
-  if (heldBy.some(isPlacedHold)) return true;
-  const onHuman =
-    item.status === "merge_gate" ||
-    item.status === "waiting_human" ||
-    item.status === "ready_to_close" ||
-    (item.status === "stopped" && item.stopCls !== "held");
-  return heldBy.length > 0 && !onHuman;
 }
 
 export function TicketCard({
@@ -80,6 +74,9 @@ export function TicketCard({
     (h) => h.scope === holdScope && h.target === item.issue,
   );
   const done = item.stage === "done" || item.status === "done";
+  const needs = item.needsYou;
+  // A launch failure with no flow reads "launch failed" alone.
+  const launchFailed = item.flow === null && item.status === "launch_failed";
   const card = (
     <button
       type="button"
@@ -89,12 +86,11 @@ export function TicketCard({
       <div className="flex flex-wrap items-center gap-1 text-xs text-slate-500">
         <span>{item.repo}</span>
         <span>#{item.issue}</span>
-        <span
-          data-testid={`priority-${id}`}
-          className="rounded bg-slate-100 px-1 text-slate-700"
-        >
-          {item.priority}
-        </span>
+        <PriorityBadge
+          priority={item.priority}
+          reason={item.priorityReason}
+          testId={`priority-${id}`}
+        />
         {pending ? (
           <span
             data-testid={`priority-pending-${id}`}
@@ -139,21 +135,14 @@ export function TicketCard({
             not for flow3
           </span>
         ) : null}
-        {!isHeld(item) &&
-        !isNotFit(item) &&
-        (item.status === "stopped" ||
-          item.status === "merge_gate" ||
-          item.status === "waiting_human") ? (
+        {needs !== null && needs !== "information" && !isNotFit(item) ? (
           <span
             data-testid={`need-${id}`}
-            className={`rounded px-1 ${item.status === "stopped" ? "bg-amber-100 text-amber-800" : "bg-blue-100 text-blue-800"}`}
+            className={`rounded px-1 ${needs === "problem" ? "bg-amber-100 text-amber-800" : "bg-blue-100 text-blue-800"}`}
           >
-            {item.status === "stopped"
-              ? "stopped"
-              : item.status === "merge_gate"
-                ? "merge gate"
-                : "question"}{" "}
-            · {item.stage.replace("_", " ")}
+            {launchFailed
+              ? needsYouLabel(needs, true)
+              : `${needsYouLabel(needs)} · ${item.stage.replace("_", " ")}`}
           </span>
         ) : null}
         {item.stale ? (
@@ -162,7 +151,7 @@ export function TicketCard({
           </span>
         ) : null}
       </div>
-      <div className="font-medium">{item.title}</div>
+      <TicketTitle variant="card" title={item.title} />
       {item.epic ? (
         <div className="text-xs text-slate-500">{item.epic}</div>
       ) : null}

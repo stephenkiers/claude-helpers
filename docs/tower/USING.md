@@ -368,6 +368,15 @@ and reused answers that you did not overrule.
   ticket is not in that epic's group or the text is blank.
 - **Group by epic.** Needs you has a **Group by epic** toggle that puts its rows under their epic, and rows
   no epic requires under *No epic*.
+- **Also needs you.** Needs you ends with a plain list of tickets that need a human but have no row above:
+  a ticket with `needs_you` true and no entry in `needs.entries`, in a shown repo. Each line gives the repo,
+  the issue link, the title and the reason. It has no buttons. The search filters it, but its words are not
+  counted in the search totals. The page says *Nothing is waiting on you.* only when this list is empty too.
+
+Which tickets need a human is decided by the ticket row's `needs_you` (see "Ticket row fields" above). The
+Board's Needs action column, notifications, the tab count and the Needs you page all use it, so a launch-failed
+ticket, a ready-to-close epic and a held ticket that still waits on an answer count everywhere the same way. A
+hidden repo never notifies, and its tickets are not counted in the tab count.
 
 - **Panel consensus.** With `questions.consensus: apply` and `questions.panel_stances: true`, a question is
   answered by the panel when every live stance view favours one option, Contrarian Carl is included, the

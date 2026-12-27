@@ -134,6 +134,7 @@ any row exists it is the flow's `last_activity`. A ticket is stale when it has w
 `TicketRow` (with `TicketHeader`) in `tower-web/src/components/` is the one ticket surface. The needs-you view
 renders it today. #673's shared ticket page should extend it rather than build a third ticket surface beside it
 and the Board card.
+`TicketRow` is split into `useTicketRow.ts` (its state, queries, commands and effects), `MergeGate.tsx` and `StopBox.tsx` (their markup), all in the same folder, with `TicketRow.tsx` keeping the export and props.
 
 ## Snapshot structure
 
@@ -174,7 +175,7 @@ the opposers of an option) and `Expert.stance`, from lane A's `questions.py`; ca
 - **Repos.** A chip per repo: show or hide (view only) and pause (the orchestrator starts nothing new).
 - **Disk.** Worktree sizes beside ticket state, with a suggested action. Nothing is deleted.
 - **Copy command.** Each ticket has the shell line that opens Claude in its worktree.
-- **Notifications.** A browser notification when a shown repo, or a priority-100 ticket anywhere, gains an item.
+- **Notifications.** A browser notification when a shown repo gains an item. Items come from the ticket row's `needs_you` (the same rule as the Board, the tab count and Needs you); hidden repos never notify, whatever the priority.
 
 ## Building it safely
 

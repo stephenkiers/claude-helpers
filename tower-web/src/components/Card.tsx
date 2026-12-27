@@ -1,13 +1,10 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { Draft } from "../drafts";
+import { formatDay } from "../time";
 import type { CardOption, EarlierAnswer, QuestionCard } from "../types";
 import { pickImpact } from "./cardView";
 import { OptionCard } from "./OptionCard";
 import { RichText, sentences } from "./RichText";
-
-function day(ts: string): string {
-  return ts.slice(0, 10);
-}
 
 /** A tinted block with a coloured heading, so context and impact are told apart at a glance. */
 function Panel(props: {
@@ -431,7 +428,7 @@ export function Card(props: {
         <ul className="text-sm italic text-slate-600">
           {card.similar.map((s) => (
             <li key={s.key}>
-              {day(s.ts)}: {s.question ?? ""} {s.answer_text ?? s.reason ?? ""}
+              {formatDay(s.ts)}: {s.question ?? ""} {s.answer_text ?? s.reason ?? ""}
             </li>
           ))}
         </ul>

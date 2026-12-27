@@ -1,6 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
-import { getFlowLog, holdPreview } from "../api";
+import {
+  flowLogQuery,
+  heldStopQuery,
+  qk,
+  useInvalidateSnapshot,
+} from "../queries";
 import { isPlacedHold, type StopBlocked, type StopCopy } from "../types";
 import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
@@ -18,11 +23,6 @@ export function evidenceText(evidence: unknown): string {
     : text;
 }
 
-/** Where a stop's flow is shown in full. */
-export function flowHref(repo: string, flow: string): string {
-  return `/flow/${encodeURIComponent(repo)}/${encodeURIComponent(flow)}`;
-}
-
 /** One check log of a flow, fetched only when it is mounted. */
 export function CheckLogView({
   repo,
@@ -33,10 +33,7 @@ export function CheckLogView({
   flow: string;
   name: string;
 }) {
-  const q = useQuery({
-    queryKey: ["flow-log", repo, flow, name],
-    queryFn: () => getFlowLog(repo, flow, name),
-  });
+  const q = useQuery(flowLogQuery(repo, flow, name));
   if (q.isError) return <p className="text-red-700">Log unavailable.</p>;
   if (!q.data) return <p className="text-slate-500">Loading log...</p>;
   return (
@@ -202,9 +199,10 @@ export function StopSummary(props: {
 /** Refresh the flow queries of one repo and the snapshot after a recovery command settles. */
 function useRefreshAfter(repo: string) {
   const qc = useQueryClient();
+  const invalidateSnapshot = useInvalidateSnapshot();
   return () => {
-    void qc.invalidateQueries({ queryKey: ["flow", repo] });
-    void qc.invalidateQueries({ queryKey: ["snapshot"] });
+    void qc.invalidateQueries({ queryKey: qk.flowPrefix(repo) });
+    void invalidateSnapshot();
   };
 }
 
@@ -407,8 +405,7 @@ function HeldActions(props: {
 }) {
   const { repo, issue, uncovered } = props;
   const q = useQuery({
-    queryKey: ["held-stop", repo, issue],
-    queryFn: () => holdPreview(repo, "ticket", issue),
+    ...heldStopQuery(repo, issue),
     // A release, from here or from the CLI, shows up without a reload.
     refetchInterval: 5000,
   });

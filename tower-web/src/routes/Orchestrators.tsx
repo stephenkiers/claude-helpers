@@ -1,17 +1,11 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import {
-  controlOrchestrator,
-  getSnapshot,
-  postCommand,
-  registerRepo,
-  removeRepo,
-  setRepoShown,
-  setView,
-} from "../api";
+import { registerRepo } from "../api";
 import { OrchestratorControl } from "../components/OrchestratorControl";
 import { REPO_COLORS, type RepoColor } from "../components/repoColors";
-import { formatDuration } from "../time";
+import { useRepoControls } from "../mutations";
+import { useInvalidateSnapshot, useLiveSnapshot } from "../queries";
+import { formatAgoFrom } from "../time";
 import {
   type CommandRecord,
   isReadable,
@@ -33,13 +27,6 @@ function liveFlowCount(snap: Snapshot, repo: string): number {
 function openCommandCount(records: CommandRecord[] | undefined): number {
   return (records ?? []).filter((c) => OPEN_COMMAND_STATUSES.has(c.status))
     .length;
-}
-
-function ago(iso: string | null): string {
-  if (!iso) return "never";
-  const ms = Date.parse(iso);
-  if (Number.isNaN(ms)) return iso;
-  return `${formatDuration((Date.now() - ms) / 1000)} ago`;
 }
 
 function stateLabel(state: OrchestratorState | undefined): string {
@@ -65,33 +52,21 @@ function Card(props: {
   const [picked, setPicked] = useState<RepoColor | null | undefined>(undefined);
   const colorRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
-  const control = useMutation({
-    mutationFn: (action: "start" | "stop") => controlOrchestrator(repo, action),
-    onSuccess: refresh,
-  });
+  const { control, pause, shown: view, color: colour, remove } =
+    useRepoControls();
   const save = useMutation({
     mutationFn: () => registerRepo(repo, path.trim()),
     onSuccess: refresh,
-  });
-  const pause = useMutation({
-    mutationFn: () => postCommand(repo, "pause", { paused: !paused }),
-    onSuccess: refresh,
-  });
-  const view = useMutation({
-    mutationFn: () => setRepoShown(repo, !shown),
-    onSuccess: refresh,
-  });
-  const colour = useMutation({
-    mutationFn: (c: RepoColor | null) => setView(repo, { color: c }),
-    onSuccess: refresh,
-    onError: () => setPicked(undefined),
   });
   // One colour POST at a time: overlapping POSTs could commit out of order on the threaded server,
   // and an older request's error would clear a newer pick. A pick made while one is in flight is ignored.
   function pickColour(c: RepoColor | null) {
     if (colour.isPending) return;
     setPicked(c);
-    colour.mutate(c);
+    colour.mutate(
+      { repo, color: c },
+      { onError: () => setPicked(undefined) },
+    );
   }
 
   useEffect(() => {
@@ -103,14 +78,6 @@ function Card(props: {
   const shownValue = picked !== undefined ? picked : current;
 
   const [confirming, setConfirming] = useState(false);
-  const remove = useMutation({
-    mutationFn: () => removeRepo(repo),
-    onSuccess: (done) => {
-      onRemoved(`Removed ${repo}. Its files are in ${done.moved_to}`);
-      refresh();
-    },
-    onSettled: () => setConfirming(false),
-  });
   // An unreadable flow counts: it might be live, and the server refuses it too.
   const idle =
     !alive &&
@@ -150,7 +117,7 @@ function Card(props: {
         </div>
         <div>
           <dt className="inline text-slate-500">Last tick: </dt>
-          <dd className="inline">{ago(state?.last_tick ?? null)}</dd>
+          <dd className="inline">{formatAgoFrom(state?.last_tick ?? null, Date.now())}</dd>
         </div>
         {state?.last_error && (
           <div className="text-red-700">Last error: {state.last_error}</div>
@@ -194,14 +161,14 @@ function Card(props: {
           repo={repo}
           state={state}
           busy={busy}
-          onControl={(action) => control.mutate(action)}
+          onControl={(action) => control.mutate({ repo, action })}
         />
         <button
           type="button"
           className={btn}
           disabled={busy || !alive}
           title={alive ? undefined : "No orchestrator is running for this repo"}
-          onClick={() => pause.mutate()}
+          onClick={() => pause.mutate({ repo, paused: !paused })}
         >
           {paused ? "Resume" : "Pause"} launches for {repo}
         </button>
@@ -209,7 +176,7 @@ function Card(props: {
           type="button"
           className={btn}
           disabled={busy}
-          onClick={() => view.mutate()}
+          onClick={() => view.mutate({ repo, shown: !shown })}
         >
           {shown ? "Hide" : "Show"} {repo}
         </button>
@@ -284,7 +251,20 @@ function Card(props: {
                 type="button"
                 className={`${btn} text-red-700`}
                 disabled={busy}
-                onClick={() => remove.mutate()}
+                onClick={() =>
+                  // Promise form: per-call mutate callbacks are skipped once this Card unmounts,
+                  // and the snapshot refetch after removal can unmount it before they run.
+                  remove
+                    .mutateAsync({ repo })
+                    .then(
+                      (done) =>
+                        onRemoved(
+                          `Removed ${repo}. Its files are in ${done.moved_to}`,
+                        ),
+                      () => {},
+                    )
+                    .finally(() => setConfirming(false))
+                }
               >
                 Confirm removing {repo}
               </button>
@@ -387,13 +367,8 @@ function AddRepo(props: { refresh: () => void }) {
 
 /** Manage orchestrators page, reached from the gear in the top bar. One card per repo, side by side. */
 export function Orchestrators() {
-  const qc = useQueryClient();
-  const snap = useQuery({
-    queryKey: ["snapshot"],
-    queryFn: getSnapshot,
-    refetchInterval: 5000,
-  });
-  const refresh = () => qc.invalidateQueries({ queryKey: ["snapshot"] });
+  const snap = useLiveSnapshot();
+  const refresh = useInvalidateSnapshot();
   const [removed, setRemoved] = useState<string | null>(null);
   const data = snap.data;
   // The router does not scroll to client-rendered content, so do it once the cards exist.
