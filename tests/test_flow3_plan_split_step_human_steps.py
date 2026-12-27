@@ -71,7 +71,7 @@ def run_split():
     external.parent.mkdir(parents=True, exist_ok=True)
     external.write_text((box.clone / ".claude" / "flow.yaml").read_text())
     issues = TMP / "split-steps-origin.git" / "flow3" / "issues"
-    issues.mkdir(parents=True)
+    issues.mkdir(parents=True, exist_ok=True)
     (issues / "1.md").write_text(BODY)
     box.script([{"role": "plan_split", "output": SPLIT}, {"role": "plan_split_ready", "output": {"gaps": []}}])
     ctx = context.build(box.flow)
