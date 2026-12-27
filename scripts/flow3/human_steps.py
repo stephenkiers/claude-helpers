@@ -11,15 +11,18 @@ check_actor, mark_*) hold no state. The functions that take a FlowDir do one loc
 
 import dataclasses
 import hashlib
+import json
 import os
 import re
 import secrets
 from dataclasses import dataclass, replace
 from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Sequence, Tuple
 
+from scripts.flow3 import paths
 from scripts.flow3.state import FlowDir
 
 KEY = "human_steps"
+RESULTS_DIR = "human_step_results"
 MAX_RESULT = 20000
 MAX_TICKET = 20000
 WHENS = ("before_build", "before_merge")
@@ -62,6 +65,9 @@ class Book:
     passed: Tuple[str, ...] = ()
     outcome: Optional[str] = None
     notes: Tuple[str, ...] = ()
+    # Results inherited from a parent ticket on a split: {'parent': int, 'step': str, 'text': str, 'result': str}.
+    # Not steps: they never count in view or blocking.
+    inherited: Tuple[Dict[str, Any], ...] = ()
 
     @property
     def steps_only(self) -> bool:
@@ -312,7 +318,7 @@ def mark_open(steps: Sequence[Step], step_id: str) -> Tuple[Step, ...]:
 # -- storage -----------------------------------------------------------------------------------
 
 _RECORD_KEYS = frozenset({"steps", "proposal", "build", "asked_sha", "removed", "parked", "passed",
-                          "outcome", "notes", "issue_title", "issue_body"})
+                          "outcome", "notes", "issue_title", "issue_body", "inherited"})
 _STEP_FIELDS = frozenset(f.name for f in dataclasses.fields(Step))
 
 
@@ -365,6 +371,15 @@ def _step_from(d: Any) -> Step:
     )
 
 
+def _inherited_from(d: Any) -> Dict[str, Any]:
+    parent = d.get("parent") if isinstance(d, dict) else None
+    if (not isinstance(d, dict) or not isinstance(parent, int) or isinstance(parent, bool)
+            or not isinstance(d.get("text"), str) or not isinstance(d.get("result"), str)
+            or not isinstance(d.get("step", ""), str)):
+        raise StepError("The human steps record has an unreadable inherited result.")
+    return {"parent": parent, "step": d.get("step", ""), "text": d["text"], "result": d["result"]}
+
+
 def _unpack(raw: Any) -> Tuple[Book, str, str]:
     """(Book, stored issue title, stored issue body) from a stored record. StepError when it cannot be read."""
     if not isinstance(raw, dict):
@@ -388,6 +403,7 @@ def _unpack(raw: Any) -> Tuple[Book, str, str]:
         passed=tuple(_choice(g, WHENS, "passed gate") for g in _str_list(raw.get("passed", []), "passed list")),
         outcome=_choice(raw.get("outcome"), (None,) + OUTCOMES, "outcome"),
         notes=_str_list(raw.get("notes", []), "notes"),
+        inherited=tuple(_inherited_from(e) for e in raw.get("inherited", [])),
     )
     title = raw.get("issue_title", "")
     body = raw.get("issue_body", "")
@@ -407,6 +423,7 @@ def _pack(book: Book, title: str, body: str) -> Dict[str, Any]:
         "passed": list(book.passed),
         "outcome": book.outcome,
         "notes": list(book.notes),
+        "inherited": [dict(e) for e in book.inherited],
         "issue_title": title[:500],
         "issue_body": body[:MAX_TICKET],
     }
@@ -458,19 +475,58 @@ def _field(issue: Any, name: str) -> Any:
     return getattr(issue, name, None)
 
 
+def _read_inherited(flow: FlowDir) -> Tuple[Optional[int], Tuple[Dict[str, Any], ...], Tuple[str, ...]]:
+    """(parent number, its results, notes) from flow home / human_step_results / <repo key> / <issue>.json.
+    A missing file gives nothing; an unreadable one gives a note and nothing else."""
+    doc = flow.load()
+    key = re.sub(r"[^A-Za-z0-9._-]", "_", str(doc.get("repo") or ""))
+    if key in ("", ".", ".."):
+        return None, (), ()
+    path = paths.flow_home() / RESULTS_DIR / key / f"{doc.get('issue')}.json"
+    if not path.is_file():
+        return None, (), ()
+    bad = ("Could not read the results carried over from the parent ticket, so they were not picked up.",)
+    try:
+        raw = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None, (), bad
+    parent = raw.get("parent") if isinstance(raw, dict) else None
+    results = raw.get("results") if isinstance(raw, dict) else None
+    if not isinstance(parent, int) or isinstance(parent, bool) or not isinstance(results, list):
+        return None, (), bad
+    entries: List[Dict[str, Any]] = []
+    for r in results:
+        if (not isinstance(r, dict) or not isinstance(r.get("text"), str)
+                or not isinstance(r.get("result"), str) or not isinstance(r.get("step", ""), str)):
+            return None, (), bad
+        if r["result"].strip():
+            entries.append({"parent": parent, "step": r.get("step", ""), "text": r["text"],
+                            "result": r["result"]})
+    return parent, tuple(entries), ()
+
+
 def sync(flow: FlowDir, issue: Any) -> Book:
-    """Read the issue's checklist again: add new steps, keep every existing step. None or empty body changes nothing."""
+    """Read the issue's checklist again: add new steps, keep every existing step. None or empty body changes nothing.
+    Also copies a parent ticket's results into the record once, as inherited results."""
     body = _field(issue, "body")
     if body is None or not str(body).strip():
         return load(flow)
     body = str(body)
     title = str(_field(issue, "title") or "")
     parsed, notes = parse(body)
-    if not parsed and not notes and not load(flow).steps:
-        return load(flow)
+    parent, inherit, inherit_notes = _read_inherited(flow)
+    book = load(flow)
+    if not parsed and not notes and not inherit and not inherit_notes and not book.steps and not book.inherited:
+        return book
+    notes = notes + inherit_notes
 
-    def change(book: Book) -> Book:
-        return replace(book, steps=merge_parsed(book.steps, parsed), notes=notes)
+    def change(current: Book) -> Book:
+        have = {e["parent"] for e in current.inherited}
+        added: Tuple[Dict[str, Any], ...] = ()
+        if parent is not None and parent not in have:
+            added = inherit
+        return replace(current, steps=merge_parsed(current.steps, parsed), notes=notes,
+                       inherited=current.inherited + added)
 
     return _update(flow, change, meta=(title, body))
 
@@ -638,7 +694,7 @@ def results_block(flow: FlowDir) -> str:
     """Pasted results as a fenced block that says it is data. '' when there are none."""
     book = load(flow)
     results = [s for s in book.steps if s.status == "done" and s.result]
-    if not results:
+    if not results and not book.inherited:
         return ""
     tag = secrets.token_hex(8)
     lines = [
@@ -647,20 +703,28 @@ def results_block(flow: FlowDir) -> str:
     ]
     for s in results:
         lines.append(f"- {s.text}: {s.result}")
+    for e in book.inherited:
+        lines.append(f"- {e['text']}: {e['result']}")
     lines.append(f"</human-results-{tag}>")
     return "\n".join(lines)
 
 
 def private_hits(flow: FlowDir, text: str) -> Tuple[str, ...]:
-    """Ids of done steps whose stored result (12 or more characters, whitespace-normalised) occurs in text."""
+    """Ids of done steps (and inherited results) whose stored result (12 or more characters, whitespace-normalised)
+    occurs in text."""
     norm_text = " ".join(text.split())
     hits: List[str] = []
-    for s in load(flow).steps:
+    book = load(flow)
+    for s in book.steps:
         if s.status != "done" or not s.result:
             continue
         norm = " ".join(s.result.split())
         if len(norm) >= 12 and norm in norm_text:
             hits.append(s.id)
+    for i, e in enumerate(book.inherited):
+        norm = " ".join(e["result"].split())
+        if len(norm) >= 12 and norm in norm_text:
+            hits.append(f"inherited-{e['parent']}-{i}")
     return tuple(hits)
 
 
