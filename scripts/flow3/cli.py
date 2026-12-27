@@ -20,7 +20,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Literal, Mapping, Optional, Tuple
 
 from scripts.flow3 import awake, detach, driver as driver_mod, engine, epic, hold, human_steps, inbox, record, repoconfig, voice
 from scripts.flow3 import mainsweep, mustdo, principles, questions, scratch, ticket_metrics, tickets, tower_view, watch
@@ -2884,7 +2884,7 @@ def _steps_refusals() -> Iterator[None]:
         raise CliError(str(exc)) from None
 
 
-def _via(args: Any, action: str) -> str:
+def _via(args: Any, action: str) -> Literal["person", "claude_session"]:
     """check_actor for a step command: 'person' or 'claude_session', or a CliError saying what to do."""
     confirmed = bool(getattr(args, "confirmed", False))
     try:
