@@ -523,7 +523,7 @@ def _ensure_locked(
 
     # Rule 3: a Tower add on a live Tower row -> refused.
     if tower_add and existing_state != "removed":
-        raise ValueError(f"issue {issue} is already recorded")
+        raise ValueError(f"issue {issue} is already recorded (change its requirements with: tower requires {issue} --on ...)")
 
     # Rule 4: a Tower add on a removed row -> a fresh row replaces it.
     if tower_add:
@@ -672,6 +672,41 @@ def set_priority(repo: str, issue: int, priority: int | str) -> Ticket:
     dir exists, RegistryCorrupt when tickets.json cannot be parsed.
     """
     return _update_or_backfill(repo, issue, "priority", parse_priority(priority))
+
+
+def set_requires(repo: str, issue: int, requires: Iterable[int]) -> Ticket:
+    """Replace a Tower ticket's whole requires list and return its row. An empty list clears it.
+
+    The replacement is total: the given numbers (de-duplicated, in order) become the requires list, and
+    any ``requires_source`` is removed. Allowed only for a row Tower queued, in state ``queued``,
+    ``launch_failed`` or ``ready_to_close``. Raises ValueError, leaving the registry unchanged, for:
+    an issue with no row or a ``removed`` row ("not recorded"); a row not queued by Tower; a ``done``
+    row ("already done"); a ``launched`` row ("already launched", since changing it would not stop
+    it: hold it with ``tower hold``); or a requirement cycle, including requiring itself.
+    RegistryCorrupt when tickets.json cannot be parsed.
+    """
+    deps = list(dict.fromkeys(int(n) for n in requires))
+    with _locked(repo, _mutator_retries()):
+        rows = _load_strict(repo)
+        row = next((r for r in rows if r["issue"] == issue), None)
+        if row is None or row.get("state") == "removed":
+            raise ValueError(f"issue {issue} is not recorded")
+        if source_of(row) != "tower":
+            raise ValueError(f"issue {issue} was not queued by Tower; its requirements cannot be changed")
+        state = row.get("state")
+        if state == "done":
+            raise ValueError(f"issue {issue} is already done")
+        if state == "launched":
+            raise ValueError(f"issue {issue} is already launched; changing its requirements would not stop it "
+                             f"(hold it with: tower hold {issue} --repo <repo>)")
+        if state not in ("queued", "launch_failed", "ready_to_close"):
+            raise ValueError(f"issue {issue} is {state}; its requirements cannot be changed")
+        if _has_cycle(rows, issue, deps):
+            raise ValueError(f"requirement cycle: issue {issue} cannot require {deps}")
+        row["requires"] = deps
+        row.pop("requires_source", None)
+        _save(repo, rows)
+    return row
 
 
 def _iter_flows(repo: str, failed: Optional[list[str]] = None) -> Iterator[FlowInfo]:
@@ -1153,6 +1188,7 @@ __all__ = [
     "ensure",
     "add",
     "set_priority",
+    "set_requires",
     "set_state",
     "mark_launched",
     "launch_failed",
