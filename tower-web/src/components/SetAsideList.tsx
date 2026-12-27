@@ -2,8 +2,9 @@ import type { NeedsEntry, Snapshot } from "../types";
 import { PutAway } from "./PutAway";
 
 /**
- * Entries that are parked but do not wait on you (#1394): finished work (issue closed, pull request
- * already merged). Shown collapsed under the Needs you list and never counted in it.
+ * Entries that are parked but do not wait on you: finished work (issue closed, pull request already
+ * merged; #1394) and stops waiting on another ticket (#1397). Shown collapsed under the Needs you list
+ * and never counted in it.
  */
 export function SetAsideList(props: {
   snapshot: Snapshot;

@@ -16,7 +16,8 @@ maps each waiting issue to its kind for the ticket rows.
 
 Not every parked item waits on the human (#1394). ``group_of`` sorts each into ``needs`` (it does),
 ``finished`` (its issue is closed in the saved issue states, ``snap["issue_states"]``, or it is a merge stop
-saying the pull request is already merged) or ``waiting`` (see ``group_of``). Only ``needs`` items are
+saying the pull request is already merged) or ``waiting`` (a ``dependency`` stop: it waits on the ticket named
+in ``waiting_on``, not on the human; #1397). Only ``needs`` items are
 waiting items, so the ticket read model and the counts leave the others out. With ``with_entries=True`` the
 queue also returns them, sorted oldest first, as ``finished`` and ``waiting`` lists of entries that carry
 ``group``, ``group_why`` and ``put_away`` (whether ``flow3 abandon`` can put the flow away, and if not, why
@@ -28,7 +29,7 @@ import re
 from datetime import datetime
 from typing import Any, Optional
 
-from scripts.flow3 import score
+from scripts.flow3 import score, stop_copy
 from scripts.flow3.tickets import plain_requires
 
 from .tickets import PRIORITY_DEFAULT, effective_priorities, epic_labels, read_priority
@@ -60,6 +61,11 @@ def group_of(kind: str, item: dict[str, Any], snap: dict[str, Any]) -> tuple[str
     why = finished_why(kind, item, snap)
     if why is not None:
         return "finished", why
+    if kind == "stop" and item.get("cls") == "dependency":  # #1397: it waits on another ticket, not on you
+        other = stop_copy.waiting_on(str(item.get("reason") or ""))
+        if other is not None:
+            return "waiting", "Waits on #%d, which is not merged yet. Resume it once #%d is merged." % (other, other)
+        return "waiting", "Waits on another ticket that is not merged yet."
     return "needs", ""
 
 
@@ -190,6 +196,8 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
             if group != "needs":
                 entry = best.pop(issue)
                 entry.update(group=group, group_why=why, put_away=put_away(kind, item, repo))
+                if group == "waiting":
+                    entry["waiting_on"] = stop_copy.waiting_on(str(item.get("reason") or ""))
                 others[group].append(entry)
             else:
                 best[issue].update(group="needs", put_away=put_away(kind, item, repo))

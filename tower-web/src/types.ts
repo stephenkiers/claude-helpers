@@ -254,6 +254,8 @@ export interface NeedsEntry {
   group?: NeedsGroup;
   /** Why an entry is finished or waiting, in plain words. */
   group_why?: string;
+  /** For a waiting entry: the ticket that would unblock it, or null when the stop names none (#1397). */
+  waiting_on?: number | null;
   /** Whether Put away (flow3 abandon) can stop this flow; if not, why and the command to copy instead. */
   put_away?: PutAway;
 }

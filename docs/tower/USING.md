@@ -527,6 +527,11 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   finished question, merge gate or dead driver cannot be abandoned; the group says why and shows a
   `merged-elsewhere` command to copy. `GET /api/snapshot` carries these entries in `needs.finished` and their
   count in `counts.needs_finished`.
+- **Waiting on another ticket.** A stop of class `dependency` waits on another ticket, not on you (#1397): it
+  is not a row in Needs you and is not counted, but is listed in a collapsed **Waiting on another ticket** group
+  under the list, naming the ticket that would unblock it ("Waits on #N, which is not merged yet"). It has the
+  same confirmed **Put away**. `GET /api/snapshot` carries these entries in `needs.waiting` (each with
+  `waiting_on`, the blocking issue or null) and their count in `counts.needs_waiting`.
 - **Readable stops.** A stop card (in Needs you and on the flow page) leads with plain wording: a headline,
   what happened, a recommended next step and the choices you have (#1396). The wording comes from
   `scripts/flow3/stop_copy.py`, one entry per stop class plus `driver-died`, worked out when the stop is read, so

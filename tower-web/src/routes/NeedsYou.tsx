@@ -324,6 +324,13 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
         testId="needs-finished"
         putAway
       />
+      <SetAsideList
+        snapshot={snapshot}
+        entries={snapshot.needs.waiting}
+        title="Waiting on another ticket"
+        testId="needs-waiting"
+        putAway
+      />
       {flights.size > 0 && (
         <section aria-label="In progress" className="text-sm text-slate-600">
           <h2 className="text-xs font-semibold uppercase text-slate-500">

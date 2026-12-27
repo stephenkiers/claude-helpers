@@ -682,6 +682,52 @@ except FlowStop:
 h.test_result("round 3: the implement repair resume is labelled with the stage name",
               "implement-unit-u1-repair" in labels(b) and "unit-u1-repair" not in labels(b), str(labels(b)))
 
+# -- #1397: the implementer's questions while editing existing tests are cards, not a stop ----------------
+EDIT_Q = dict(question("edit-q1"), question="Should the old assertion stay?",
+              context="tests/test_old.py checks the old return value.")
+b = mkbox("e-asks", mkplan(two=False, edits=EDITS), files={"tests/test_old.py": OLD})
+b.script([{"role": "implementer", "label": "test-edits", "write_files": {},
+           "output": {"status": "needs_answers", "summary": "asking", "questions": [EDIT_Q]}},
+          {"role": "implementer", "label": "edits-answers", "write_files": {"tests/test_old.py": NEWTIGHT},
+           "output": DONE},
+          {"role": "edit_judge", "output": {"edits": [{"file": "tests/test_old.py", "verdict": "keeps_or_tightens",
+                                                       "reason": "adds one"}]}},
+          w("unit-u1", "src/a.py")])
+res = implement.run(b.ctx)
+card = card_of(b) if res.kind == "needs_human" else {}
+h.test_result("#1397: a question while editing existing tests parks on an ordinary card with its options",
+              res.kind == "needs_human" and card.get("id") == "edit-q1"
+              and [o.get("id") for o in card.get("options") or []][:2] == ["a", "b"], "%s %s" % (res.kind, str(card)[:300]))
+h.test_result("#1397: no unit ran before the answer", labels(b) == ["test-edits"], str(labels(b)))
+questions.apply_reply(b.ctx, "edit-q1: b")
+res = implement.run(b.ctx)
+ls = b.launches()
+h.test_result("#1397: on resume the implementer is resumed with the answer, then the edit is judged and units run",
+              res.kind == "done" and labels(b) == ["test-edits", "edits-answers", "edit-judge", "unit-u1"]
+              and b.read("tests/test_old.py") == NEWTIGHT, "%s %s" % (res.kind, labels(b)))
+h.test_result("#1397: the answer itself reaches the resumed implementer",
+              "Name B" in ls[1]["prompt"], ls[1]["prompt"][-600:])
+
+b = mkbox("e-asks-forever", mkplan(two=False, edits=EDITS), files={"tests/test_old.py": OLD})
+asking = {"status": "needs_answers", "summary": "asking", "questions": [EDIT_Q]}
+b.script([{"role": "implementer", "label": "test-edits", "write_files": {}, "output": asking}]
+         + [{"role": "implementer", "label": "edits-answers", "write_files": {}, "output": asking}] * 3)
+rounds = 0
+stop = None
+while stop is None and rounds < 6:
+    try:
+        res = implement.run(b.ctx)
+    except FlowStop as e:
+        stop = e
+        break
+    rounds += 1
+    if res.kind != "needs_human":
+        break
+    questions.apply_reply(b.ctx, "edit-q1: a")
+h.test_result("#1397: an implementer that keeps asking is still the old stop after %d rounds" % implement.MAX_QUESTION_ROUNDS,
+              stop is not None and stop.cls == "implement" and "editing existing tests" in stop.reason
+              and rounds == implement.MAX_QUESTION_ROUNDS, "%s rounds=%d" % (stop, rounds))
+
 if __name__ == "__main__":
     heal._sleep, runner._sleep = _REAL_SLEEPS
     h.summarize_and_exit()
