@@ -542,7 +542,11 @@ Comments are read when the plan is made, so a later comment does not reach a run
   flows in progress. Inside each group items are ordered by score, highest first, the same score Tower's Needs
   you uses (`scripts/flow3/score.py`: effective priority, age, a quick-return bonus for a card that arrived soon
   after your last answer, merge gate, broken merge); each line shows it, and `--json` carries `score` and
-  `score_parts`. Repos hidden in Tower are left out and named at the end; `--repo` or `--repo-root` shows one
+  `score_parts`. A stop in `--json` also carries `commits_since`: the commits its worktree gained after the HEAD
+  recorded in stop.json (or after the stop time when that head is unknown; `null` when neither can be read), and
+  `stale` is true when that count is above zero (#1395). Each stop also carries `copy`, its plain wording
+  (`headline`, `what_happened`, `recommended`, `choices`, from `scripts/flow3/stop_copy.py`, #1396); the text
+  output prints the headline and recommendation above the class and raw reason. Repos hidden in Tower are left out and named at the end; `--repo` or `--repo-root` shows one
   anyway. A flow whose files cannot be read (for example a torn last line in `events.jsonl`, or a
   corrupt `state.json`) is still listed, marked `UNREADABLE` with the exception class and what failed to read
   (`"unreadable"` in `--json`); every other flow is reported normally.
@@ -982,6 +986,7 @@ and branch are left in place, and a new `run` for the issue reuses them, so it s
 For a fresh start from the base, first remove them: `git worktree remove <path>` and `git branch -D <branch>`
 (`abandon` prints each of these commands that still applies, with the real path: `git worktree remove` only if the
 worktree still exists, and `git branch -D` only if the branch exists in the flow's repo). Only a stopped flow can be abandoned.
+Tower's Needs you offers it as **Put away** on a finished stop, after confirmation (#1394).
 
 `merged-elsewhere <issue> [--repo R | --repo-root PATH] [--branch B] [--pr N] [--quiet]` records a PR that was merged
 outside flow3 (by hand, or by another tool) and marks the flow done. It checks the PR itself through the provider and

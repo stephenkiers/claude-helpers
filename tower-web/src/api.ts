@@ -14,6 +14,8 @@ import type {
   HoldScope,
   LineupTicket,
   MergeRecap,
+  NeedsEntry,
+  NeedsKind,
   Priority,
   Receipt,
   Snapshot,
@@ -133,6 +135,23 @@ export function postCommand<K extends CommandKind>(
   payload: CommandPayloads[K],
 ): Promise<{ id: string }> {
   return post<{ id: string }>("/api/command", { repo, kind, payload });
+}
+
+/** POST /api/card-feedback: keep a "This card isn't helping" note on this machine (never sent anywhere). */
+export function postCardFeedback(
+  repo: string,
+  issue: number,
+  kind: NeedsKind,
+  text: string,
+  entry: NeedsEntry,
+): Promise<{ ok: boolean }> {
+  return post<{ ok: boolean }>("/api/card-feedback", {
+    repo,
+    issue,
+    kind,
+    text,
+    entry,
+  });
 }
 
 /** GET /api/command?repo=&id=. Resolves null while the server does not know the id (404). */

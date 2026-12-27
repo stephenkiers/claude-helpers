@@ -13,9 +13,18 @@ Merge-gate entries also carry ``head`` (the flow's recorded ship head, or None);
 ``waiting_items(snap)`` is the one rule for what waits on the human in a single repo snapshot: one
 (kind, item, flow row) per issue, in visit order. ``queue`` is built on it, and ``waiting_issues(snap)``
 maps each waiting issue to its kind for the ticket rows.
+
+Not every parked item waits on the human (#1394). ``group_of`` sorts each into ``needs`` (it does),
+``finished`` (its issue is closed in the saved issue states, ``snap["issue_states"]``, or it is a merge stop
+saying the pull request is already merged) or ``waiting`` (see ``group_of``). Only ``needs`` items are
+waiting items, so the ticket read model and the counts leave the others out. With ``with_entries=True`` the
+queue also returns them, sorted oldest first, as ``finished`` and ``waiting`` lists of entries that carry
+``group``, ``group_why`` and ``put_away`` (whether ``flow3 abandon`` can put the flow away, and if not, why
+and the command to copy). An issue whose state is unknown stays in ``needs``.
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any, Optional
 
@@ -31,6 +40,47 @@ _KIND_SOURCE = (("merge_gates", "merge_gate"), ("questions", "question"), ("stop
 
 _parse = parse_iso
 
+GROUPS = ("needs", "finished", "waiting")
+_ALREADY_MERGED = re.compile(r"\balready merged\b", re.IGNORECASE)
+
+
+def finished_why(kind: str, item: dict[str, Any], snap: dict[str, Any]) -> Optional[str]:
+    """Why an item's work is already finished, or None. Uses only saved state; never asks GitHub."""
+    states = snap.get("issue_states") or {}
+    issue = item.get("issue")
+    if isinstance(issue, int) and isinstance(states, dict) and states.get(issue) == "closed":
+        return "Its issue is closed."
+    if kind == "stop" and item.get("cls") == "merge" and _ALREADY_MERGED.search(str(item.get("reason") or "")):
+        return "Its pull request is already merged."
+    return None
+
+
+def group_of(kind: str, item: dict[str, Any], snap: dict[str, Any]) -> tuple[str, str]:
+    """(group, why) for one parked item: ``needs`` (why is ""), ``finished`` or ``waiting``."""
+    why = finished_why(kind, item, snap)
+    if why is not None:
+        return "finished", why
+    return "needs", ""
+
+
+def put_away(kind: str, item: dict[str, Any], repo: str) -> dict[str, Any]:
+    """Whether Tower's Put away (``flow3 abandon``) can stop this item's flow; if not, why and what to copy.
+
+    ``abandon`` takes only a stopped flow: a question or a merge gate still has a decision open, and a dead
+    driver's flow is still marked running.
+    """
+    issue = item.get("issue")
+    if kind == "stop" and item.get("cls") != "driver-died":
+        return {"can": True, "why": "", "command": "python3 -m scripts.flow3 abandon %s --repo %s" % (issue, repo)}
+    if kind == "stop":
+        why = "Its driver died while running, so the flow is not marked stopped and cannot be put away from here."
+    elif kind == "merge_gate":
+        why = "It is at the merge gate, so it still has a decision open and cannot be put away from here."
+    else:
+        why = "It has a question open, so it cannot be put away from here."
+    return {"can": False, "why": why + " If its pull request was merged, this closes it:",
+            "command": "python3 -m scripts.flow3 merged-elsewhere %s --repo %s" % (issue, repo)}
+
 
 def _waiting(since: Any, now: datetime) -> float:
     dt = _parse(since)
@@ -45,9 +95,14 @@ def waiting_items(snap: dict[str, Any]) -> list[tuple[str, dict[str, Any], Optio
     """The items of one repo snapshot that wait on the human: (kind, item, flow row or None), one per issue.
 
     Within one ticket the most actionable kind wins (merge gate, then question, then stop), and the merge gates
-    come newest flow first.
+    come newest flow first. Items of another group (``group_of``) are left out.
     """
-    out: list[tuple[str, dict[str, Any], Optional[dict[str, Any]]]] = []
+    return [(kind, item, row) for kind, item, row, group, _why in parked_items(snap) if group == "needs"]
+
+
+def parked_items(snap: dict[str, Any]) -> list[tuple[str, dict[str, Any], Optional[dict[str, Any]], str, str]]:
+    """Every parked item of one repo snapshot, one per issue: (kind, item, flow row or None, group, why)."""
+    out: list[tuple[str, dict[str, Any], Optional[dict[str, Any]], str, str]] = []
     seen: set[Any] = set()
     # A flow stopped as held is parked by a human, not waiting on one: that stop is not Needs You. The one
     # exception is a held stop that no hold covers any more, which needs a resume. Everything else a held flow
@@ -69,7 +124,8 @@ def waiting_items(snap: dict[str, Any]) -> list[tuple[str, dict[str, Any], Optio
             if item.get("cls") == "held" and (row is None or held_by) and skipped is None:
                 continue
             seen.add(issue)
-            out.append((kind, item, row))
+            group, why = group_of(kind, item, snap)
+            out.append((kind, item, row, group, why))
     return out
 
 
@@ -88,6 +144,7 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
           with_entries: bool = False) -> dict[str, Any]:
     repos_view = (view or {}).get("repos") or {}
     entries: list[dict[str, Any]] = []
+    others: dict[str, list[dict[str, Any]]] = {"finished": [], "waiting": []}
     for repo, snap in snapshots.items():
         if (repos_view.get(repo) or {}).get("shown") is False:
             continue  # a hidden repo is never shown or counted, stops and priority 100 included
@@ -96,7 +153,7 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
         effective = effective_priorities(plain_requires(rows))  # type: ignore[arg-type]
         epic_by_issue = epic_labels(tickets.get(repo, []))
         best: dict[Any, dict[str, Any]] = {}
-        for kind, item, row in waiting_items(snap):
+        for kind, item, row, group, why in parked_items(snap):
             issue: Any = item.get("issue")
             held_by = (row or {}).get("held_by") or []
             skipped = (row or {}).get("shutdown_skip")
@@ -120,11 +177,22 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
                 "last_answer": item.get("last_answer") or "",
                 # The check's view on a "not for flow3" stop; {} for any other item (see record.not_fit_view).
                 "suitability": item.get("suitability") or {},
+                # A stop whose branch moved since it stopped (#1395); not the board's age-based `stale`.
+                "stale": bool(item.get("stale")),
+                "commits_since": item.get("commits_since") if type(item.get("commits_since")) is int else None,
+                # Plain wording for a stop card (#1396), computed by flow3 at read time.
+                "copy": item.get("copy") if kind == "stop" else None,
             }
             if kind == "merge_gate":
                 best[issue]["head"] = item.get("head")
             if skipped is not None:
                 best[issue]["shutdown_skip"] = skipped
+            if group != "needs":
+                entry = best.pop(issue)
+                entry.update(group=group, group_why=why, put_away=put_away(kind, item, repo))
+                others[group].append(entry)
+            else:
+                best[issue].update(group="needs", put_away=put_away(kind, item, repo))
         entries.extend(best.values())
     entries.sort(key=_sort_key)
     n = max(0, top)
@@ -135,4 +203,6 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
     out: dict[str, Any] = {"top": entries[:n], "rest": rest}
     if with_entries:  # every waiting ticket, sorted; the same dict objects as "top"
         out["entries"] = entries
+        for group, items in others.items():  # not waiting on the human: never in top, rest or the counts
+            out[group] = sorted(items, key=lambda e: (str(e.get("since") or ""), str(e["repo"]), str(e["issue"])))
     return out

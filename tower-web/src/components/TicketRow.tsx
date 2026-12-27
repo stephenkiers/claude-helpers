@@ -24,6 +24,7 @@ import {
 } from "../types";
 import { COMMAND_POLL_MS, isTerminal, useCommand } from "../useCommand";
 import { Card } from "./Card";
+import { CardFeedback, StaleNote } from "./CardFeedback";
 import { CommandState } from "./CommandState";
 import { CopyFlowCommand } from "./CopyFlowCommand";
 import { HoldControl } from "./HoldControl";
@@ -367,6 +368,7 @@ function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
   const { entry, disabled } = props;
   return (
     <div className="space-y-2">
+      <StaleNote stale={entry.stale} commitsSince={entry.commits_since} />
       <StopSummary
         stage={entry.stage}
         cls={entry.cls}
@@ -377,6 +379,7 @@ function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
         worktree={entry.worktree ?? null}
         blocked={entry.blocked ?? null}
         lastRefusal={entry.last_refusal ?? null}
+        copy={entry.copy ?? null}
       />
       {entry.flow ? (
         <a
@@ -800,6 +803,7 @@ export function TicketRow(props: {
           ) : (
             <StopBox entry={entry} disabled={readOnly} />
           ))}
+        {expanded && !readOnly ? <CardFeedback entry={entry} /> : null}
       </section>
     </article>
   );

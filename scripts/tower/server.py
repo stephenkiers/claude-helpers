@@ -37,7 +37,7 @@ from scripts.flow3.paths import flow_home
 from scripts.flow3.state import FlowDir
 from scripts.workflow import check_queue
 
-from . import (addplan, colors, commands, disk, heals, issue_links, lineup, needs, orchestrator, precedents, readmodel,
+from . import (addplan, colors, commands, disk, feedback, heals, issue_links, lineup, needs, orchestrator, precedents, readmodel,
                reader, refs, tickets, timeline, timings)
 from .paths import repo_dir, tower_home
 from .store import LockBusy, atomic_write_json, locked, read_json
@@ -381,7 +381,8 @@ class TowerApp:
         posts: Dict[str, Callable[[Dict[str, Any]], Any]] = {
             "/api/command": self._command, "/api/view": self._view, "/api/orchestrator": self._orchestrator,
             "/api/repo": self._register_repo, "/api/repo/remove": self._remove_repo, "/api/add-plan": self._add_plan,
-            "/api/check-queue/move": self._check_move, "/api/check-queue/limit": self._check_limit}
+            "/api/check-queue/move": self._check_move, "/api/check-queue/limit": self._check_limit,
+            "/api/card-feedback": self._card_feedback}
         if method == "GET" and path in gets:
             return _json_response(200, gets[path](query))
         if method == "POST" and path in posts:
@@ -435,6 +436,8 @@ class TowerApp:
             repo_t0 = timings.clock()
             try:  # one repo's bad state must not take the whole board down
                 snap = reader.snapshot(repo)
+                # The saved issue states (never a GitHub call here): Needs you leaves finished work out (#1394).
+                snap["issue_states"] = orchestrator.saved_issue_states(repo)
                 rows = _with_links(repo, [t for t in tickets.load(repo) if isinstance(t, dict)],
                                    snap.get("flows") or [])
                 by_issue = {t.get("issue"): t for t in rows}
@@ -498,6 +501,7 @@ class TowerApp:
             "by_status": by_status,
             "needs_top": len(queue.get("top") or []),
             "needs_rest": sum(n for kinds in rest.values() for n in kinds.values()),
+            "needs_finished": len(queue.get("finished") or []),
             "stale": sum(1 for rs in flows.values() for r in rs if r.get("stale")),
         }
         paused: Dict[str, bool] = {}
@@ -826,6 +830,20 @@ class TowerApp:
         except ValueError as exc:
             raise ApiError(400, str(exc)) from None
         return {"id": cid}
+
+    def _card_feedback(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Keep one "This card isn't helping" note on this machine (#1395); never sent anywhere."""
+        repo = self._repo(data.get("repo"))
+        issue, kind = data.get("issue"), data.get("kind")
+        if type(issue) is not int or issue <= 0:
+            raise ApiError(400, "issue must be a positive integer")
+        if kind not in ("question", "merge_gate", "stop"):
+            raise ApiError(400, "kind must be question, merge_gate or stop")
+        try:
+            feedback.append(repo, issue, kind, data.get("text"), data.get("entry"), home=self.home)
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from None
+        return {"ok": True}
 
     def _add_plan(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """What adding an issue would bring along (``addplan.build``). Writes nothing."""

@@ -202,6 +202,8 @@ queued ticket has a requirement no done flow meets, and saves the result to
 fails, the orchestrator logs a warning and treats every requirement it could not check as unmet, so a
 ticket never launches early. The launcher never launches a ticket while a requirement is unmet, including when that requirement's flow has stopped.
 A met requirement stays on the row; the board strikes it through.
+The same lookup also covers the issue of every flow that is waiting on you (stopped, waiting for an answer or
+at the merge gate), so Needs you can tell finished work apart from work that still needs you (#1394).
 
 `--related` lists issues that are related but impose no order. It never affects launching and is not
 part of the cycle check; adding a ticket whose requirements would form a cycle is refused.
@@ -517,6 +519,33 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   merge, send back and stop; a conflicting one offers update from main instead of merge. The repo chips at
   the top hide a repo's items: a hidden repo is never shown, counted or notified, whatever its priority, stops
   and orchestrator banner included. Each tab has a search box to find a ticket by number, text or state.
+- **Finished.** An entry whose issue is closed (from the saved issue states above), or a stop of class
+  `merge` whose reason says the pull request is already merged, is finished work: it is not a row in Needs
+  you and is not counted, but is listed in a collapsed **Finished** group under the list with the reason. An
+  issue whose state is unknown stays in the list. A finished stop has a **Put away** button that asks for
+  confirmation and then runs `flow3 abandon` through the orchestrator. Nothing is put away by itself. A
+  finished question, merge gate or dead driver cannot be abandoned; the group says why and shows a
+  `merged-elsewhere` command to copy. `GET /api/snapshot` carries these entries in `needs.finished` and their
+  count in `counts.needs_finished`.
+- **Readable stops.** A stop card (in Needs you and on the flow page) leads with plain wording: a headline,
+  what happened, a recommended next step and the choices you have (#1396). The wording comes from
+  `scripts/flow3/stop_copy.py`, one entry per stop class plus `driver-died`, worked out when the stop is read, so
+  stops already on disk get it too; no model call. It never quotes the raw reason, a log or a path. The raw
+  reason, worktree, last refused attempt and evidence are under a collapsed **Details**. A class with no wording
+  gets the generic headline "This ticket stopped". The field is `copy` on the stop's Needs you entry and on
+  `stop` in the flow detail.
+- **Out of date.** A stop whose worktree has commits after the HEAD recorded when it stopped says so at the top
+  of its card: "The code has changed since this stopped: N new commits" (#1395). The count is
+  `git rev-list --count <stopped head>..HEAD` in the flow's worktree; when stop.json has no usable head, it
+  counts the commits made after the stop time instead, and when neither can be read the card says "new
+  commits" without a number. This is not the Board's age-based `stale`. The fields are `stale` and
+  `commits_since` on the stop's Needs you entry (from `flow3 inbox`).
+- **This card isn't helping.** Every expanded card has a **This card isn't helping** button that opens a
+  one-line box ("What would have helped?", at most 500 characters). Saving appends one JSON line to
+  `$TOWER_HOME/card-feedback.jsonl` with the time, repo, issue, card kind, your text and a snapshot of the
+  card as the page showed it (a snapshot over 64 KiB keeps only its size). It goes through
+  `POST /api/card-feedback` with the usual token and is never sent anywhere else. List the notes with
+  `python3 -m scripts.tower feedback`.
 - **Board.** One column per stage (queued, worktree, plan, spec tests, implement, review, fix, ship,
   merge gate, done, stopped), one card per ticket, with the time in its current state counting
   live. Change a ticket's priority from its card (presets urgent 100, high 65, normal 30, low 10; any other number shows as is); the priority filter picks a band (100 urgent, 65-99 high, 30-64 normal, 0-29 low); open a card to see its timeline of state changes.
@@ -754,6 +783,7 @@ recorded yet` instead of rows.
 | `$TOWER_HOME/<repo>/orchestrator.lock` | held while an orchestrator runs |
 | `$TOWER_HOME/<repo>/orchestrator.json` | the orchestrator's pid, running flag, last tick and last error, plus `last_tick_ms`, `last_read_ms` and `poll_secs` |
 | `$TOWER_HOME/<repo>/timings.jsonl` | tick and snapshot durations (bounded: trimmed to the newest 2000 records once it passes 2500) |
+| `$TOWER_HOME/card-feedback.jsonl` | "This card isn't helping" notes, one JSON line each, with a card snapshot; local only (`tower feedback` lists them) |
 
 ## Rollout: priority numbers (#1129)
 

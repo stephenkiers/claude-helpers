@@ -8,6 +8,7 @@ export type CommandKind =
   | "release_resume"
   | "commit_resume"
   | "commit_release_resume"
+  | "abandon"
   | "add"
   | "close_epic"
   | "set_priority"
@@ -242,6 +243,27 @@ export interface NeedsEntry {
   last_answer?: string;
   /** Set on a not_fit stop entry: why flow3 will not run it. */
   suitability?: Suitability | null;
+  /** A stop whose branch has commits made after it stopped (flow3 inbox), so its evidence may be out of
+   * date. Not the board rows' age-based `stale`. */
+  stale?: boolean;
+  /** How many commits came after the stop, or null when git cannot say. */
+  commits_since?: number | null;
+  /** Plain wording for a stop card (scripts/flow3/stop_copy.py), computed when the stop is read. */
+  copy?: StopCopy | null;
+  /** scripts/tower/needs.py `group_of`: needs (waits on you), finished (work already done) or waiting. */
+  group?: NeedsGroup;
+  /** Why an entry is finished or waiting, in plain words. */
+  group_why?: string;
+  /** Whether Put away (flow3 abandon) can stop this flow; if not, why and the command to copy instead. */
+  put_away?: PutAway;
+}
+
+export type NeedsGroup = "needs" | "finished" | "waiting";
+
+export interface PutAway {
+  can: boolean;
+  why: string;
+  command: string;
 }
 
 /** GET /api/merge-gate, from scripts/tower/mergecard.py `build`. */
@@ -394,6 +416,7 @@ export interface CommandPayloads {
   release_resume: { issue: number };
   commit_resume: { issue: number };
   commit_release_resume: { issue: number };
+  abandon: { issue: number };
   add: {
     issue: number;
     title: string;
@@ -478,6 +501,10 @@ export interface Snapshot {
     top: NeedsEntry[];
     rest: Record<string, Record<string, number>>;
     entries?: NeedsEntry[];
+    /** Entries whose work is already finished (issue closed, PR already merged): not counted as needing you. */
+    finished?: NeedsEntry[];
+    /** Entries waiting on something other than you (another ticket): not counted as needing you. */
+    waiting?: NeedsEntry[];
   };
   counts: Record<string, unknown>;
   /** Optional: true when the gateway only records commands instead of running flow3. */
@@ -845,6 +872,14 @@ export interface CheckLimit {
 }
 
 /** GET /api/flow: scripts/tower/reader.py `flow_detail` plus the server's priority, epic and head. */
+/** scripts/flow3/stop_copy.py `describe`: what a stop card says, in plain English. */
+export interface StopCopy {
+  headline: string;
+  what_happened: string;
+  recommended: string;
+  choices: string[];
+}
+
 export interface FlowDetail {
   name: string;
   repo: string;
@@ -897,6 +932,7 @@ export interface FlowDetail {
     git_in_progress?: string | null;
     last_refusal?: string | null;
     suitability?: Suitability | null;
+    copy?: StopCopy | null;
   } | null;
   open_questions: {
     id: string;

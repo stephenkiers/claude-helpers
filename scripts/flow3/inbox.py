@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 from scripts.flow3 import (agents, dead_driver, hold, mainsweep, paths, questions, record, reply_state, score, shutdown,
-                           state, tickets)
+                           state, stop_copy, tickets)
 from scripts.flow3.types import HUMAN_ANSWER
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
@@ -226,7 +226,11 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
         if not (isinstance(wt, str) and wt):
             wt = flow.get("worktree")
         wt = wt if isinstance(wt, str) and wt else None
-        item.update(since=stopped_at, stale=record.head_moved_since(flow, parse_ts(stopped_at)),
+        stopped_ts = parse_ts(stopped_at)
+        # commits_since: commits after the stop's recorded head (time fallback), None when unknown (#1395).
+        commits = record.commits_since_stop(flow, stop, stopped_ts)
+        stale = commits > 0 if commits is not None else record.head_moved_since(flow, stopped_ts)
+        item.update(since=stopped_at, stale=stale, commits_since=commits,
                     blocked=blocked_view(stop.get("blocked"), stop.get("released")), worktree=wt,
                     dirty=record.uncommitted(wt or ""),
                     git_in_progress=record.git_in_progress(flow), last_refusal=last_refusal(stop.get("tried")),
@@ -238,6 +242,7 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
         if item["cls"] == "not_fit":
             # The check's view: looks-like, reason, suggestion and the copy prompt (built in code, see record.not_fit_view).
             item["suitability"] = record.not_fit_view(flow) or {}
+        item["copy"] = stop_copy.describe(item["cls"], item["reason"])  # plain wording (#1396)
         return ("stops", item)
     if row["status"] == "running":
         return _dead_driver_item(flow, row, events, base, now or datetime.now(timezone.utc))
@@ -258,12 +263,14 @@ def _dead_driver_item(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str,
     wt = flow.get("worktree")
     wt = wt if isinstance(wt, str) and wt else None
     item = dict(base)
-    item.update(since=row["last_activity"] or row["created"], stale=False, blocked=None, worktree=wt,
+    item.update(since=row["last_activity"] or row["created"], stale=False, commits_since=None, blocked=None,
+                worktree=wt,
                 dirty=record.uncommitted(wt or ""), git_in_progress=record.git_in_progress(flow),
                 last_refusal=None, cls="driver-died", reason=dead_driver.describe(last, tail),
                 evidence=str(log) if log.is_file() else None, resume_command=resume_command(flow), log_tail=tail,
                 last_answer="")
     item["dirty_protected"] = record.protected_dirty(flow, item["dirty"])
+    item["copy"] = stop_copy.describe(stop_copy.DRIVER_DIED)
     return ("stops", item)
 
 
@@ -560,6 +567,9 @@ def render(data: Dict[str, Any]) -> str:
     out += ["", "STOPS (%d)" % len(stops)]
     for s in stops:
         out.append("  #%s %s (stopped %s, score %s)" % (s["issue"], s["title"], s["since"][:19], s.get("score", 0)))
+        copy = s.get("copy") or {}
+        if copy.get("headline"):
+            out.append("    %s. %s" % (copy["headline"], copy.get("recommended", "")))
         out.append("    class: %s" % s["cls"])
         if s["cls"] == "not_fit":
             # Not a resume: the choices are run anyway, remove, or edit the ticket and run again.

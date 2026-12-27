@@ -373,6 +373,7 @@ export function FlowDetail({
               worktree={stop.worktree ?? d.worktree}
               blocked={stop.blocked}
               lastRefusal={stop.last_refusal ?? null}
+              copy={stop.copy ?? null}
             />
           ) : null}
           {stop?.suitability ? (
