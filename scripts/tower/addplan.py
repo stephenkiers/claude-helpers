@@ -46,7 +46,7 @@ def provider_for(repo: str) -> Optional[Any]:
 
 
 def body_requirements(body: str) -> list[int]:
-    """Issue numbers on ``Requires:``, ``Blocked by`` and ``Depends on`` lines, in order, without repeats.
+    """Issue numbers on ``Requires:``, ``Blocked by``, ``Depends on`` and ``Needs`` lines, in order, without repeats.
 
     The phrase must start the line (a list bullet or emphasis may precede it) and be followed by ``#N``.
     Lines inside fenced code blocks are ignored.
