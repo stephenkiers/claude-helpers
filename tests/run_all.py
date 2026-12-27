@@ -137,6 +137,8 @@ def suite_env(tmp_home):
         "CLAUDE_CHECK_MAX_CONCURRENT": "0",
         # No suite holds the real machine awake; a suite that tests the hold sets this itself.
         "CLAUDE_CAFFEINATE": "0",
+        # No model call when a flow stops; a suite that tests the stop card's model path sets this to "1" itself.
+        "FLOW3_STOP_CARD": "0",
         "CLAUDE_CHECK_QUEUE_DIR": str(Path(tmp_home) / "check-queue"),
         "FLOW3_CONFIG_HOME": str(Path(tmp_home) / ".claude" / "claude-helpers"),
         "TMPDIR": str(suite_tmpdir(tmp_home)),

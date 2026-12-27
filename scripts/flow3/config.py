@@ -43,6 +43,8 @@ MODELS: Dict[str, str] = {
     "epic_matcher": "sonnet",
     # Reads a ticket once at the start and says whether flow3 should build it (suitability.py).
     "suitability": "sonnet",
+    # Writes the card for a stop nobody planned for (stop_card.py).
+    "stop_card": "sonnet",
     "card_matcher": "sonnet",
     "dup_judge": "haiku",
     "fact_scout": "haiku",
@@ -92,6 +94,8 @@ LIMITS: Dict[str, Tuple[int, int]] = {
     "epic_matcher": (10, 300),
     # One ticket, no tools: a reading and a short answer.
     "suitability": (3, 120),
+    # One stop, no tools, on the stop path: short, because the ticket stays locked while it runs.
+    "stop_card": (3, 90),
     "card_matcher": (10, 300),
     "dup_judge": (6, 120),
     "fact_scout": (15, 300),

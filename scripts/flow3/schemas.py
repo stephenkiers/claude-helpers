@@ -672,6 +672,26 @@ SUITABILITY: Schema = _obj(
     required=["ticket_kind", "reason", "steps"],
 )
 
+# The kinds a stop card may offer: the keys of stop_actions.KINDS, which imports this module's importers
+# (stop_card asserts that the two agree).
+STOP_ACTION_KINDS = ("recheck", "resume", "resume_note", "raise_budget", "abandon", "claude_prompt")
+
+# The card for a stop nobody planned for (stop_card.py). Python fills in every label.
+STOP_CARD: Schema = _obj(
+    {
+        "headline": _TEXT,
+        "why_blocked": _TEXT,
+        "why_matters": _TEXT,
+        "decision": _TEXT,
+        "options": _arr(_obj({"kind": {"type": "string", "enum": list(STOP_ACTION_KINDS)}, "effect": _TEXT}),
+                        min_items=2),
+        "recommended_kind": {"type": "string", "enum": list(STOP_ACTION_KINDS)},
+        "recommended_why": _TEXT,
+        "suggestion": _STR,
+    },
+    required=["headline", "why_blocked", "why_matters", "decision", "options", "recommended_kind", "recommended_why"],
+)
+
 BY_ROLE: Dict[str, Schema] = {
     "plan_selector": PLAN_SELECTOR,
     "plan_expert": PLAN_EXPERT,
@@ -704,6 +724,7 @@ BY_ROLE: Dict[str, Schema] = {
     "resolver": PRINCIPLE_RESOLVER,
     "epic_matcher": EPIC_MATCHER,
     "suitability": SUITABILITY,
+    "stop_card": STOP_CARD,
     "card_matcher": CARD_MATCHER,
     "dup_judge": DUP_JUDGE,
     "voice": VOICE,

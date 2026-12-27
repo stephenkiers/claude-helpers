@@ -19,10 +19,12 @@ import json
 import os
 import re
 import unicodedata
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from . import stop_actions, stop_copy
+from . import budget_raise, heal, prompts, record, runner, schemas, stop_actions, stop_copy
 from .stop_actions import EFFECT_MAX, HEADLINE_MAX, KINDS, MAX_ACTIONS, NOTE_MAX
+from .state import FlowDir
 from .types import CallSpec, StopInfo
 
 FIXED = "fixed"
@@ -376,3 +378,133 @@ def view(stop: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
         return None if bad else dict(stop["card"])
     except Exception:  # a hand-edited record must never break the list it is shown in
         return None
+
+
+# -- the stop path ---------------------------------------------------------------------------
+
+_LOG_TAIL_CHARS = 3000
+_DATA_TAG_RE = re.compile(r"<\s*/?\s*stop\s*>", re.I)
+
+assert set(KINDS) == set(schemas.STOP_ACTION_KINDS), "schemas.STOP_ACTION_KINDS must name the kinds in stop_actions"
+
+
+def _resume_blocker(flow: FlowDir, stop: StopInfo) -> str:
+    """Why flow3 would refuse to resume this stop now, as a sentence; "" when nothing found here would.
+
+    This reads git only. `engine.resume_refusal` also asks the provider for the pull request's state, which the stop
+    path must not wait for. `git_in_progress` covers an unfinished merge or rebase, a conflict, a detached HEAD and a
+    wrong branch."""
+    if _needs(stop.blocked) == "other_file":
+        return "The change the agent may not make has to be in the worktree first."
+    unfinished = record.git_in_progress(flow)
+    if unfinished:
+        return "The worktree is not ready: %s." % _clean(unfinished, 150).rstrip(".")
+    if record.uncommitted(stop.worktree or str(flow.get("worktree") or "")):
+        return "The worktree has uncommitted changes."
+    return ""
+
+
+def _facts(flow: FlowDir, stop: StopInfo) -> Dict[str, Any]:
+    plan = flow.data("plan").get("plan")
+    goal = plan.get("goal") if isinstance(plan, Mapping) else None
+    title = str(flow.get("title") or "")
+    blocker = _resume_blocker(flow, stop)
+    return {"cls": stop.cls, "reason": stop.reason, "stage": stop.stage, "issue": flow.get("issue"), "title": title,
+            "purpose": goal if isinstance(goal, str) and goal.strip() else title,
+            "files": (stop.blocked or {}).get("files"), "dependency": stop_copy.waiting_on(stop.reason),
+            "resume_blocked": bool(blocker), "resume_blocker": blocker}
+
+
+def _last_check_tail(flow: FlowDir, stop: StopInfo) -> str:
+    """The end of the stop's own check log, or of the flow's newest one. Never a file outside the flow directory."""
+    checks = (flow.path / "checks").resolve()
+    logs = sorted(checks.glob("*.log")) if checks.is_dir() else []
+    own = Path(stop.evidence).resolve() if stop.evidence and stop.evidence.endswith(".log") else None
+    path = own if own in logs else (logs[-1] if logs else None)
+    if path is None:
+        return ""
+    return path.read_text(encoding="utf-8", errors="replace")[-_LOG_TAIL_CHARS:]
+
+
+def _prompt(flow: FlowDir, stop: StopInfo, facts: Mapping[str, Any]) -> str:
+    data = {"ticket": facts["issue"], "title": facts["title"], "goal": facts["purpose"], "stage": stop.stage,
+            "stop_class": stop.cls, "reason": stop.reason, "tried": list(stop.tried or []),
+            "evidence": stop.evidence, "blocked": stop.blocked, "last_check_tail": _last_check_tail(flow, stop)}
+    fenced = _DATA_TAG_RE.sub("[stop tag]", json.dumps(data, indent=2, ensure_ascii=False, default=str))
+    kinds = "\n".join("- `%s` (%s): %s" % (k, KINDS[k][0], KINDS[k][1])
+                      for k in stop_actions.kinds_for(stop.cls, stop.reason))
+    refused = ("A resume would be refused right now, so do not recommend `resume` or `resume_note`. The reason is in "
+               "the worktree: it has unfinished or uncommitted work, or needs a change made by hand."
+               if facts["resume_blocked"] else "A resume would be accepted right now.")
+    return prompts.render("stop_card", stop=fenced, kinds=kinds, resume=refused)
+
+
+def draft(flow: FlowDir, stop: StopInfo, build_ctx: Callable[[FlowDir], Any],
+          facts: Mapping[str, Any]) -> Tuple[Optional[Dict[str, Any]], str, str]:
+    """One model call for a stop nobody planned for: ``(card, outcome, detail)``, the card None when there is none.
+
+    No call is made with the switch off, during a usage-limit back-off, without a context, or when the ticket has
+    spent its limit. There is no retry."""
+    if os.environ.get(SWITCH_ENV, "").strip() == "0":
+        return None, "skipped", "%s is 0" % SWITCH_ENV
+    if runner.limit_wait_remaining() > 0:
+        return None, "skipped", "a usage limit is in force"
+    try:
+        ctx = build_ctx(flow)
+    except Exception as exc:
+        return None, "skipped", "the context could not be built (%s)" % type(exc).__name__
+    hard, _ = budget_raise.effective(flow, ctx.cfg.hard_usd, heal.budget_source(ctx.cfg))
+    if flow.total_cost() >= hard:
+        return None, "skipped", "the ticket has spent its limit"
+    spec = CallSpec(role="stop_card", prompt=_prompt(flow, stop, facts), schema=schemas.STOP_CARD, cwd=ctx.repo_root,
+                    tools=(), label="stop_card")
+    result = runner.run(spec, flow, ctx.cfg.models, max_wait_secs=SLOT_WAIT_SECS)
+    if not result.ok or not result.output:
+        return None, "skipped" if result.subtype == "no_slot" else "failed", \
+            "the call gave no usable card (%s)" % (result.subtype or "no output")
+    return _from_reply(result.output), "", ""
+
+
+def _from_reply(reply: Mapping[str, Any]) -> Dict[str, Any]:
+    def text(value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value
+
+    card = {"source": "model", **{name: text(reply.get(name)) for name in _CARD_TEXTS}}
+    if text(reply.get("suggestion")):
+        card["suggestion"] = text(reply["suggestion"])
+    options = [(o.get("kind"), text(o.get("effect"))) for o in reply.get("options") or []]
+    return _document(text(reply.get("headline")), options, reply.get("recommended_kind"), card)
+
+
+def _card_for(flow: FlowDir, stop: StopInfo, build_ctx: Callable[[FlowDir], Any],
+              card_id: Optional[str]) -> Tuple[str, str]:
+    """Make, check and store the card; returns the outcome and a short detail for the event."""
+    facts = _facts(flow, stop)
+    if card_id is not None:
+        doc: Optional[Dict[str, Any]] = compose(card_id, facts)
+    else:
+        doc, outcome, detail = draft(flow, stop, build_ctx, facts)
+        if doc is None:
+            return outcome, detail
+    bad = problems(doc, stop.cls, stop.reason, resume_blocked=facts["resume_blocked"], facts=facts)
+    if doc is None or bad:
+        return "rejected", "; ".join(bad)[:300]
+    if not record.attach_stop_card(flow, stop, doc):
+        return "failed", "the stop on disk is missing or is another stop"
+    return "attached", card_id or "model"
+
+
+def write(flow: FlowDir, stop: StopInfo, build_ctx: Callable[[FlowDir], Any]) -> None:
+    """Add a card to the stop just written, or leave it as it is. Never raises an `Exception`: the stop on disk is
+    already complete, and a card must not cost it. Each try leaves one ``stop_card`` event."""
+    try:
+        card_id = planned(stop.cls, stop.reason, stop.stage, stop.blocked)
+        if card_id == FIXED:
+            return
+        outcome, detail = _card_for(flow, stop, build_ctx, card_id)
+    except Exception as exc:
+        outcome, detail = "failed", _clean("%s: %s" % (type(exc).__name__, exc), 300)
+    try:
+        flow.event("stop_card", outcome=outcome, reason=detail)
+    except Exception:
+        pass

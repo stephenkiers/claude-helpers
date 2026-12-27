@@ -261,6 +261,19 @@ def write_stop(flow: FlowDir, stop: StopInfo) -> None:
     atomic_write_text(flow.path / "stop.json", json.dumps(dataclasses.asdict(stop), indent=2, sort_keys=True) + "\n")
 
 
+def attach_stop_card(flow: FlowDir, stop: StopInfo, card: Mapping[str, Any]) -> bool:
+    """Add a card's `headline`, `actions` and `card` to the stop on disk (see stop_card.py for the shape).
+
+    False, with nothing written, when the file is missing or holds another stop. `write_stop` replaces the whole
+    file, so the next stop drops the card."""
+    raw = read_stop(flow)
+    if raw is None or any(raw.get(k) != getattr(stop, k) for k in ("cls", "reason", "stage")):
+        return False
+    raw.update({k: card[k] for k in ("headline", "actions", "card")})
+    atomic_write_text(flow.path / "stop.json", json.dumps(raw, indent=2, sort_keys=True) + "\n")
+    return True
+
+
 def read_stop(flow: FlowDir) -> Optional[Dict[str, Any]]:
     return read_json_object(flow.path / "stop.json")
 

@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, List, Mapping, NoReturn, Optional, Sequence, Tuple
 
-from scripts.flow3 import agents, checks, codepin, dead_driver, driver, gitops, heal, hold, record, shutdown
+from scripts.flow3 import agents, checks, codepin, dead_driver, driver, gitops, heal, hold, record, shutdown, stop_card
 from scripts.flow3.gitops import GitError
 from scripts.flow3.stages import StageFn
 from scripts.flow3.state import FlowDir
@@ -1058,6 +1058,8 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
             record.journal(flow, f"Stopped ({action.stop.cls}) at {action.stop.stage}: {action.stop.reason}")
             flow.event("stop", cls=action.stop.cls, reason=action.stop.reason, stage=action.stop.stage,
                        evidence=action.stop.evidence)
+            if action.stop.cls != "held":
+                stop_card.write(flow, action.stop, build_ctx)  # never raises; the stop above is already complete
             if parked_by_hold and action.stop.cls == "held":
                 # Also when a human hold covers the flow too: the shutdown still has to know it parked here.
                 _record_shutdown_park(flow)
