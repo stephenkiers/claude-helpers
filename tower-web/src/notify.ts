@@ -1,10 +1,12 @@
 import { PRIORITY_DEFAULT } from "./priority";
+import { ticketIndex, ticketKey } from "./ticketRef";
 import { needsYouKind } from "./ticketStatus";
 import {
   isReadable,
   type NeedsKind,
   type NeedsYouKind,
   type Priority,
+  type ReadableFlowRow,
   type Snapshot,
   type TicketRow,
 } from "./types";
@@ -58,12 +60,22 @@ export function allNeeds(snapshot: Snapshot): NeedItem[] {
     }
   };
 
+  // The first readable flow of each issue, so a ticket's kind is judged with its flow (needsYouKind).
+  const flowOf = new Map<string, ReadableFlowRow>();
+  for (const [repo, rows] of Object.entries(snapshot.flows)) {
+    for (const r of rows) {
+      if (!isReadable(r)) continue;
+      const k = ticketKey(repo, r.issue);
+      if (!flowOf.has(k)) flowOf.set(k, r);
+    }
+  }
+
   const decided = new Set<string>();
   for (const [repo, rows] of Object.entries(snapshot.tickets ?? {})) {
     for (const t of rows) {
       if (!isLive(t) || typeof t.needs_you !== "boolean") continue;
-      decided.add(`${repo}#${t.issue}`);
-      const kind = needsYouKind(t);
+      decided.add(ticketKey(repo, t.issue));
+      const kind = needsYouKind(t, flowOf.get(ticketKey(repo, t.issue)));
       if (kind === null) continue;
       put({
         repo,
@@ -85,14 +97,14 @@ export function allNeeds(snapshot: Snapshot): NeedItem[] {
       title: e.title,
     });
   }
+  const index = ticketIndex(snapshot);
   for (const [repo, rows] of Object.entries(snapshot.flows)) {
-    const tickets = snapshot.tickets?.[repo] ?? [];
     for (const r of rows) {
       if (!isReadable(r)) continue;
-      if (decided.has(`${repo}#${r.issue}`)) continue;
+      if (decided.has(ticketKey(repo, r.issue))) continue;
       const kind = needsYouKind(undefined, r);
       if (!kind) continue;
-      const ticket = tickets.find((t) => t.issue === r.issue);
+      const ticket = index.get(ticketKey(repo, r.issue));
       put({
         repo,
         issue: r.issue,

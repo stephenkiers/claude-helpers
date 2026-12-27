@@ -12,6 +12,7 @@ import { type BoardItem, TicketCard } from "../components/TicketCard";
 import { Timeline } from "../components/Timeline";
 import { BANDS, band, toPriority } from "../priority";
 import { matchesQuery, type SearchFields } from "../search";
+import { ticketIndex, ticketKey } from "../ticketRef";
 import { needsYouKind } from "../ticketStatus";
 import { isReadable, type Snapshot, type UnreadableFlowRow } from "../types";
 
@@ -47,9 +48,10 @@ function buildItems(snap: Snapshot): BoardItem[] {
   const items: BoardItem[] = [];
   const running = new Set<string>();
   // Links come from the ticket rows; a flow card borrows its ticket's.
+  const index = ticketIndex(snap);
   const links = (repo: string, issue: number) => {
     const rows = snap.tickets?.[repo] ?? [];
-    const own = rows.find((t) => t.issue === issue && t.state !== "removed");
+    const own = index.get(ticketKey(repo, issue));
     return {
       requires: own?.requires ?? [],
       requiredBy:
@@ -63,11 +65,9 @@ function buildItems(snap: Snapshot): BoardItem[] {
           .map((t) => t.issue),
     };
   };
-  // The live ticket row for an issue (the lookup skips removed rows).
+  // The live ticket row for an issue (the index skips removed rows).
   const liveRow = (repo: string, issue: number) =>
-    (snap.tickets?.[repo] ?? []).find(
-      (t) => t.issue === issue && t.state !== "removed",
-    );
+    index.get(ticketKey(repo, issue));
   for (const [repo, rows] of Object.entries(snap.flows)) {
     for (const r of rows) {
       if (!isReadable(r)) continue;
