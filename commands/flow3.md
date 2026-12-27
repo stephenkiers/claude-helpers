@@ -61,6 +61,7 @@ Pass the human's arguments through to the driver as they typed them. The surface
 - `remove <issue>`: drop a declined ticket from the queue. Refused unless the flow is stopped as `not_fit`. Only when the human asks; the row is never removed automatically, even when the GitHub issue is closed.
 - `run <issue>` on an existing `not_fit` flow re-checks the ticket only if its text hash has changed. A check card is a question for the human: show it, relay the answer with `answer <issue>`, never choose `build` or `dont_build` for them.
 - `gate <issue>`, `merge <issue> --merge | --send-back NOTES | --stop [NOTES]`
+- `signoff <issue> [--followup ID=now|blocked|later|leave]... [--followups recommended|leave]`: show or answer the issues flow3 wants to file and has no yes for. `merge --merge` takes the same flags and is refused until each has a choice. The choice is the human's: show the list and relay their answer, never pick for them.
 - `overrule <issue> <question> <option> --reason TEXT`
 - `stop-screen <issue>`, `why <issue> <query>`
 - `abandon <issue>`: put a stopped flow away (its record is moved, not deleted). Only when the human asks.

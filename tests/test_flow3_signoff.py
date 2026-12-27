@@ -27,6 +27,7 @@ from scripts.flow3 import cli, context, engine, followups, inbox, mergegate, mus
 from scripts.flow3 import record, repoconfig, signoff, tickets  # noqa: E402
 from scripts.flow3.provider import ProviderError  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
+from scripts.flow3.steps import review_route  # noqa: E402
 from scripts.flow3.types import Event, FlowState, make_stop  # noqa: E402
 from scripts.workflow.fsutil import nonblocking_flock  # noqa: E402
 
@@ -289,5 +290,43 @@ f.add("a")
 rc, out, events = f.run("merge", "--merge")
 h.test_result("turned off later, an item already listed is still asked", rc == 1 and not events and f.filed() == [], out)
 h.test_result("a ctx without the field asks", signoff.enabled(SimpleNamespace()) is True)
+
+repo_root = str(f.clone)
+repoconfig.external_config_file(f.clone).unlink()
+rc = cli.main(["init", "--repo-root", repo_root, "--set", "check.full=true", "--set", "questions.file_signoff=false"])
+h.test_result("init can turn the setting off", rc == 0 and repoconfig.load(f.clone).questions_file_signoff is False)
+
+# ---- answers a person did not give, and the low tracker -----------------------------------------
+FOUND = {"id": "r0-1", "title": "a nit in z", "file": "src/z.py", "line": 3, "severity": "low", "lens": "L", "detail": "d"}
+DEFERRED = {"finding_id": "r0-1", "reason": "R", "kind": "beyond_ticket", "scope": "beyond"}
+
+f = Flow()
+got = review_route.file_deferral(f.ctx, {"filed": {}}, {"finding_id": "r0-1", "deferral": DEFERRED}, FOUND,
+                                 lambda _phase: None, "blocked", human=False)
+row = signoff.items(f.flow)
+h.test_result("an answer settled without the person is listed with its timing, not filed or queued",
+              f.filed() == [] and f.queued() == {} and "settled without asking you" in got.line
+              and [(i["source"], i["recommended"], i["status"]) for i in row] == [("settled", "blocked", "pending")],
+              got.line + str(row))
+
+f = Flow()
+
+
+def track(title, fid):
+    item = dict(DEFERRED, finding_id=fid)
+    review_route.track_lows(f.ctx, {}, [item], {fid: dict(FOUND, id=fid, title=title)}, [], lambda _phase: None)
+    return item
+
+
+track("a nit in z", "r0-1")
+listed = [(i["source"], i["status"]) for i in signoff.items(f.flow)]
+h.test_result("a missing low tracker is one listed item and creates nothing",
+              listed == [("low_tracker", "pending")] and f.filed() == [], str(listed))
+f.run("signoff", "--followups", "recommended")
+made = f.filed()
+track("another nit", "r0-2")
+h.test_result("a tracker that exists gets its line at once, with no new item",
+              len(made) == 1 and f.filed() == made and signoff.open_items(f.flow) == []
+              and any("another nit" in p.read_text() for p in (f.origin / "flow3" / "issues").glob("*.md")), str(made))
 
 h.summarize_and_exit()
