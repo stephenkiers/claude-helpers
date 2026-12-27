@@ -170,9 +170,22 @@ def build_row(flow: FlowDir, events: List[Dict[str, Any]],
         "over_soft_budget": bool(doc.get("budget_soft_noted")) or soft is not None,
         "soft_usd": soft.get("soft_usd") if soft else None,
     }
-    if human_steps.load(flow).steps_only:  # a steps-only finish: no build, no pull request
-        out["steps_only"] = True
+    try:
+        if human_steps.load(flow).steps_only:  # a steps-only finish: no build, no pull request
+            out["steps_only"] = True
+    except human_steps.StepError:
+        pass  # the row stays; item_for and the steps view name the corrupt record
     return out
+
+
+def steps_view(flow: FlowDir) -> Optional[Dict[str, Any]]:
+    """The flow's human-steps view, or None when it has none. A corrupt human steps record gives
+    {"error": <one line naming that record>}, never an exception: one bad record must not hide the flow or be
+    reported as a bad state.json."""
+    try:
+        return human_steps.view(flow)
+    except human_steps.StepError as exc:
+        return {"error": "the human steps record is corrupt: " + " ".join(str(exc).split())[:300]}
 
 
 def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
@@ -190,7 +203,10 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
     base = {"flow": row["name"], "repo": row["repo"], "issue": row["issue"], "title": row["title"],
             "stage": row["stage"]}
     if row["status"] == "waiting_human":
-        book = human_steps.load(flow)
+        try:
+            book = human_steps.load(flow)
+        except human_steps.StepError:
+            return ("human_steps", _steps_item(flow, row, events, base))  # shown with the record's error, not hidden
         if book.parked is not None or book.proposal is not None:
             return ("human_steps", _steps_item(flow, row, events, base))
         batch = questions.open_batch(flow)
@@ -222,7 +238,7 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
                     created=row["created"],
                     see="%s gate %d" % (DRIVER, row["issue"]),
                     head=head if isinstance(head, str) and _HEAD_RE.fullmatch(head) else None,
-                    steps=human_steps.view(flow))
+                    steps=steps_view(flow))
         return ("merge_gates", item)
     if row["status"] == "stopped":
         stop = record.read_stop(flow) or {}
@@ -261,6 +277,7 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
         item["made_at"] = str(stop.get("head") or "")  # the commit the stop, and any action it proposes, was made at
         item["recheck"] = recheck_view(recheck.current(flow, stop_event_at))  # #1398
         item["flow_dir"] = str(flow.path)
+        item["steps"] = steps_view(flow)  # the steps panel shows on a stopped card too; None when it has no steps
         # The run lock is only probed when a recheck marked itself, so a plain read takes no lock.
         if recheck.running_marked(flow) and is_busy(flow, "stopped"):
             item["recheck_running"] = True
@@ -284,11 +301,14 @@ def _steps_item(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]]
     """The inbox item for a flow waiting on the human's steps: the steps view (steps, panel question and the open
     gate) and the time it was parked, and `ready`: nothing is left for the person, so the flow can be resumed.
     The view never holds a pasted result."""
-    book = human_steps.load(flow)
     item: Dict[str, Any] = dict(base)
-    item.update(since=last_ts(events, "park") or row["last_activity"], steps=human_steps.view(flow) or {},
-                gate=book.parked or "", cards=[], markdown="", note="", last_answer="", answered_at="",
-                ready=human_steps.resumable(flow) and questions.open_batch(flow) is None)
+    try:
+        book = human_steps.load(flow)
+        gate, ready = book.parked or "", human_steps.resumable(flow) and questions.open_batch(flow) is None
+    except human_steps.StepError:
+        gate, ready = "", False  # a corrupt record blocks every gate, so the flow is never ready
+    item.update(since=last_ts(events, "park") or row["last_activity"], steps=steps_view(flow) or {},
+                gate=gate, cards=[], markdown="", note="", last_answer="", answered_at="", ready=ready)
     return item
 
 

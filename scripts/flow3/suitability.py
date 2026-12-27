@@ -182,23 +182,10 @@ def ticket_text(issue: Issue, trust_org_members: bool = False) -> Tuple[str, boo
     return issue.title + "\n\n" + body + "\n\n" + block, truncated
 
 
-class Note(str):
-    """The person's note to the judge ('' when none), carrying how many human steps the ticket already lists. A str,
-    so `judge` keeps its one `note` argument."""
-
-    listed: int = 0
-
-
 def listed_count(issue: Issue) -> int:
     """How many steps the ticket's '## Human steps' section lists."""
     listed, _notes = human_steps.parse(issue.body or "")
     return len(listed)
-
-
-def note_for(issue: Issue, words: str = "") -> Note:
-    note = Note(words)
-    note.listed = listed_count(issue)
-    return note
 
 
 def _listed_line(count: int) -> str:
@@ -209,8 +196,11 @@ def _listed_line(count: int) -> str:
             % (count, "" if count == 1 else "s"))
 
 
-def listed_note(issue: Issue) -> str:
-    return _listed_line(listed_count(issue))
+def steps_sha(issue: Issue) -> str:
+    """Fingerprint of the ticket's title and body without its '## Human steps' section. Comments are not part of it, so
+    a new comment never makes the steps panel ask again."""
+    body, _section = human_steps.split_body(issue.body or "")
+    return text_sha(issue.title + "\n\n" + body)
 
 
 def text_sha(text: str) -> str:
@@ -227,13 +217,13 @@ def _fenced(text: str) -> str:
     return text.replace("</ticket>", "<ticket>").replace("</note>", "<note>")
 
 
-def judge(ctx: Ctx, text: str, truncated: bool, note: str = "") -> Judgement:
+def judge(ctx: Ctx, text: str, truncated: bool, note: str = "", listed: int = 0) -> Judgement:
     """
     Ask the model what kind of work the ticket asks for, and derive the verdict. A failed call (a runner or
     environment stop, an invalid answer after its retry, an empty answer, OSError, ValueError) is unsure with
     cause check_failed. Limit, budget, held and shutdown stops propagate: the check runs again on resume.
+    `listed` is how many human steps the ticket already lists (see `listed_count`); the judge is told not to repeat them.
     """
-    listed = int(getattr(note, "listed", 0))
     note_block = ""
     if listed:
         note_block = "## Already listed\n\n" + _listed_line(listed) + "\n\n"

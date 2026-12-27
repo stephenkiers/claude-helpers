@@ -182,34 +182,55 @@ def _cut_end(text: str, limit: int) -> str:
     return text[: max(0, limit - len(note) - 1)] + "\n" + note
 
 
+def _fit_lines(section: str, room: int) -> str:
+    """The section's first whole lines that fit in `room` characters; a cut says so."""
+    if len(section) <= room:
+        return section
+    note = "(more steps were left out to fit GitHub)"
+    kept: List[str] = []
+    used = len(note) + 1
+    for line in section.split("\n"):
+        if used + len(line) + 1 > room:
+            break
+        kept.append(line)
+        used += len(line) + 1
+    return "\n".join(kept + [note])
+
+
 def _cut(text: str) -> str:
-    """The body within GitHub's limit. The '## Human steps' section is kept whole: the rest is cut to leave it room."""
+    """
+    The body within GitHub's limit. The '## Human steps' section is kept: the rest is cut to leave it room, and a
+    section too long to fit on its own loses its last lines (and says so) before any step is lost from the front.
+    """
     if len(text) <= plan_split.MAX_BODY:
         return text
     rest, section = human_steps.split_body(text)
     if section.strip():
-        tail = "\n\n" + HUMAN_SECTION + "\n" + section.strip("\n") + "\n"
+        lead = "\n\n" + HUMAN_SECTION + "\n"
+        room = plan_split.MAX_BODY - len(lead) - 16
+        section = _fit_lines(section.strip("\n"), max(room, 0))
+        tail = lead + section + "\n"
         head = _cut_end(rest, plan_split.MAX_BODY - len(tail) - 8).rstrip()
         # A cut inside a code fence or comment would hide the heading, so it is closed first.
         for closer in ("", "\n```", "\n~~~", "\n````", "\n-->"):
             body = head + closer + tail
             if len(body) <= plan_split.MAX_BODY and human_steps.split_body(body)[1].strip():
                 return body
+        body = tail.lstrip("\n")  # the steps alone, when no cut of the rest keeps the heading visible
+        if len(body) <= plan_split.MAX_BODY and human_steps.split_body(body)[1].strip():
+            return body
     return _cut_end(text, plan_split.MAX_BODY)
 
 
 def _without_results(ctx: Ctx, text: str) -> str:
     """The text with every pasted human-step result in it replaced: one never goes into an issue."""
-    try:
-        book = human_steps.load(ctx.flow)
-    except human_steps.StepError as exc:
-        raise FlowStop("human", "the human steps record cannot be read: %s" % exc)
+    book = common.guard(human_steps.load, ctx.flow)
     stored = [str(s.result) for s in book.steps if s.result] + [str(e["result"]) for e in book.inherited]
     # Each result and its sanitised form (what sanitize_body leaves of '@' and closing keywords), longest first.
     forms = set(stored) | {common.sanitize_body(r) for r in stored}
     for result in sorted(forms, key=len, reverse=True):
         words = result.split()
-        if len(" ".join(words)) >= 12:  # the same rule as human_steps.private_hits
+        if len(" ".join(words)) >= human_steps.MIN_LEAK_CHARS:  # the same rule as human_steps.private_hits
             # A line break may be followed by the '> ' prefix that plan_split.defuse adds.
             pattern = r"\s+(?:>\s*)*".join(re.escape(w) for w in words)
             text = re.sub(pattern, "(result kept on this machine)", text)
@@ -237,8 +258,8 @@ def _compose(ctx: Ctx, d: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[sp
         if mine:
             tickets[i] = plan_split.ticket_bodies(ctx.issue, plan, split, decisions=list(rows) + mine,
                                                   directions=directions)[i]
-    chosen = _state(d).get("human_child")
-    if isinstance(chosen, int) and 0 <= chosen < len(tickets):
+    chosen = _chosen_child(d, tickets)
+    if chosen is not None:
         tickets[chosen]["body"] = _with_steps(tickets[chosen]["body"], _open_before_merge(ctx))
     for ticket in tickets:
         ticket["title"] = _without_results(ctx, ticket["title"])
@@ -253,20 +274,14 @@ def _compose(ctx: Ctx, d: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[sp
 
 def _open_before_merge(ctx: Ctx) -> List[human_steps.Step]:
     """The parent's open steps that gate the merge. A record that cannot be read stops the flow as blocked."""
-    try:
-        book = human_steps.load(ctx.flow)
-    except human_steps.StepError as exc:
-        raise FlowStop("human", "the human steps record cannot be read: %s" % exc)
+    book = common.guard(human_steps.load, ctx.flow)
     return [s for s in book.steps if s.status == "open" and s.when == "before_merge"]
 
 
 def _parent_results(ctx: Ctx) -> List[Dict[str, Any]]:
     """The parent's completed steps with their pasted results, and the results it inherited itself (each keeping
     the parent it came from). Local only: never written to an issue."""
-    try:
-        book = human_steps.load(ctx.flow)
-    except human_steps.StepError as exc:
-        raise FlowStop("human", "the human steps record cannot be read: %s" % exc)
+    book = common.guard(human_steps.load, ctx.flow)
     own = [{"step": s.id, "text": s.text, "result": str(s.result)} for s in book.steps
            if s.status == "done" and s.result]
     return own + [dict(e) for e in book.inherited]
@@ -288,6 +303,51 @@ def _with_steps(body: str, steps: Sequence[human_steps.Step]) -> str:
         if s.asks:
             lines.append("  Bring back: %s" % _one_line(s.asks))
     return rest.rstrip() + "\n\n" + HUMAN_SECTION + "\n" + "\n".join(lines) + "\n"
+
+
+def _chosen_child(d: Dict[str, Any], tickets: Sequence[Dict[str, Any]]) -> Optional[int]:
+    """
+    The index of the ticket the open before-the-merge steps go to, or None when none was chosen. The choice is kept
+    with the ticket's title, so a proposal that has changed since is refused instead of sending the steps to
+    another ticket (or dropping them).
+    """
+    st = _state(d)
+    chosen = st.get("human_child")
+    if chosen is None:
+        return None
+    title = st.get("human_child_title")
+    if not isinstance(chosen, int) or not 0 <= chosen < len(tickets) or (
+            title is not None and str(tickets[chosen].get("title") or "").strip() != title):
+        raise FlowStop("human", "the new ticket chosen for the open human steps no longer matches the split. "
+                       "Resume to be asked which ticket gets them.", tried=["compared the choice with the split"],
+                       resumable=True)
+    return chosen
+
+
+def _forget_child(st: Dict[str, Any]) -> None:
+    """Drop the chosen child, so the card asking for it is shown again. Always returns None."""
+    st.pop("human_child", None)
+    st.pop("human_child_title", None)
+    st.pop("bodies", None)
+
+
+def _drop_proposal(st: Dict[str, Any]) -> None:
+    """Drop the saved split proposal, and the child chosen from it: a choice never outlives its proposal."""
+    st.pop("proposal", None)
+    _forget_child(st)
+
+
+def _check_child(ctx: Ctx, d: Dict[str, Any], save: Save) -> None:
+    """A child chosen from a split that has changed since is forgotten and the journal says so: the card is shown again."""
+    st = _state(d)
+    tickets = [t for t in (st.get("proposal") or {}).get("tickets") or [] if isinstance(t, dict)]
+    try:
+        _chosen_child(d, tickets)
+    except FlowStop:
+        _forget_child(st)
+        save(d)
+        record.journal(ctx.flow, "Plan: the ticket chosen for the open human steps no longer matches the split, so "
+                                 "you are asked again which ticket gets them.")
 
 
 def _child_card(ctx: Ctx, d: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -322,7 +382,11 @@ def take_child_answer(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer], s
         index = int(a.option_id[len("child-"):])
     except ValueError:
         return
+    tickets = [t for t in (_state(d).get("proposal") or {}).get("tickets") or [] if isinstance(t, dict)]
+    if not 0 <= index < len(tickets):
+        return
     _state(d)["human_child"] = index
+    _state(d)["human_child_title"] = str(tickets[index].get("title") or "").strip()
     save(d)
     record.journal(ctx.flow, "Plan: the open human steps go to ticket %d of the split." % (index + 1))
 
@@ -333,8 +397,28 @@ def _results_dir(repo: str) -> Path:
     if key in ("", ".", ".."):
         raise FlowStop("environment", "no repo name to keep human-step results under")
     path = paths.flow_home() / RESULTS_DIR / key
-    path.mkdir(parents=True, exist_ok=True)
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for folder in (path.parent, path):  # the files inside are 0600; so are the folders, even ones made earlier
+        try:
+            os.chmod(str(folder), 0o700)
+        except OSError:
+            pass
     return path
+
+
+def purge_results(repo: str, number: int) -> bool:
+    """Delete the results file saved for child #number (its parent's pasted results). True when one was removed.
+    Called once the child has merged: the child keeps its own copy in its record, so the file is no longer needed.
+    Never raises."""
+    key = re.sub(r"[^A-Za-z0-9._-]", "_", repo or "")
+    if key in ("", ".", ".."):
+        return False
+    path = paths.flow_home() / RESULTS_DIR / key / ("%d.json" % number)
+    try:
+        path.unlink()
+    except OSError:
+        return False
+    return True
 
 
 def _write_results(ctx: Ctx, number: int, results: List[Dict[str, Any]]) -> None:
@@ -497,6 +581,7 @@ def _ready_and_file(ctx: Ctx, d: Dict[str, Any], settle: Settle, save: Save) -> 
     if stop is not None:
         return stop
     if "bodies" not in _state(d):
+        _check_child(ctx, d, save)
         # Open human steps need a child chosen before the bodies are saved; a choice that was not given on the
         # split card is asked here, on its own card.
         human = _child_card(ctx, d)
@@ -537,7 +622,7 @@ def check(ctx: Ctx, d: Dict[str, Any], settle: Settle, save: Save) -> Optional[S
                                      "has %d units, so the flow goes on as one ticket." % (limit, len(units)))
         return None
     if _stale(st.get("proposal")) and not st.get("filed"):
-        st.pop("proposal", None)
+        _drop_proposal(st)
         st.pop("choice", None)
         save(d)
     if not isinstance(st.get("proposal"), dict):
@@ -550,6 +635,7 @@ def check(ctx: Ctx, d: Dict[str, Any], settle: Settle, save: Save) -> Optional[S
                                      "synthesis could not propose a valid split (%s), so the flow goes on as one "
                                      "ticket." % (limit, "; ".join(errors)))
             return None
+        _forget_child(st)  # a choice made on an earlier proposal never carries over to a new one
         st["proposal"] = proposal
         save(d)
     d["phase"] = "split"
@@ -581,7 +667,7 @@ def take_answer(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer], save: S
     st = _state(d)
     a = answers.get(plan_split.SPLIT_ID)
     if a is not None and a.option_id not in ("split", "continue"):
-        st.pop("proposal", None)
+        _drop_proposal(st)
         st.pop("choice", None)
         save(d)
         record.journal(ctx.flow, "Plan: nothing was split. The plan is revised with your words: %s" % a.text)

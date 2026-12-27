@@ -95,7 +95,9 @@ def t3_t4_marking_and_secrets():
                                ("oversize", "s1", "word " * 400000)):
         check("T3 refuses " + label, refused(lambda: hs.mark_done(steps, sid, result, now=NOW)))
     done = hs.mark_done(steps, "s1", "first", now=NOW)
-    check("T3 repeat keeps first", hs.mark_done(done, "s1", "second", now=NOW)[0].result == "first")
+    # Contract change (#1292 review ruling): a repeated done is refused, not silently ignored.
+    check("T3 repeat is refused, keeping the first result",
+          refused(lambda: hs.mark_done(done, "s1", "second", now=NOW)) == hs.ALREADY_DONE and done[0].result == "first")
 
     secrets = ["-----BEGIN RSA " + "PRIVATE KEY-----", "ghp_" + "a1B2" * 9,
                "github_" + "pat_" + "a1B2" * 6 + "_" + "c3D4" * 14, "sk-" + "a1B2" * 12,
@@ -281,8 +283,155 @@ def t13_panel_need():
         check("T13 needs_panel %s" % ((verdict, kind, listed, found, only),), got is expected, got)
 
 
+def t14_repeat_done_and_lock():
+    flow, _, ids = new_flow()
+    hs.complete(flow, ids[0], "first-result-111", now=NOW)
+    message = refused(lambda: hs.complete(flow, ids[0], "second-result-222", now=NOW))
+    check("T14 a repeated done is refused with the reopen hint", message == hs.ALREADY_DONE and "reopen" in message, message)
+    check("T14 the first result is kept", hs.load(flow).steps[0].result == "first-result-111")
+    hs.reopen(flow, ids[0])
+    check("T14 reopen then done replaces it",
+          hs.complete(flow, ids[0], "second-result-222", now=NOW).steps[0].result == "second-result-222")
+    check("T14 can_complete answers before a result is read",
+          refused(lambda: hs.check_can_complete(hs.load(flow), ids[0])) == hs.ALREADY_DONE)
+
+    flow, _, ids = new_flow()
+    hs.enter_gate(flow, "before_build")
+    book = hs.load(flow)
+    check("T14 locked_until_build: a before-merge step while parked before the build",
+          hs.locked_until_build(book, book.steps[1]) and not hs.locked_until_build(book, book.steps[0]))
+    message = refused(lambda: hs.complete(flow, ids[1], None, now=NOW))
+    check("T14 a before-merge step can't be done before the build", message == hs.LOCKED_MESSAGE, message)
+    check("T14 nothing was written", hs.load(flow).steps[1].status == "open")
+    check("T14 the before-build step can be done", hs.complete(flow, ids[0], "proj-alpha-123456", now=NOW))
+    hs.drop(flow, ids[1], "not needed", now=NOW)
+    check("T14 a locked step can still be dropped, and reopened", hs.reopen(flow, ids[1]).steps[1].status == "open")
+    hs.leave_gate(flow, "before_build")
+    hs.enter_gate(flow, "before_merge")
+    check("T14 unlocked at the merge gate", hs.complete(flow, ids[1], None, now=NOW).steps[1].status == "done")
+
+    flow, _, ids = new_flow()
+    answer_panel(flow, "steps_only")
+    hs.enter_gate(flow, "before_build")
+    check("T14 a steps-only ticket never locks", hs.complete(flow, ids[1], None, now=NOW).steps[1].status == "done")
+
+
+def t15_parse_forms():
+    body = ("## Human steps\n* [ ] Star bullet\n+ [ ] Plus bullet\n1. [ ] Numbered\n2) [ ] Paren\n"
+            "    - [ ] Deep indent (before the merge).\n- [ ] Comma (before merge),\n")
+    steps, notes = hs.parse(body)
+    check("T15 every bullet form is a step", [s.text for s in steps] ==
+          ["Star bullet", "Plus bullet", "Numbered", "Paren", "Deep indent", "Comma"], (steps, notes))
+    check("T15 trailing punctuation after the timing", [s.when for s in steps][4:] == ["before_merge"] * 2, steps)
+    check("T15 no note for them", not notes, notes)
+    check("T15 prose is still noted", hs.parse("## Human steps\n- [ ] ok\njust words\n")[1])
+
+
+def t16_storage_and_sync():
+    flow, number, ids = new_flow()
+    flow.update(lambda doc: doc["data"][hs.KEY].update(future_field=7))
+    flow.update(lambda doc: doc["data"][hs.KEY]["steps"][0].update(future_step_field="keep"))
+    hs.complete(flow, ids[0], "proj-alpha-123456", now=NOW)
+    raw = json.loads((flow.path / "state.json").read_text())["data"][hs.KEY]
+    check("T16 unknown keys survive a rewrite", raw.get("future_field") == 7
+          and raw["steps"][0].get("future_step_field") == "keep", raw)
+
+    flow, number, ids = new_flow()
+    base = hs.load(flow).synced_at + 1000.0
+    hs.sync(flow, issue_of(BODY + "- [ ] Newer step\n"), fetched_at=base + 200.0)
+    check("T16 a newer read adds the step", len(hs.load(flow).steps) == 3)
+    hs.sync(flow, issue_of(BODY + "- [ ] Other step\n"), fetched_at=base + 100.0)
+    book = hs.load(flow)
+    check("T16 an older read arriving later changes nothing",
+          len(book.steps) == 3 and book.synced_at == base + 200.0 and not any(s.text == "Other step" for s in book.steps), book)
+    hs.sync(flow, issue_of(BODY + "- [ ] Newer step\n- [ ] Newest\n"), fetched_at=base + 300.0)
+    check("T16 a still newer read applies", len(hs.load(flow).steps) == 4)
+
+    long_title = "t" * 600
+    cut = hs._cut(long_title, 500)
+    check("T16 a cut text says so", len(cut) == 500 and cut.endswith(hs.TRUNCATED_NOTE), cut[-60:])
+    check("T16 a short text is unchanged", hs._cut("short", 500) == "short")
+
+    flow, number, ids = new_flow()
+    hs.propose(flow, [{"do": "Ask them", "bring_back": None, "when": "before_build"}], preselect_build=False,
+               text_sha="sha-x")
+    def drop_asks(doc):
+        for f in doc["data"][hs.KEY]["proposal"]["found"]:
+            f.pop("asks")
+    flow.update(drop_asks)
+    check("T16 a proposal item with no asks key is a corrupt record", refused(lambda: hs.load(flow)))
+
+
+def t17_file_mode_and_leaks():
+    path = Path(_TMP) / "mode-check" / "f.txt"
+    from scripts.workflow.fsutil import atomic_write_text
+    atomic_write_text(path, "a")
+    os.chmod(path, 0o644)
+    atomic_write_text(path, "b", mode=0o600)
+    check("T17 mode= sets the bits on an existing 0644 file", path.stat().st_mode & 0o777 == 0o600)
+    fresh = path.with_name("new.txt")
+    atomic_write_text(fresh, "c", mode=0o600)
+    check("T17 mode= sets the bits on a new file", fresh.stat().st_mode & 0o777 == 0o600)
+    flow, _, ids = new_flow()
+    os.chmod(flow.path / "state.json", 0o644)
+    hs.complete(flow, ids[0], "proj-alpha-123456", now=NOW)
+    check("T17 a step write leaves state.json 0600", (flow.path / "state.json").stat().st_mode & 0o777 == 0o600)
+
+    flow, _, ids = new_flow()
+    hs.complete(flow, ids[0], "abcdefghijk", now=NOW)  # 11 characters
+    check("T17 MIN_LEAK_CHARS is 12", hs.MIN_LEAK_CHARS == 12)
+    check("T17 an 11-character result is not matched", hs.private_hits(flow, "it says abcdefghijk here") == ())
+    hs.reopen(flow, ids[0])
+    hs.complete(flow, ids[0], "abcdefghijkl", now=NOW)  # 12 characters
+    check("T17 a 12-character result is matched", hs.private_hits(flow, "it says abcdefghijkl here") == (ids[0],))
+
+    shapes = ["-----BEGIN PGP " + "PRIVATE KEY BLOCK-----", "sk_" + "live_" + "a1B2c3D4e5F6g7H8i9",
+              "xoxb" + "-123456789012-abcdefABCDEF", "AIza" + "a1B2c3D4" * 4 + "xyz",
+              "eyJhbGciOiJIUzI1NiJ9" + "." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0" + "." + "abcDEF123_-xyz",
+              "postgres://admin:" + "hunter2pass@db.example.com/app"]
+    for value in shapes:
+        name = hs.secret_shape(value)
+        check("T17 recognises %s" % value[:8], name and value not in name, name)
+    for text in ("https://example.com/path?x=1", "user@example.com", "postgres://db.example.com/app",
+                 "sk_test_12", "The sk-ip step is done"):
+        check("T17 ordinary value %r" % text[:20], hs.secret_shape(text) is None, text)
+
+
+def t18_actor_and_text():
+    for action in ("drop", "reopen", "confirm"):
+        try:
+            hs.check_actor({"CLAUDECODE": "1"}, action)
+            check("T18 %s refused in a Claude session" % action, False)
+        except hs.StepError as exc:
+            check("T18 %s refused without a --confirmed hint" % action, "--confirmed" not in str(exc), exc)
+    try:
+        hs.check_actor({"CLAUDECODE": "1"}, "done")
+        check("T18 done without a yes is refused", False)
+    except hs.StepError as exc:
+        check("T18 done without a yes says what to do", "Ask the user" in str(exc) and "--confirmed" in str(exc), exc)
+    check("T18 done with a yes", hs.check_actor({"CLAUDECODE": "1"}, "done", confirmed=True) == "claude_session")
+    check("T18 plain terminal", hs.check_actor({}, "drop") == "person")
+    check("T18 plain strips control characters",
+          hs.plain("a\x1b[31mred\x1b[0m\r\nb\tc\x9bd") == "a [31mred [0m  b c d", repr(hs.plain("a\x1b[31m\x9b")))
+    flow, _, ids = new_flow()
+    hs.drop(flow, ids[0], "gone", now=NOW, via="claude_session")
+    check("T18 drop records who", hs.load(flow).steps[0].via == "claude_session")
+    check("T18 reopen clears it", hs.reopen(flow, ids[0]).steps[0].via is None)
+    only, _, _ = new_flow()
+    answer_panel(only, "steps_only")
+    check("T18 the scope sentences differ",
+          hs.result_scope(hs.load(flow)) == hs.RESULT_SCOPE and "plan and build" in hs.RESULT_SCOPE
+          and hs.result_scope(hs.load(only)) == hs.RESULT_SCOPE_STEPS_ONLY
+          and "nothing will use the result" in hs.RESULT_SCOPE_STEPS_ONLY)
+    from scripts.flow3 import sanitize
+    from scripts.flow3.steps import common
+    sample = "Fixes #12 @someone closes #3 -- done"
+    check("T18 sanitize_body is the same everywhere", common.sanitize_body(sample) == sanitize.sanitize_body(sample))
+
+
 for test in (t1_parse, t2_merge_and_sync, t3_t4_marking_and_secrets, t5_drop_reopen, t6_t7_privacy_and_record,
-             t7_actor, t8_prompt, t9_t10_panel, t11_gates, t12_stale, t13_panel_need):
+             t7_actor, t8_prompt, t9_t10_panel, t11_gates, t12_stale, t13_panel_need, t14_repeat_done_and_lock,
+             t15_parse_forms, t16_storage_and_sync, t17_file_mode_and_leaks, t18_actor_and_text):
     try:
         test()
     except Exception as exc:

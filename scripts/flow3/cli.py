@@ -20,7 +20,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Literal, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from scripts.flow3 import awake, detach, driver as driver_mod, engine, epic, hold, human_steps, inbox, record, repoconfig, voice
 from scripts.flow3 import mainsweep, mustdo, principles, questions, scratch, ticket_metrics, tickets, tower_view, watch
@@ -264,13 +264,17 @@ def _parser() -> argparse.ArgumentParser:
     ps = sub.add_parser("step", help="a ticket's human steps (the '## Human steps' checklist): list, sync, done, "
                                      "drop, reopen, confirm, prompt")
     stsub = ps.add_subparsers(dest="stepcmd", parser_class=_Parser)
-    p = stsub.add_parser("list", help="show the steps (reads the issue first; a failed read still shows the stored steps)")
+    p = stsub.add_parser("list", help="show the steps (reads the issue first, so a new step shows up; a failed read "
+                                      "still shows the stored steps)")
     p.add_argument("issue", type=int)
+    p.add_argument("--no-refresh", dest="no_refresh", action="store_true",
+                   help="show the stored steps only; do not read the issue or change anything")
     _common(p)
     p = stsub.add_parser("sync", help="add the issue's new steps; never starts a run")
     p.add_argument("issue", type=int)
     _common(p)
-    p = stsub.add_parser("done", help="mark a step done; a step that asks for a result reads it on stdin")
+    p = stsub.add_parser("done", help="mark a step done; a step that asks for a result reads it on stdin. A step that is already "
+                                     "done is refused: reopen it first")
     p.add_argument("issue", type=int)
     p.add_argument("step_id", nargs="?", default=None, metavar="STEP")
     p.add_argument("--confirmed", action="store_true",
@@ -2884,16 +2888,11 @@ def _steps_refusals() -> Iterator[None]:
         raise CliError(str(exc)) from None
 
 
-def _via(args: Any, action: str) -> Literal["person", "claude_session"]:
+def _via(args: Any, action: str) -> human_steps.Via:
     """check_actor for a step command: 'person' or 'claude_session', or a CliError saying what to do."""
-    confirmed = bool(getattr(args, "confirmed", False))
     try:
-        return human_steps.check_actor(os.environ, action, confirmed=confirmed)  # type: ignore[arg-type]
+        return human_steps.check_actor(os.environ, action, confirmed=bool(getattr(args, "confirmed", False)))
     except human_steps.StepError as exc:
-        if (action == "done" and os.environ.get("CLAUDECODE") and not os.environ.get("FLOW3_ROLE")
-                and not confirmed):
-            raise CliError("Ask the user to confirm this step is done and what will be recorded, then run it "
-                           "again with --confirmed.") from None
         raise CliError(str(exc)) from None
 
 
@@ -2905,10 +2904,16 @@ def _need_step_id(args: Any) -> str:
 
 
 def _step_for(book: human_steps.Book, sid: str) -> human_steps.Step:
-    for s in book.steps:
-        if s.id == sid:
-            return s
-    raise CliError("There is no step %s on this ticket. `%s step list` shows the steps." % (sid, DRIVER))
+    try:
+        return human_steps.find_step(book.steps, sid)
+    except human_steps.StepError as exc:
+        raise CliError("%s `%s step list` shows the steps." % (exc, DRIVER)) from None
+
+
+def _journal_step(flow: FlowDir, action: str, sid: str, via: str, detail: str = "") -> None:
+    """One journal line for a step change: what, which step, who. Never the result, a reason's text is kept short."""
+    who = "from a Claude session after a yes" if via == "claude_session" else "by a person"
+    record.journal(flow, "Human step %s %s %s%s" % (sid, action, who, (": " + detail) if detail else ""))
 
 
 def _step_now() -> str:
@@ -2937,10 +2942,11 @@ def _read_issue(flow: FlowDir, args: Any) -> Tuple[Any, Optional[str]]:
 
 def _refresh_steps(flow: FlowDir, args: Any) -> Optional[str]:
     """Read the issue and add its new steps. None when done; the reason when the read failed (nothing changed)."""
+    fetched_at = time.time()  # before the read, so a slower, older read never overwrites a newer one
     issue, why = _read_issue(flow, args)
     if why is not None:
         return why
-    human_steps.sync(flow, issue)
+    human_steps.sync(flow, issue, fetched_at=fetched_at)
     return None
 
 
@@ -2956,14 +2962,14 @@ def _count_line(v: Optional[Dict[str, Any]]) -> str:
 def _step_lines(v: Dict[str, Any], issue: int) -> List[str]:
     out: List[str] = []
     for s in v["steps"]:
-        out.append("%s %s  %s  %s" % (_MARKS[s["status"]], s["id"], _WHEN_TEXT[s["when"]], s["text"]))
+        out.append("%s %s  %s  %s" % (_MARKS[s["status"]], s["id"], _WHEN_TEXT[s["when"]], human_steps.plain(s["text"])))
         if s["asks"]:
-            out.append("      Bring back: %s" % s["asks"])
+            out.append("      Bring back: %s" % human_steps.plain(s["asks"]))
         bits = ["from the check" if s["source"] == "check" else "from the issue"]
         if s["ticked_in_issue"]:
             bits.append("ticked in the issue")
         if not s["in_issue"]:
-            bits.append("no longer in the issue")
+            bits.append(human_steps.NO_LONGER_IN_ISSUE)
         if s["via"] == "claude_session":
             bits.append("recorded from a Claude session")
         if s["has_result"]:
@@ -2972,7 +2978,7 @@ def _step_lines(v: Dict[str, Any], issue: int) -> List[str]:
         if s["stale"]:
             out.append("      The code changed since you did this")
         if s["status"] == "dropped" and s["reason"]:
-            out.append("      Dropped: %s" % s["reason"])
+            out.append("      Dropped: %s" % human_steps.plain(s["reason"]))
         if s["can_reopen"] and s["status"] != "open":
             out.append("      Reopen: %s step reopen %d %s" % (DRIVER, issue, s["id"]))
     return out
@@ -2983,9 +2989,10 @@ def _panel_lines(v: Dict[str, Any], issue: int) -> List[str]:
     found = p.get("found", [])
     out = ["The check found these steps:"]
     for f in found:
-        out.append("  %s  %s  (%s)" % (f["id"], f["text"], _WHEN_TEXT.get(f.get("when"), "before the build")))
+        out.append("  %s  %s  (%s)" % (f["id"], human_steps.plain(f["text"]),
+                                      _WHEN_TEXT.get(f.get("when"), "before the build")))
         if f.get("asks"):
-            out.append("      Bring back: %s" % f["asks"])
+            out.append("      Bring back: %s" % human_steps.plain(f["asks"]))
     if not found:
         out.append("  (none)")
     out += [
@@ -3008,7 +3015,7 @@ def _refuse_open_steps(flow: FlowDir) -> None:
     issue = int(flow.get("issue") or 0)
     lines = ["Merge is off: %d step%s left for you:" % (n, "" if n == 1 else "s")]
     for s in open_steps:
-        lines.append("  %s  %s" % (s.id, s.text))
+        lines.append("  %s  %s" % (s.id, human_steps.plain(s.text)))
     lines.append("Finish one with `%s step done %d <step id>`, or drop it with `%s step drop %d <step id> --reason "
                  "TEXT`. `%s step list %d` shows them all." % (DRIVER, issue, DRIVER, issue, DRIVER, issue))
     raise CliError("\n".join(lines))
@@ -3018,9 +3025,9 @@ def _refuse_if_parked_on_steps(flow: FlowDir) -> None:
     """Refuse an answer to a flow that is parked on open human steps, and point at the step command."""
     with _steps_refusals():
         book = human_steps.load(flow)
-        if book.parked not in human_steps.WHENS:
+        if book.parked is None:
             return
-        waiting = human_steps.blocking(book.steps, book.parked, steps_only=book.steps_only)  # type: ignore[arg-type]
+        waiting = human_steps.blocking(book.steps, book.parked, steps_only=book.steps_only)
     if not waiting:
         return
     issue = int(flow.get("issue") or 0)
@@ -3047,7 +3054,7 @@ def _start_answered(flow: FlowDir) -> None:
         print("%s: already starting; nothing more was launched." % flow.name)
 
 
-def _after_step_change(flow: FlowDir, args: Any) -> None:
+def _after_step_change(flow: FlowDir) -> None:
     """After done, drop or confirm: when the ticket waits on the human and no step blocks it, resume it."""
     if not human_steps.resumable(flow):
         return
@@ -3059,45 +3066,46 @@ def _after_step_change(flow: FlowDir, args: Any) -> None:
     _start_answered(flow)
 
 
-def _step_result(step: human_steps.Step) -> str:
-    """The result a step asks for: read from stdin when it is not a terminal, else prompted for."""
+def _step_result(step: human_steps.Step, book: human_steps.Book) -> str:
+    """The result a step asks for: read from stdin when it is not a terminal, else prompted for. On a terminal the
+    paste ends at end of input (Ctrl-D), so a blank line inside a pasted result is kept."""
     if not sys.stdin.isatty():
         return _read_stdin("the result")
-    print("Bring back: %s" % step.asks)
-    print("Paste the result to finish (a blank line ends it). Don't paste secrets. This stays on this machine and "
-          "goes to the plan and build.")
+    print("Bring back: %s" % human_steps.plain(step.asks))
+    print("Paste the result, then press Ctrl-D on a new line to finish. Don't paste secrets. %s"
+          % human_steps.result_scope(book))
     lines: List[str] = []
     while True:
         try:
-            line = input()
+            lines.append(input())
         except EOFError:
             break
-        if not line.strip():
-            break
-        lines.append(line)
-    if not lines:
+    if not "".join(lines).strip():
         raise CliError("no result was pasted, so the step was not marked done")
-    return "\n".join(lines)
+    return "\n".join(lines).strip("\n")
 
 
 def cmd_step_list(args: Any) -> int:
     flow = _find(args, args.issue)
     with _steps_refusals():
-        why = None if _finished(flow) else _refresh_steps(flow, args)
+        why = None if (_finished(flow) or getattr(args, "no_refresh", False)) else _refresh_steps(flow, args)
         v = human_steps.view(flow)
+        notes = list(v["notes"]) if v else list(human_steps.load(flow).notes)
     if why is not None:
         print("#%d: the issue could not be read (%s), so the steps below are the stored ones. Nothing changed."
               % (args.issue, why))
     if v is None:
         print("No human steps on #%d." % args.issue)
+        for note in notes:
+            print("Note: %s" % human_steps.plain(note))
         return 0
     for line in _step_lines(v, args.issue):
         print(line)
     if v["proposal"]:
         for line in _panel_lines(v, args.issue):
             print(line)
-    for note in v["notes"]:
-        print("Note: %s" % note)
+    for note in notes:
+        print("Note: %s" % human_steps.plain(note))
     print(_count_line(v))
     return 0
 
@@ -3122,12 +3130,19 @@ def cmd_step_done(args: Any) -> int:
     sid = _need_step_id(args)
     via = _via(args, "done")
     with _steps_refusals():
-        step = _step_for(human_steps.load(flow), sid)
-        result = _step_result(step) if step.asks else None  # read after the check, never as an argument
+        book = human_steps.load(flow)
+        _step_for(book, sid)
+        # Every refusal that does not need the result comes first (already done, locked until the build, past the
+        # gate), so a refused paste is never read and never lost. complete() checks again under the lock.
+        step = human_steps.check_can_complete(book, sid)
+        result = _step_result(step, book) if step.asks else None
         head = (flow.data("ship").get("head") or None) if step.when == "before_merge" else None
-        human_steps.complete(flow, sid, result, now=_step_now(), head=head, via=via)
+        book = human_steps.complete(flow, sid, result, now=_step_now(), head=head, via=via)
+    _journal_step(flow, "done", sid, via)
     print("step %s done. %s" % (sid, _count_line(human_steps.view(flow))))
-    _after_step_change(flow, args)
+    if step.asks:
+        print(human_steps.result_scope(book))
+    _after_step_change(flow)
     return 0
 
 
@@ -3142,7 +3157,7 @@ def _ask_outcome() -> str:
 def cmd_step_drop(args: Any) -> int:
     flow = _find(args, args.issue)
     sid = _need_step_id(args)
-    _via(args, "drop")
+    via = _via(args, "drop")
     reason = (args.reason or "").strip()
     if not reason:
         raise CliError("give a reason with --reason TEXT")
@@ -3157,18 +3172,20 @@ def cmd_step_drop(args: Any) -> int:
                            "--outcome finished or --outcome not_happening.")
         outcome = _ask_outcome()
     with _steps_refusals():
-        human_steps.drop(flow, sid, reason, now=_step_now(), outcome=outcome)  # type: ignore[arg-type]
+        human_steps.drop(flow, sid, reason, now=_step_now(), outcome=outcome, via=via)
+    _journal_step(flow, "dropped", sid, via, human_steps.plain(reason)[:200])
     print("step %s dropped. %s" % (sid, _count_line(human_steps.view(flow))))
-    _after_step_change(flow, args)
+    _after_step_change(flow)
     return 0
 
 
 def cmd_step_reopen(args: Any) -> int:
     flow = _find(args, args.issue)
     sid = _need_step_id(args)
-    _via(args, "reopen")
+    via = _via(args, "reopen")
     with _steps_refusals():
         human_steps.reopen(flow, sid)
+    _journal_step(flow, "reopened", sid, via)
     print("step %s reopened. %s" % (sid, _count_line(human_steps.view(flow))))
     return 0
 
@@ -3180,8 +3197,10 @@ def cmd_step_confirm(args: Any) -> int:
         raise CliError("choose what to build: --build build, steps_only or dont_build")
     with _steps_refusals():
         human_steps.confirm(flow, list(args.keep or []), args.build)
+    record.journal(flow, "Human steps panel answered by a person: build %s, %d found step%s kept"
+                   % (args.build, len(args.keep or []), "" if len(args.keep or []) == 1 else "s"))
     print("Recorded: build %s. %s" % (args.build, _count_line(human_steps.view(flow))))
-    _after_step_change(flow, args)
+    _after_step_change(flow)
     return 0
 
 

@@ -107,4 +107,58 @@ except Exception as exc:  # report a crash as a failure
     h.test_result("T20 a step added while in the merge line goes back to the merge gate", False,
                   "%s: %s" % (type(exc).__name__, exc))
 
+# -- 4. a step added during the full check (F65, F16): the first gate only reads, the second gate parks
+LATE = "Tell the auditor"
+added = [s for s in hs.load(flow).steps if s.text == ADDED][0]
+hs.complete(flow, added.id, None, now=NOW, head=gitops.head_sha(wt))
+seen: List[Any] = []
+real_check = heal.check
+
+
+def check_and_add(c: Any, *a: Any, **k: Any) -> Any:
+    """The full check, during which the person adds a step to the ticket."""
+    seen.append("before_merge" in hs.load(flow).passed)  # the first gate has not recorded the pass yet
+    c.provider.edit_issue_body(1, BODY + "- [ ] %s (before merge)\n- [ ] %s (before merge)\n" % (ADDED, LATE))
+    return real_check(c, *a, **k)
+
+
+heal.check = check_and_add  # type: ignore[assignment]
+try:
+    res = mergegate.run(ctx)
+finally:
+    heal.check = real_check  # type: ignore[assignment]
+open_texts = [s.text for s in hs.load(flow).steps if s.status == "open"]
+h.test_result("T20 a step added during the full check is caught by the second gate, not merged",
+              res.kind == "done" and res.info.get("human_steps") is True and open_texts == [LATE] and not_merged(),
+              "%s %s" % (res, open_texts))
+h.test_result("F16 the gate is not recorded passed while the full check runs", seen == [False], str(seen))
+h.test_result("F16 a step added during the check can still be done afterwards",
+              hs.complete(flow, [s for s in hs.load(flow).steps if s.text == LATE][0].id, None, now=NOW,
+                          head=gitops.head_sha(wt)) is not None)
+
+# -- 5. the stops (F17): an unreadable issue is resumable, a corrupt record is not
+issue_file.rename(TMP / "1.md.away")
+try:
+    mergegate._steps_gate(ctx)
+    stop = None
+except FlowStop as exc:
+    stop = exc
+(TMP / "1.md.away").rename(issue_file)
+h.test_result("F17 an unreadable ticket stops the merge gate as a resumable environment stop",
+              stop is not None and stop.cls == "environment" and stop.resumable is True, str(stop))
+raw = flow.path / "state.json"
+saved = raw.read_text()
+import json  # noqa: E402
+doc = json.loads(saved)
+doc["data"][hs.KEY]["steps"] = "garbage"
+raw.write_text(json.dumps(doc))
+try:
+    mergegate._steps_gate(ctx)
+    stop = None
+except FlowStop as exc:
+    stop = exc
+raw.write_text(saved)
+h.test_result("F17 a corrupt record stops the merge gate and waits for a person",
+              stop is not None and stop.cls == "environment" and stop.resumable is False, str(stop))
+
 h.summarize_and_exit()

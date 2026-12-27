@@ -1140,7 +1140,7 @@ In Tower, each step on the card has **Done**, which asks for the result (with th
 - `python3 -m scripts.flow3 step prompt <issue> <step id>`: print the prompt for doing a step with Claude.
 
 Results are pasted in the box. Do not paste secrets: a private key or a GitHub token is refused. The box says
-"Don't paste secrets. This stays on this machine and goes to the plan and build." Ordinary values such as IDs
+"Don't paste secrets. This stays on this machine. It goes to this ticket's plan and build, and nowhere else. On a steps-only ticket the box says nothing will use the result." Ordinary values such as IDs
 and URLs may go into the code, because that is the work the step asked for.
 
 ### Do it with Claude

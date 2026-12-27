@@ -1,15 +1,13 @@
 # ADR-0033: flow3 human steps — when the panel is asked, and who may mark a step done
 
-**Status:** Proposed. Built on `feature/v3-flow` (flow3 #1292). Refines ADR-0032 on two points: when the
-panel is asked, and who may complete a step. The rest of the design (what a step is, blocking, results,
-edits, steps-only) stays as ADR-0032 records it.
+**Status:** Proposed. Built on `feature/v3-flow` (flow3 #1292). Refines ADR-0032 on one point: when the
+panel is asked (and points to ADR-0032 for who may complete a step). The rest of the design (what a step is, blocking, results,
+edits, steps-only, who may complete a step) stays as ADR-0032 records it.
 
 ## Context
 
-ADR-0032 says the panel is asked "in one place only" and that a Claude session may mark a step done after a
-yes. Two questions were left for the record: exactly when the panel is asked for each kind of ticket, and what
-the `--confirmed` flag does and does not prove. Both shape what the person can rely on, so they are written
-down here.
+ADR-0032 says the panel is asked "in one place only". The question left for the record is exactly when the
+panel is asked for each kind of ticket. It shapes what the person can rely on, so it is written down here.
 
 ## Decision
 
@@ -31,23 +29,11 @@ passes, and only for a checklist-only ticket, after a steps-only answer, or when
 panel. An edit after "Don't build" runs the check again. A sync with the same hash keeps the answer. The
 answer is one of `build`, `steps_only` or `dont_build`, and it is always the person's, never a model's.
 
-**Who may mark a step done.** A step is completed by exactly one of these:
-
-1. **The person**, in Tower's Done button or with `step done <issue> <step id>` in a terminal. The step records
-   `via: person`.
-2. **A Claude session where the user has just said yes to that step**, which runs
-   `step done <issue> <step id> --confirmed`. The step records `via: claude_session`.
-
-No flow3 model call may complete a step. Neither may a heal, a resume, a sync or a background refresh. `drop`,
-`reopen` and `confirm` are the person's actions only, and they refuse to run in a Claude session. This is
-enforced in code by `check_actor`: it refuses every action when `FLOW3_ROLE` is set, and in a Claude session
-(`CLAUDECODE` set) it accepts only `done` with `--confirmed`.
-
-**Honest limit.** flow3 cannot verify the yes. The `--confirmed` flag is the session's own word that the user
-said yes. The step records that it came from a confirmed Claude session, so the record shows where the
-completion came from. This is not a security boundary. It stops flow3's own model calls from completing a
-step, and it makes a session's completion visible in the record. It does not stop a session that chooses to
-claim a yes it did not get.
+**Who may mark a step done.** ADR-0032 ("Who may mark a step done" and "Honest limit") is the rule and holds
+unchanged: the person, or a Claude session after the user's yes with `--confirmed`; no flow3 model call; `drop`,
+`reopen` and `confirm` the person's only. `check_actor` enforces it, and a Claude session that runs `step done`
+without `--confirmed` is told to ask the user first. The confirmed yes is unverifiable, so `via: claude_session`
+means "a session said the person confirmed", not proof.
 
 ## Consequences
 
@@ -55,9 +41,5 @@ claim a yes it did not get.
   always asked, because code cannot tell whether a bare checklist also needs building.
 - The panel answer cannot go stale against a text the person did not see. The cost is one more question after
   each edit to the ticket text.
-- A Claude session can finish a step quickly, but only after the person's explicit yes in that conversation.
-  The cost is one confirmation per step.
-- Because the yes is unverifiable, the record of `via: claude_session` is the only evidence of source. Anyone
-  reading a completed step should treat `claude_session` as "a session said the person confirmed", not as proof.
-- This ADR changes no code. It records the rules that `needs_panel`, `check_actor`, `propose` and `confirm`
-  already enforce, and the wording the docs use to state them.
+- This ADR is built with ADR-0032 in #1292. It records the rules that `needs_panel`, `propose` and `confirm`
+  enforce.

@@ -110,6 +110,7 @@ _FRAME_RE = re.compile(r"^#\d+:")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _RULE_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")  # a rule may span lines
 _HOLD_SCOPES = ("ticket", "epic", "repo")
+_STEP_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")  # step text keeps tab, newline and CR, as the CLI does
 _HOLD_CONTROL_RE = re.compile(r"[\x00-\x09\x0b-\x1f\x7f]")  # a hold reason or say line may span lines
 HOLD_TEXT_MAX = 2000
 _HEAD_RE = re.compile(r"^[0-9a-f]{7,64}$")
@@ -275,8 +276,9 @@ def _step_text(kind: str, key: str, value: Any, limit: int) -> None:
         raise ValueError("%s: %s must be a non-blank string" % (kind, key))
     if len(value) > limit:
         raise ValueError("%s: %s is longer than %d characters, so it was not accepted" % (kind, key, limit))
-    if _HOLD_CONTROL_RE.search(value):
-        raise ValueError("%s: %s must not contain control characters other than newline" % (kind, key))
+    if _STEP_CONTROL_RE.search(value):
+        raise ValueError("%s: %s must not contain control characters other than tab, newline and carriage return"
+                         % (kind, key))
     shape = human_steps.secret_shape(value)
     if shape:
         raise ValueError("%s: %s looks like %s, so it was not accepted; do not paste secrets"
@@ -325,10 +327,16 @@ def _validate_scope(kind: str, payload: dict[str, Any]) -> None:
 
 
 def _write_private(path: Path, row: dict[str, Any]) -> None:
-    """Write ``row`` readable only by the user (mode 0600): a dot-named temp file made 0600, then a rename."""
+    """Write ``row`` readable only by the user (mode 0600): a dot-named temp file made 0600, then a rename.
+
+    The temp file is created fresh (any left over from a killed run is removed first, so its old mode and content
+    never carry over). ``recover_running`` sweeps what a killed process left behind.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name("." + path.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(tmp)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(row, fh)
@@ -339,6 +347,33 @@ def _write_private(path: Path, row: dict[str, Any]) -> None:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
+
+
+STALE_TEMP_SECS = 120.0
+
+
+def sweep_temps(repo: str, now: Optional[float] = None) -> list[str]:
+    """Remove dot-named ``*.json.tmp`` files older than STALE_TEMP_SECS from the command folders: a killed
+    _write_private leaves one, and it may hold a pasted result. Returns the names removed."""
+    out: list[str] = []
+    when = time.time() if now is None else now
+    for which in (PENDING, RUNNING, DONE, REJECTED):
+        directory = _dir(repo, which)
+        try:
+            names = os.listdir(directory)
+        except FileNotFoundError:
+            continue
+        for name in names:
+            if not (name.startswith(".") and name.endswith(".json.tmp")):
+                continue
+            path = directory / name
+            try:
+                if when - path.stat().st_mtime > STALE_TEMP_SECS:
+                    path.unlink()
+                    out.append(name)
+            except OSError:
+                continue
+    return out
 
 
 def _write_row(path: Path, row: dict[str, Any]) -> None:
@@ -538,6 +573,7 @@ def complete(repo: str, id: str, result: dict[str, Any]) -> None:
 def recover_running(repo: str) -> list[str]:
     """Finish every command left in commands-running/ (a crash mid-command) as an error. Never replays."""
     out: list[str] = []
+    sweep_temps(repo)
     for path in _final_files(_dir(repo, RUNNING)):
         cid = _id_from_name(path.name)
         row = _read_row(path)

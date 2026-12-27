@@ -41,7 +41,7 @@ REPO = repoconfig.repo_name(CLONE)
 NOW = "2026-12-26T10:00:00+00:00"
 
 ANSWER = [{"ticket_kind": "build", "reason": "Because."}]
-suitability.judge = lambda ctx, text, truncated, note="": suitability.derive(ANSWER[0])
+suitability.judge = lambda ctx, text, truncated, note="", listed=0: suitability.derive(ANSWER[0])
 _numbers = itertools.count(10)
 
 

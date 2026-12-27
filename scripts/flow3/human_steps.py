@@ -7,32 +7,57 @@ Tower commands, PR text, commit messages or issues.
 
 Pure functions (parse, step_id, merge_parsed, blocking, checklist_only, needs_panel, is_stale, secret_shape,
 check_actor, mark_*) hold no state. The functions that take a FlowDir do one locked read-modify-write each.
+
+Refusals. Every refusal is a StepError whose message is safe to show (it never holds a result). Functions that
+read a stored record (load, view, sync, propose, confirm, complete, drop, reopen, enter_gate, leave_gate, ready,
+resumable, results_block, private_hits, claude_prompt) also raise StepError when the stored record is corrupt;
+ready, resumable and leave_gate catch it and treat the record as blocked.
 """
 
 import dataclasses
 import hashlib
 import json
-import os
 import re
 import secrets
 import shlex
-from dataclasses import dataclass, replace
+import time
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Sequence, Tuple, get_args
 
 from scripts.flow3 import paths
+from scripts.flow3.sanitize import sanitize_body
 from scripts.flow3.state import FlowDir
 
 KEY = "human_steps"
 RESULTS_DIR = "human_step_results"
 MAX_RESULT = 20000
 MAX_TICKET = 20000
-WHENS = ("before_build", "before_merge")
-STATUSES = ("open", "done", "dropped")
-SOURCES = ("issue", "check")
-VIAS = ("person", "claude_session")
-BUILDS = ("build", "steps_only", "dont_build")
-OUTCOMES = ("finished", "not_happening")
+# A stored result shorter than this is never matched against outgoing text (private_hits), so a short result may
+# appear in a commit, PR or issue. The split step reads this constant too.
+MIN_LEAK_CHARS = 12
+TRUNCATED_NOTE = "\n[the rest of the ticket text was not kept]"
+
+When = Literal["before_build", "before_merge"]
+Status = Literal["open", "done", "dropped"]
+Source = Literal["issue", "check"]
+Via = Literal["person", "claude_session"]
+Build = Literal["build", "steps_only", "dont_build"]
+Outcome = Literal["finished", "not_happening"]
+WHENS: Tuple[When, ...] = get_args(When)
+STATUSES: Tuple[Status, ...] = get_args(Status)
+SOURCES: Tuple[Source, ...] = get_args(Source)
+VIAS: Tuple[Via, ...] = get_args(Via)
+BUILDS: Tuple[Build, ...] = get_args(Build)
+OUTCOMES: Tuple[Outcome, ...] = get_args(Outcome)
+
+# Where a pasted result goes. One sentence for every surface (the terminal, Tower's result box, ADR-0032).
+RESULT_SCOPE = "This stays on this machine. It goes to this ticket's plan and build, and nowhere else."
+RESULT_SCOPE_STEPS_ONLY = ("This stays on this machine. This ticket is steps only, so nothing is planned or built "
+                           "and nothing will use the result.")
+NO_LONGER_IN_ISSUE = ("no longer in the issue (an edit to a step's wording makes a new step; this one stays until "
+                      "you finish or drop it)")
+LOCKED_MESSAGE = "This step comes after the build, so it can't be marked done yet. You can still drop it."
 
 
 class StepError(ValueError):
@@ -44,32 +69,36 @@ class Step:
     id: str
     text: str
     asks: Optional[str]
-    when: Literal["before_build", "before_merge"]
-    source: Literal["issue", "check"]
-    status: Literal["open", "done", "dropped"] = "open"
+    when: When
+    source: Source
+    status: Status = "open"
     at: Optional[str] = None
     result: Optional[str] = None
     reason: Optional[str] = None
     ticked_in_issue: bool = False
     in_issue: bool = True
     head: Optional[str] = None
-    via: Optional[Literal["person", "claude_session"]] = None
+    via: Optional[Via] = None  # who did it: set on done and on drop
+    # Fields a newer checkout wrote that this one does not know: ignored on read, kept on write.
+    extra: Dict[str, Any] = field(default_factory=dict, compare=False, hash=False, repr=False)
 
 
 @dataclass(frozen=True)
 class Book:
     steps: Tuple[Step, ...] = ()
     proposal: Optional[Dict[str, Any]] = None
-    build: Optional[Literal["build", "steps_only", "dont_build"]] = None
+    build: Optional[Build] = None
     asked_sha: Optional[str] = None
     removed: Tuple[str, ...] = ()
-    parked: Optional[str] = None
-    passed: Tuple[str, ...] = ()
-    outcome: Optional[str] = None
+    parked: Optional[When] = None
+    passed: Tuple[When, ...] = ()
+    outcome: Optional[Outcome] = None
     notes: Tuple[str, ...] = ()
+    synced_at: float = 0.0  # when the issue text that the last sync used was read (see sync)
     # Results inherited from a parent ticket on a split: {'parent': int, 'step': str, 'text': str, 'result': str}.
     # Not steps: they never count in view or blocking.
     inherited: Tuple[Dict[str, Any], ...] = ()
+    extra: Dict[str, Any] = field(default_factory=dict, compare=False, hash=False, repr=False)
 
     @property
     def steps_only(self) -> bool:
@@ -82,16 +111,27 @@ _COMMENT = re.compile(r"<!--.*?-->", re.S)
 _HEADING_START = re.compile(r"^##[ \t]+human steps[ \t]*$", re.I)
 _HEADING_END = re.compile(r"^#{1,2}(\s|$)")
 _FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
-_STEP_LINE = re.compile(r"^- \[([ xX])\]\s*(.*)$")
+# A checklist line: any common bullet ('-', '*', '+', '1.', '1)'), any indentation, then '[ ]' or '[x]'.
+_STEP_LINE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\[([ xX])\]\s*(.*)$")
 _BRING_BACK = re.compile(r"^\s+Bring back:(.*)$", re.I)
-_TIMING = re.compile(r"\s*\(before (?:the )?(merge|build)\)\s*$", re.I)
-_ANY_BEFORE = re.compile(r"\(before\b[^)]*\)\s*$", re.I)
+_TRAIL = r"[\s.,;:!]*$"  # punctuation after a timing tag is still the timing tag
+_TIMING = re.compile(r"\s*\(before (?:the )?(merge|build)\)" + _TRAIL, re.I)
+_ANY_BEFORE = re.compile(r"\(before\b[^)]*\)" + _TRAIL, re.I)
 _DEPENDS = re.compile(r"^depends on #\d+\.?$", re.I)
 _INLINE_BRING_BACK = re.compile(r"\bBring back:", re.I)
-_BARE_TIMING = re.compile(r"\bbefore (?:the )?(?:merge|build)\s*\.?$", re.I)
+_BARE_TIMING = re.compile(r"\bbefore (?:the )?(?:merge|build)" + _TRAIL, re.I)
 
 # The shape of a step id (step_id, plus '-2', '-3'... for a repeated line). Tower validates with the same one.
 STEP_ID_RE = re.compile(r"^[0-9a-f]{10}(?:-[0-9]{1,4})?$")
+
+
+def _fence_step(fence: Optional[str], line: str) -> Tuple[Optional[str], bool]:
+    """(the open fence character after this line, whether this line is itself a fence line)."""
+    m = _FENCE.match(line)
+    if not m:
+        return fence, False
+    char = m.group(1)[0]
+    return (char if fence is None else (None if char == fence else fence)), True
 
 
 def _mask_comments(lines: Sequence[str]) -> List[str]:
@@ -101,10 +141,8 @@ def _mask_comments(lines: Sequence[str]) -> List[str]:
     in_comment = False
     for i, line in enumerate(lines):
         if not in_comment:
-            m = _FENCE.match(line)
-            if m:
-                char = m.group(1)[0]
-                fence = char if fence is None else (None if char == fence else fence)
+            fence, is_fence_line = _fence_step(fence, line)
+            if is_fence_line:
                 out.append(line)
                 continue
             if fence is not None:
@@ -135,15 +173,8 @@ def _section_bounds(lines: Sequence[str]) -> Optional[Tuple[int, int]]:
     fence: Optional[str] = None
     start: Optional[int] = None
     for i, line in enumerate(_mask_comments(lines)):
-        m = _FENCE.match(line)
-        if m:
-            char = m.group(1)[0]
-            if fence is None:
-                fence = char
-            elif char == fence:
-                fence = None
-            continue
-        if fence is not None:
+        fence, is_fence_line = _fence_step(fence, line)
+        if is_fence_line or fence is not None:
             continue
         if start is None:
             if _HEADING_START.match(line.rstrip()):
@@ -177,11 +208,10 @@ def step_id(text: str, asks: Optional[str], when: str) -> str:
 def checklist_only(body: str) -> bool:
     """True when the section holds at least one step and nothing outside it but blank lines, headings,
     HTML comments and 'Depends on #N' lines."""
-    outside, section = split_body(body)
+    outside, _section = split_body(body)
     steps, _notes = parse(body)
     if not steps:
         return False
-    del section
     for line in _COMMENT.sub("", outside).splitlines():
         s = line.strip()
         if not s or s.startswith("#") or _DEPENDS.match(s):
@@ -274,7 +304,7 @@ def merge_parsed(existing: Sequence[Step], parsed: Sequence[Step]) -> Tuple[Step
     return tuple(out)
 
 
-def blocking(steps: Sequence[Step], gate: Literal["before_build", "before_merge"], *,
+def blocking(steps: Sequence[Step], gate: When, *,
              steps_only: bool = False) -> Tuple[Step, ...]:
     """The open steps that block a gate. Before the build: the before-build steps, or every open step when
     steps_only. Before the merge: every open step."""
@@ -310,6 +340,12 @@ _SECRET_PATTERNS: Tuple[Tuple[re.Pattern, str], ...] = (
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{22,}\b"), "a GitHub token"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"), "an API key"),
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "an AWS access key ID"),
+    (re.compile(r"-----BEGIN PGP PRIVATE KEY BLOCK-----"), "a private key"),
+    (re.compile(r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}\b"), "a Stripe key"),
+    (re.compile(r"\bxox[abeoprs]-[A-Za-z0-9-]{10,}"), "a Slack token"),
+    (re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"), "a Google API key"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), "a JWT"),
+    (re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@]+:[^\s/@]+@"), "a URL with a password in it"),
 )
 
 
@@ -321,22 +357,41 @@ def secret_shape(text: str) -> Optional[str]:
     return None
 
 
-def _find(steps: Sequence[Step], step_id_: str) -> Step:
+def find_step(steps: Sequence[Step], step_id_: str) -> Step:
+    """The step with this id. StepError when the ticket has none."""
     for s in steps:
         if s.id == step_id_:
             return s
     raise StepError(f"There is no step {step_id_} on this ticket.")
 
 
+_find = find_step
+
+
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def plain(text: Any) -> str:
+    """One line of text safe to print to a terminal: every control character (escape sequences, carriage returns,
+    tabs, newlines) becomes a space. Issue-sourced text goes through this before it is printed."""
+    return _CONTROL.sub(" ", str(text))
+
+
 def _swap(steps: Sequence[Step], new: Step) -> Tuple[Step, ...]:
     return tuple(new if s.id == new.id else s for s in steps)
 
 
+ALREADY_DONE = ("This step is already done, so the new result was not recorded and the old one is kept. To "
+                "replace it, reopen the step (that clears the old result), then mark it done again.")
+
+
 def mark_done(steps: Sequence[Step], step_id: str, result: Optional[str], *, now: str,
-              head: Optional[str] = None, via: Literal["person", "claude_session"] = "person") -> Tuple[Step, ...]:
+              head: Optional[str] = None, via: Via = "person") -> Tuple[Step, ...]:
+    """The steps with this one done. StepError: unknown id, already done (a repeated done never replaces or
+    discards a result), no result when one is asked for, a result over MAX_RESULT or shaped like a secret."""
     step = _find(steps, step_id)
     if step.status == "done":
-        return tuple(steps)
+        raise StepError(ALREADY_DONE)
     res = None if result is None else result.strip()
     if step.asks and not res:
         raise StepError("This step asks for a result. Paste the result, then mark the step done.")
@@ -351,16 +406,19 @@ def mark_done(steps: Sequence[Step], step_id: str, result: Optional[str], *, now
     return _swap(steps, new)
 
 
-def mark_dropped(steps: Sequence[Step], step_id: str, reason: str, *, now: str) -> Tuple[Step, ...]:
+def mark_dropped(steps: Sequence[Step], step_id: str, reason: str, *, now: str,
+                 via: Via = "person") -> Tuple[Step, ...]:
+    """The steps with this one dropped, by `via`. StepError: unknown id or no reason."""
     step = _find(steps, step_id)
     why = (reason or "").strip()
     if not why:
         raise StepError("Give a reason for dropping this step.")
-    new = replace(step, status="dropped", at=now, reason=why)
+    new = replace(step, status="dropped", at=now, reason=why, via=via)
     return _swap(steps, new)
 
 
 def mark_open(steps: Sequence[Step], step_id: str) -> Tuple[Step, ...]:
+    """The steps with this one open again; its result, reason and actor are cleared. StepError: unknown id."""
     step = _find(steps, step_id)
     new = replace(step, status="open", at=None, result=None, reason=None, head=None, via=None)
     return _swap(steps, new)
@@ -369,8 +427,8 @@ def mark_open(steps: Sequence[Step], step_id: str) -> Tuple[Step, ...]:
 # -- storage -----------------------------------------------------------------------------------
 
 _RECORD_KEYS = frozenset({"steps", "proposal", "build", "asked_sha", "removed", "parked", "passed",
-                          "outcome", "notes", "issue_title", "issue_body", "inherited"})
-_STEP_FIELDS = frozenset(f.name for f in dataclasses.fields(Step))
+                          "outcome", "notes", "issue_title", "issue_body", "inherited", "synced_at"})
+_STEP_FIELDS = frozenset(f.name for f in dataclasses.fields(Step) if f.name != "extra")
 
 
 def _choice(value: Any, options: Tuple[Any, ...], what: str) -> Any:
@@ -394,9 +452,7 @@ def _str_list(value: Any, what: str) -> Tuple[str, ...]:
 def _step_from(d: Any) -> Step:
     if not isinstance(d, dict):
         raise StepError("The human steps record has a step that is not an object.")
-    unknown = sorted(set(d) - _STEP_FIELDS)
-    if unknown:
-        raise StepError(f"The human steps record has an unknown step field: {unknown[0]}.")
+    extra = {k: v for k, v in d.items() if k not in _STEP_FIELDS}  # a newer checkout's fields: kept, not read
     for required in ("id", "text", "when", "source"):
         if required not in d:
             raise StepError(f"The human steps record has a step with no {required}.")
@@ -419,7 +475,13 @@ def _step_from(d: Any) -> Step:
         in_issue=in_issue,
         head=_opt_str(d.get("head"), "head"),
         via=None if d.get("via") is None else _choice(d.get("via"), VIAS, "via"),
+        extra=extra,
     )
+
+
+def _step_to_dict(s: Step) -> Dict[str, Any]:
+    d = {k: v for k, v in dataclasses.asdict(s).items() if k != "extra"}
+    return {**s.extra, **d}
 
 
 def _inherited_from(d: Any) -> Dict[str, Any]:
@@ -439,20 +501,25 @@ def _proposal_from(d: Any) -> Optional[Dict[str, Any]]:
         raise bad
     for f in d["found"]:
         if (not isinstance(f, dict) or not isinstance(f.get("id"), str) or not isinstance(f.get("text"), str)
-                or not (f.get("asks") is None or isinstance(f.get("asks"), str)) or f.get("when") not in WHENS):
+                or "asks" not in f or not (f["asks"] is None or isinstance(f["asks"], str))
+                or f.get("when") not in WHENS):
             raise bad
     if not isinstance(d.get("preselect_build", False), bool) or not isinstance(d.get("more", False), bool):
         raise bad
     return d
 
 
+def _synced_at(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise StepError("The human steps record has an unreadable sync time.")
+    return float(value)
+
+
 def _unpack(raw: Any) -> Tuple[Book, str, str]:
     """(Book, stored issue title, stored issue body) from a stored record. StepError when it cannot be read."""
     if not isinstance(raw, dict):
         raise StepError("The human steps record is not an object, so it can't be read.")
-    unknown = sorted(set(raw) - _RECORD_KEYS)
-    if unknown:
-        raise StepError(f"The human steps record has an unknown field: {unknown[0]}.")
+    extra = {k: v for k, v in raw.items() if k not in _RECORD_KEYS}  # a newer checkout's fields: kept, not read
     steps_raw = raw.get("steps", [])
     if not isinstance(steps_raw, list):
         raise StepError("The human steps record has unreadable steps.")
@@ -471,6 +538,8 @@ def _unpack(raw: Any) -> Tuple[Book, str, str]:
         outcome=_choice(raw.get("outcome"), (None,) + OUTCOMES, "outcome"),
         notes=_str_list(raw.get("notes", []), "notes"),
         inherited=tuple(_inherited_from(e) for e in inherited),
+        synced_at=_synced_at(raw.get("synced_at", 0.0)),
+        extra=extra,
     )
     title = raw.get("issue_title", "")
     body = raw.get("issue_body", "")
@@ -479,9 +548,17 @@ def _unpack(raw: Any) -> Tuple[Book, str, str]:
     return book, title, body
 
 
+def _cut(text: str, limit: int) -> str:
+    """text cut to at most `limit` characters; a cut text ends with a note saying so."""
+    if len(text) <= limit:
+        return text
+    return text[:max(0, limit - len(TRUNCATED_NOTE))] + TRUNCATED_NOTE
+
+
 def _pack(book: Book, title: str, body: str) -> Dict[str, Any]:
     return {
-        "steps": [dataclasses.asdict(s) for s in book.steps],
+        **book.extra,
+        "steps": [_step_to_dict(s) for s in book.steps],
         "proposal": book.proposal,
         "build": book.build,
         "asked_sha": book.asked_sha,
@@ -491,8 +568,9 @@ def _pack(book: Book, title: str, body: str) -> Dict[str, Any]:
         "outcome": book.outcome,
         "notes": list(book.notes),
         "inherited": [dict(e) for e in book.inherited],
-        "issue_title": title[:500],
-        "issue_body": body[:MAX_TICKET],
+        "synced_at": book.synced_at,
+        "issue_title": _cut(title, 500),
+        "issue_body": _cut(body, MAX_TICKET),
     }
 
 
@@ -504,9 +582,10 @@ def _raw(flow: FlowDir) -> Tuple[Book, str, str]:
     return _unpack(data[KEY])
 
 
-def _update(flow: FlowDir, change: Callable[[Book], Book],
-            meta: Optional[Tuple[str, str]] = None) -> Book:
-    """One locked read-modify-write. `change` may raise StepError, in which case nothing is written."""
+def _update(flow: FlowDir, change: Callable[[Book], Book], meta: Optional[Tuple[str, str]] = None,
+            only_if: Optional[Callable[[Book], bool]] = None) -> Book:
+    """One locked read-modify-write. `change` may raise StepError, in which case nothing is written. When `only_if`
+    says no for the stored book, nothing changes (neither the book nor the stored ticket copy)."""
     holder: Dict[str, Book] = {}
 
     def apply(doc: Dict[str, Any]) -> None:
@@ -518,16 +597,16 @@ def _update(flow: FlowDir, change: Callable[[Book], Book],
             book, title, body = _unpack(data[KEY])
         else:
             book, title, body = Book(), "", ""
+        if only_if is not None and not only_if(book):
+            holder["book"] = book
+            return
         if meta is not None:
             title, body = meta
         new = change(book)
         data[KEY] = _pack(new, title, body)
         holder["book"] = new
 
-    flow.update(apply)
-    state = flow.path / "state.json"
-    if state.exists():
-        os.chmod(state, 0o600)
+    flow.update(apply, mode=0o600)  # 0600 from the first write: a result is never readable by others, not even briefly
     return holder["book"]
 
 
@@ -575,9 +654,14 @@ def _read_inherited(flow: FlowDir) -> Tuple[Optional[int], Tuple[Dict[str, Any],
     return parent, tuple(entries), ()
 
 
-def sync(flow: FlowDir, issue: Any) -> Book:
+def sync(flow: FlowDir, issue: Any, *, fetched_at: Optional[float] = None) -> Book:
     """Read the issue's checklist again: add new steps, keep every existing step. None or empty body changes nothing.
-    Also copies a parent ticket's results into the record once, as inherited results."""
+    Also copies a parent ticket's results into the record once, as inherited results.
+
+    `fetched_at` is when the issue text was read (time.time(); default: now). A sync whose text was read before the
+    text an earlier sync used changes nothing, so two overlapping syncs cannot put older ticked flags back.
+    Raises StepError when the stored record is corrupt."""
+    at = time.time() if fetched_at is None else fetched_at
     body = _field(issue, "body")
     if body is None or not str(body).strip():
         return load(flow)
@@ -591,15 +675,18 @@ def sync(flow: FlowDir, issue: Any) -> Book:
         have = {(e["parent"], e["step"], e["text"]) for e in current.inherited}
         added = tuple(e for e in inherit if (e["parent"], e["step"], e["text"]) not in have)
         return replace(current, steps=merge_parsed(current.steps, parsed), notes=notes,
-                       inherited=current.inherited + added)
+                       inherited=current.inherited + added, synced_at=at)
 
-    return _update(flow, change, meta=(title, body))
+    def newer(current: Book) -> bool:
+        return current.synced_at <= at
+
+    return _update(flow, change, meta=(title, body), only_if=newer)
 
 
 def propose(flow: FlowDir, found: Sequence[Dict[str, Any]], *, preselect_build: bool, text_sha: str,
             more: bool = False) -> Book:
     """Store the panel's found steps for a ticket text. No change when that text was already asked and is
-    waiting or answered."""
+    waiting or answered. Raises StepError when the stored record is corrupt."""
 
     def change(book: Book) -> Book:
         if book.asked_sha == text_sha and (book.proposal is not None or book.build is not None):
@@ -624,8 +711,10 @@ def propose(flow: FlowDir, found: Sequence[Dict[str, Any]], *, preselect_build: 
     return _update(flow, change)
 
 
-def confirm(flow: FlowDir, keep: Sequence[str], build: Literal["build", "steps_only", "dont_build"]) -> Book:
-    """Record the panel's answer: keep the chosen found steps, remove the rest, store the build answer."""
+def confirm(flow: FlowDir, keep: Sequence[str], build: Build) -> Book:
+    """Record the panel's answer: keep the chosen found steps, remove the rest, store the build answer.
+    Raises StepError: an unknown build answer, no panel waiting, a kept id the check did not find, a steps-only
+    answer with no step to do, or a corrupt record."""
     if build not in BUILDS:
         raise StepError("The build answer must be build, steps_only or dont_build.")
 
@@ -639,7 +728,7 @@ def confirm(flow: FlowDir, keep: Sequence[str], build: Literal["build", "steps_o
         kept_ids = list(dict.fromkeys(keep))
         existing = {s.id for s in book.steps}
         added = tuple(
-            Step(id=k, text=found[k]["text"], asks=found[k]["asks"], when=found[k]["when"], source="check")
+            Step(id=k, text=found[k]["text"], asks=found[k].get("asks"), when=found[k]["when"], source="check")
             for k in kept_ids if k not in existing
         )
         steps = book.steps + added
@@ -679,12 +768,37 @@ def _too_late(book: Book, step: Step) -> bool:
     return _passed(book, step)
 
 
+def locked_until_build(book: Book, step: Step) -> bool:
+    """True while a before-merge step can't be done yet: the ticket is parked at the before-build gate (the build has
+    not happened) and builds. Tower greys out Done under the same rule. Steps-only tickets never build, so nothing
+    is locked there."""
+    return book.parked == "before_build" and not book.steps_only and step.when == "before_merge"
+
+
+def check_can_complete(book: Book, step_id: str) -> Step:
+    """The step, when it may be marked done now. StepError otherwise: unknown id; already done (a second done
+    never replaces a result; reopen first); a before-merge step before the build is done (LOCKED_MESSAGE); or past
+    the gate it blocked. Call it before reading a result, so a refused paste is never consumed."""
+    step = _find(book.steps, step_id)
+    if step.status == "done":
+        raise StepError(ALREADY_DONE)
+    if locked_until_build(book, step):
+        raise StepError(LOCKED_MESSAGE)
+    if _too_late(book, step):
+        raise StepError("The ticket has passed the point this step blocked, so it can't be marked done.")
+    return step
+
+
+def result_scope(book: Book) -> str:
+    """The sentence that says where a pasted result goes, for this ticket."""
+    return RESULT_SCOPE_STEPS_ONLY if book.steps_only else RESULT_SCOPE
+
+
 def complete(flow: FlowDir, step_id: str, result: Optional[str], *, now: str,
-             head: Optional[str] = None, via: Literal["person", "claude_session"] = "person") -> Book:
+             head: Optional[str] = None, via: Via = "person") -> Book:
+    """Mark a step done. StepError (nothing written) for every reason check_can_complete and mark_done give."""
     def change(book: Book) -> Book:
-        step = _find(book.steps, step_id)
-        if step.status != "done" and _too_late(book, step):
-            raise StepError("The ticket has passed the point this step blocked, so it can't be marked done.")
+        step = check_can_complete(book, step_id)
         new = replace(book, steps=mark_done(book.steps, step_id, result, now=now, head=head, via=via))
         if step.status == "dropped":
             new = replace(new, outcome=None)
@@ -693,26 +807,29 @@ def complete(flow: FlowDir, step_id: str, result: Optional[str], *, now: str,
     return _update(flow, change)
 
 
-def drop(flow: FlowDir, step_id: str, reason: str, *, now: str,
-         outcome: Optional[Literal["finished", "not_happening"]] = None) -> Book:
+def drop(flow: FlowDir, step_id: str, reason: str, *, now: str, outcome: Optional[str] = None,
+         via: Via = "person") -> Book:
+    """Drop a step. StepError (nothing written): a panel waits, unknown id, past the gate, no reason, or the last
+    step of a steps-only ticket with no outcome."""
     def change(book: Book) -> Book:
         if book.proposal is not None:
             raise StepError("The panel is waiting for an answer. Answer it first.")
         step = _find(book.steps, step_id)
         if step.status != "dropped" and _too_late(book, step):
             raise StepError("The ticket has passed the point this step blocked, so it can't be dropped.")
-        steps = mark_dropped(book.steps, step_id, reason, now=now)
+        steps = mark_dropped(book.steps, step_id, reason, now=now, via=via)
         new = replace(book, steps=steps)
         if book.steps_only and not any(s.status in ("open", "done") for s in steps):
             if outcome not in OUTCOMES:
                 raise StepError("That was the last step. Say whether the ticket is finished or not happening.")
-            new = replace(new, outcome=outcome)
+            new = replace(new, outcome=_choice(outcome, OUTCOMES, "outcome"))
         return new
 
     return _update(flow, change)
 
 
 def reopen(flow: FlowDir, step_id: str) -> Book:
+    """Reopen a step; clears its result and reason. StepError (nothing written): unknown id or past the gate."""
     def change(book: Book) -> Book:
         step = _find(book.steps, step_id)
         if _passed(book, step):
@@ -722,14 +839,17 @@ def reopen(flow: FlowDir, step_id: str) -> Book:
     return _update(flow, change)
 
 
-def enter_gate(flow: FlowDir, gate: str) -> Tuple[Step, ...]:
-    """Called when the flow reaches a gate. Parks on it when steps block it or a panel waits; otherwise records it passed."""
+def enter_gate(flow: FlowDir, gate: When) -> Tuple[Step, ...]:
+    """Called when the flow reaches a gate. Parks on it when steps block it or a panel waits; otherwise records it
+    passed. Returns only the blocking steps: an empty tuple does NOT mean the gate passed, because a waiting panel
+    parks the flow too. Read `view(flow)["gate"]` or `load(flow).parked` to learn whether it parked.
+    StepError: an unknown gate or a corrupt record."""
     if gate not in WHENS:
         raise StepError(f"Unknown gate: {gate}.")
     holder: Dict[str, Tuple[Step, ...]] = {}
 
     def change(book: Book) -> Book:
-        blocks = blocking(book.steps, gate, steps_only=book.steps_only)  # type: ignore[arg-type]
+        blocks = blocking(book.steps, gate, steps_only=book.steps_only)
         holder["blocks"] = blocks
         if blocks or book.proposal is not None:
             return replace(book, parked=gate)
@@ -762,7 +882,7 @@ def resumable(flow: FlowDir) -> bool:
     return book.parked == "before_build" and book.proposal is None and book.build == "dont_build"
 
 
-def leave_gate(flow: FlowDir, gate: str) -> None:
+def leave_gate(flow: FlowDir, gate: When) -> None:
     """The flow no longer waits on this gate's steps (it waits on something else, or left the stage): clear
     parked when it names the gate. A corrupt record is left as it is."""
     try:
@@ -774,7 +894,9 @@ def leave_gate(flow: FlowDir, gate: str) -> None:
 
 
 def view(flow: FlowDir) -> Optional[Dict[str, Any]]:
-    """What Tower shows. Never contains a result: only whether one was recorded."""
+    """What Tower shows. Never contains a result: only whether one was recorded. None when there are no steps and no
+    panel (read `load(flow).notes` for notes about a section that gave no steps). StepError when the record is
+    corrupt."""
     book = load(flow)
     if not book.steps and book.proposal is None:
         return None
@@ -824,21 +946,20 @@ def results_block(flow: FlowDir) -> str:
 def _canonical(text: str) -> str:
     """The text as the outgoing rewrites leave it: leading '> ' markers stripped from each line (plan_split.defuse),
     '@word' and closing keywords rewritten as steps/common.sanitize_body does, whitespace collapsed."""
-    from scripts.flow3.steps.common import sanitize_body  # lazy: steps/common imports this module
     lines = [re.sub(r"^\s*(?:>\s?)+", "", line) for line in str(text).splitlines()]
     return " ".join(sanitize_body("\n".join(lines)).split())
 
 
 def private_hits(flow: FlowDir, text: str) -> Tuple[str, ...]:
     """Ids of steps (whatever their status) and inherited results whose stored result occurs in text. A result
-    counts when its whitespace-normalised form (12 or more characters) occurs in text, or when its canonical form
+    counts when its whitespace-normalised form (MIN_LEAK_CHARS or more) occurs in text, or when its canonical form
     (see _canonical) does, so a result that the outgoing rewrites reword is still caught."""
     norm_text = " ".join(text.split())
     canon_text = _canonical(text)
 
     def found(result: str) -> bool:
         norm = " ".join(result.split())
-        if len(norm) < 12:
+        if len(norm) < MIN_LEAK_CHARS:
             return False
         if norm in norm_text:
             return True
@@ -915,12 +1036,17 @@ def claude_prompt(flow: FlowDir, step_id: str) -> str:
     return "\n".join(lines)
 
 
-def check_actor(env: Mapping[str, str], action: Literal["done", "drop", "reopen", "confirm"], *,
-                confirmed: bool = False) -> Literal["person", "claude_session"]:
+def check_actor(env: Mapping[str, str], action: str, *, confirmed: bool = False) -> Via:
+    """Who is acting. "person" from a plain terminal; "claude_session" only for `done` with confirmed=True inside a
+    Claude session. StepError (with what to do next) under a flow3 role, or in a Claude session otherwise. Only
+    `done` has a confirmed path; every other action in a Claude session is told to be run by the person."""
     if env.get("FLOW3_ROLE"):
         raise StepError(f"'step {action}' can't run under a flow3 role. Run it yourself.")
     if env.get("CLAUDECODE"):
         if action == "done" and confirmed:
             return "claude_session"
-        raise StepError(f"'step {action}' can't run in a Claude session. Run it yourself, or use step done --confirmed after a clear yes.")
+        if action == "done":
+            raise StepError("'step done' can't run in a Claude session without a yes. Ask the user to confirm this step "
+                            "is done and what will be recorded, then run it again with --confirmed.")
+        raise StepError(f"'step {action}' can't run in a Claude session. Run it yourself.")
     return "person"

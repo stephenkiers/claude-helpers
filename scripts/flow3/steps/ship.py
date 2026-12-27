@@ -6,6 +6,7 @@ the fallback, so shipping never fails for want of prose. A re-ship after a send-
 already exists and reuses it.
 """
 
+import time
 from typing import Any, Dict, List, Optional, Set
 
 from scripts.flow3 import finding_summary, gitops, heal, human_steps, prompts, questions, record, schemas, ticket_metrics
@@ -202,8 +203,9 @@ def _refresh_steps(ctx: Ctx) -> None:
     Read the issue again and add its new checklist steps, so they show at the merge gate. A failed read, or a
     record that cannot be read, changes nothing: the store is left as it is and the merge line checks again.
     """
+    fetched_at = time.time()  # before the read, so the stale-read guard works
     try:
-        human_steps.sync(ctx.flow, ctx.provider.get_issue(ctx.issue))
+        human_steps.sync(ctx.flow, ctx.provider.get_issue(ctx.issue), fetched_at=fetched_at)
     except Exception as exc:  # noqa: BLE001 - a refresh never fails the ship
         ctx.flow.event("human_steps_sync_failed", reason=str(exc)[:300])
 

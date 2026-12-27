@@ -18,6 +18,7 @@ from scripts.flow3 import (checks, config, finding_dedupe, finding_summary, gate
                            mainsweep, mustdo, north_star, panel_decided, record, repoconfig, ticket_metrics)
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import BaseMoved, ProviderError
+from scripts.flow3.steps import common
 from scripts.flow3.types import FlowStop, StageResult
 from scripts.testctl import guard as test_guard
 from scripts.workflow import check_queue, merge_line
@@ -540,22 +541,28 @@ class _StepsOpen(Exception):
     """Raised inside the merge line when a before-merge human step is open. run turns it into a stage result."""
 
 
-def _steps_gate(ctx: Ctx) -> None:
+def _steps_gate(ctx: Ctx, *, final: bool = True) -> None:
     """
     Read the issue again, sync its checklist, and park on the before-merge gate. Raises _StepsOpen when any step is
-    open. A failed issue read or a corrupt record stops the merge as a resumable environment stop.
+    open. A failed issue read stops the merge as a resumable environment stop; a corrupt record stops it too, but
+    waits for a person to fix the record (a resume would repeat it).
+
+    With final=False the gate is only read: it parks when something blocks, and never records the gate as passed,
+    so a step added during the long check stays answerable. The call just before the merge (final=True) records it.
     """
+    fetched_at = time.time()  # before the read, as the CLI does: the stale-read guard compares against it
     try:
         issue = ctx.provider.get_issue(ctx.issue)
     except Exception as exc:
         raise FlowStop("environment", "could not check the checklist: issue #%d could not be read (%s); nothing was "
-                       "merged" % (ctx.issue, exc), tried=["read issue #%d from the provider" % ctx.issue])
-    try:
-        human_steps.sync(ctx.flow, issue)
-        blocks = human_steps.enter_gate(ctx.flow, "before_merge")
-    except human_steps.StepError as exc:
-        raise FlowStop("environment", "the human steps record for this ticket is corrupt, so no gate can pass: %s"
-                       % exc, tried=["read the human steps record"])
+                       "merged" % (ctx.issue, exc), tried=["read issue #%d from the provider" % ctx.issue],
+                       resumable=True)
+    common.guard(human_steps.sync, ctx.flow, issue, fetched_at=fetched_at)
+    if not final:
+        book = common.guard(human_steps.load, ctx.flow)
+        if not human_steps.blocking(book.steps, "before_merge", steps_only=book.steps_only) and book.proposal is None:
+            return
+    blocks = common.guard(human_steps.enter_gate, ctx.flow, "before_merge")
     if blocks:
         record.journal(ctx.flow, "Merge is off: %d step(s) left for you: %s." % (
             len(blocks), "; ".join(s.text for s in blocks)))
@@ -577,7 +584,7 @@ def _clear_merge_passed(ctx: Ctx) -> None:
 def _merge_locked(ctx: Ctx) -> Optional[Dict[str, Any]]:
     """Merge the PR. None means nothing was merged because the branch left the approved head."""
     _clear_merge_passed(ctx)  # a merge run that was killed may have left the gate marked passed
-    _steps_gate(ctx)
+    _steps_gate(ctx, final=False)  # read-only: the gate is recorded passed only just before the merge
     wt = ctx.worktree
     branch = str(ctx.flow.get("branch"))
     ship = ctx.flow.data("ship")
@@ -587,6 +594,8 @@ def _merge_locked(ctx: Ctx) -> Optional[Dict[str, Any]]:
     title = str(ship.get("title") or ctx.flow.get("title") or "Issue #%d" % ctx.issue)
     attempts = 0
     for attempts in range(1, config.MAX_MERGE_ATTEMPTS + 1):
+        if attempts > 1:
+            _clear_merge_passed(ctx)  # the last attempt's pass does not cover this attempt's check
         if _head_moved(ctx):  # before sync_base, which moves HEAD itself
             return None
         if heal.sync_base(ctx):
@@ -725,6 +734,12 @@ def run(ctx: Ctx) -> StageResult:
                     record.journal(ctx.flow, "Main was not marked verified: %s." % exc)
             else:
                 record.journal(ctx.flow, "Main was not marked verified: the new base sha is unknown.")
+        try:
+            from scripts.flow3.steps import plan_split_step  # lazy: the split step is not needed to merge
+            if plan_split_step.purge_results(ctx.repo, ctx.issue):
+                record.journal(ctx.flow, "The parent's pasted results kept for this ticket were deleted after the merge.")
+        except Exception:  # noqa: BLE001 - housekeeping never fails a merge
+            pass
         mainsweep.start_if_due(ctx)  # the regression sweep every check.sweep_every merges; never raises (#792)
         warnings = _post_merge(ctx, wt, branch, str(won["head"]))
         ctx.flow.set_data("merge", {"attempts": won["attempts"], "merged": True, "merged_sha": merged_sha,

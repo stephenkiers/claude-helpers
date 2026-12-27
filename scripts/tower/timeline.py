@@ -67,18 +67,6 @@ def in_state_secs(repo: str, flow: dict[str, Any], now: datetime) -> float:
     return max(0.0, (now - start).total_seconds())
 
 
-def wait_label(row: dict[str, Any]) -> Optional[str]:
-    """'waiting on you' for a flow parked on its human steps (open steps on its row), else None."""
-    if row.get("status") == "waiting_human" and int(row.get("steps_open") or 0) > 0:
-        return "waiting on you"
-    return None
-
-
-def dependant_label(issue: int) -> str:
-    """The wait shown on a ticket that needs a ticket parked on its human steps."""
-    return "waiting on #%d: your steps" % issue
-
-
 def is_stale(row: dict[str, Any], now: datetime, cfg: Optional[dict[str, Any]]) -> bool:
     """Waiting on the human past stale.waiting_hours (default 12), or running with no live process."""
     status = row.get("status")

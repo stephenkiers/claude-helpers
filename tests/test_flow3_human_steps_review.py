@@ -189,6 +189,18 @@ def results_stay_private():
     carried = plan_split_step._parent_results(SimpleNamespace(flow=child))
     check("a nested split carries inherited results on", [e["parent"] for e in carried] == [7, 3], carried)
 
+    (folder / "63.json").write_text("{not json")
+    broken = new_flow(63, "Own step")
+    check("an unreadable inherited file leaves a note",
+          any("Could not read the results carried over" in n for n in hs.load(broken).notes), hs.load(broken).notes)
+
+    long_body = "Wire up payments.\n\n## Human steps\n- [ ] Create the project\n" + "x" * (hs.MAX_TICKET + 50)
+    big = FlowDir.create("proj", 64, "Errand ticket", TMP / "proj")
+    hs.sync(big, issue(64, long_body))
+    stored = hs._raw(big)[2]
+    check("over-long ticket text is cut to the limit with a note",
+          len(stored) <= hs.MAX_TICKET and stored.endswith(hs.TRUNCATED_NOTE), (len(stored), stored[-60:]))
+
 
 def splitting():
     flow = new_flow(70, "Create the project\n  Bring back: the ID", "Turn on billing (before merge)",
@@ -236,7 +248,7 @@ def the_check():
     suitability.heal.call = fake_call
     try:
         judged = suitability.judge(SimpleNamespace(repo_root=ROOT), "Ticket", False,
-                                   note=suitability.note_for(issue(80, checklist("One", "Two"))))
+                                   listed=suitability.listed_count(issue(80, checklist("One", "Two"))))
     finally:
         suitability.heal.call = real
     check("the judge is told how many steps are listed",
@@ -316,7 +328,7 @@ def dont_build_then_run_anyway():
     flow, ids = two_open_steps(141)
     sha = "text-1"
     ctx = SimpleNamespace(flow=flow)
-    hs.propose(flow, [], preselect_build=False, text_sha=sha)
+    hs.propose(flow, [], preselect_build=False, text_sha=suitability.steps_sha(issue(141, "")))  # the panel's own fingerprint
     hs.confirm(flow, [], "dont_build")
     suitability.write(flow, {"state": "overridden", "verdict": "not_fit", "ticket_kind": None, "reason": "",
                              "steps": [], "more": False, "text_sha": sha, "override_sha": sha})

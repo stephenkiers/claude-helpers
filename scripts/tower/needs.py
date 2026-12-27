@@ -38,8 +38,8 @@ from .util import parse_iso
 # Within one ticket the most actionable item wins.
 _KIND_SOURCE = (("merge_gates", "merge_gate"), ("questions", "question"), ("stops", "stop"),
                 ("human_steps", "human_steps"))
-# Kinds whose entry carries the steps view (the merge gate too, when its flow has steps).
-_STEPS_KINDS = ("merge_gate", "human_steps")
+# Kinds whose entry carries the steps view (the merge gate and a stop too, when their flow has steps).
+_STEPS_KINDS = ("merge_gate", "human_steps", "stop")
 
 
 _parse = parse_iso

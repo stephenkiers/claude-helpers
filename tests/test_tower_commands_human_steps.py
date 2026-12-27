@@ -156,4 +156,62 @@ for label, text in (
     commands.claim_one(repo)
     check_clean("rejecting %s" % label, repo, "abc123", "rejected")
 
+# --- F25: tab and carriage return are accepted as the CLI accepts them; other control characters are not ---
+for kind, key, extra in (("step_done", "result", {}), ("step_drop", "reason", {"outcome": "finished"})):
+    accepted(kind, dict(VALID[kind], **{key: "col1\tcol2\r\nline two"}))
+    for bad in ("a\x00b", "a\x1bb", "a\x0cb", "a\x7fb"):
+        repo = fresh()
+        try:
+            commands.submit(repo, kind, dict(VALID[kind], **{key: bad}))
+            refused = False
+        except ValueError:
+            refused = True
+        h.test_result("%s %s with %r is refused" % (kind, key, bad), refused and files_under(repo) == [])
+
+# --- F32: the limits are exact (at the limit accepted, one over refused) ---
+accepted("step_done", dict(VALID["step_done"], result="x" * human_steps.MAX_RESULT))
+repo = fresh()
+try:
+    commands.submit(repo, "step_done", dict(VALID["step_done"], result="x" * (human_steps.MAX_RESULT + 1)))
+    refused = False
+except ValueError as exc:
+    refused = "not accepted" in str(exc)
+h.test_result("a result one over MAX_RESULT is refused, nothing written", refused and files_under(repo) == [])
+ids = [human_steps.step_id("Step %d" % i, "", "before_build") for i in range(commands.STEP_KEEP_MAX + 1)]
+accepted("step_confirm", dict(VALID["step_confirm"], keep=ids[:commands.STEP_KEEP_MAX]))
+repo = fresh()
+try:
+    commands.submit(repo, "step_confirm", dict(VALID["step_confirm"], keep=ids))
+    refused = False
+except ValueError:
+    refused = True
+h.test_result("keeping one more than STEP_KEEP_MAX steps is refused", refused and files_under(repo) == [])
+
+# --- F40: a temp file left by a killed write is swept, and a leftover never lends its mode to a new write ---
+import stat  # noqa: E402
+import time  # noqa: E402
+repo = fresh()
+cdir = HOME / repo / "commands"
+cdir.mkdir(parents=True)
+old_tmp = cdir / ".00000000000000000001-abc123.json.tmp"
+old_tmp.write_text(MARK)
+os.chmod(old_tmp, 0o644)
+new_tmp = cdir / ".00000000000000000002-def456.json.tmp"
+new_tmp.write_text("fresh")
+os.utime(old_tmp, (time.time() - 3600, time.time() - 3600))
+commands.recover_running(repo)
+h.test_result("recover_running removes a stale temp file and keeps a fresh one",
+              not old_tmp.exists() and new_tmp.exists())
+repo = fresh()
+cdir = HOME / repo / "commands"
+cdir.mkdir(parents=True)
+target = cdir / "00000000000000000003-aaa111.json"
+leftover = cdir / (".00000000000000000003-aaa111.json.tmp")
+leftover.write_text("old leftover")
+os.chmod(leftover, 0o666)
+commands._write_private(target, {"id": "aaa111", "kind": "step_done", "payload": {}, "ts": 3})
+h.test_result("a write over a leftover temp file ends 0600 and without the leftover's content",
+              stat.S_IMODE(target.stat().st_mode) == 0o600 and "old leftover" not in target.read_text()
+              and not leftover.exists())
+
 h.summarize_and_exit()

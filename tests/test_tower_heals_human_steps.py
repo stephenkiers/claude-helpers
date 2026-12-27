@@ -163,7 +163,65 @@ def failed_read_stops_nothing():
           gw.issues("resume") == [4] and gw.issues("drive_answered") == [3], gw.calls)
 
 
-for scenario in (ready_flows_are_sent_on, checklists_are_read_again, failed_read_stops_nothing):
+def steps_refresh_is_limited_and_backs_off():
+    # F32: at most STEP_SYNC_MAX reads per run, longest waiting first.
+    repo, gw = "limit", Gateway()
+    n = heals.STEP_SYNC_MAX + 2
+    for i in range(1, n + 1):
+        parked_flow(repo, i, "Create the cloud project")
+    t = now()
+    heal(repo, gw, range(1, n + 1), t)
+    check("F32 no more than STEP_SYNC_MAX checklists are read in one run",
+          len(gw.issues("step_sync")) == heals.STEP_SYNC_MAX, gw.calls)
+    heal(repo, gw, range(1, n + 1), t + timedelta(seconds=1))
+    check("F32 the flows not yet read go next, so every flow is read once",
+          sorted(gw.issues("step_sync")) == list(range(1, n + 1)), gw.calls)
+
+    # F14/F19/F31: an unchanged checklist is read at the base interval, then the interval doubles.
+    repo, gw = "backoff", Gateway()
+    flow = parked_flow(repo, 1, "Create the cloud project", "Register the domain")
+    base = heals.STEP_SYNC_SECS
+    t = now()
+    heal(repo, gw, [1], t)                                   # first read
+    heal(repo, gw, [1], t + timedelta(seconds=base + 1))      # same signature: waits base, read (n becomes 1)
+    reads = len(gw.issues("step_sync"))
+    heal(repo, gw, [1], t + timedelta(seconds=base + 1 + base + 1))
+    check("F14 after a read that changed nothing, the next one waits twice as long",
+          len(gw.issues("step_sync")) == reads == 2, gw.calls)
+    heal(repo, gw, [1], t + timedelta(seconds=base + 1 + 2 * base + 1))
+    check("F14 and then is read once the doubled interval has passed", len(gw.issues("step_sync")) == 3, gw.calls)
+    # the checklist changes (a step is done): back to the base interval
+    hs.complete(flow, hs.load(flow).steps[0].id, None, now=now().isoformat())
+    t2 = t + timedelta(seconds=10 * base)
+    heal(repo, gw, [1], t2)
+    heal(repo, gw, [1], t2 + timedelta(seconds=base + 1))
+    check("F14 a changed checklist resets the interval to the base", len(gw.issues("step_sync")) == 5, gw.calls)
+    kept = heals._load(repo)
+    check("F45 heals.json keeps the backoff and never a written-and-unread step_failed",
+          "step_backoff" in kept and "step_failed" not in kept, sorted(kept))
+
+
+def send_on_waits_its_grace_and_stalls_once():
+    repo, gw = "grace", Gateway()
+    parked_flow(repo, 1, "Create the cloud project", done=1)
+    t = now()
+    heal(repo, gw, [1], t)
+    check("F19 a flow ready just now is not sent on before the first-attempt grace", gw.issues("drive_answered") == [],
+          gw.calls)
+    later = t + timedelta(seconds=heals.ANSWERED_GRACE_SECS + 5)
+    heal(repo, gw, [1], later)
+    check("F19 it is sent on once the grace has passed", gw.issues("drive_answered") == [1], gw.calls)
+    step = later
+    for _ in range(heals.MAX_ANSWERED + 2):
+        step += timedelta(seconds=heals.ANSWERED_GRACE_SECS + 5)
+        heal(repo, gw, [1], step)
+    check("F31 it is sent on at most MAX_ANSWERED times", len(gw.issues("drive_answered")) == heals.MAX_ANSWERED,
+          gw.calls)
+    check("F31 and is then listed stalled exactly once", heals._load(repo).get("stalled") == [1], heals._load(repo))
+
+
+for scenario in (ready_flows_are_sent_on, checklists_are_read_again, failed_read_stops_nothing,
+                 steps_refresh_is_limited_and_backs_off, send_on_waits_its_grace_and_stalls_once):
     try:
         scenario()
     except Exception as exc:  # report a crash as a failure and still run the other scenarios

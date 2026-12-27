@@ -49,7 +49,7 @@ BUILD = suitability.Judgement("fit", "build", "Because.", (), "")
 ERRAND = suitability.Judgement("not_fit", "human_action", "Because.", (), "")
 UNSURE = suitability.Judgement("unsure", None, "Because.", (), "model")
 ANSWER = [BUILD]
-suitability.judge = lambda ctx, text, truncated, note="": ANSWER[0]
+suitability.judge = lambda ctx, text, truncated, note="", listed=0: ANSWER[0]
 
 FETCHES = []
 _real_fetch = gitops.fetch
@@ -190,9 +190,52 @@ def test_steps_only_tickets():
     result = run(n)
     h.test_result("T18 all dropped as not_happening stops without closing",
                   isinstance(result, FlowStop) and not closed(n) and not flow(n).get("worktree"), result)
+    h.test_result("F66 that stop is a human stop, says no step was done, and is not resumable",
+                  isinstance(result, FlowStop) and result.cls == "human" and not result.resumable
+                  and "no step was done" in result.reason, result)
 
 
-for scenario in (test_building_tickets, test_steps_only_tickets):
+def comment_on(n):
+    """Leave a comment on the ticket: its title and body stay the same."""
+    import json
+    (ISSUES / ("%d.comments.json" % n)).write_text(json.dumps([
+        {"author": "someone", "association": "owner", "created": "2026-12-26T11:00:00Z", "body": "Any news on this?"}]))
+
+
+def test_a_comment_does_not_undo_an_answer():
+    # F11: the panel's fingerprint is the title and body only.
+    n = confirmed(CHECKLIST, "steps_only")
+    comment_on(n)
+    finish(n)
+    result = run(n)
+    h.test_result("F11 a new comment does not ask the steps-only question again",
+                  not panel(n) and getattr(result, "kind", "") == "done" and result.info.get("steps_only") is True,
+                  result)
+
+    n = ticket(WITH_TEXT, ERRAND)
+    run(n)
+    hs.confirm(flow(n), [], "dont_build")
+    comment_on(n)
+    result = run(n)
+    h.test_result("F11 a new comment does not clear 'dont_build' (still a turned-down ticket)",
+                  getattr(result, "cls", "") == "not_fit" and hs.load(flow(n)).build == "dont_build", result)
+
+    n = ticket(WITH_TEXT, ERRAND)
+    run(n)
+    hs.confirm(flow(n), [], "build")
+    comment_on(n)
+    result = run(n)
+    h.test_result("F11 a new comment does not show the panel again after 'build'",
+                  waits(n, result) and not panel(n), result)
+
+    n = confirmed(CHECKLIST, "steps_only")
+    path = ISSUES / ("%d.md" % n)
+    path.write_text(path.read_text().replace("## Human steps", "A new line in the body.\n\n## Human steps"))
+    run(n)
+    h.test_result("F11 a changed body still asks again", panel(n))
+
+
+for scenario in (test_building_tickets, test_steps_only_tickets, test_a_comment_does_not_undo_an_answer):
     try:
         scenario()
     except Exception as exc:  # report a crash as a failure and still run the other scenario

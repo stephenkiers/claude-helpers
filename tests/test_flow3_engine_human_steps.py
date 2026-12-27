@@ -87,7 +87,51 @@ def test_resume_with_open_steps() -> None:
                   calls == [] and flow.flow_state().status == "waiting_human", str(calls))
 
 
-for scenario in (test_last_step_done_while_parking, test_resume_with_open_steps):
+def test_resume_commit_on_ready_park() -> None:
+    flow = new_flow(3, "Create the cloud project")
+    calls: List[str] = []
+    fakes = stages(calls, lambda f: None)
+    engine.run_flow(flow, Event("start"), fakes, lambda f: f)
+    hs.complete(flow, hs.load(flow).steps[0].id, None, now=NOW)
+    calls.clear()
+    try:
+        engine.run_flow(flow, Event("resume", commit=True), fakes, lambda f: f)
+        message = ""
+    except engine.ResumeRefused as exc:
+        message = str(exc)
+    h.test_result("F18 a resume with --commit on a parked flow with all steps done is refused, not made plain",
+                  bool(message) and calls == [] and flow.flow_state().status == "waiting_human",
+                  "%s %s" % (message, calls))
+    engine.run_flow(flow, Event("resume"), fakes, lambda f: f)
+    h.test_result("F18 a plain resume on the same flow still carries on", "plan" in calls, str(calls))
+
+
+def test_step_done_after_the_park_check() -> None:
+    flow = new_flow(4, "Create the cloud project")
+    calls: List[str] = []
+    fakes = stages(calls, lambda f: None)
+    real = engine._run_flow
+    runs: List[str] = []
+
+    def late_done(f: FlowDir, *a: Any, **k: Any) -> Any:
+        """The run ends parked, then the step is finished before the run lock is let go (the lost wakeup)."""
+        action = real(f, *a, **k)
+        if not runs:
+            hs.complete(f, hs.load(f).steps[0].id, None, now=NOW)
+        runs.append(action.kind)
+        return action
+
+    engine._run_flow = late_done  # type: ignore[assignment]
+    try:
+        engine.run_flow(flow, Event("start"), fakes, lambda f: f)
+    finally:
+        engine._run_flow = real  # type: ignore[assignment]
+    h.test_result("F49 a step finished after the park-time check still wakes the flow",
+                  "plan" in calls and flow.flow_state().stage == "plan", "%s %s" % (calls, flow.flow_state()))
+
+
+for scenario in (test_last_step_done_while_parking, test_resume_with_open_steps, test_resume_commit_on_ready_park,
+                 test_step_done_after_the_park_check):
     try:
         scenario()
     except Exception as exc:  # report a crash as a failure and still run the other scenario

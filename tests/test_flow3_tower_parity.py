@@ -156,7 +156,8 @@ EXPECTED_STOPS = [scored(item("6-stopped", 6, "implement", ts(5), cls="runner", 
                               # stop's own card (None: this stop.json has none)
                               commits_since=None, copy=stop_copy.describe("runner", "the call failed"),
                               actions=stop_actions.actions_for("runner", "the call failed"), card=None, made_at="",
-                              recheck=None, flow_dir=str(TMP / "home" / REPO / "6-stopped")), 242)]
+                              recheck=None, flow_dir=str(TMP / "home" / REPO / "6-stopped"),
+                              steps=None), 242)]  # #1292 a stopped card carries its human steps (none here)
 
 h = Harness("Flow v3 and Tower parity")
 

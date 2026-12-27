@@ -202,6 +202,16 @@ def t23_ticket_changes():
                   rc == 0 and got == old, "%s %s" % (got, out))
     check("T23 no run starts", not runs, runs)
 
+    issues.edit_issue_body(2, body_of("Turn on billing (before merge)", "Sign the form (before merge)",
+                                      "Order the card (before merge)", "Book the call (before merge)",
+                                      "Added after the list"))
+    stored = hs.load(gated)
+    rc, out = step("list", 2, "--no-refresh")
+    check("T23 list --no-refresh reads no issue and changes nothing",
+          rc == 0 and hs.load(gated) == stored and "Added after the list" not in out, out)
+    rc, out = step("list", 2)
+    check("T23 plain list still refreshes", "Added after the list" in out, out)
+
     issues.edit_issue_body(1, bodies[0] + "- [ ] Never seen\n")
     (origin / "flow3" / "issues" / "1.md").rename(TMP / "1.md.away")
     before = hs.load(parked)
@@ -212,7 +222,116 @@ def t23_ticket_changes():
           all(s.text in out for s in before.steps) and hs.load(parked) == before and not runs, out)
 
 
-for test in (t21_done, t21_together, t22_claude_session, t23_ticket_changes):
+class _Pipe(io.StringIO):
+    """A stdin that remembers whether anything read it, and can pose as a terminal."""
+
+    def __init__(self, text="", tty=False):
+        super().__init__(text)
+        self.tty, self.reads = tty, 0
+
+    def isatty(self):
+        return self.tty
+
+    def read(self, *args):
+        self.reads += 1
+        return super().read(*args)
+
+    def readline(self, *args):
+        self.reads += 1
+        return super().readline(*args)
+
+
+def step_with(stdin, *argv):
+    out, old = io.StringIO(), sys.stdin
+    sys.stdin = stdin
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rc = invoke(*argv)
+    finally:
+        sys.stdin = old
+    return rc, out.getvalue()
+
+
+def journal_of(flow):
+    path = flow.path / "journal.md"
+    return path.read_text() if path.exists() else ""
+
+
+def t24_repeat_lock_and_output():
+    flow, ids = new_flow(31, "Create the project\n  Bring back: the project ID", "Pay (before merge)\n  Bring back: the receipt")
+    park(flow)
+    runs.clear()
+    rc, out = step("done", 31, ids[0], stdin=RESULT + "\n")
+    check("T24 done prints where the result goes", rc == 0 and hs.RESULT_SCOPE in out, out)
+    journal = journal_of(flow)
+    check("T24 the journal names the step and who, never the result",
+          "Human step %s done by a person" % ids[0] in journal and RESULT not in journal, journal)
+    check("T24 no event holds the result", RESULT not in (flow.path / "events.jsonl").read_text())
+
+    pipe = _Pipe("a corrected result\n")
+    rc, out = step_with(pipe, "done", 31, ids[0])
+    check("T24 a repeated done is refused, with the reopen hint", rc != 0 and "already done" in out and "reopen" in out, out)
+    check("T24 it decided before reading stdin", pipe.reads == 0, pipe.reads)
+    check("T24 the first result is kept", (hs.load(flow).steps[0].result or "").strip() == RESULT)
+    rc, out = step("reopen", 31, ids[0])
+    check("T24 reopen is journaled", rc == 0 and "Human step %s reopened" % ids[0] in journal_of(flow), out)
+    rc, out = step("done", 31, ids[0], stdin="the corrected result\n")
+    check("T24 reopen then done replaces it", rc == 0 and "corrected" in (hs.load(flow).steps[0].result or ""), out)
+
+    pipe = _Pipe("receipt-7777777\n")
+    rc, out = step_with(pipe, "done", 31, ids[1])
+    check("T24 a before-merge step is refused before the build", rc != 0 and hs.LOCKED_MESSAGE in out, out)
+    check("T24 the lock decided before reading stdin", pipe.reads == 0 and hs.load(flow).steps[1].status == "open")
+    rc, out = step("drop", 31, ids[1], "--reason", "paid another way")
+    check("T24 a locked step can be dropped", rc == 0 and hs.load(flow).steps[1].status == "dropped", out)
+    check("T24 the drop is journaled with the reason", "dropped by a person: paid another way" in journal_of(flow))
+
+    flow, ids = new_flow(32, "Create the project\n  Bring back: the project ID")
+    hs.propose(flow, [], preselect_build=False, text_sha="sha-s")
+    hs.confirm(flow, [], "steps_only")
+    rc, out = step("done", 32, ids[0], stdin=RESULT + "\n")
+    check("T24 a steps-only ticket says nothing will use the result",
+          rc == 0 and hs.RESULT_SCOPE_STEPS_ONLY in out and hs.RESULT_SCOPE not in out, out)
+
+
+def t25_terminal_paste_and_text():
+    flow, ids = new_flow(33, "Create the project\n  Bring back: the project ID")
+    park(flow)
+    pipe = _Pipe("line one\n\nline three\n", tty=True)
+    rc, out = step_with(pipe, "done", 33, ids[0])
+    check("T25 a terminal paste ends at end of input, keeping a blank line",
+          rc == 0 and hs.load(flow).steps[0].result == "line one\n\nline three", (out, hs.load(flow).steps[0].result))
+    check("T25 the prompt says where it goes", hs.RESULT_SCOPE in out and "Ctrl-D" in out, out)
+
+    flow, ids = new_flow(34, "Create it\n  Bring back: the ID")
+    park(flow)
+    rc, out = step_with(_Pipe("\n\n", tty=True), "done", 34, ids[0])
+    check("T25 an empty terminal paste marks nothing", rc != 0 and statuses(flow) == ["open"], out)
+
+    flow, ids = new_flow(35, "Open the \x1b[31mred\x1b[0m door")
+    stored_text = hs.load(flow).steps[0].text
+    rc, out = step("list", 35)
+    check("T25 control characters in a step never reach the terminal",
+          "\x1b" in stored_text and "\x1b" not in out and "red" in out, repr((stored_text, out)))
+
+    flow = FlowDir.create("repo-h", 36, "Errand ticket", TMP / "repo-h")
+    hs.sync(flow, provider.Issue(number=36, title="Errand ticket", body="x\n\n## Human steps\njust some words\n",
+                                 state="open", depends_on=()))
+    rc, out = step("list", 36, "--no-refresh")
+    check("T25 notes print even when there are no steps", "Note:" in out and "just some words" in out, out)
+
+    with env("CLAUDECODE", "1"):
+        flow, ids = new_flow(37, "Sign the form")
+        rc, out = step("done", 37, ids[0])
+        check("T25 a Claude session is told to ask the user first", rc != 0 and "Ask the user" in out, out)
+        rc, out = step("drop", 37, ids[0], "--reason", "why")
+        check("T25 and is not offered --confirmed for drop", rc != 0 and "--confirmed" not in out, out)
+    rc, out = step("done", 37, "nope")
+    check("T25 an unknown step names the list command", rc != 0 and "step list" in out, out)
+
+
+for test in (t21_done, t21_together, t22_claude_session, t23_ticket_changes, t24_repeat_lock_and_output,
+             t25_terminal_paste_and_text):
     try:
         test()
     except Exception as exc:  # report a crash as a failure and still run the others

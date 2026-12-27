@@ -10,11 +10,13 @@ A steps-only ticket (confirmed on the panel as "Only these steps") never reaches
 no step is open, by closing its issue.
 """
 
-from typing import Any, Callable, Dict, List, Optional, Tuple, cast
+import time
+from typing import Any, Dict, List, Optional, Tuple, cast
 
 from scripts.flow3 import gitops, heal, human_steps, questions, record, suitability
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import Issue, ProviderError
+from scripts.flow3.steps import common
 from scripts.flow3.types import HUMAN_ANSWER, FlowStop, StageResult
 
 _DONE_STATES = ("closed", "merged")
@@ -47,18 +49,8 @@ def _check_dependencies(ctx: Ctx) -> Tuple[List[int], Issue]:
 
 # -- human steps ------------------------------------------------------------------------------
 
-def _corrupt(exc: Exception) -> FlowStop:
-    """A corrupt human-steps record never passes a gate: the stop names the record and waits for a person."""
-    return FlowStop("environment", "the human steps record for this ticket is corrupt, so no gate can pass: %s"
-                    % exc, tried=["read the human steps record"])
-
-
-def _guard(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-    """Call a human_steps function; a corrupt record becomes an environment stop, never a silent pass."""
-    try:
-        return fn(*args, **kwargs)
-    except human_steps.StepError as exc:
-        raise _corrupt(exc)
+_corrupt = common.corrupt
+_guard = common.guard
 
 
 # -- the suitability gate --------------------------------------------------------------------
@@ -122,7 +114,7 @@ def _park(ctx: Ctx, j: suitability.Judgement) -> StageResult:
     return StageResult("needs_human")
 
 
-def _act(ctx: Ctx, j: suitability.Judgement, text_sha: str, listed: int) -> Optional[StageResult]:
+def _act(ctx: Ctx, j: suitability.Judgement, issue: Issue, listed: int) -> Optional[StageResult]:
     """
     Carry out a verdict: None to continue, a stop for not_fit, a parked card for unsure or has_human_steps.
     The panel comes first: a ticket with listed or found steps to confirm is asked on the steps panel, not stopped.
@@ -130,8 +122,8 @@ def _act(ctx: Ctx, j: suitability.Judgement, text_sha: str, listed: int) -> Opti
     """
     found = [dict(s) for s in j.steps]
     if human_steps.needs_panel(j.verdict, j.ticket_kind, listed=listed, found=len(found), checklist_only=False):
-        _guard(human_steps.propose, ctx.flow, found, preselect_build=j.ticket_kind == "mixed", text_sha=text_sha,
-               more=j.more)
+        _guard(human_steps.propose, ctx.flow, found, preselect_build=j.ticket_kind == "mixed",
+               text_sha=suitability.steps_sha(issue), more=j.more)
         return None
     if j.verdict == "fit":
         return None
@@ -143,7 +135,7 @@ def _act(ctx: Ctx, j: suitability.Judgement, text_sha: str, listed: int) -> Opti
 
 def _fresh_check(ctx: Ctx, issue: Issue, text: str, truncated: bool, text_sha: str) -> suitability.Judgement:
     """One check on this text; the record is stored before the verdict is acted on."""
-    j = suitability.judge(ctx, text, truncated, note=suitability.note_for(issue))
+    j = suitability.judge(ctx, text, truncated, listed=suitability.listed_count(issue))
     suitability.write(ctx.flow, _record_of(text_sha, j, "judged"), cause=j.cause, error=j.error)
     return j
 
@@ -154,7 +146,7 @@ def _answered(ctx: Ctx, issue: Issue, rec: Dict[str, Any], text: str, truncated:
     if rec.get("text_sha") != text_sha:
         ctx.flow.event("suitability", note="answer discarded: ticket changed", text_sha=text_sha,
                        judged_sha=rec.get("text_sha"))
-        return _act(ctx, _fresh_check(ctx, issue, text, truncated, text_sha), text_sha, listed)
+        return _act(ctx, _fresh_check(ctx, issue, text, truncated, text_sha), issue, listed)
     option = str(getattr(answer, "option_id", "") or "")
     if option == BUILD:
         suitability.write(ctx.flow, dict(rec, state="overridden", override_sha=text_sha))
@@ -166,13 +158,13 @@ def _answered(ctx: Ctx, issue: Issue, rec: Dict[str, Any], text: str, truncated:
         raise FlowStop("not_fit", "Not something to run in flow3: you chose not to build this.")
     note = str(getattr(answer, "text", "") or "").strip() if not option else ""
     if not note:
-        return _act(ctx, _judgement_of(rec), text_sha, listed)  # no written answer: the card is asked again
-    j = suitability.judge(ctx, text, truncated, note=suitability.note_for(issue, note))
+        return _act(ctx, _judgement_of(rec), issue, listed)  # no written answer: the card is asked again
+    j = suitability.judge(ctx, text, truncated, note=note, listed=suitability.listed_count(issue))
     suitability.write(ctx.flow, _record_of(text_sha, j, "judged"), cause=j.cause, error=j.error)
     ctx.flow.event(HUMAN_ANSWER, stage="worktree", question=SUITABILITY_CARD, option="", note=note[:200])
     if j.verdict == "fit":
         return None
-    return _act(ctx, j, text_sha, listed)
+    return _act(ctx, j, issue, listed)
 
 
 def _suitability_gate(ctx: Ctx, issue: Issue, listed: int) -> Optional[StageResult]:
@@ -184,7 +176,7 @@ def _suitability_gate(ctx: Ctx, issue: Issue, listed: int) -> Optional[StageResu
     text, truncated = suitability.ticket_text(issue, ctx.cfg.comments_trust_org_members)
     text_sha = suitability.text_sha(text)
     if human_steps.checklist_only(issue.body or ""):
-        _guard(human_steps.propose, ctx.flow, [], preselect_build=False, text_sha=text_sha)
+        _guard(human_steps.propose, ctx.flow, [], preselect_build=False, text_sha=suitability.steps_sha(issue))
         return None
     rec = suitability.read(ctx.flow)
     if rec is None:
@@ -202,8 +194,8 @@ def _suitability_gate(ctx: Ctx, issue: Issue, listed: int) -> Optional[StageResu
     if state in ("judged", "declined") and rec.get("text_sha") == text_sha:
         if state == "declined":
             raise FlowStop("not_fit", "Not something to run in flow3: you chose not to build this.")
-        return _act(ctx, _judgement_of(rec), text_sha, listed)
-    return _act(ctx, _fresh_check(ctx, issue, text, truncated, text_sha), text_sha, listed)
+        return _act(ctx, _judgement_of(rec), issue, listed)
+    return _act(ctx, _fresh_check(ctx, issue, text, truncated, text_sha), issue, listed)
 
 
 # -- the steps gate ---------------------------------------------------------------------------
@@ -243,12 +235,17 @@ def _steps_gate(ctx: Ctx, issue: Issue, text_sha: str) -> Optional[StageResult]:
     """
     The human-steps gate before the worktree. None to continue to the fetch; needs_human while steps block or the
     panel waits; done for a steps-only ticket that is finished.
+
+    The panel's fingerprint (`suitability.steps_sha`) covers the title and body only (F11): a new comment does not make the panel ask again or clear
+    a "don't build" answer. `text_sha` is the suitability check's own fingerprint (comments included), used only for
+    the check's records.
     """
+    steps_sha = suitability.steps_sha(issue)
     book = _guard(human_steps.load, ctx.flow)
-    if book.steps_only and book.asked_sha != text_sha:
+    if book.steps_only and book.asked_sha != steps_sha:
         # The answer was given for other text: ask again for this text.
-        book = _guard(human_steps.propose, ctx.flow, [], preselect_build=False, text_sha=text_sha)
-    if book.build == DONT_BUILD and book.asked_sha == text_sha:
+        book = _guard(human_steps.propose, ctx.flow, [], preselect_build=False, text_sha=steps_sha)
+    if book.build == DONT_BUILD and book.asked_sha == steps_sha:
         rec = dict({"verdict": None, "ticket_kind": None, "reason": "", "steps": [], "override_sha": ""},
                    **(suitability.read(ctx.flow) or {}))
         if not (rec.get("state") == "overridden" and rec.get("override_sha") == text_sha):
@@ -279,8 +276,9 @@ def run(ctx: Ctx) -> StageResult:
     if done.get("base_check") in ("passed", "skipped") and ctx.flow.get("worktree"):
         return StageResult("done", {})
 
+    fetched_at = time.time()  # taken before the issue is read, so a stale read cannot overwrite a newer sync
     deps, issue = _check_dependencies(ctx)
-    _guard(human_steps.sync, ctx.flow, issue)  # adds newly listed steps; the gates below read the record again
+    _guard(human_steps.sync, ctx.flow, issue, fetched_at=fetched_at)  # adds newly listed steps; the gates below read the record again
     listed = len(human_steps.parse(issue.body or "")[0])
     parked = _suitability_gate(ctx, issue, listed)
     if parked is not None:

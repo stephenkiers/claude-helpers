@@ -10,6 +10,7 @@ import dataclasses
 import json
 import os
 import sys
+import threading
 import time
 import traceback
 from datetime import datetime, timezone
@@ -135,6 +136,9 @@ def _blocked_of(ctx: Any, stop: FlowStop) -> Optional[dict]:
 def _steps_names(steps: Sequence[Any]) -> str:
     """The open steps by id and text: never a result, which a step keeps only in the local flow data."""
     return _bounded("; ".join("%s (%s)" % (s.text, s.id) for s in steps))
+
+
+_LAST_RUN = threading.local()  # whether this thread's current run_flow already resumed on its own steps-ready check
 
 
 def _steps_ready(flow: FlowDir) -> bool:
@@ -810,7 +814,25 @@ def run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
 
     One process drives a flow at a time: a second caller gets `FlowBusy`. With `pin` (a driving process), the
     driver's code is loaded and its commit recorded under the lock before anything else (see _pin_driver).
+
+    A flow that ended parked on human steps is looked at once more after the run lock is let go: a step finished
+    after the park-time check but before the lock was released found the flow busy, and nothing else would wake it.
     """
+    _LAST_RUN.resumed = False
+    action = _run_flow_locked(flow, event, stages, build_ctx, pin)
+    # Not when the run already resumed on its own check: a flow that stays ready (a stage that parks again) is not looped.
+    if action.kind == "park" and not getattr(_LAST_RUN, "resumed", False) and _steps_ready(flow):
+        flow.event("human_steps_resumed", stage=flow.flow_state().stage, late=True)
+        try:
+            return _run_flow_locked(flow, Event("answered"), stages, build_ctx, pin)
+        except FlowBusy:
+            return action  # another process took the flow, and it is the one that carries on
+    return action
+
+
+def _run_flow_locked(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
+                     build_ctx: Callable[[FlowDir], Any], pin: bool) -> Action:
+    """run_flow's one run, under the run lock."""
     try:
         with contextlib.ExitStack() as locks:
             # A status viewer or a shutdown's liveness probe holds the lock for a moment: try again before refusing.
@@ -948,8 +970,10 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
         # gate, or while the merge stage runs, is then shipped again and asked about instead of merged unseen.
         expect = event.expect_head or record.merge_reference(flow)
         flow.set_data("merge_expect", {"head": expect} if expect else {})
-    if event.kind == "resume" and _steps_ready(flow):
-        # A flow parked on human steps whose blocking steps are all done: a plain resume acts as the answer.
+    if event.kind == "resume" and not event.commit and not event.release and _steps_ready(flow):
+        # A flow parked on human steps whose blocking steps are all done: a plain resume acts as the answer. A resume
+        # that asks for --commit or --release is not plain: it keeps its flags and goes through the resume refusals,
+        # so what it asked for is refused out loud and never dropped.
         event = Event("answered")
     if event.kind == "resume":
         if _dead_driver_possible(flow):
@@ -1136,6 +1160,7 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
                 # Parked, but the last blocking human step was done while this park was being written: resume now,
                 # or nothing would. Journaled without any step text or result.
                 steps_resumed = True
+                _LAST_RUN.resumed = True
                 record.journal(flow, "Human steps all done: resuming.")
                 flow.event("human_steps_resumed", stage=state.stage)
                 event = Event("answered")

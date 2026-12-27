@@ -68,4 +68,31 @@ except Exception as exc:  # noqa: BLE001
     H.test_result("T30: step_done passes the result on stdin only, without CLAUDECODE", False,
                   "%s: %s" % (type(exc).__name__, exc))
 
+
+def t_step_prompt_puts_positionals_after_dashdash() -> None:
+    """F21: a step id that reads as a flag cannot become an option, and the real parser reads the argv back."""
+    from scripts.flow3 import cli
+    calls: List[Tuple[Any, ...]] = []
+
+    def runner(argv: Any, stdin_bytes: Any, env: Any, timeout: Any, cwd: Any) -> Tuple[int, str, str]:
+        calls.append(argv)
+        return (0, "", "")
+
+    flow3cli.Gateway(dry_run=False, runner=runner).step_prompt("alpha", 12, STEP)
+    argv = calls[0]
+    assert "--" in argv and argv.index("--") < argv.index("12") < argv.index(STEP), argv
+    assert argv.index("--repo") < argv.index("--"), argv
+    parsed = cli._parser().parse_args(argv[3:])
+    assert parsed.issue == 12 and parsed.step_id == STEP and parsed.repo == "alpha", parsed
+    flow3cli.Gateway(dry_run=False, runner=runner).step_prompt("alpha", 12, "--help")
+    parsed = cli._parser().parse_args(calls[1][3:])
+    assert parsed.step_id == "--help", parsed  # read as the (refused) id, not as a flag
+
+
+try:
+    t_step_prompt_puts_positionals_after_dashdash()
+    H.test_result("F21: step prompt passes -- before the positionals", True)
+except Exception as exc:  # noqa: BLE001
+    H.test_result("F21: step prompt passes -- before the positionals", False, "%s: %s" % (type(exc).__name__, exc))
+
 H.summarize_and_exit()

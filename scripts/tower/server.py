@@ -798,7 +798,7 @@ class TowerApp:
         if not re.fullmatch(r"[1-9][0-9]{0,8}", issue):
             raise ApiError(400, "invalid issue")
         step = self._param(query, "step")
-        if not _ID_RE.match(step):
+        if not human_steps.STEP_ID_RE.fullmatch(step):
             raise ApiError(400, "invalid step id")
         # Reading a prompt changes nothing, so it runs for real even when Tower is a dry run.
         res = flow3cli.Gateway(dry_run=False).step_prompt(repo, int(issue), step)

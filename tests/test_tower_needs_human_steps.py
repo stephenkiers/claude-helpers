@@ -21,7 +21,7 @@ from _test_harness import Harness  # noqa: E402
 from scripts.flow3 import engine, human_steps as hs  # noqa: E402
 from scripts.flow3.provider import Issue  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
-from scripts.flow3.types import Event, FlowState, StageResult  # noqa: E402
+from scripts.flow3.types import Event, FlowState, FlowStop, StageResult  # noqa: E402
 from scripts.tower import needs, reader  # noqa: E402
 
 h = Harness("Tower needs-you: human steps")
@@ -71,7 +71,24 @@ def test_merge_gate_with_open_step() -> None:
     h.test_result("T28 a merge gate with an open step is one merge_gate entry carrying the steps", ok, str(got))
 
 
-for scenario in (test_parked_on_three_steps, test_merge_gate_with_open_step):
+def test_stopped_card_carries_steps() -> None:
+    """A stopped card shows the steps panel too; a stopped flow with no steps gets None."""
+    def failing(_f: FlowDir) -> StageResult:
+        raise FlowStop("check", "the check failed", resumable=True)
+
+    with_steps = new_flow("stopsteps", 3, "Create the cloud project", "Register the domain")
+    engine.run_flow(with_steps, Event("start"), {"worktree": failing}, lambda f: f)
+    got = [e for e in entries("stopsteps") if e["kind"] == "stop"]
+    steps = (got[0].get("steps") or {}).get("steps") or [] if got else []
+    h.test_result("a stopped flow with steps carries them on its entry", len(steps) == 2, str(got))
+
+    plain = FlowDir.create("stopplain", 4, "Plain ticket", _TMP / "stopplain")
+    engine.run_flow(plain, Event("start"), {"worktree": failing}, lambda f: f)
+    got = [e for e in entries("stopplain") if e["kind"] == "stop"]
+    h.test_result("a stopped flow without steps gets steps None", len(got) == 1 and got[0].get("steps") is None, str(got))
+
+
+for scenario in (test_parked_on_three_steps, test_merge_gate_with_open_step, test_stopped_card_carries_steps):
     try:
         scenario()
     except Exception as exc:  # report a crash as a failure and still run the other scenario

@@ -236,7 +236,7 @@ class Gateway:
         return self._step(args + ["--build=%s" % build])
 
     def step_prompt(self, repo: str, issue: int, step: str) -> Dict[str, Any]:
-        return self._step(["prompt", str(issue), step, "--repo", repo])
+        return self._step(["prompt", "--repo", repo, "--", str(issue), step])
 
     def step_sync(self, repo: str, issue: int) -> Dict[str, Any]:
         # Run inside the orchestrator tick, so it gets a short limit.

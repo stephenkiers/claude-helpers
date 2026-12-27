@@ -109,4 +109,123 @@ try:
 except Exception as exc:
     h.test_result("T26 raised", False, repr(exc))
 
+
+# ---- review fixes: F39 (cut keeps whole step lines), F1 (the chosen child must still match), F54 (results folder),
+# ---- F67/F68 (a corrupt record is a stop, not a crash) ----
+import os  # noqa: E402
+import stat  # noqa: E402
+
+from scripts.flow3 import context as _context, human_steps as _hs  # noqa: E402
+
+
+def f39_cut_keeps_whole_step_lines():
+    steps = "".join("- [ ] Step number %04d with some words in it\n" % i for i in range(3000))
+    big = "# T\n\n" + "x" * 70000 + "\n\n## Human steps\n" + steps
+    out = plan_split_step._cut(big)
+    section = _hs.split_body(out)[1]
+    lines = [ln for ln in section.split("\n") if ln.strip()]
+    h.test_result("F39: a body over the limit is cut to fit", len(out) <= plan_split.MAX_BODY, len(out))
+    h.test_result("F39: the steps section survives, from the first step, whole lines only",
+                  lines[0].startswith("- [ ] Step number 0000") and all(
+                      ln.startswith("- [ ] Step number ") and ln.endswith("in it") for ln in lines[:-1]), lines[:2])
+    h.test_result("F39: a cut section says that steps were left out", "more steps were left out" in lines[-1], lines[-1])
+    small = "# T\n\n## Human steps\n- [ ] One\n"
+    h.test_result("F39: a body within the limit is untouched", plan_split_step._cut(small) == small)
+
+
+def fixture_ctx(name):
+    box = Box(name)
+    external = repoconfig.external_config_file(box.clone)
+    external.parent.mkdir(parents=True, exist_ok=True)
+    external.write_text((box.clone / ".claude" / "flow.yaml").read_text())
+    issues = TMP / (name + "-origin.git") / "flow3" / "issues"
+    issues.mkdir(parents=True, exist_ok=True)
+    (issues / "1.md").write_text(BODY)
+    return box, _context.build(box.flow)
+
+
+def f1_chosen_child_must_still_match():
+    box, ctx = fixture_ctx("split-child")
+    saved = []
+    d = {"syn": {"status": "done", "plan": PLAN, "questions": []}}
+    st = plan_split_step._state(d)
+    st["proposal"] = {"tickets": [{"title": t} for t in TITLES]}
+    answers = {plan_split_step.HUMAN_CARD: Answer(question_id=plan_split_step.HUMAN_CARD, option_id="child-1",
+                                                  text="", source="human", reason="")}
+    plan_split_step.take_child_answer(ctx, d, answers, lambda dd: saved.append(1))
+    h.test_result("F1: the choice is kept with the ticket's title", st.get("human_child") == 1
+                  and st.get("human_child_title") == TITLES[1], repr(st))
+    for bad in ("child-9", "child--1", "child-x"):
+        d2 = {}
+        plan_split_step._state(d2)["proposal"] = {"tickets": [{"title": t} for t in TITLES]}
+        plan_split_step.take_child_answer(ctx, d2, {plan_split_step.HUMAN_CARD: Answer(
+            question_id=plan_split_step.HUMAN_CARD, option_id=bad, text="", source="human", reason="")}, lambda dd: None)
+        h.test_result("F1: an out-of-range or malformed choice %r is ignored" % bad,
+                      plan_split_step._state(d2).get("human_child") is None)
+    tickets = st["proposal"]["tickets"]
+    h.test_result("F1: a choice that still matches its ticket is used", plan_split_step._chosen_child(d, tickets) == 1)
+    st["proposal"]["tickets"] = [{"title": "Other"}, {"title": "Renamed"}, {"title": "Third"}]
+    try:
+        plan_split_step._chosen_child(d, st["proposal"]["tickets"])
+        refused = None
+    except FlowStop as exc:
+        refused = exc
+    h.test_result("F1: a choice whose ticket changed is refused, resumable", refused is not None and refused.resumable
+                  and refused.cls == "human", repr(refused))
+    plan_split_step._check_child(ctx, d, lambda dd: saved.append(2))
+    h.test_result("F1: _check_child forgets the choice so the card is asked again",
+                  st.get("human_child") is None and st.get("human_child_title") is None and 2 in saved, repr(st))
+    journal = (box.flow.path / "journal.md")
+    h.test_result("F1: and the journal says so", journal.is_file() and "no longer matches the split" in journal.read_text())
+
+
+def f54_results_folder_is_private_and_purged():
+    box, ctx = fixture_ctx("split-results")
+    plan_split_step._write_results(ctx, 7, [{"step": "s", "text": "t", "result": RESULT}])
+    folder = plan_split_step._results_dir(ctx.repo)
+    file = folder / "7.json"
+    h.test_result("F54: the results folder and the folder above it are 0700, the file 0600",
+                  stat.S_IMODE(folder.stat().st_mode) == 0o700 and stat.S_IMODE(folder.parent.stat().st_mode) == 0o700
+                  and stat.S_IMODE(file.stat().st_mode) == 0o600)
+    os.chmod(folder, 0o755)
+    plan_split_step._results_dir(ctx.repo)
+    h.test_result("F54: a folder made earlier with a wider mode is tightened", stat.S_IMODE(folder.stat().st_mode) == 0o700)
+    h.test_result("F54: purge_results removes the child's file", plan_split_step.purge_results(ctx.repo, 7)
+                  and not file.exists())
+    h.test_result("F54: purging again, or a name that is not there, is a quiet False",
+                  plan_split_step.purge_results(ctx.repo, 7) is False and plan_split_step.purge_results("", 7) is False)
+    plan_split_step._write_results(ctx, 8, [{"step": "s", "text": "t", "result": RESULT}])
+    plan_split_step.purge_results(ctx.repo, 7)
+    h.test_result("F54: another child's file is left alone", (folder / "8.json").is_file())
+
+
+def f67_corrupt_record_is_an_environment_stop():
+    box, ctx = fixture_ctx("split-corrupt")
+    _hs.sync(box.flow, ctx.provider.get_issue(1))
+
+    def corrupt(doc):
+        doc["data"][_hs.KEY]["steps"] = "garbage"
+
+    box.flow.update(corrupt)
+    for label, call in (("_open_before_merge", lambda: plan_split_step._open_before_merge(ctx)),
+                        ("_parent_results", lambda: plan_split_step._parent_results(ctx)),
+                        ("_without_results", lambda: plan_split_step._without_results(ctx, "text"))):
+        try:
+            call()
+            stop = None
+        except FlowStop as exc:
+            stop = exc
+        except Exception as exc:  # a raw StepError would be a crash
+            stop = exc
+        h.test_result("F67/F68: %s on a corrupt record is an environment stop, not resumable" % label,
+                      isinstance(stop, FlowStop) and stop.cls == "environment" and not stop.resumable, repr(stop))
+
+
+for scenario in (f39_cut_keeps_whole_step_lines, f1_chosen_child_must_still_match,
+                 f54_results_folder_is_private_and_purged, f67_corrupt_record_is_an_environment_stop):
+    try:
+        scenario()
+    except Exception as exc:
+        h.test_result(scenario.__name__, False, "%s: %s" % (type(exc).__name__, exc))
+
 h.summarize_and_exit()

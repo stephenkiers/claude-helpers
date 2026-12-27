@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from scripts.flow3 import hold as flow_hold
-from scripts.flow3 import budget_raise, human_steps, inbox, record, stop_actions, stop_card, stop_copy
+from scripts.flow3 import budget_raise, inbox, record, stop_actions, stop_card, stop_copy
 from scripts.flow3.state import FlowDir
 
 
@@ -137,7 +137,7 @@ def snapshot(repo: str) -> Dict[str, Any]:
             if row["repo"] and row["repo"] != repo:
                 continue
             item = inbox.item_for(flow, row, events)
-            view = human_steps.view(flow) or {}
+            view = inbox.steps_view(flow) or {}
         except Exception as exc:  # a bad flow must not hide the others
             out["flows"].append(inbox.unreadable_row(flow.name, repo, exc))
             continue

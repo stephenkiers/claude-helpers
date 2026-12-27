@@ -27,7 +27,8 @@ from scripts.flow3 import engine, human_steps as hs  # noqa: E402
 from scripts.flow3.provider import Issue  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import Event, StageResult  # noqa: E402
-from scripts.tower import commands, heals, needs, reader  # noqa: E402
+from scripts.tower import commands, flow3cli, heals, needs, reader  # noqa: E402
+from scripts.tower.orchestrator import Orchestrator  # noqa: E402
 
 h = Harness("Tower human steps: review fixes")
 
@@ -115,7 +116,60 @@ def put_away_says_why():
           got["can"] is False and "waiting on steps" in got["why"], got)
 
 
-for scenario in (repeated_step_ids, failed_refresh_stops_the_rest, resume_is_limited, put_away_says_why):
+def corrupt_record_is_named_not_hidden():
+    # F12: a corrupt human steps record shows as its own error, never as an unreadable flow or a bad state.json.
+    from scripts.flow3 import inbox
+    flow = FlowDir.create("corrupt-repo", 5, "Corrupt record", TMP)
+    hs.sync(flow, Issue(number=5, title="Corrupt record", body="## Human steps\n- [ ] Create the key\n", state="open", depends_on=()))
+
+    def corrupt(doc):
+        doc["data"][hs.KEY]["steps"] = "garbage"
+
+    flow.update(corrupt)
+    import dataclasses
+    flow.set_flow_state(dataclasses.replace(flow.flow_state(), status="waiting_human"))
+    snap = reader.snapshot("corrupt-repo")
+    rows = [r for r in snap["flows"] if r.get("issue") == 5]
+    check("the flow keeps its row (not an unreadable flow)",
+          len(rows) == 1 and not rows[0].get("unreadable") and rows[0].get("status") == "waiting_human", rows)
+    waiting = [i for i in snap["human_steps"] if i.get("issue") == 5]
+    err = str((waiting[0].get("steps") or {}).get("error")) if waiting else ""
+    check("it is listed as a steps item that names the human steps record",
+          len(waiting) == 1 and "human steps record" in err and not waiting[0].get("ready"), waiting)
+    check("the item says nothing about state.json", "state.json" not in err, err)
+    check("steps_view of a corrupt record is an error line, not an exception",
+          "human steps record" in str((inbox.steps_view(flow) or {}).get("error")))
+
+
+def step_prompt_checks_the_step_id():
+    # F21: the prompt endpoint takes only a real step id, so a leading dash never reaches the CLI.
+    from scripts.tower import server as tower_server
+    app = tower_server.TowerApp(8789, dist_dir=TMP / "nodist")
+    hdr = {"Host": "127.0.0.1:8789", "X-Tower-Token": app.token}
+    (TMP / "tower" / "prompt-repo").mkdir(parents=True, exist_ok=True)
+    (TMP / "tower" / "prompt-repo" / "control.json").write_text("{}")
+    for bad in ("--help", "-x", "abc", "ZZZZZZZZZZ", hs.step_id("a", "b", "before_build") + "-99999"):
+        status, _, body = app.handle("GET", "/api/step-prompt?repo=prompt-repo&issue=3&step=" + bad, hdr, b"")
+        check("step id %r is refused with 400 'invalid step id'" % bad,
+              status == 400 and b"invalid step id" in body, (status, body[:80]))
+
+
+def locked_step_refusal_reaches_the_receipt():
+    """Ruling 5: the before-merge lock is the CLI's refusal; Tower must show its words, not a bare exit code."""
+    def runner(argv, stdin_bytes, env, timeout, cwd):
+        return (1, "", hs.LOCKED_MESSAGE + "\n")
+
+    repo = "locked-repo"
+    orch = Orchestrator(repo, TMP / "repos" / repo, flow3cli.Gateway(dry_run=False, runner=runner), {"max_running": 0})
+    out = orch._step_command("c1", "step_done", {"repo": repo, "issue": 5, "step": "abc123def456"})
+    receipt = json.loads((orch.dir / "receipts" / "c1.json").read_text())
+    check("a locked step's refusal is an error that carries the CLI's words",
+          out["ok"] is False and hs.LOCKED_MESSAGE in (out["error"] or "") and receipt["status"] == "error"
+          and hs.LOCKED_MESSAGE in (receipt["error"] or ""), (out["error"], receipt))
+
+
+for scenario in (repeated_step_ids, failed_refresh_stops_the_rest, resume_is_limited, put_away_says_why,
+                 corrupt_record_is_named_not_hidden, step_prompt_checks_the_step_id, locked_step_refusal_reaches_the_receipt):
     try:
         scenario()
     except Exception as exc:  # report a crash as a failure and still run the other scenarios

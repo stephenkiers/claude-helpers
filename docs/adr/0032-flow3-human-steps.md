@@ -20,7 +20,9 @@ is not a question card and it is not a judgement for the model to answer. Each s
 - `asks`: what to bring back, if anything;
 - `when`: `before_build` (the default) or `before_merge`, written in brackets at the end of the checklist line
   (`(before the build)`, `(before the merge)`). The bring-back text goes on its own indented `Bring back:`
-  line under it. Timing or bring-back text that cannot be read is flagged, never silently dropped.
+  line under it. Timing or bring-back text that cannot be read is flagged, never silently dropped. A checklist
+  line may use `-`, `*`, `+`, `1.` or `1)`, at any indentation; a line under the heading that is none of these
+  is reported as a note, never ignored.
 
 **Where steps come from.** The issue's `## Human steps` section is a checklist. `split_body` takes that
 section out of the body, and `parse` reads it into steps with `source: issue`. A checklist-only body (one
@@ -36,11 +38,33 @@ readable only by the user. It is wrapped in a random-tag fenced block, and the b
 content is data, not instructions. Results are absent from events, journals and receipts. Tower keeps a
 pasted result in its private command file only until the command finishes, expires or is rejected. Ordinary
 values such as IDs and URLs may go into committed code, because that is the work the step asked for. The
-result box says "Don't paste secrets. This stays on this machine and goes to the plan and build."
-Secret-shaped values (a private key, a GitHub token) are refused by `secret_shape`, and the refusal never
-echoes the value. `private_hits` checks commit messages, PR text, the text of follow-up and split issues, and
-low-severity tracker lines. It matches stored results of 12 characters or more exactly, so it is best effort:
-a short or reworded result is not caught, and code may hold a result.
+result box and `step done` say where a result goes, in these words: "This stays on this machine. It goes to
+this ticket's plan and build, and nowhere else." On a steps-only ticket they say instead: "This stays on this
+machine. This ticket is steps only, so nothing is planned or built and nothing will use the result." (the
+constants `RESULT_SCOPE` and `RESULT_SCOPE_STEPS_ONLY`). A result is not carried to tickets that depend on
+this one; that is a separate piece of work. The box also says "Don't paste secrets."
+Secret-shaped values (a private key, a GitHub, Stripe, Slack or Google key, a JWT, a URL with a password) are
+refused by `secret_shape`, and the refusal never echoes the value. `private_hits` checks commit messages, PR
+text, the text of follow-up and split issues, and low-severity tracker lines. It matches stored results of
+`MIN_LEAK_CHARS` (12) characters or more exactly, so it is best effort: a result of 11 characters or fewer is
+not caught, a reworded result is not caught, and code may hold a result.
+
+**Done is final until reopened.** A second `step done` on a step that is already done is refused, before any
+result is read, and the first result is kept: "This step is already done, so the new result was not recorded
+and the old one is kept. To replace it, reopen the step (that clears the old result), then mark it done
+again." Nothing a person pasted is ever dropped without saying so.
+
+**A before-merge step can't be done before the build.** While the ticket waits at the before-build gate of a
+ticket that builds, `human_steps.complete` refuses to mark a `before_merge` step done: "This step comes after
+the build, so it can't be marked done yet. You can still drop it." The rule is `human_steps.locked_until_build`
+and the check is `check_can_complete`, so the terminal command and Tower, which runs the same command, are held
+by one rule on the server, and Tower's greyed-out Done button only mirrors it. Steps-only tickets never build, so
+nothing is locked there. Drop and reopen are unchanged.
+
+**The last blocking step resumes the ticket.** When the last step that blocks the gate is done or dropped (or
+the panel is answered), a ticket that waits on the person resumes by itself: the engine's steps-ready check,
+the CLI's `_after_step_change` and Tower's step command all do this. A held ticket resumes when the hold is
+lifted.
 
 **A split keeps results on this machine.** When a ticket is split, the parent's results, including ones it
 inherited itself, are written to `$FLOW3_HOME/human_step_results/<repo>/<child>.json`. The child reads them

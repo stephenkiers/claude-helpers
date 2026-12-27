@@ -725,14 +725,15 @@ own answer. Your answer applies only to the text the check judged; if the ticket
 A ticket whose issue has a `## Human steps` checklist (see [the flow3 guide](../v3/USING.md#human-steps)) shows
 the steps on its row and card. The row says **your turn (n/m)** on the board, where n is the steps done or
 dropped and m the total (plain **your turn** while only the panel waits), and the collapsed row says "3 things for you to do, 1 done" (3 is the total). Expanding it shows
-"You need to do these 3 things" and a count, "1 of 3 done". A step dropped as no longer needed counts as
-"1 of 3 done, 1 dropped".
+one count line, "1 of 3 done". A step dropped as no longer needed counts as finished and is named:
+"2 of 3 done (1 dropped)". The row, the card label and the checklist use the same count. A stopped card shows
+the checklist too when expanded.
 
 Each step shows what to do, what to bring back (**Bring back:**), and its timing: **before the build** (the
 default) or **before the merge**. Each open step has:
 
 - **Done**: a step that asks for something shows a "paste result here" box with "Paste the result to finish",
-  and **Done** works once there is text in it. A result is kept on this machine only. The box says "Don't paste secrets. This stays on this machine and goes to the plan and build."
+  and **Done** works once there is text in it. A result is kept on this machine only. The box says "Don't paste secrets. This stays on this machine. It goes to this ticket's plan and build, and nowhere else. On a steps-only ticket the box says nothing will use the result."
   A private key or a GitHub token is refused. Tower does not show a stored result again.
 - **Do it with Claude**: copies a prompt with the step and the ticket. Claude shows you what it will record and
   waits for a clear yes. It then records the step with one command, which you can also run yourself.
