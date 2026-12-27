@@ -3,6 +3,7 @@ import { sanitizeId } from "../focus";
 import type { MergeAction, NeedsEntry } from "../types";
 import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
+import { HumanSteps } from "./HumanSteps";
 import { useMergeRecap } from "./MergeRecapPanel";
 
 const MOVED_TEXT = "The branch changed since you looked. Review it again.";
@@ -34,6 +35,16 @@ export function MergeGate(props: {
   // Once a decision is accepted it is not offered again; a failure offers it again.
   const locked = disabled || cmd.busy || cmd.sent;
   const resetCmd = cmd.reset;
+  // Open human steps block Merge (every open step, from the view); a step that appears cancels a confirm.
+  const steps = entry.steps ?? null;
+  const openSteps = steps?.open ?? 0;
+
+  useEffect(() => {
+    if (confirming && openSteps > 0) {
+      setConfirming(false);
+      setPinned(null);
+    }
+  }, [confirming, openSteps]);
 
   // If the branch or flow changes while the confirm step is open, leave it without posting.
   useEffect(() => {
@@ -77,6 +88,14 @@ export function MergeGate(props: {
   };
   return (
     <div className="space-y-2">
+      {steps && steps.total > 0 && props.expanded && !disabled && (
+        <HumanSteps repo={entry.repo} issue={entry.issue} view={steps} />
+      )}
+      {openSteps > 0 && (
+        <p className="text-sm font-medium text-amber-800">
+          {`Merge is off: ${openSteps} ${openSteps === 1 ? "step" : "steps"} left for you`}
+        </p>
+      )}
       <label htmlFor={fieldId} className="block text-sm font-medium">
         Notes
       </label>
@@ -141,7 +160,7 @@ export function MergeGate(props: {
           <button
             type="button"
             className="rounded bg-green-600 px-3 py-1 text-white disabled:opacity-50"
-            disabled={locked}
+            disabled={locked || openSteps > 0}
             onClick={() => {
               setMoved(false);
               setPinned({ head, flow: entry.flow });

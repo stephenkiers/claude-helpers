@@ -14,6 +14,7 @@ function row(issue: number, title: string, state = "queued"): TicketRow {
     requires: [],
     required_by: [],
     related: [],
+    waits_on_steps: [],
     epic: null,
     added: "2026-01-01T00:00:00Z",
   };

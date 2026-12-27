@@ -1,7 +1,8 @@
 import { ticketTitleText } from "./components/TicketTitle";
+import { hasOpenSteps, needKey, stepsOfFlow } from "./needsRule";
 import { PRIORITY_DEFAULT } from "./priority";
 import { ticketIndex, ticketKey } from "./ticketRef";
-import { KEY_OF_KIND, needsYouKind } from "./ticketStatus";
+import { needsYouKind } from "./ticketStatus";
 import {
   isReadable,
   type NeedsKind,
@@ -62,7 +63,7 @@ export function allNeeds(snapshot: Snapshot): NeedItem[] {
       put({
         repo,
         issue: t.issue,
-        kind: kind === "your_steps" ? "human_steps" : KEY_OF_KIND[kind],
+        kind: needKey(kind),
         priority: t.priority,
         title: t.title,
       });
@@ -89,10 +90,26 @@ export function allNeeds(snapshot: Snapshot): NeedItem[] {
   for (const [repo, rows] of Object.entries(snapshot.flows)) {
     for (const r of rows) {
       if (!isReadable(r)) continue;
+      const ticket = index.get(ticketKey(repo, r.issue));
+      // Open human steps wait on the person even when the row says nothing is needed, as the board pins them
+      // (needsRule.ts); a hold covering the flow means it waits on the hold.
+      if (
+        hasOpenSteps({
+          steps: stepsOfFlow(snapshot, repo, r.issue, r.name),
+          held: (r.held_by?.length ?? 0) > 0,
+        })
+      ) {
+        put({
+          repo,
+          issue: r.issue,
+          kind: "human_steps",
+          priority: ticket?.priority ?? r.priority ?? PRIORITY_DEFAULT,
+          title: r.title,
+        });
+      }
       if (decided.has(ticketKey(repo, r.issue))) continue;
       const kind = needsYouKind(undefined, r);
       if (!kind) continue;
-      const ticket = index.get(ticketKey(repo, r.issue));
       const stepsWait =
         r.status === "waiting_human" &&
         (ticket?.needs_you_kind === "your_steps" ||
@@ -100,10 +117,7 @@ export function allNeeds(snapshot: Snapshot): NeedItem[] {
       put({
         repo,
         issue: r.issue,
-        kind:
-          stepsWait || kind === "your_steps"
-            ? "human_steps"
-            : KEY_OF_KIND[kind],
+        kind: stepsWait ? "human_steps" : needKey(kind),
         priority: ticket?.priority ?? r.priority ?? PRIORITY_DEFAULT,
         title: r.title,
       });

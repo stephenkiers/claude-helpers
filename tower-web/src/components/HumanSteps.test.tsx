@@ -1,6 +1,13 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { stepsSummary } from "../needsRule";
 import type { HumanStepsView } from "../types";
 import { HumanSteps, yourTurnLabel } from "./HumanSteps";
 
@@ -138,7 +145,6 @@ test("shows the checklist in the ticket's wording", () => {
     ]),
   );
   for (const words of [
-    "You need to do these 3 things",
     "1 of 3 done",
     "before the build",
     "before the merge",
@@ -146,6 +152,8 @@ test("shows the checklist in the ticket's wording", () => {
     "the client ID",
   ])
     expect(pageText()).toContain(words);
+  // The heading that repeated the summary is gone (#1292 ruling).
+  expect(pageText()).not.toContain("You need to do");
   expect(resultBoxes()).toHaveLength(1);
   for (const name of ["Done", "Do it with Claude", "Drop..."])
     expect(buttons(name).length).toBeGreaterThan(0);
@@ -422,4 +430,245 @@ test("found steps can be removed one by one and only kept ids are sent", async (
     keep: ["aaaa1111", "cccc3333"],
     build: "build",
   });
+});
+
+test("the summary, the count line and the card label agree on what is done", () => {
+  const v = view([
+    step("aaaa1111", { status: "done" }),
+    step("bbbb2222", { status: "dropped", reason: "moot" }),
+    step("cccc3333"),
+  ]);
+  setup(v);
+  expect(stepsSummary(v)).toBe("3 things for you to do, 2 done");
+  expect(pageText()).toContain("3 things for you to do, 2 done");
+  expect(pageText()).toContain("2 of 3 done (1 dropped)");
+  expect(yourTurnLabel(v)).toBe("your turn (2/3)");
+});
+
+test("the result box says where the result goes, and for a steps-only ticket that nothing uses it", () => {
+  const ask = [step("aaaa1111", { asks: "the client ID" })];
+  const build = setup(view(ask));
+  expect(pageText()).toContain(
+    "This stays on this machine. It goes to this ticket's plan and build, and nowhere else.",
+  );
+  expect(pageText()).not.toContain("steps only");
+  expect(pageText()).toContain("shorter than 12 characters");
+  build.unmount();
+  setup(view(ask, { steps_only: true }));
+  expect(pageText()).toContain(
+    "This stays on this machine. This ticket is steps only, so nothing is planned or built and nothing will use the result.",
+  );
+  expect(pageText()).not.toContain("plan and build, and nowhere else");
+});
+
+test("each step says its status in words for a screen reader", () => {
+  setup(
+    view([
+      step("aaaa1111", { status: "done" }),
+      step("bbbb2222", { status: "dropped", reason: "moot" }),
+      step("cccc3333"),
+    ]),
+  );
+  for (const words of [
+    "Status: done.",
+    "Status: dropped.",
+    "Status: not done yet.",
+  ])
+    expect(screen.getByText(words)).toHaveClass("sr-only");
+});
+
+test("every id a button or box points at exists, and repeated buttons name their step", () => {
+  setup(
+    view([
+      step("aaaa1111", { asks: "the client ID" }),
+      step("bbbb2222", { when: "before_merge", asks: "the URL" }),
+    ]),
+  );
+  const refs = [...document.querySelectorAll("[aria-describedby]")].flatMap(
+    (el) => (el.getAttribute("aria-describedby") ?? "").split(" "),
+  );
+  expect(refs.length).toBeGreaterThan(0);
+  for (const id of refs) expect(document.getElementById(id)).not.toBeNull();
+  // The locked step's Done says why it is off, and both Done buttons say which step they are for.
+  expect(buttons("Done")[0]).toHaveAccessibleDescription(
+    /Task aaaa1111.*Paste the result to finish/,
+  );
+  expect(buttons("Done")[1]).toHaveAccessibleDescription(
+    /Task bbbb2222.*Available once the build is done/,
+  );
+  expect(buttons("Drop...")[0]).toHaveAccessibleDescription("Task aaaa1111");
+});
+
+test("a command in flight is announced in a live region", async () => {
+  setup(view([step("aaaa1111")]));
+  const regions = screen.getAllByRole("status");
+  expect(regions.some((r) => r.textContent?.includes("saving"))).toBe(false);
+  fireEvent.click(at(buttons("Done"), 0));
+  await waitFor(() =>
+    expect(screen.getByText("saving")).toHaveAttribute("role", "status"),
+  );
+});
+
+test("a save that is never confirmed says so after a while, and gives the buttons back", async () => {
+  vi.useFakeTimers();
+  try {
+    setup(view([step("aaaa1111")]));
+    fireEvent.click(at(buttons("Done"), 0));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20500);
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Check the step before trying again.",
+    );
+    expect(screen.queryByText("saving")).toBeNull();
+    expect(at(buttons("Done"), 0)).toBeEnabled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a saved step the snapshot never shows says so, and does not quietly go back", async () => {
+  vi.useFakeTimers();
+  try {
+    setup(view([step("aaaa1111")]), "ok");
+    fireEvent.click(at(buttons("Done"), 0));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500);
+    });
+    expect(screen.getByText("saving")).toBeVisible();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20500);
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Check the step before trying again.",
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("Drop... puts the cursor in Reason, Enter confirms and Escape cancels back to Drop...", async () => {
+  const { posts } = setup(view([step("aaaa1111")]));
+  const drop = at(buttons("Drop..."), 0);
+  fireEvent.click(drop);
+  expect(screen.getByRole("textbox", { name: "Reason" })).toHaveFocus();
+  fireEvent.keyDown(reasonBox(), { key: "Escape" });
+  expect(screen.queryByRole("textbox", { name: "Reason" })).toBeNull();
+  expect(drop).toHaveFocus();
+  fireEvent.click(drop);
+  fireEvent.keyDown(reasonBox(), { key: "Enter" });
+  expect(posts).toEqual([]);
+  type(reasonBox(), "not needed");
+  fireEvent.keyDown(reasonBox(), { key: "Enter" });
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0]).toMatchObject({
+    kind: "step_drop",
+    payload: { reason: "not needed" },
+  });
+});
+
+test("the outcome question can be cancelled and says what each answer does", async () => {
+  const { posts } = setup(view([step("aaaa1111")], { steps_only: true }));
+  fireEvent.click(at(buttons("Drop..."), 0));
+  type(reasonBox(), "plans changed");
+  fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+  expect(await screen.findByText("Finished")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Finished" })).toHaveFocus();
+  expect(
+    screen.getByRole("button", { name: "Finished" }),
+  ).toHaveAccessibleDescription("Closes the issue. Nothing is built.");
+  expect(
+    screen.getByRole("button", { name: "Not happening" }),
+  ).toHaveAccessibleDescription(
+    "Stops the flow and leaves the issue open. Nothing is built.",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByText("Finished")).toBeNull();
+  expect(posts).toEqual([]);
+  expect(at(buttons("Drop..."), 0)).toBeEnabled();
+});
+
+test("a result typed for a step is forgotten from the browser once the step is done", () => {
+  const key = "tower:step:alpha#12:aaaa1111";
+  localStorage.setItem(key, "client-42");
+  setup(view([step("aaaa1111", { asks: "the client ID", status: "done" })]));
+  expect(localStorage.getItem(key)).toBeNull();
+});
+
+test("a result that looks like a secret is never written to browser storage", () => {
+  const key = "tower:step:alpha#12:aaaa1111";
+  setup(view([step("aaaa1111", { asks: "the key" })]));
+  type(at(resultBoxes(), 0), "client-42");
+  expect(localStorage.getItem(key)).toBe("client-42");
+  type(at(resultBoxes(), 0), `sk-${"a1".repeat(12)}`);
+  expect(localStorage.getItem(key)).toBeNull();
+  expect(screen.getByRole("alert")).toHaveTextContent("looks like a secret");
+});
+
+test("the prompt is fetched only for an open step that is not locked", async () => {
+  const { posts: _posts } = setup(
+    view([step("aaaa1111"), step("bbbb2222", { when: "before_merge" })]),
+  );
+  await waitFor(() => {
+    const urls = (fetch as ReturnType<typeof vi.fn>).mock.calls
+      .map((c) => String(c[0]))
+      .filter((u) => u.startsWith("/api/step-prompt"));
+    expect(urls.some((u) => u.includes("aaaa1111"))).toBe(true);
+    expect(urls.some((u) => u.includes("bbbb2222"))).toBe(false);
+  });
+});
+
+test("a server refusal of a step command shows its message", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === "POST")
+        return new Response(
+          JSON.stringify({
+            error:
+              "This step comes after the build, so it can't be marked done yet. You can still drop it.",
+          }),
+          {
+            status: 409,
+          },
+        );
+      return new Response(JSON.stringify({ prompt: PROMPT }), { status: 200 });
+    }),
+  );
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <HumanSteps
+        repo="alpha"
+        issue={12}
+        view={view([step("aaaa1111", { when: "before_merge" })], {
+          gate: "before_merge",
+        })}
+      />
+    </QueryClientProvider>,
+  );
+  fireEvent.click(at(buttons("Done"), 0));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "This step comes after the build, so it can't be marked done yet. You can still drop it.",
+  );
+});
+
+test("a repeated done that the server refuses shows why, and the step keeps its buttons", async () => {
+  const refusal =
+    "This step is already done, so the new result was not recorded and the old one is kept. To replace it, reopen the step (that clears the old result), then mark it done again.";
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_url: string, init?: RequestInit) =>
+      init?.method === "POST"
+        ? new Response(JSON.stringify({ error: refusal }), { status: 409 })
+        : new Response(JSON.stringify({ prompt: PROMPT }), { status: 200 }),
+    ),
+  );
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <HumanSteps repo="alpha" issue={12} view={view([step("aaaa1111")])} />
+    </QueryClientProvider>,
+  );
+  fireEvent.click(at(buttons("Done"), 0));
+  expect(await screen.findByRole("alert")).toHaveTextContent(refusal);
+  expect(at(buttons("Done"), 0)).toBeEnabled();
 });

@@ -15,10 +15,11 @@ import {
   useSetAside,
 } from "../focus";
 import { insertAtRank, useInFlight } from "../inflight";
+import { needKey } from "../needsRule";
 import { PRIORITY_URGENT } from "../priority";
 import { matchesQuery, type SearchFields } from "../search";
 import { ticketIndex, ticketKey } from "../ticketRef";
-import { ENTRY_STATUS, KEY_OF_KIND, needsYouKind } from "../ticketStatus";
+import { ENTRY_STATUS, needsYouKind } from "../ticketStatus";
 import type {
   NeedsEntry,
   Receipt,
@@ -53,11 +54,7 @@ function otherTickets(
 function otherFields(repo: string, row: TicketRowData): SearchFields {
   // The same words the entry rows use (kind:question, status:stopped ...), so the search means one thing.
   const needs = needsYouKind(row);
-  const kind = !needs
-    ? null
-    : needs === "your_steps"
-      ? "human_steps"
-      : KEY_OF_KIND[needs];
+  const kind = needs ? needKey(needs) : null;
   return {
     issue: row.issue,
     title: row.title,

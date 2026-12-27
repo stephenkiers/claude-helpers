@@ -111,3 +111,38 @@ test("the card of a ticket with three steps and one done shows 'your turn (1/3)'
     "your turn (1/3)",
   );
 });
+
+test("a stopped ticket with steps left keeps its 'stopped' label, not 'your turn'", async () => {
+  const stopped: NeedsEntry = { ...waiting, kind: "stop", cls: "failed" };
+  const snap = {
+    ...snapshot,
+    flows: {
+      alpha: (snapshot.flows.alpha ?? []).map((f) => ({
+        ...f,
+        status: "stopped",
+        stop_cls: "failed",
+      })),
+    },
+    needs: { top: [stopped], rest: {}, entries: [stopped] },
+  } as Snapshot;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: unknown) => {
+      const body = String(url) === "/api/snapshot" ? snap : {};
+      return new Response(JSON.stringify(body), { status: 200 });
+    }),
+  );
+  render(
+    <QueryClientProvider
+      client={
+        new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      }
+    >
+      <Board />
+    </QueryClientProvider>,
+  );
+
+  const card = await screen.findByTestId("card-alpha-12");
+  expect(card).toHaveTextContent(/stopped/i);
+  expect(card).not.toHaveTextContent("your turn");
+});

@@ -1,7 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getCommand, postCommand, stepPrompt } from "../api";
-import { readStepDraft, stepDraftKey, writeStepDraft } from "../drafts";
+import {
+  looksSecret,
+  readStepDraft,
+  stepDraftKey,
+  writeStepDraft,
+} from "../drafts";
+import { finishedCount, stepsSummary } from "../needsRule";
 import { qk, useInvalidateSnapshot } from "../queries";
 import type { HumanStep, HumanStepsView } from "../types";
 
@@ -16,6 +22,12 @@ const MARK: Record<HumanStep["status"], string> = {
   done: "✓",
   dropped: "✕",
 };
+/** The status in words, for screen readers: the glyph alone says nothing. */
+const STATUS_WORD: Record<HumanStep["status"], string> = {
+  open: "not done yet",
+  done: "done",
+  dropped: "dropped",
+};
 const BUTTON =
   "rounded border border-slate-400 px-3 py-1 text-sm disabled:opacity-50";
 const PRIMARY =
@@ -25,6 +37,8 @@ const INPUT =
 const HINT = "text-xs text-slate-500";
 const ERROR = "text-sm text-red-600";
 const BADGE = "rounded-full px-2 py-0.5 text-xs";
+/** The leak guard in flow3 skips results shorter than this (scripts/flow3/human_steps.py MIN_LEAK_CHARS). */
+const MIN_LEAK_CHARS = 12;
 const SAVED_OK = ["ok", "dry_run"];
 const SAVE_FAILED = ["error", "rejected", "expired"];
 
@@ -47,8 +61,10 @@ type Pending = {
   saved?: boolean;
 };
 
-/** How long a saved command may wait for the snapshot to show it before the row goes back to normal, in ms. */
+/** How long a command may wait to be saved, or to show in the snapshot once saved, before the row says so, in ms. */
 const SETTLE_MS = 20000;
+const STUCK_NOTE =
+  "This is taking longer than it should. Check the step before trying again.";
 
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -60,7 +76,7 @@ function messageOf(err: unknown): string {
  */
 export function yourTurnLabel(view: HumanStepsView): string {
   if (view.total === 0) return "your turn";
-  return `your turn (${view.done + view.dropped}/${view.total})`;
+  return `your turn (${finishedCount(view)}/${view.total})`;
 }
 
 export function HumanSteps({
@@ -85,8 +101,21 @@ export function HumanSteps({
   }
   function setText(stepId: string, value: string) {
     setTexts((t) => ({ ...t, [stepId]: value }));
-    writeStepDraft(stepDraftKey(repo, issue, stepId), value);
+    // A secret-shaped result stays in this tab only, never in browser storage.
+    writeStepDraft(
+      stepDraftKey(repo, issue, stepId),
+      looksSecret(value) ? "" : value,
+    );
   }
+
+  // A result typed for a step that is no longer open has done its work; forget the draft.
+  useEffect(() => {
+    for (const s of view.steps) {
+      if (s.status === "open") continue;
+      const key = stepDraftKey(repo, issue, s.id);
+      if (readStepDraft(key) !== "") writeStepDraft(key, "");
+    }
+  }, [view.steps, repo, issue]);
 
   /** Start a command for one slot (a step id or "panel"); each slot waits on its own. */
   function track(
@@ -164,20 +193,74 @@ export function HumanSteps({
       drop(settled);
       return;
     }
+    // Still not in the snapshot: say so, instead of going quietly back to the old buttons.
     const timer = setTimeout(
-      () => drop(saved.map(([slot]) => slot)),
+      () =>
+        setPending((cur) => {
+          const next = { ...cur };
+          for (const [slot, p] of saved) {
+            if (cur[slot]?.saved)
+              next[slot] = {
+                kind: p.kind,
+                from: p.from,
+                error: STUCK_NOTE,
+              };
+          }
+          return next;
+        }),
       SETTLE_MS,
     );
     return () => clearTimeout(timer);
   }, [pending, view]);
 
+  // A stuck note goes away once the snapshot shows the change after all.
+  useEffect(() => {
+    const late = Object.entries(pending)
+      .filter(
+        ([slot, p]) =>
+          p.error === STUCK_NOTE &&
+          (slot === "panel"
+            ? view.proposal === null
+            : view.steps.find((s) => s.id === slot)?.status !== p.from),
+      )
+      .map(([slot]) => slot);
+    if (late.length === 0) return;
+    setPending((cur) => {
+      const next = { ...cur };
+      for (const slot of late) delete next[slot];
+      return next;
+    });
+  }, [pending, view]);
+
+  // A command flow3 never answers for is stuck too: it leaves "saving" with the same note.
+  useEffect(() => {
+    const unclaimed = Object.entries(pending).filter(
+      ([, p]) => !p.error && !p.saved,
+    );
+    if (unclaimed.length === 0) return;
+    const timer = setTimeout(
+      () =>
+        setPending((cur) => {
+          const next = { ...cur };
+          for (const [slot, p] of unclaimed) {
+            const now = cur[slot];
+            if (now && !now.error && !now.saved)
+              next[slot] = {
+                kind: p.kind,
+                from: p.from,
+                error: STUCK_NOTE,
+              };
+          }
+          return next;
+        }),
+      SETTLE_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [pending]);
+
   const total = view.total;
-  const count = `${view.done} of ${view.total} done${view.dropped ? `, ${view.dropped} dropped` : ""}`;
-  const heading =
-    total === 1
-      ? "You need to do this 1 thing"
-      : `You need to do these ${total} things`;
-  const collapsed = `${total} ${total === 1 ? "thing" : "things"} for you to do, ${view.done} done`;
+  const count = `${finishedCount(view)} of ${total} done${view.dropped ? ` (${view.dropped} dropped)` : ""}`;
+  const collapsed = stepsSummary(view);
   // With only the panel waiting there is nothing to count yet.
   const panelOnly = total === 0 && waiting;
   // Only a flow parked before the build carries on by itself; a merge card never says so.
@@ -201,12 +284,7 @@ export function HumanSteps({
         </span>{" "}
         {panelOnly ? null : collapsed}
       </summary>
-      {!panelOnly && (
-        <div className="flex flex-wrap items-baseline gap-x-3">
-          <h3 className="font-semibold">{heading}</h3>
-          <p className={HINT}>{count}</p>
-        </div>
-      )}
+      {!panelOnly && <p className={HINT}>{count}</p>}
 
       {view.notes.map((note, i) => (
         <p
@@ -250,6 +328,7 @@ export function HumanSteps({
                 step.when === "before_merge"
               }
               askFinish={askFinish}
+              stepsOnly={view.steps_only}
               text={textOf(step.id)}
               onText={(value) => setText(step.id, value)}
               saving={!!p && !p.error}
@@ -420,6 +499,8 @@ function StepRow(props: {
   /** A before-the-merge step while the flow is still parked before the build: nothing exists to do it against. */
   locked: boolean;
   askFinish: boolean;
+  /** The ticket builds nothing, so a result pasted here has no plan or build to go to. */
+  stepsOnly: boolean;
   text: string;
   onText: (value: string) => void;
   saving: boolean;
@@ -435,17 +516,50 @@ function StepRow(props: {
   const [copied, setCopied] = useState(false);
   const [promptText, setPromptText] = useState<string | null>(null);
   const [promptError, setPromptError] = useState<string | null>(null);
-  const hintId = `result-hint-${step.id}`;
+  const base = `${props.repo}-${props.issue}-${step.id}`;
+  const textId = `step-text-${base}`;
+  const hintId = `result-hint-${base}`;
+  const lockId = `step-lock-${base}`;
+  const waitId = `step-wait-${base}`;
+  const statusId = `step-status-${base}`;
+  const reasonRef = useRef<HTMLInputElement>(null);
+  const dropRef = useRef<HTMLButtonElement>(null);
+  const outcomeRef = useRef<HTMLButtonElement>(null);
 
-  // The prompt loads when the checklist opens, so a click can copy at once.
+  // The prompt loads for an open step that can be done now, so a click can copy at once. A locked step has nothing
+  // to do yet, and focusing the window again does not run the prompt command again.
   const prompt = useQuery({
     queryKey: qk.stepPrompt(props.repo, props.issue, step.id),
     queryFn: async () =>
       (await stepPrompt(props.repo, props.issue, step.id)).prompt,
-    enabled: step.status === "open",
+    enabled: step.status === "open" && !props.locked,
+    refetchOnWindowFocus: false,
   });
 
   const needsResult = step.asks !== null && props.text.trim() === "";
+  const secret = looksSecret(props.text);
+  // The ids a disabled or repeated button points at, so it says why it is disabled and which step it belongs to.
+  const describedBy = (...ids: (string | false)[]) =>
+    [textId, ...ids].filter(Boolean).join(" ");
+
+  // What was shown for a step belongs to its state: once the step settles, the copy notes go.
+  useEffect(() => {
+    setCopied(false);
+    setPromptText(null);
+    setPromptError(null);
+  }, [step.status]);
+
+  // The Reason box takes focus when the drop form opens, and the first outcome when the outcome question does.
+  useEffect(() => {
+    if (!dropOpen) return;
+    (askOutcome ? outcomeRef : reasonRef).current?.focus();
+  }, [dropOpen, askOutcome]);
+
+  function closeDrop() {
+    setDropOpen(false);
+    setAskOutcome(false);
+    dropRef.current?.focus();
+  }
 
   async function copyPrompt() {
     setCopied(false);
@@ -473,8 +587,7 @@ function StepRow(props: {
   }
   function dropWith(outcome?: "finished" | "not_happening") {
     props.onDrop(reason.trim(), outcome);
-    setDropOpen(false);
-    setAskOutcome(false);
+    closeDrop();
   }
 
   return (
@@ -489,7 +602,9 @@ function StepRow(props: {
         >
           {MARK[step.status]}
         </span>{" "}
+        <span className="sr-only">Status: {STATUS_WORD[step.status]}.</span>
         <span
+          id={textId}
           className={`font-semibold ${step.status === "dropped" ? "line-through" : ""}`}
         >
           {step.text}
@@ -530,7 +645,9 @@ function StepRow(props: {
                 aria-label={`Result for: ${step.text}`}
                 value={props.text}
                 onChange={(e) => props.onText(e.target.value)}
-                aria-describedby={needsResult ? hintId : undefined}
+                aria-describedby={
+                  needsResult && !props.locked ? hintId : undefined
+                }
                 disabled={props.locked}
               />
               {needsResult && !props.locked && (
@@ -538,9 +655,19 @@ function StepRow(props: {
                   Paste the result to finish
                 </span>
               )}
+              {secret && (
+                <p role="alert" className={ERROR}>
+                  This looks like a secret. It is not kept in this browser, and
+                  it will be refused. Take it out.
+                </p>
+              )}
               <p className={HINT}>
-                Don&apos;t paste secrets. This stays on this machine and goes to
-                the plan and build.
+                Don&apos;t paste secrets. This stays on this machine.{" "}
+                {props.stepsOnly
+                  ? "This ticket is steps only, so nothing is planned or built and nothing will use the result."
+                  : "It goes to this ticket's plan and build, and nowhere else."}{" "}
+                A result shorter than {MIN_LEAK_CHARS} characters is not watched
+                for in what flow3 posts, so leave private short values out.
               </p>
             </div>
           )}
@@ -549,7 +676,11 @@ function StepRow(props: {
               type="button"
               className={PRIMARY}
               disabled={props.saving || needsResult || props.locked}
-              aria-describedby={needsResult ? hintId : undefined}
+              aria-describedby={describedBy(
+                needsResult && !props.locked && hintId,
+                props.locked && lockId,
+                props.saving && statusId,
+              )}
               onClick={() => props.onDone(props.text.trim())}
             >
               Done
@@ -558,26 +689,38 @@ function StepRow(props: {
               type="button"
               className={BUTTON}
               disabled={props.saving || props.locked}
+              aria-describedby={describedBy(
+                props.locked && lockId,
+                props.saving && statusId,
+              )}
               onClick={() => void copyPrompt()}
             >
               Do it with Claude
             </button>{" "}
             <button
               type="button"
+              ref={dropRef}
               className={BUTTON}
               disabled={props.waiting || props.saving}
+              aria-describedby={describedBy(
+                props.waiting && waitId,
+                props.saving && statusId,
+              )}
               onClick={() => setDropOpen(true)}
             >
               Drop...
             </button>
             {props.locked && (
-              <span className={HINT}>
+              <span id={lockId} className={HINT}>
                 {" "}
                 Available once the build is done. You can still drop it.
               </span>
             )}
             {props.waiting && (
-              <span className={HINT}> Answer the question above first</span>
+              <span id={waitId} className={HINT}>
+                {" "}
+                Answer the question above first
+              </span>
             )}
           </div>
           {copied && (
@@ -600,16 +743,32 @@ function StepRow(props: {
           )}
 
           {dropOpen && (
-            <div className="space-y-2 rounded border border-slate-400 p-3">
+            // biome-ignore lint/a11y/noStaticElementInteractions: the keys only add Escape (cancel) and Enter (confirm) to the form's own controls
+            <div
+              className="space-y-2 rounded border border-slate-400 p-3"
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.stopPropagation();
+                  closeDrop();
+                }
+              }}
+            >
               {!askOutcome ? (
                 <>
                   <label className="block">
                     Reason{" "}
                     <input
                       type="text"
+                      ref={reasonRef}
                       className={INPUT}
                       value={reason}
                       onChange={(e) => setReason(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          confirmDrop();
+                        }
+                      }}
                     />
                   </label>
                   <button
@@ -620,30 +779,43 @@ function StepRow(props: {
                   >
                     Confirm
                   </button>{" "}
-                  <button
-                    type="button"
-                    className={BUTTON}
-                    onClick={() => setDropOpen(false)}
-                  >
+                  <button type="button" className={BUTTON} onClick={closeDrop}>
                     Cancel
                   </button>
                 </>
               ) : (
                 <>
                   <p>Is the ticket finished, or not happening?</p>
-                  <button
-                    type="button"
-                    className={BUTTON}
-                    onClick={() => dropWith("finished")}
-                  >
-                    Finished
-                  </button>{" "}
-                  <button
-                    type="button"
-                    className={BUTTON}
-                    onClick={() => dropWith("not_happening")}
-                  >
-                    Not happening
+                  <p>
+                    <button
+                      type="button"
+                      ref={outcomeRef}
+                      className={BUTTON}
+                      aria-describedby={`${base}-finished`}
+                      onClick={() => dropWith("finished")}
+                    >
+                      Finished
+                    </button>{" "}
+                    <span id={`${base}-finished`} className={HINT}>
+                      Closes the issue. Nothing is built.
+                    </span>
+                  </p>
+                  <p>
+                    <button
+                      type="button"
+                      className={BUTTON}
+                      aria-describedby={`${base}-not-happening`}
+                      onClick={() => dropWith("not_happening")}
+                    >
+                      Not happening
+                    </button>{" "}
+                    <span id={`${base}-not-happening`} className={HINT}>
+                      Stops the flow and leaves the issue open. Nothing is
+                      built.
+                    </span>
+                  </p>
+                  <button type="button" className={BUTTON} onClick={closeDrop}>
+                    Cancel
                   </button>
                 </>
               )}
@@ -667,6 +839,7 @@ function StepRow(props: {
               type="button"
               className={BUTTON}
               disabled={props.saving}
+              aria-describedby={describedBy(props.saving && statusId)}
               onClick={props.onReopen}
             >
               Reopen
@@ -682,6 +855,7 @@ function StepRow(props: {
             type="button"
             className={BUTTON}
             disabled={!step.can_reopen || props.saving}
+            aria-describedby={describedBy(props.saving && statusId)}
             onClick={props.onReopen}
           >
             Reopen
@@ -689,7 +863,10 @@ function StepRow(props: {
         </div>
       )}
 
-      {props.saving && <span className={HINT}> saving</span>}
+      {/* Always rendered, so the screen reader hears the text arrive. */}
+      <span id={statusId} role="status" className={HINT}>
+        {props.saving ? " saving" : ""}
+      </span>
       {props.error && (
         <p role="alert" className={ERROR}>
           {props.error}

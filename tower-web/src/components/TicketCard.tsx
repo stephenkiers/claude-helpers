@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { stepsOnCard } from "../needsRule";
 import { needsYouLabel } from "../ticketStatus";
 import { formatDuration } from "../time";
 import {
@@ -81,10 +82,13 @@ export function TicketCard({
   const needs = item.needsYou;
   const waiting = needs !== null && needs !== "information";
   // Open steps show even without a needs kind, except on a held ticket: that one waits on the hold.
-  const steps =
-    item.steps && (waiting || (item.steps.open > 0 && !held))
-      ? item.steps
-      : null;
+  const steps = stepsOnCard({
+    needsYou: needs,
+    steps: item.steps,
+    held,
+  });
+  // A stopped card keeps its stop wording; its steps show in the panel, not in place of "stopped".
+  const stopped = needs === "problem";
   // A launch failure with no flow reads "launch failed" alone.
   const launchFailed = item.flow === null && item.status === "launch_failed";
   const card = (
@@ -148,12 +152,12 @@ export function TicketCard({
         {(steps || waiting) && !isNotFit(item) ? (
           <span
             data-testid={`need-${id}`}
-            className={`rounded px-1 ${needs === "problem" && !steps ? "bg-amber-100 text-amber-800" : "bg-blue-100 text-blue-800"}`}
+            className={`rounded px-1 ${stopped ? "bg-amber-100 text-amber-800" : "bg-blue-100 text-blue-800"}`}
           >
             {launchFailed && !steps
               ? needsYouLabel("problem", true)
               : `${
-                  steps
+                  steps && !stopped
                     ? yourTurnLabel(steps)
                     : needs === null || needs === "your_steps"
                       ? "your turn"
