@@ -18,7 +18,7 @@ os.environ["FLOW3_HOME"] = str(TMP / "home")
 os.environ["HOME"] = str(TMP / "userhome")
 (TMP / "userhome").mkdir()
 
-from scripts.flow3 import inbox, questions, stop_copy  # noqa: E402
+from scripts.flow3 import inbox, questions, stop_actions, stop_copy  # noqa: E402
 from scripts.tower import needs, reader  # noqa: E402
 
 REPO = "proj"
@@ -154,6 +154,7 @@ EXPECTED_STOPS = [scored(item("6-stopped", 6, "implement", ts(5), cls="runner", 
                               git_in_progress="", last_refusal=None, last_answer="",
                               # #1395 commit count, #1396 plain wording, #1398 recheck and flow folder
                               commits_since=None, copy=stop_copy.describe("runner", "the call failed"),
+                              actions=stop_actions.actions_for("runner", "the call failed"), made_at="",
                               recheck=None, flow_dir=str(TMP / "home" / REPO / "6-stopped")), 242)]
 
 h = Harness("Flow v3 and Tower parity")

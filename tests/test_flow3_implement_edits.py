@@ -728,6 +728,30 @@ h.test_result("#1397: an implementer that keeps asking is still the old stop aft
               stop is not None and stop.cls == "implement" and "editing existing tests" in stop.reason
               and rounds == implement.MAX_QUESTION_ROUNDS, "%s rounds=%d" % (stop, rounds))
 
+# A resume that stops before it returns keeps the answers: they were already taken from the card.
+b = mkbox("e-answers-kept", mkplan(two=False, edits=EDITS), files={"tests/test_old.py": OLD})
+b.script([{"role": "implementer", "label": "test-edits", "write_files": {},
+           "output": {"status": "needs_answers", "summary": "asking", "questions": [EDIT_Q]}},
+          {"role": "implementer", "label": "edits-answers", "write_files": {}, "mode": "api_error"}])
+implement.run(b.ctx)
+questions.apply_reply(b.ctx, "edit-q1: b")
+stop = None
+try:
+    implement.run(b.ctx)
+except FlowStop as e:
+    stop = e
+b.script([{"role": "implementer", "label": "edits-answers", "write_files": {"tests/test_old.py": NEWTIGHT},
+           "output": DONE},
+          {"role": "edit_judge", "output": {"edits": [{"file": "tests/test_old.py", "verdict": "keeps_or_tightens",
+                                                       "reason": "adds one"}]}},
+          w("unit-u1", "src/a.py")])
+res = implement.run(b.ctx)
+again = next((x["prompt"] for x in b.launches() if x.get("label") == "edits-answers"), "")
+h.test_result("answers to edit questions survive a stopped resume and reach the next one",
+              stop is not None and res.kind == "done" and "Name B" in again
+              and "answers" not in (b.flow.data("implement").get("edit_questions") or {}),
+              "%s %s %s" % (stop, res.kind, again[-300:]))
+
 if __name__ == "__main__":
     heal._sleep, runner._sleep = _REAL_SLEEPS
     h.summarize_and_exit()

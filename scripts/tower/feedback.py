@@ -7,6 +7,7 @@ anywhere; ``python3 -m scripts.tower feedback`` lists the notes.
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import IO, Any, Dict, List, Optional, Tuple
@@ -16,6 +17,7 @@ from .store import locked
 
 FILE_NAME = "card-feedback.jsonl"
 MAX_TEXT = 500  # one line of feedback, not an essay
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")  # left after whitespace is collapsed: NUL, ESC, BEL, DEL
 MAX_SNAPSHOT = 64 * 1024  # bytes of card snapshot kept with a note
 
 
@@ -30,6 +32,8 @@ def clean_text(text: Any) -> str:
     line = " ".join(text.split())
     if not line:
         raise ValueError("text is empty")
+    if _CONTROL_RE.search(line):
+        raise ValueError("text has control characters")
     if len(line) > MAX_TEXT:
         raise ValueError("text is longer than %d characters" % MAX_TEXT)
     return line

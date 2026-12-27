@@ -11,6 +11,9 @@ export type CommandKind =
   | "abandon"
   | "recheck"
   | "resume_note"
+  | "raise_budget"
+  | "read_note"
+  | "say_note"
   | "add"
   | "close_epic"
   | "set_priority"
@@ -260,10 +263,40 @@ export interface NeedsEntry {
   waiting_on?: number | null;
   /** The last `flow3 recheck` run against this stop, or null when none (#1398). */
   recheck?: RecheckResult | null;
+  /** True while a recheck of this stop is running; a resume is refused until it ends. */
+  recheck_running?: boolean;
+  /** What a person can do about a stop, in order (scripts/flow3/stop_actions.py `actions_for`; #1398). */
+  actions?: StopAction[] | null;
+  /** The commit the stop and its actions were made at, or null when none was recorded. */
+  made_at?: string | null;
   /** The flow's folder under the flow home (its logs), for a stop entry (#1398). */
   flow_dir?: string | null;
   /** Whether Put away (flow3 abandon) can stop this flow; if not, why and the command to copy instead. */
   put_away?: PutAway;
+}
+
+/** One action of a stop, from flow3's closed table. The server refuses any kind outside it. */
+export interface StopAction {
+  kind: string;
+  label: string;
+  /** What pressing it does, in plain words; shown before anything is sent. */
+  effect: string;
+  recommended: boolean;
+  /** resume_note: a note to start from. */
+  note?: string;
+  /** raise_budget: a suggested new limit. */
+  usd?: number;
+  /** A kind this Tower does not know: shown without a button. */
+  unknown?: boolean;
+}
+
+/** What flow3 made of words typed on a stop card (scripts/flow3/stop_note.py). Nothing has been run. */
+export interface NoteProposal {
+  action: StopAction | null;
+  heard: string;
+  /** True when the words were saved as a direction, because no action was read from them. */
+  saved: boolean;
+  why: string;
 }
 
 export type NeedsGroup = "needs" | "finished" | "waiting";
@@ -429,6 +462,12 @@ export interface CommandPayloads {
   recheck: { issue: number };
   /** Save a direction (`flow3 say`), then resume (#1398). */
   resume_note: { issue: number; text: string };
+  /** Raise one budget-stopped ticket's limit; a person confirmed the amount. Does not resume (#1398). */
+  raise_budget: { issue: number; usd: number; confirmed: true };
+  /** Read words typed on a stop into a proposed action, put on the receipt; runs nothing (#1398). */
+  read_note: { issue: number; text: string };
+  /** Save words as a direction (`flow3 say`); nothing else happens (#1398). */
+  say_note: { issue: number; text: string };
   add: {
     issue: number;
     title: string;
@@ -710,6 +749,8 @@ export interface Receipt {
   }[];
   /** Reply only: how each card's answer was taken. Absent on receipts from before this was recorded. */
   entries?: ReplyEntry[];
+  /** read_note only: the proposed action, for the person to confirm. */
+  proposal?: NoteProposal;
 }
 
 export interface Decision {
@@ -892,6 +933,8 @@ export interface RecheckResult {
   /** "passes now, ready to resume" or "still failing" (with "(the check timed out)" when it did). */
   summary: string;
   first_errors: string[];
+  /** True when a passed check's worktree has changed since, so it no longer says "ready". */
+  changed?: boolean;
   tree: string;
   output: string;
   command: string;

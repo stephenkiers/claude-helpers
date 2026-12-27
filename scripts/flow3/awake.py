@@ -14,7 +14,7 @@ from typing import Optional
 
 # The commands that run model calls or checks. `wait`, `status` and the other read-only ones hold nothing.
 HOLDING_COMMANDS = frozenset({"run", "start", "resume", "answer", "reply", "release", "merge", "drive", "main-check",
-                              "recheck"})
+                              "recheck", "read-note"})
 
 SLEPT_FLOOR_SECS = 2.0  # smaller gaps between the two clocks are clock adjustments, not sleep
 _last_event_clock = (time.time(), time.monotonic())

@@ -24,7 +24,7 @@ from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from scripts.flow3 import awake, detach, driver as driver_mod, engine, epic, hold, inbox, record, repoconfig, voice
 from scripts.flow3 import mainsweep, mustdo, principles, questions, scratch, ticket_metrics, tickets, tower_view, watch
-from scripts.flow3 import agents, recheck, shutdown, suitability
+from scripts.flow3 import agents, budget_raise, recheck, shutdown, stop_note, suitability
 from scripts.flow3 import profile as profile_mod
 from scripts.flow3 import stages as stages_mod
 from scripts.flow3.engine import FlowBusy
@@ -220,6 +220,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("target", nargs="+", help="ISSUE, or REPO ISSUE")
     p.add_argument("--repo-root", default=".")
     p.add_argument("--detach", action="store_true", help="drive it in the background")
+    p.add_argument("--check-only", dest="check_only", action="store_true",
+                   help="exit 0 when a resume would be accepted now; nothing is started")
     p.add_argument("--release", action="store_true",
                    help="let the implement fixer edit the spec files it is blocked on, for one attempt")
     p.add_argument("--path", dest="paths", action="append", default=[], metavar="P",
@@ -336,6 +338,15 @@ def _parser() -> argparse.ArgumentParser:
                                        "no model call, never resumes")
     p.add_argument("issue", type=int)
     p.add_argument("--detach", action="store_true", help="run it in the background")
+    _common(p)
+    p = sub.add_parser("raise-budget", help="raise the hard spending limit of one ticket stopped on its budget; "
+                                            "flow.yaml is not changed and the flow is not resumed")
+    p.add_argument("issue", type=int)
+    p.add_argument("--usd", type=float, required=True, help="the new hard limit for this ticket, in USD")
+    _common(p)
+    p = sub.add_parser("read-note", help="read words typed on a stop card (stdin) into one of its actions, as a "
+                                         "proposal (JSON); runs nothing, and saves the words when none fits")
+    p.add_argument("issue", type=int)
     _common(p)
     p = sub.add_parser("abandon", help="put a stopped flow away so it leaves status and the inbox")
     p.add_argument("issue", type=int)
@@ -1186,6 +1197,13 @@ def cmd_resume(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: Build
     # print it only to driver.log, so print it here, for the caller, before launching.
     if notice is not None and args.detach:
         print(notice, file=sys.stderr)
+    check_only = bool(getattr(args, "check_only", False))
+    if args.detach or check_only:
+        # A detached child that finds the run lock held only logs it to driver.log, so the caller would be told the
+        # resume started. A recheck, a read-note or a live driver holds that lock.
+        _refuse_if_busy(flow)
+    if check_only:
+        return 0
     # The config is read again on resume, so say which in-repo keys are ignored, as `run` does (#922 r4-18).
     if flow.get("repo_root"):
         _warn_ignored_config(Path(str(flow.get("repo_root"))))
@@ -2151,7 +2169,7 @@ def cmd_gate(args: Any, build_ctx: BuildCtx) -> int:
 
 
 def _refuse_if_busy(flow: FlowDir) -> None:
-    """Refuse a merge call now, in this process, when a driver holds the flow."""
+    """Raise FlowBusy now, in this process, when another one holds the run lock. The lock is released before returning."""
     try:
         with nonblocking_flock(flow.path / ".run.lock"):
             pass
@@ -2254,6 +2272,39 @@ def cmd_recheck(args: Any) -> int:
     return 0
 
 
+def cmd_raise_budget(args: Any) -> int:
+    """
+    Record a higher hard spending limit for one ticket stopped on its budget (#1398; see budget_raise.py). Refused for
+    any other flow, and for an amount that is not above the limit in force. It changes this flow's record only.
+    """
+    flow = _find(args, args.issue)
+    try:
+        rec = budget_raise.run(flow, args.usd)
+    except budget_raise.RaiseRefused as exc:
+        raise CliError(str(exc)) from None
+    except budget_raise.RaiseBusy as exc:
+        raise FlowBusy(str(exc)) from None
+    print(budget_raise.describe(rec))
+    return 0
+
+
+def cmd_read_note(args: Any) -> int:
+    """
+    Read what a person typed on a stop card into one of the card's actions (#1398; see stop_note.py). Prints one JSON
+    object, a proposal to confirm; no action is run. Words that fit no action are saved as a direction, as `say` does.
+    """
+    flow = _find(args, args.issue)
+    text = _read_stdin("the words")
+    try:
+        out = stop_note.run(flow, text.strip())
+    except stop_note.NoteRefused as exc:
+        raise CliError(str(exc)) from None
+    except stop_note.NoteBusy as exc:
+        raise FlowBusy(str(exc)) from None
+    print(json.dumps(out))
+    return 0
+
+
 def cmd_abandon(args: Any) -> int:
     """
     Put a stopped flow away. Its directory is moved, whole, to `<flow home>/_abandoned/<repo>/`, so it
@@ -2261,8 +2312,8 @@ def cmd_abandon(args: Any) -> int:
     worktree and branch are left as they are. A new `run` for the issue reuses that worktree and branch,
     so the output says how to remove them for a fresh start. The hint lists only what still exists: the
     worktree if its directory exists, the branch if `refs/heads/<branch>` exists in the flow's repo root
-    (or git cannot say). For a flow merged by hand, use `merged-elsewhere` instead. A flow stopped as not for flow3
-    is also marked removed in the registry, as `remove` does, so Tower does not queue the ticket again; if that
+    (or git cannot say). For a flow merged by hand, use `merged-elsewhere` instead. The ticket's registry row is
+    marked removed, as `remove` does, so Tower does not launch the ticket again; if that
     cannot be done, the flow is moved back and CliError is raised.
     Only a stopped flow can be abandoned; one that is waiting, running or at the merge gate still has a
     decision open. The status is checked again under the run lock, so a resume cannot slip in between.
@@ -2287,9 +2338,8 @@ def cmd_abandon(args: Any) -> int:
             _refuse_unless_stopped(flow)
             was_not_fit = _is_not_fit(flow)
             dest = _move_aside(flow)
-            if was_not_fit:
-                # A declined ticket leaves the queue only by this. Without the row mark, Tower relaunches it.
-                _mark_removed(flow, dest, dest.parent.name, args.issue)
+            # The ticket leaves the queue too: a row left as launched is relaunched by Tower once it has no flow.
+            _mark_removed(flow, dest, dest.parent.name, args.issue, warn_missing=was_not_fit)
     except LockHeld:
         raise FlowBusy("another process is already running %s" % name) from None
     except FileNotFoundError:
@@ -2437,16 +2487,18 @@ def cmd_remove(args: Any) -> int:
     return 0
 
 
-def _mark_removed(flow: FlowDir, dest: Path, repo: str, issue: int) -> None:
+def _mark_removed(flow: FlowDir, dest: Path, repo: str, issue: int, warn_missing: bool = True) -> None:
     """
-    Mark the registry row removed after the flow directory was moved to `dest`. A missing row only warns. Any other
+    Mark the registry row removed after the flow directory was moved to `dest`. A missing row only warns, and only
+    with warn_missing (a flow run outside Tower has none). Any other
     failure moves the directory back to flow.path and raises CliError: the row was not marked, and the flow is
     unchanged. If moving it back fails too, the CliError names both paths and the manual fix.
     """
     try:
         tickets.remove(repo, issue)
     except KeyError:
-        print("warning: no ticket row for #%d in %s to mark removed" % (issue, repo), file=sys.stderr)
+        if warn_missing:
+            print("warning: no ticket row for #%d in %s to mark removed" % (issue, repo), file=sys.stderr)
     except Exception as exc:
         try:
             dest.rename(flow.path)
@@ -2839,6 +2891,10 @@ def main(argv: Optional[List[str]] = None,
             return cmd_run_anyway(args)
         if cmd == "remove":
             return cmd_remove(args)
+        if cmd == "read-note":
+            return cmd_read_note(args)
+        if cmd == "raise-budget":
+            return cmd_raise_budget(args)
         if cmd == "recheck":
             return cmd_recheck(args)
         if cmd == "wait":

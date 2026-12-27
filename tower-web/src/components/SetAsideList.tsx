@@ -1,5 +1,7 @@
 import type { NeedsEntry, Snapshot } from "../types";
+import { CardNote } from "./CardNote";
 import { PutAway } from "./PutAway";
+import { StopWays } from "./StopWays";
 
 /**
  * Entries that are parked but do not wait on you: finished work (issue closed, pull request already
@@ -43,9 +45,16 @@ export function SetAsideList(props: {
             {e.group_why ? (
               <p className="text-xs text-slate-600">{e.group_why}</p>
             ) : null}
-            {putAway ? (
-              <PutAway repo={e.repo} issue={e.issue} info={e.put_away} />
-            ) : null}
+            {e.group === "waiting" && e.kind === "stop" ? (
+              <StopWays entry={e} />
+            ) : (
+              <>
+                {putAway ? (
+                  <PutAway repo={e.repo} issue={e.issue} info={e.put_away} />
+                ) : null}
+                <CardNote entry={{ ...e, group: "finished" }} />
+              </>
+            )}
           </li>
         ))}
       </ul>

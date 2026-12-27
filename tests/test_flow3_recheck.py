@@ -128,6 +128,54 @@ h.test_result("a pass says ready to resume and keeps no errors",
               rec["ok"] and rec["first_errors"] == [] and recheck.summary(rec) == recheck.PASSES)
 h.test_result("a timeout says so", recheck.summary({"ok": False, "timed_out": True}).endswith("(the check timed out)"))
 
+h.test_result("no running mark is left, and the card shows none",
+              not recheck.running_marked(flow) and "recheck_running" not in [
+                  s for s in inbox.collect("passing")["stops"]][0])
+
+
+class Probe(FakeRunner):
+    """Reads the card while the check runs."""
+
+    def __call__(self, command, cwd, mode, timeout_secs, out_path, **kw):
+        self.seen = inbox.collect("midrun")["stops"][0].get("recheck_running")
+        self.resume = cli_refusal(["resume", "midrun", "1", "--check-only"])
+        return super().__call__(command, cwd, mode, timeout_secs, out_path, **kw)
+
+
+def cli_refusal(argv):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        try:
+            rc = cli.main(argv, stages={})
+        except SystemExit as exc:
+            rc = int(exc.code or 0)
+    return rc, out.getvalue()
+
+
+stopped_flow("midrun")
+probe = Probe(True, "")
+orig_load, repoconfig.load = repoconfig.load, load_config
+try:
+    recheck.run(FlowDir.find("midrun", 1), load_config=load_config, runner=probe)
+finally:
+    repoconfig.load = orig_load
+h.test_result("while a recheck runs the card says so and a resume is refused as busy",
+              probe.seen is True and probe.resume[0] != 0 and "already running" in probe.resume[1],
+              "%r %r" % (probe.seen, probe.resume))
+
+# a pass stops saying "ready to resume" once the worktree changes
+TREE = TMP / "gitworktree"
+sh(["git", "clone", "-q", str(PROJECT), str(TREE)], TMP)
+flow = stopped_flow("moved", worktree=TREE)
+recheck.run(flow, load_config=load_config, runner=FakeRunner(True, ""))
+stop_at = str(flow.data("recheck").get("stop_at"))
+fresh = recheck.current(flow, stop_at) or {}
+(TREE / "new.txt").write_text("x", encoding="utf-8")
+moved = recheck.current(flow, stop_at) or {}
+h.test_result("a pass is marked changed once the worktree differs, and not before",
+              bool(fresh) and not fresh.get("changed") and recheck.summary(fresh) == recheck.PASSES
+              and moved.get("changed") is True and recheck.summary(moved) == recheck.CHANGED, "%r %r" % (fresh, moved))
+
 # ---- refusals -----------------------------------------------------------------------------------
 def refused(fn):
     try:

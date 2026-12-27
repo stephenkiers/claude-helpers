@@ -648,24 +648,32 @@ class _Stage:
     def _edit_answers(self, files: List[str]) -> bool:
         """Resume the implementer with the answers to its existing-test questions. True when it parked again."""
         ctx = self.ctx
-        check_revisit(STAGE, questions.peek_answers(ctx, STAGE))
-        answers = questions.take_answers(ctx, STAGE)
-        result = self._resume_edits(files, questions.answers_for_prompt(answers))
+        # Answers kept from a resume that stopped before it returned: taking them again would give nothing.
+        text = self.d["edit_questions"].get("answers")
+        if text is None:
+            check_revisit(STAGE, questions.peek_answers(ctx, STAGE))
+            text = questions.answers_for_prompt(questions.take_answers(ctx, STAGE))
+        result = self._resume_edits(files, str(text))
         return self._edit_cards(files, str(self.d["edit_questions"].get("prompt") or ""), result)
 
     def _resume_edits(self, files: List[str], answers_text: str) -> CallResult:
         ctx, d = self.ctx, self.d
         pend = d["edit_questions"]
         pre = str(d["edit_base"])
+        pend["answers"] = answers_text
+        self.save()
         try:
-            return work.resume_worker(ctx, "implementer", pend.get("session"), str(pend.get("prompt") or ""),
-                                      answers_text, files, "flow3 #%d: edit existing tests" % ctx.issue,
-                                      "edits-answers", done_when=lambda: work.unit_files_touched(ctx, files, pre))
+            result = work.resume_worker(ctx, "implementer", pend.get("session"), str(pend.get("prompt") or ""),
+                                        answers_text, files, "flow3 #%d: edit existing tests" % ctx.issue,
+                                        "edits-answers", done_when=lambda: work.unit_files_touched(ctx, files, pre))
         except heal.Blocked:
             # The answers are spent; a re-entry after this block runs the edit call afresh, as before #1397.
             d.pop("edit_questions", None)
             self.save()
             raise
+        pend.pop("answers", None)
+        self.save()
+        return result
 
     def _owe(self, text: str) -> None:
         """A hand edit the flow did not stop for, listed in the step record at the merge gate."""
