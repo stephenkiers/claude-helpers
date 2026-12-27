@@ -152,6 +152,30 @@ export function useRejected(repo: string, issue: number) {
   };
 }
 
+/** The draft key for one human step's typed result: repo, ticket and step id. */
+export function stepDraftKey(repo: string, issue: number, stepId: string): string {
+  return `tower:step:${repo}#${issue}:${stepId}`;
+}
+
+/** The typed text of a step, or "" when none is kept. */
+export function readStepDraft(key: string): string {
+  try {
+    return localStorage.getItem(key) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+/** Keep (or, with "", forget) a step's typed text. */
+export function writeStepDraft(key: string, text: string): void {
+  try {
+    if (text) localStorage.setItem(key, text);
+    else localStorage.removeItem(key);
+  } catch {
+    // Storage full or blocked: the text still lives in this tab.
+  }
+}
+
 function sendKey(repo: string, issue: number): string {
   return `tower:send:${repo}#${issue}`;
 }
