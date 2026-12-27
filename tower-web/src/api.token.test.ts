@@ -35,7 +35,11 @@ async function sentToken(): Promise<string | null> {
   return new Headers(init.headers).get("X-Tower-Token");
 }
 
-test.each(["/#tok-new_1", "/#token=tok-new_1", "/orchestrators#token=tok-new_1"])(
+test.each([
+  "/#tok-new_1",
+  "/#token=tok-new_1",
+  "/orchestrators#token=tok-new_1",
+])(
   "captureToken on %s saves the token in localStorage and clears the fragment",
   (url) => {
     open(url);
@@ -101,7 +105,8 @@ test("when localStorage cannot be written the new token is still used", async ()
     key: string,
     value: string,
   ) {
-    if (this === localStorage) throw new DOMException("full", "QuotaExceededError");
+    if (this === localStorage)
+      throw new DOMException("full", "QuotaExceededError");
     setItem.call(this, key, value);
   });
 
