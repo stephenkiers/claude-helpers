@@ -113,6 +113,10 @@ to North Star Nick).
   Proposed; a shutdown record separate from holds, parking only between stages, a manual `flow3 startup`, resume by
   a live Tower, and no process is ever killed; tracks parking within a stage as a follow-up; amends ADR-0027 (Tower
   writes the shutdown record) and ADR-0029 (shutdown-parked `held` stops resume without a release)
+- [ADR-0031: flow3 suitability check — `not_fit` as a deliberate non-failure stop](0031-flow3-suitability-check.md) —
+  Status Proposed; a model check at flow start returns fit, not_fit, has_human_steps or unsure; `not_fit` is a
+  person-bucket stop (never healed, like `held` and `split`); human-only check cards apply only to the judged text
+  hash; declined tickets stay as rows until removed; `run-anyway` is bound to the judged text hash
 
 ## Format
 

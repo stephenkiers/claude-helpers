@@ -118,6 +118,7 @@ STOP_BUCKET: Dict[str, str] = {
     'config': 'person',
     'human': 'person',
     'held': 'person',
+    'not_fit': 'person',  # waits on a human in Needs You
     'split': 'idle',  # the flow ended on purpose; nobody is waited on
 }
 MACHINE_STOP_CLASSES: Tuple[str, ...] = tuple(c for c, b in STOP_BUCKET.items() if b == 'idle')

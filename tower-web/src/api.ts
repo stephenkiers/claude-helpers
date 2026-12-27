@@ -31,13 +31,28 @@ export class ApiError extends Error {
   }
 }
 
+/** Save a token to localStorage; if that is refused (full), keep it for this tab in sessionStorage. */
+function saveToken(token: string): void {
+  try {
+    localStorage.setItem(TOKEN_KEY, token);
+  } catch {
+    // localStorage is shared with the drafts and may be full, and an old saved token must not win over the new one.
+    localStorage.removeItem(TOKEN_KEY);
+    sessionStorage.setItem(TOKEN_KEY, token);
+  }
+}
+
 export function captureToken(): void {
-  // `tower up` prints "/#<token>"; "#token=<token>" is accepted too.
+  // `tower up` prints "/#<token>", so the bare form is read only on "/".
+  // On other pages a bare fragment is an anchor, such as "/orchestrators#<repo>".
+  // "#token=<token>" is accepted on any path.
   const match =
     /(?:^#|&)token=([^&]+)/.exec(window.location.hash) ??
-    /^#([A-Za-z0-9_-]+)$/.exec(window.location.hash);
+    (window.location.pathname === "/"
+      ? /^#([A-Za-z0-9_-]+)$/.exec(window.location.hash)
+      : null);
   if (!match?.[1]) return;
-  sessionStorage.setItem(TOKEN_KEY, decodeURIComponent(match[1]));
+  saveToken(decodeURIComponent(match[1]));
   window.history.replaceState(
     null,
     "",
@@ -48,7 +63,12 @@ export function captureToken(): void {
 
 async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
-  headers.set("X-Tower-Token", sessionStorage.getItem(TOKEN_KEY) ?? "");
+  // The sessionStorage read serves tabs opened before the token moved, and the full-storage case.
+  // The sessionStorage value is not copied into localStorage.
+  headers.set(
+    "X-Tower-Token",
+    localStorage.getItem(TOKEN_KEY) ?? sessionStorage.getItem(TOKEN_KEY) ?? "",
+  );
   if (init.method === "POST") headers.set("Content-Type", "application/json");
   const res = await fetch(url, { ...init, headers });
   if (!res.ok) {

@@ -1,7 +1,8 @@
 # Flow v3: plan
 
-Status: plan, not yet built. Branch `feature/v3-flow`. v1 (`/expert-flow`) and v2 (`scripts/flow_driver/`)
-stay untouched and keep working while v3 is built and tried.
+Status: built on branch `feature/v3-flow`; experimental, not yet run on a real ticket (see REPORT.md). Later decisions are recorded in ADR-0027 to ADR-0031
+(the shared registry, hold, shutdown, the suitability check); the stop classes are listed in section 5. v1 (`/expert-flow`) and v2 (`scripts/flow_driver/`)
+stay untouched and keep working.
 
 ## 1. What this is for
 
@@ -125,10 +126,21 @@ State lives in `~/.claude/flow3/<repo>/<issue>-<slug>/`:
 
 ## 5. Stops and healing
 
-A flow stops for exactly four things: a question that needs the human, the merge gate, a failure
-that survived its heal budget, or a human hold that covers the flow (`held`, ADR-0029). Finishing a step
+A flow stops for a human decision, the merge gate, or a failure that survived its heal budget. Every stop
+carries exactly one class from `STOP_CLASSES` (`scripts/flow3/types.py`). Finishing a step
 is never a reason to stop. A `flow3 shutdown` parks flows with the same `held` class, and Tower resumes those
 without a release (ADR-0030).
+
+The stop classes, all of them, as `STOP_CLASSES` lists them today:
+
+- `limit`, `runner`, `environment`, `conflict`, `check`, `implement`, `permission`, `protected`, `base-red`,
+  `budget`, `merge-contended`, `merge`, `dependency`, `config`, `human`: failures and gates, as the table below and section 7 describe.
+- `held`: a human hold, or a shutdown, covers the flow (ADR-0029, ADR-0030).
+- `split`: a plan too large for one ticket. The human chooses to split it, and the flow finishes on purpose;
+  its sub-tickets carry the work.
+- `not_fit`: the suitability check judged the ticket not something to run in flow3 (experiment,
+  investigation, or human action). A deliberate non-failure stop: never healed, a person's decision to
+  run it anyway or remove it (ADR-0031).
 
 Every failure is classified by `heal.py` before anything else happens:
 

@@ -170,7 +170,7 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
-def _launch_pending(flow: FlowDir) -> bool:
+def launch_pending(flow: FlowDir) -> bool:
     """True when a detached driver was launched within LAUNCH_GRACE_SECS and its process is still alive, so it may not have taken the lock yet."""
     doc = read_json_object(flow.path / LAUNCH_FILE) or {}
     pid, ts = doc.get("pid"), doc.get("ts")
@@ -180,6 +180,10 @@ def _launch_pending(flow: FlowDir) -> bool:
     if not 0 <= time.time() - ts <= LAUNCH_GRACE_SECS:
         return False
     return _pid_alive(pid)
+
+
+# Kept for tests/test_flow3_watch.py, which calls the private name. New callers use launch_pending.
+_launch_pending = launch_pending
 
 
 def mark_launched(flow: FlowDir, pid: int) -> None:
@@ -198,10 +202,10 @@ def mark_launched(flow: FlowDir, pid: int) -> None:
 
 def verdict(flow: FlowDir) -> str:
     """'' while a live process holds the run lock, or a freshly launched detached driver is still about to
-    take it (see `_launch_pending`); else what the flow needs: stopped, waiting, merge-gate, done or died."""
+    take it (see `launch_pending`); else what the flow needs: stopped, waiting, merge-gate, done or died."""
     if inbox.is_running(flow):
         return ""
-    if _launch_pending(flow):
+    if launch_pending(flow):
         return ""
     status = flow.flow_state().status
     if inbox.is_running(flow):  # the driver may have taken the lock while the status was being read

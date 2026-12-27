@@ -660,6 +660,18 @@ PRINCIPLE_SUGGEST: Schema = _obj(
     }
 )
 
+# Whether a ticket asks flow3 to build something (suitability.py). The model says only the kind, a reason and the
+# human steps; the driver derives the verdict. "build" comes first so the fake model's default answer is fit.
+SUITABILITY: Schema = _obj(
+    {
+        "ticket_kind": {"type": "string",
+                        "enum": ["build", "experiment", "investigation", "human_action", "mixed", "unsure"]},
+        "reason": _STR,
+        "steps": _arr(_STR),
+    },
+    required=["ticket_kind", "reason", "steps"],
+)
+
 BY_ROLE: Dict[str, Schema] = {
     "plan_selector": PLAN_SELECTOR,
     "plan_expert": PLAN_EXPERT,
@@ -691,6 +703,7 @@ BY_ROLE: Dict[str, Schema] = {
     "proposer": PROPOSER,
     "resolver": PRINCIPLE_RESOLVER,
     "epic_matcher": EPIC_MATCHER,
+    "suitability": SUITABILITY,
     "card_matcher": CARD_MATCHER,
     "dup_judge": DUP_JUDGE,
     "voice": VOICE,
