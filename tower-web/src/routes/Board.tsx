@@ -5,6 +5,7 @@ import { CheckLineup } from "../components/CheckLineup";
 import { FlowDetail } from "../components/FlowDetail";
 import { HoldControl } from "../components/HoldControl";
 import { PrioritySelect } from "../components/PrioritySelect";
+import { TicketTitle } from "../components/TicketTitle";
 import { flowUrl } from "../links";
 import { useLiveSnapshot } from "../queries";
 import { SearchBox } from "../components/SearchBox";
@@ -84,6 +85,7 @@ function buildItems(snap: Snapshot): BoardItem[] {
         title: r.title,
         epic: r.epic ?? null,
         priority: toPriority(r.priority),
+        priorityReason: liveRow(rrepo, r.issue)?.priority_reason,
         created: typeof r.created === "string" ? r.created : "",
         status: r.status,
         stage: r.stage,
@@ -118,6 +120,7 @@ function buildItems(snap: Snapshot): BoardItem[] {
         title: t.title,
         epic: t.epic,
         priority: toPriority(t.priority),
+        priorityReason: t.priority_reason,
         created: t.added,
         status: ready
           ? "ready_to_close"
@@ -255,6 +258,7 @@ export function Board() {
     (i) =>
       !hiddenRepo(i.repo) &&
       (epic === "" || i.epic === epic) &&
+      // Filters on the stored priority, not the effective one; the effective filter is #1299.
       (priority === "" || band(i.priority) === priority) &&
       (!needsMe || waitsOnHuman(i)),
   );
@@ -413,7 +417,12 @@ export function Board() {
         >
           <div className="flex items-center justify-between">
             <h3 ref={detailHeading} tabIndex={-1} className="font-semibold">
-              {open.repo} #{open.issue}: {open.title}
+              <TicketTitle
+                variant="drawer"
+                repo={open.repo}
+                issue={open.issue}
+                title={open.title}
+              />
             </h3>
             <button
               type="button"

@@ -6,11 +6,14 @@ import {
   isPlacedHold,
   type NeedsYouKind,
   type Priority,
+  type PriorityReason,
   type RequirementLink,
 } from "../types";
 import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
 import { HoldControl } from "./HoldControl";
+import { PriorityBadge } from "./PriorityBadge";
+import { TicketTitle } from "./TicketTitle";
 
 export interface BoardItem {
   key: string;
@@ -19,6 +22,8 @@ export interface BoardItem {
   title: string;
   epic: string | null;
   priority: Priority;
+  /** The ticket's effective priority and what raised it; absent when the row has none. */
+  priorityReason?: PriorityReason;
   created: string;
   status: string | null;
   stage: string;
@@ -77,12 +82,11 @@ export function TicketCard({
       <div className="flex flex-wrap items-center gap-1 text-xs text-slate-500">
         <span>{item.repo}</span>
         <span>#{item.issue}</span>
-        <span
-          data-testid={`priority-${id}`}
-          className="rounded bg-slate-100 px-1 text-slate-700"
-        >
-          {item.priority}
-        </span>
+        <PriorityBadge
+          priority={item.priority}
+          reason={item.priorityReason}
+          testId={`priority-${id}`}
+        />
         {pending ? (
           <span
             data-testid={`priority-pending-${id}`}
@@ -135,7 +139,7 @@ export function TicketCard({
           </span>
         ) : null}
       </div>
-      <div className="font-medium">{item.title}</div>
+      <TicketTitle variant="card" title={item.title} />
       {item.epic ? (
         <div className="text-xs text-slate-500">{item.epic}</div>
       ) : null}
