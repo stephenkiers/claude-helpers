@@ -1,13 +1,11 @@
-import { useState } from "react";
-import type { NeedsEntry, RecheckResult } from "../types";
-import { useCommand } from "../useCommand";
-import { CommandState } from "./CommandState";
+import type { ReactNode } from "react";
+import type { NeedsEntry, RecheckResult, StopAction } from "../types";
 import { CopyFlowCommand } from "./CopyFlowCommand";
 import { PutAway } from "./PutAway";
+import { RaiseLimit, RecheckButton, ResumeWithNote } from "./StopActionForms";
 
 /** Classes a recheck or a note cannot move: a dead driver is not stopped, and a held flow is refused. */
 const NO_RECHECK = new Set(["driver-died", "held"]);
-const NOTE_MAX = 2000;
 
 function evidenceText(evidence: unknown): string {
   if (evidence == null || evidence === "") return "";
@@ -75,126 +73,163 @@ function RecheckLine(props: { result: RecheckResult }) {
   );
 }
 
-function RecheckButton(props: {
-  repo: string;
-  issue: number;
-  disabled?: boolean;
-}) {
-  const { repo, issue, disabled } = props;
-  const cmd = useCommand(repo);
-  return (
-    <div className="space-y-1">
-      <button
-        type="button"
-        className="rounded border border-slate-400 px-3 py-1 disabled:opacity-50"
-        disabled={disabled || cmd.busy || cmd.sent}
-        onClick={() => cmd.send({ kind: "recheck", payload: { issue } })}
-        title="Run the fast check again in the worktree. No model call; the flow is not resumed."
-      >
-        Recheck
-      </button>
-      <CommandState phase={cmd.phase} error={cmd.error} />
-    </div>
+/** For an entry from a server that sends no actions: what this card offered before it did. */
+function fallbackActions(entry: NeedsEntry): StopAction[] {
+  const make = (kind: string, label: string, effect: string): StopAction => ({
+    kind,
+    label,
+    effect,
+    recommended: false,
+  });
+  const prompt = make(
+    "claude_prompt",
+    "Copy a Claude prompt",
+    "Copies this stop's facts for a Claude session that fixes it by hand. Nothing runs.",
   );
+  if (NO_RECHECK.has(entry.cls ?? "")) return [prompt];
+  return [
+    make(
+      "recheck",
+      "Recheck",
+      "Runs the fast check again in the worktree. No model call, and the ticket is not resumed.",
+    ),
+    make(
+      "resume_note",
+      "Resume with a note",
+      "Saves your note as a direction for every later step, then resumes.",
+    ),
+    prompt,
+  ];
 }
 
-function ResumeWithNote(props: {
-  repo: string;
-  issue: number;
-  disabled?: boolean;
-}) {
-  const { repo, issue, disabled } = props;
-  const cmd = useCommand(repo);
-  const [open, setOpen] = useState(false);
-  const [text, setText] = useState("");
-  if (!open)
-    return (
-      <button
-        type="button"
-        className="rounded border border-slate-400 px-3 py-1 disabled:opacity-50"
-        disabled={disabled || cmd.busy || cmd.sent}
-        onClick={() => setOpen(true)}
-      >
-        Resume with a note
-      </button>
-    );
-  const note = text.trim();
-  return (
-    <div className="w-full space-y-1">
-      <label className="block text-xs text-slate-600">
-        A direction for every later step
-        <textarea
-          className="mt-1 block w-full rounded border border-slate-300 p-1 text-sm"
-          rows={2}
-          maxLength={NOTE_MAX}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
+/** The control for one known action, or null for a kind this page has no button for. */
+function control(
+  action: StopAction,
+  entry: NeedsEntry,
+  resume: ReactNode,
+  disabled: boolean | undefined,
+): ReactNode {
+  const { repo, issue } = entry;
+  if (action.unknown) return null;
+  switch (action.kind) {
+    case "recheck":
+      return (
+        <RecheckButton
+          repo={repo}
+          issue={issue}
+          label={action.label}
+          disabled={disabled}
         />
-      </label>
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          className="rounded border border-slate-400 px-3 py-1 disabled:opacity-50"
-          disabled={disabled || cmd.busy || cmd.sent || !note}
-          onClick={() =>
-            cmd.send({ kind: "resume_note", payload: { issue, text: note } })
-          }
-        >
-          Save note and resume
-        </button>
-        <button
-          type="button"
-          className="rounded border border-slate-300 px-3 py-1"
-          disabled={cmd.busy || cmd.sent}
-          onClick={() => setOpen(false)}
-        >
-          Cancel
-        </button>
-      </div>
-      <CommandState phase={cmd.phase} error={cmd.error} />
-    </div>
-  );
-}
-
-/**
- * The ways forward on a stop card (#1398): Recheck (the fast check again, no model call), Resume with a note
- * (`say`, then resume), Copy a Claude prompt (the stop's facts, worktree and logs) and Put away (confirmed). The
- * copy action is always offered, so every stop has at least one action that can change its outcome.
- */
-export function WaysForward(props: { entry: NeedsEntry; disabled?: boolean }) {
-  const { entry, disabled } = props;
-  const movable = !NO_RECHECK.has(entry.cls ?? "");
-  return (
-    <div className="space-y-2" data-testid="ways-forward">
-      {entry.recheck ? <RecheckLine result={entry.recheck} /> : null}
-      <div className="flex flex-wrap items-start gap-2">
-        {movable ? (
-          <RecheckButton
-            repo={entry.repo}
-            issue={entry.issue}
-            disabled={disabled}
-          />
-        ) : null}
-        {movable ? (
-          <ResumeWithNote
-            repo={entry.repo}
-            issue={entry.issue}
-            disabled={disabled}
-          />
-        ) : null}
+      );
+    case "resume":
+      return resume;
+    case "resume_note":
+      return (
+        <ResumeWithNote
+          repo={repo}
+          issue={issue}
+          label={action.label}
+          note={action.note}
+          disabled={disabled}
+        />
+      );
+    case "raise_budget":
+      return (
+        <RaiseLimit
+          repo={repo}
+          issue={issue}
+          label={action.label}
+          usd={action.usd}
+          disabled={disabled}
+        />
+      );
+    case "abandon":
+      return (
+        <PutAway
+          repo={repo}
+          issue={issue}
+          info={entry.put_away}
+          disabled={disabled}
+        />
+      );
+    case "claude_prompt":
+      return (
         <CopyFlowCommand
           command={claudePrompt(entry)}
           label="Copy a Claude prompt for this stop"
-          text="Copy a Claude prompt"
+          text={action.label}
           className="rounded border border-slate-400 px-3 py-1"
         />
-      </div>
-      <PutAway
-        repo={entry.repo}
-        issue={entry.issue}
-        info={entry.put_away}
-        disabled={disabled}
-      />
+      );
+    default:
+      return null;
+  }
+}
+
+/**
+ * The ways forward on a stop card (#1398): one row per action the stop carries (`entry.actions`, from flow3's
+ * closed table), each with what it does shown before anything is sent. An action this page does not know is
+ * shown without a button. When commits came after the stop, the card says the actions are older than the code and
+ * puts Recheck first. `resume` is the card's own Resume control, which knows about uncommitted files; it is
+ * always shown.
+ */
+export function WaysForward(props: {
+  entry: NeedsEntry;
+  resume: ReactNode;
+  disabled?: boolean;
+}) {
+  const { entry, resume, disabled } = props;
+  const given = entry.actions ?? fallbackActions(entry);
+  const commits = entry.commits_since ?? 0;
+  const recheck = given.find((a) => a.kind === "recheck" && !a.unknown);
+  const old = commits > 0;
+  const first = old && recheck ? recheck : given.find((a) => a.recommended);
+  const actions =
+    old && recheck ? [recheck, ...given.filter((a) => a !== recheck)] : given;
+  const has = (kind: string) =>
+    actions.some((a) => a.kind === kind && !a.unknown);
+  return (
+    <div className="space-y-2" data-testid="ways-forward">
+      {entry.recheck ? <RecheckLine result={entry.recheck} /> : null}
+      {old ? (
+        <p className="text-sm text-amber-800" data-testid="actions-old">
+          These suggestions are older than the code: they were made
+          {entry.made_at ? ` at ${entry.made_at.slice(0, 7)},` : ""} {commits}{" "}
+          commit{commits === 1 ? "" : "s"} ago.
+          {recheck ? " Recheck first." : ""}
+        </p>
+      ) : null}
+      {has("resume") ? null : resume}
+      <ul className="space-y-2">
+        {actions.map((a) => (
+          <li key={a.kind} className="space-y-1" data-testid={`way-${a.kind}`}>
+            {control(a, entry, resume, disabled) ?? (
+              <p className="text-sm">
+                <strong>{a.label}</strong>{" "}
+                <span className="text-slate-600">
+                  Tower has no button for this.
+                </span>
+              </p>
+            )}
+            <p className="text-xs text-slate-600">
+              {a === first ? (
+                <strong className="text-green-800">
+                  {old && recheck ? "Do this first. " : "Recommended. "}
+                </strong>
+              ) : null}
+              {a.effect}
+            </p>
+          </li>
+        ))}
+      </ul>
+      {has("abandon") ? null : (
+        <PutAway
+          repo={entry.repo}
+          issue={entry.issue}
+          info={entry.put_away}
+          disabled={disabled}
+        />
+      )}
     </div>
   );
 }

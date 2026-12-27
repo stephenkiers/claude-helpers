@@ -1,12 +1,12 @@
 // #1398: every stop card offers ways forward: Recheck (fast check, no model call), Resume with a note (say,
 // then resume), Copy a Claude prompt (stop facts, worktree, logs) and Put away.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { TOKEN_KEY } from "../api";
 import { NeedsYou } from "../routes/NeedsYou";
-import type { NeedsEntry, Snapshot } from "../types";
+import type { NeedsEntry, Snapshot, StopAction } from "../types";
 import { claudePrompt } from "./WaysForward";
 
 function entry(over: Partial<NeedsEntry> = {}): NeedsEntry {
@@ -29,12 +29,12 @@ function entry(over: Partial<NeedsEntry> = {}): NeedsEntry {
   };
 }
 
-function ui(entries: NeedsEntry[]) {
+function ui(entries: NeedsEntry[], finished: NeedsEntry[] = []) {
   const s = {
     repos: ["alpha"],
     view: { repos: {} },
     flows: {},
-    needs: { top: entries, rest: {}, entries },
+    needs: { top: entries, rest: {}, entries, finished },
     counts: {},
   } as unknown as Snapshot;
   const client = new QueryClient({
@@ -48,6 +48,50 @@ function ui(entries: NeedsEntry[]) {
 }
 
 const fetchMock = vi.fn();
+
+/** The server's answers while a sent command runs to its end; `proposal` is what its receipt carries. */
+function serve(proposal?: unknown) {
+  fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+    const path = String(url);
+    if (path === "/api/command" && init?.method === "POST")
+      return new Response(JSON.stringify({ id: "cmd1" }), { status: 200 });
+    if (path.startsWith("/api/command"))
+      return new Response(
+        JSON.stringify({ id: "cmd1", status: "ok", receipt_id: "cmd1" }),
+        { status: 200 },
+      );
+    if (path.startsWith("/api/receipt"))
+      return new Response(
+        JSON.stringify({
+          command: "cmd1",
+          issue: 12,
+          ok: true,
+          cards: [],
+          proposal,
+        }),
+        { status: 200 },
+      );
+    return new Response(JSON.stringify({}), { status: 200 });
+  });
+}
+
+function action(kind: string, over: Partial<StopAction> = {}): StopAction {
+  return {
+    kind,
+    label: `Label ${kind}`,
+    effect: `Effect ${kind}.`,
+    recommended: false,
+    ...over,
+  };
+}
+
+async function say(words: string, button: string) {
+  await userEvent.type(
+    screen.getByLabelText(/Or say what to do|Leave a note/),
+    words,
+  );
+  await userEvent.click(screen.getByRole("button", { name: button }));
+}
 
 function commandPosts(): Record<string, unknown>[] {
   return fetchMock.mock.calls
@@ -205,4 +249,166 @@ test("the Claude prompt carries the stop facts, worktree, logs and failing error
   expect(text).toContain("test_widget");
   expect(text).toContain("FAIL test_widget");
   expect(text).toContain("Do not resume the flow, merge or push");
+});
+
+test("a card renders the actions its stop carries, each with its effect, and marks the recommended one", () => {
+  render(
+    ui([
+      entry({
+        actions: [
+          action("resume_note", { recommended: true }),
+          action("resume"),
+          action("recheck"),
+        ],
+      }),
+    ]),
+  );
+  expect(screen.getByTestId("way-resume_note").textContent).toContain(
+    "Recommended. Effect resume_note.",
+  );
+  expect(screen.getByTestId("way-recheck").textContent).toContain(
+    "Effect recheck.",
+  );
+  // One Resume control, in its own row.
+  expect(screen.getAllByRole("button", { name: "Resume" })).toHaveLength(1);
+  expect(
+    within(screen.getByTestId("way-resume")).getByRole("button", {
+      name: "Resume",
+    }),
+  ).toBeInTheDocument();
+  expect(screen.getByLabelText("Or say what to do")).toBeInTheDocument();
+});
+
+test("an action Tower does not know is shown without a button", () => {
+  render(
+    ui([
+      entry({
+        actions: [
+          action("teleport", { label: "Teleport it", unknown: true }),
+          action("resume"),
+        ],
+      }),
+    ]),
+  );
+  const row = screen.getByTestId("way-teleport");
+  expect(row.textContent).toContain("Teleport it");
+  expect(within(row).queryByRole("button")).toBeNull();
+});
+
+test("suggestions older than the code say so and put Recheck first", () => {
+  render(
+    ui([
+      entry({
+        actions: [action("resume", { recommended: true }), action("recheck")],
+        made_at: "abcdef1234567890",
+        commits_since: 2,
+      }),
+    ]),
+  );
+  expect(screen.getByTestId("actions-old").textContent).toContain(
+    "older than the code: they were made at abcdef1, 2 commits ago. Recheck first.",
+  );
+  const rows = screen.getAllByTestId(/^way-/);
+  expect(rows[0]).toBe(screen.getByTestId("way-recheck"));
+  expect(rows[0]?.textContent).toContain("Do this first.");
+  expect(screen.getByTestId("way-resume").textContent).not.toContain(
+    "Recommended",
+  );
+});
+
+test("raising the limit sends the amount only once it is confirmed", async () => {
+  render(ui([entry({ actions: [action("raise_budget", { usd: 33 })] })]));
+  await userEvent.click(
+    screen.getByRole("button", { name: "Label raise_budget" }),
+  );
+  expect(commandPosts()).toHaveLength(0);
+  const amount = screen.getByLabelText("New limit for #12 (USD)");
+  await userEvent.clear(amount);
+  expect(screen.getByRole("button", { name: "Confirm limit" })).toBeDisabled();
+  await userEvent.type(amount, "45");
+  await userEvent.click(
+    screen.getByRole("button", { name: "Confirm limit of $45.00" }),
+  );
+  await waitFor(() => expect(commandPosts()).toHaveLength(1));
+  expect(commandPosts()[0]).toMatchObject({
+    kind: "raise_budget",
+    payload: { issue: 12, usd: 45, confirmed: true },
+  });
+});
+
+test("typed words on a stop come back as a proposal, and only the confirm runs it", async () => {
+  serve({
+    action: action("recheck", { label: "Recheck" }),
+    heard: "Run the check again.",
+    saved: false,
+    why: "",
+  });
+  render(ui([entry()]));
+  await say("check it again", "Suggest an action");
+  const box = await screen.findByTestId("note-proposal");
+  expect(box.textContent).toContain("Run the check again.");
+  expect(box.textContent).toContain("Effect recheck.");
+  expect(commandPosts().map((c) => c.kind)).toEqual(["read_note"]);
+  await userEvent.click(
+    within(box).getByRole("button", { name: "Yes: Recheck" }),
+  );
+  await waitFor(() =>
+    expect(commandPosts().map((c) => c.kind)).toEqual(["read_note", "recheck"]),
+  );
+});
+
+test("a proposed raise still asks for the amount to be confirmed", async () => {
+  serve({
+    action: action("raise_budget", { usd: 45 }),
+    heard: "",
+    saved: false,
+    why: "",
+  });
+  render(ui([entry()]));
+  await say("raise it to $45", "Suggest an action");
+  const box = await screen.findByTestId("note-proposal");
+  expect(
+    within(box).getByRole("button", { name: "Confirm limit of $45.00" }),
+  ).toBeInTheDocument();
+  expect(commandPosts().map((c) => c.kind)).toEqual(["read_note"]);
+});
+
+test("words that name no action are saved, and the card says where they go", async () => {
+  serve({
+    action: null,
+    heard: "",
+    saved: true,
+    why: "Your words do not clearly name one of this card's actions.",
+  });
+  render(ui([entry()]));
+  await say("hmm", "Suggest an action");
+  const box = await screen.findByTestId("note-saved");
+  expect(box.textContent).toContain("do not clearly name");
+  expect(box.textContent).toContain(
+    "The next step gets them when the ticket resumes",
+  );
+});
+
+test("a note at the merge gate is only saved, and never merges", async () => {
+  serve();
+  render(ui([entry({ kind: "merge_gate", cls: null, reason: null })]));
+  expect(screen.getByTestId("card-note").textContent).toContain(
+    "This never merges",
+  );
+  await say("merge it", "Save my words");
+  const box = await screen.findByTestId("note-saved");
+  expect(box.textContent).toContain("Nothing was merged");
+  expect(commandPosts().map((c) => c.kind)).toEqual(["say_note"]);
+});
+
+test("a finished card says its note is only kept, and offers no action from it", async () => {
+  serve();
+  render(ui([], [entry({ group: "finished", group_why: "Closed." })]));
+  await userEvent.click(screen.getByText("Finished (1)"));
+  expect(screen.getByTestId("card-note").textContent).toContain(
+    "no step will act on your words",
+  );
+  await say("thanks", "Save my words");
+  await screen.findByTestId("note-saved");
+  expect(commandPosts().map((c) => c.kind)).toEqual(["say_note"]);
 });

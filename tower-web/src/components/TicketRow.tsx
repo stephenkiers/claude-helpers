@@ -25,15 +25,16 @@ import {
 import { COMMAND_POLL_MS, isTerminal, useCommand } from "../useCommand";
 import { Card } from "./Card";
 import { CardFeedback, StaleNote } from "./CardFeedback";
+import { CardNote } from "./CardNote";
 import { CommandState } from "./CommandState";
 import { CopyFlowCommand } from "./CopyFlowCommand";
 import { HoldControl } from "./HoldControl";
 import { MergeRecapPanel, useMergeRecap } from "./MergeRecapPanel";
 import { Receipt } from "./Receipt";
 import { RefRepo } from "./RefLink";
-import { flowHref, StopActions, StopSummary } from "./StopDetail";
+import { flowHref, StopSummary } from "./StopDetail";
+import { StopWays } from "./StopWays";
 import { TicketHeader } from "./TicketHeader";
-import { WaysForward } from "./WaysForward";
 
 /** A receipt the server sent for a reply that did not go through (not ok, or a dry run). */
 function refusedText(r: ReceiptData): string {
@@ -390,17 +391,7 @@ function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
           Open flow
         </a>
       ) : null}
-      <StopActions
-        repo={entry.repo}
-        issue={entry.issue}
-        stage={entry.stage}
-        blocked={entry.blocked ?? null}
-        dirty={entry.dirty}
-        dirtyProtected={entry.dirty_protected}
-        gitInProgress={entry.git_in_progress}
-        disabled={disabled}
-      />
-      <WaysForward entry={entry} disabled={disabled} />
+      <StopWays entry={entry} disabled={disabled} />
     </div>
   );
 }
@@ -792,6 +783,7 @@ export function TicketRow(props: {
           <>
             {expanded && <MergeRecapPanel entry={entry} />}
             <MergeGate entry={entry} expanded={expanded} disabled={readOnly} />
+            <CardNote entry={entry} disabled={readOnly} />
           </>
         )}
         {entry.kind === "stop" &&
