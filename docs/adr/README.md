@@ -122,6 +122,11 @@ to North Star Nick).
   is `waiting_human` with its own kind; results stay local and fenced; steps-only closes the issue and waits for
   every step; edits never release a gate; only the person or a confirmed Claude session marks a step done, never a
   model call; amends ADR-0031 (errand tickets offer steps, and the `has_human_steps` card is replaced)
+- [ADR-0033: flow3 human steps — when the panel is asked, and who may mark a step done](0033-flow3-human-steps-panel-and-confirmation.md) —
+  Status Proposed; refines ADR-0032: a checklist-only body is decided in code and always asks the panel, a listed
+  checklist asks it only when the check calls it an errand or cannot tell, and the answer holds for the ticket text
+  it was given for; only the person or a confirmed Claude session (`--confirmed`) may mark a step done, never a model
+  call; flow3 cannot verify the yes, and this is not a security boundary
 
 ## Format
 

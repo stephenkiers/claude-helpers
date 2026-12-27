@@ -1072,8 +1072,8 @@ The check never guesses `not_fit`. A failed check call is `unsure`.
 A `not_fit` verdict stops the flow with class `not_fit`. That is a deliberate non-failure: nothing is retried or
 healed, the record says why, and it is a person's decision what happens next (ADR-0031). The suggestion shown
 depends on the kind: experiment → "Run it by hand."; investigation → "/expert-spike"; human action → "Do it
-yourself. Its steps are listed under Human steps below." A ticket that is partly code and partly a person's
-errand now gets its steps as a checklist (see "Human steps"), not a card.
+yourself. Its steps are on the issue's `## Human steps` checklist; see [Human steps](#human-steps) below." A ticket
+that is partly code and partly a person's errand now gets its steps as a checklist, not a card (ADR-0032).
 
 An `unsure` verdict asks a human-only check card, "Should flow3 build this?", with `build` and `dont_build` and
 a free-text answer. The answer applies only to the text the check judged. If the ticket's title, body or comments
@@ -1167,7 +1167,7 @@ the ticket text it was asked about; an edit to the text asks again.
 
 ### Who may mark a step done
 
-You can mark a step done in Tower or in a terminal. A Claude session may do it only when you have just said
+The rule and its reasons are in ADR-0033. You can mark a step done in Tower or in a terminal. A Claude session may do it only when you have just said
 yes to that step. No flow3 model call, heal or resume can mark a step done. `--confirmed` is the session's own
 word that you said yes; flow3 cannot verify that yes, and the step records that it came from a confirmed Claude
 session. This is a record of where the completion came from, not a security boundary. `drop`, `reopen` and
