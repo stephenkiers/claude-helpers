@@ -1,6 +1,10 @@
 import { render, screen } from "@testing-library/react";
 import { expect, test } from "vitest";
-import { TicketTitle, type TicketTitleProps, ticketTitleText } from "./TicketTitle";
+import {
+  TicketTitle,
+  type TicketTitleProps,
+  ticketTitleText,
+} from "./TicketTitle";
 
 const LINK_CLASS = "text-blue-700 underline";
 const HREF = "https://github.com/acme/alpha/issues/12";
@@ -26,7 +30,10 @@ test("row is a truncated span with the title as its tooltip", () => {
 
 test.each<[TicketTitleProps, string]>([
   [{ variant: "plain", issue: 12, title: "Fix it" }, "#12 Fix it"],
-  [{ variant: "drawer", repo: "alpha", issue: 12, title: "Fix it" }, "alpha #12: Fix it"],
+  [
+    { variant: "drawer", repo: "alpha", issue: 12, title: "Fix it" },
+    "alpha #12: Fix it",
+  ],
 ])("$variant is bare text with no wrapper", (props, text) => {
   const box = renderTitle(props);
   expect(box.children).toHaveLength(0);
@@ -34,7 +41,10 @@ test.each<[TicketTitleProps, string]>([
 });
 
 const linked: [TicketTitleProps, string][] = [
-  [{ variant: "flow", repo: "alpha", issue: 12, title: "Fix it", href: HREF }, "alpha #12: Fix it"],
+  [
+    { variant: "flow", repo: "alpha", issue: 12, title: "Fix it", href: HREF },
+    "alpha #12: Fix it",
+  ],
   [{ variant: "link", issue: 12, title: "Fix it", href: HREF }, "#12 Fix it"],
 ];
 
@@ -49,14 +59,17 @@ test.each(linked)("$variant links only #12, with no wrapper", (props, text) => {
   expect(box.firstElementChild).toBe(link);
 });
 
-test.each(linked)("$variant with a null href shows #12 in a span, not a link", (props, text) => {
-  const box = renderTitle({ ...props, href: null } as TicketTitleProps);
-  expect(box.textContent).toBe(text);
-  expect(screen.queryByRole("link")).not.toBeInTheDocument();
-  expect(box.children).toHaveLength(1);
-  expect(box.firstElementChild?.tagName).toBe("SPAN");
-  expect(box.firstElementChild?.textContent).toBe("#12");
-});
+test.each(linked)(
+  "$variant with a null href shows #12 in a span, not a link",
+  (props, text) => {
+    const box = renderTitle({ ...props, href: null } as TicketTitleProps);
+    expect(box.textContent).toBe(text);
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    expect(box.children).toHaveLength(1);
+    expect(box.firstElementChild?.tagName).toBe("SPAN");
+    expect(box.firstElementChild?.textContent).toBe("#12");
+  },
+);
 
 test.each<[string, number | null, string | null | undefined, RegExp]>([
   ["an issue and a title", 12, "Fix it", /^#12 Fix it$/],
@@ -64,14 +77,23 @@ test.each<[string, number | null, string | null | undefined, RegExp]>([
   ["an empty title", 12, "", /^#12$/],
   ["a null title", 12, null, /^#12$/],
   ["no title and no issue", null, undefined, /^my-flow$/],
-])("lineup puts the whole text in one link: %s", (_case, issue, title, text) => {
-  const box = renderTitle({ variant: "lineup", issue, name: "my-flow", title, href: HREF });
-  const link = screen.getByRole("link");
-  expect(link).toHaveTextContent(text);
-  expect(link.textContent).toBe(box.textContent);
-  expect(link).toHaveAttribute("href", HREF);
-  expect(link).toHaveAttribute("class", LINK_CLASS);
-});
+])(
+  "lineup puts the whole text in one link: %s",
+  (_case, issue, title, text) => {
+    const box = renderTitle({
+      variant: "lineup",
+      issue,
+      name: "my-flow",
+      title,
+      href: HREF,
+    });
+    const link = screen.getByRole("link");
+    expect(link).toHaveTextContent(text);
+    expect(link.textContent).toBe(box.textContent);
+    expect(link).toHaveAttribute("href", HREF);
+    expect(link).toHaveAttribute("class", LINK_CLASS);
+  },
+);
 
 const MARKUP = "<b>bold</b>";
 
@@ -90,7 +112,9 @@ test.each<TicketTitleProps>([
 });
 
 test("ticketTitleText returns the plain title and the repo label", () => {
-  expect(ticketTitleText({ repo: "alpha", issue: 12, title: "Fix it" })).toEqual({
+  expect(
+    ticketTitleText({ repo: "alpha", issue: 12, title: "Fix it" }),
+  ).toEqual({
     title: "Fix it",
     label: "alpha #12",
   });

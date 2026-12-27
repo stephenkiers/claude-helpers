@@ -10,15 +10,24 @@ export function issueUrl(base: string, issue: number): string {
 }
 
 /** https://github.com/<owner>/<repo>/issues/<n>, derived from the PR link; null when there is none. */
-export function issueUrlFromPr(pr: string | null, issue: number): string | null {
-  const m = pr ? /^(https:\/\/github\.com\/[^/]+\/[^/]+)\/pull\//.exec(pr) : null;
+export function issueUrlFromPr(
+  pr: string | null,
+  issue: number,
+): string | null {
+  const m = pr
+    ? /^(https:\/\/github\.com\/[^/]+\/[^/]+)\/pull\//.exec(pr)
+    : null;
   return m ? `${m[1]}/issues/${issue}` : null;
 }
 
 /** The PR link of a flow: a bare string, or an object with a url. null when there is none. */
 export function prUrl(pr: unknown): string | null {
   if (typeof pr === "string") return pr || null;
-  if (pr && typeof pr === "object" && typeof (pr as { url?: unknown }).url === "string")
+  if (
+    pr &&
+    typeof pr === "object" &&
+    typeof (pr as { url?: unknown }).url === "string"
+  )
     return (pr as { url: string }).url;
   return null;
 }

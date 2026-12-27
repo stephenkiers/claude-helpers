@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { formatDuration } from "../time";
 import { needsYouLabel } from "../ticketStatus";
+import { formatDuration } from "../time";
 import {
   type Hold,
   isNotFit,

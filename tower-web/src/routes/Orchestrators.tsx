@@ -52,8 +52,13 @@ function Card(props: {
   const [picked, setPicked] = useState<RepoColor | null | undefined>(undefined);
   const colorRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
-  const { control, pause, shown: view, color: colour, remove } =
-    useRepoControls();
+  const {
+    control,
+    pause,
+    shown: view,
+    color: colour,
+    remove,
+  } = useRepoControls();
   const save = useMutation({
     mutationFn: () => registerRepo(repo, path.trim()),
     onSuccess: refresh,
@@ -63,10 +68,7 @@ function Card(props: {
   function pickColour(c: RepoColor | null) {
     if (colour.isPending) return;
     setPicked(c);
-    colour.mutate(
-      { repo, color: c },
-      { onError: () => setPicked(undefined) },
-    );
+    colour.mutate({ repo, color: c }, { onError: () => setPicked(undefined) });
   }
 
   useEffect(() => {
@@ -117,7 +119,9 @@ function Card(props: {
         </div>
         <div>
           <dt className="inline text-slate-500">Last tick: </dt>
-          <dd className="inline">{formatAgoFrom(state?.last_tick ?? null, Date.now())}</dd>
+          <dd className="inline">
+            {formatAgoFrom(state?.last_tick ?? null, Date.now())}
+          </dd>
         </div>
         {state?.last_error && (
           <div className="text-red-700">Last error: {state.last_error}</div>

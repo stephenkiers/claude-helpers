@@ -21,7 +21,9 @@ function isLive(t: TicketRow): boolean {
  * The live ticket row of every issue, keyed by ticketKey. Removed rows are left out; when an issue has
  * both a removed and a live row, the live one is kept.
  */
-export function ticketIndex(snapshot: Snapshot): ReadonlyMap<string, TicketRow> {
+export function ticketIndex(
+  snapshot: Snapshot,
+): ReadonlyMap<string, TicketRow> {
   const cached = indexes.get(snapshot);
   if (cached) return cached;
   const index = new Map<string, TicketRow>();
@@ -62,10 +64,7 @@ export function useTicketRef(
 export function useRepoMeta(
   repo: string,
 ): { color: RepoColor | null; issue_url_base: string | null } | undefined {
-  const select = useCallback(
-    (s: Snapshot) => s.repo_meta?.[repo],
-    [repo],
-  );
+  const select = useCallback((s: Snapshot) => s.repo_meta?.[repo], [repo]);
   return useQuery({
     queryKey: qk.snapshot,
     queryFn: getSnapshot,

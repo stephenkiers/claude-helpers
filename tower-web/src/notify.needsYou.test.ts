@@ -105,7 +105,11 @@ test("a done flow listed before a waiting flow does not hide the server's need",
   );
   const items = allNeeds(s);
   expect(items).toHaveLength(1);
-  expect(items[0]).toMatchObject({ repo: "alpha", issue: 12, kind: "question" });
+  expect(items[0]).toMatchObject({
+    repo: "alpha",
+    issue: 12,
+    kind: "question",
+  });
   expect(newNeedsKeys(new Set(), s)).toEqual(["alpha#12:question"]);
 });
 
@@ -120,6 +124,7 @@ test("needs_you false suppresses the ticket's stopped flow", () => {
 
 function stubNotification() {
   const ctor = vi.fn();
+  // biome-ignore lint/complexity/useArrowFunction: the code calls it with new
   const N = function (title: string, options?: unknown) {
     ctor(title, options);
   };
@@ -147,9 +152,7 @@ test("a newly launch-failed ticket notifies once and is in the tab count", () =>
   const n = createNotifier();
   n.update(
     snap({
-      alpha: [
-        row({ state: "queued", needs_you: false, needs_you_kind: null }),
-      ],
+      alpha: [row({ state: "queued", needs_you: false, needs_you_kind: null })],
     }),
   );
   const failed = snap({ alpha: [launchFailed] });

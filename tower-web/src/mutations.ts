@@ -6,10 +6,10 @@ import {
   setRepoShown,
   setView,
 } from "./api";
+import type { RepoColor } from "./components/repoColors";
 import { useInvalidateSnapshot } from "./queries";
 import type { CommandRecord, Priority } from "./types";
 import { useCommand } from "./useCommand";
-import type { RepoColor } from "./components/repoColors";
 
 /**
  * The per-repo controls on the orchestrator and top-bar UI. Every mutation carries its repo in the
@@ -48,17 +48,14 @@ export function useRepoControls() {
 }
 
 /** Sends set_priority for one ticket; wraps useCommand so the caller keeps its send state. */
-export function usePriorityMutation(options: {
-  onSettled?: (record: CommandRecord) => void;
-} = {}) {
+export function usePriorityMutation(
+  options: { onSettled?: (record: CommandRecord) => void } = {},
+) {
   const cmd = useCommand("", options);
   return {
     ...cmd,
     setPriority(repo: string, issue: number, priority: Priority) {
-      cmd.send(
-        { kind: "set_priority", payload: { issue, priority } },
-        repo,
-      );
+      cmd.send({ kind: "set_priority", payload: { issue, priority } }, repo);
     },
   };
 }

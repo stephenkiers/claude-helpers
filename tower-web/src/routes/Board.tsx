@@ -1,17 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { AddTicket } from "../components/AddTicket";
-import { useAgeSecs } from "../useNow";
 import { CheckLineup } from "../components/CheckLineup";
 import { FlowDetail } from "../components/FlowDetail";
 import { HoldControl } from "../components/HoldControl";
 import { PrioritySelect } from "../components/PrioritySelect";
-import { TicketTitle } from "../components/TicketTitle";
-import { flowUrl } from "../links";
-import { useLiveSnapshot } from "../queries";
 import { SearchBox } from "../components/SearchBox";
 import { type BoardItem, TicketCard } from "../components/TicketCard";
+import { TicketTitle } from "../components/TicketTitle";
 import { Timeline } from "../components/Timeline";
+import { flowUrl } from "../links";
 import { BANDS, band, toPriority } from "../priority";
+import { useLiveSnapshot } from "../queries";
 import { matchesQuery, type SearchFields } from "../search";
 import { ticketIndex, ticketKey } from "../ticketRef";
 import { needsYouKind } from "../ticketStatus";
@@ -23,6 +22,7 @@ import {
   type TicketRow,
   type UnreadableFlowRow,
 } from "../types";
+import { useAgeSecs } from "../useNow";
 
 const COLUMNS = [
   "needs_action",
