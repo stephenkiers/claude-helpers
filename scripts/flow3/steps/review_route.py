@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from scripts.flow3 import (entries, finding_route, gitops, low_tracker, low_tracker_issue, north_star, profile, prompts,
-                           questions, record, recurrence, schemas, stakes)
+                           human_steps, questions, record, recurrence, schemas, stakes)
 from scripts.flow3.context import Ctx
 from scripts.flow3.followup_match import (Candidate, Marker, borderline, exact_match, finding_key, likely_match,
                                           likely_score, render_marker)
