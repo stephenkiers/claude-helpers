@@ -59,8 +59,7 @@ function stepsOf(
   const list = snap.needs.entries ?? snap.needs.top;
   return (
     list.find(
-      (e) =>
-        e.repo === repo && e.issue === issue && e.flow === flow && e.steps,
+      (e) => e.repo === repo && e.issue === issue && e.flow === flow && e.steps,
     )?.steps ?? null
   );
 }

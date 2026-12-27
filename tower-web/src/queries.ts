@@ -53,6 +53,12 @@ export const qk = {
     target: string | number | null,
   ) => ["hold-preview", repo, scope, target],
   mergeRecap: (repo: string, flow: string) => ["merge-recap", repo, flow],
+  stepPrompt: (repo: string, issue: number, step: string) => [
+    "step-prompt",
+    repo,
+    issue,
+    step,
+  ],
   ref: (repo: string, target: string, number: number) => [
     "ref",
     repo,

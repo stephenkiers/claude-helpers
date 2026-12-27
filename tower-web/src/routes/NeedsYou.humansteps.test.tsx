@@ -90,10 +90,11 @@ test("a ticket with three steps and one done is one collapsed 'your turn' row", 
 
   const rows = screen.getAllByTestId("ticket-alpha-12");
   expect(rows).toHaveLength(1);
-  const row = within(rows[0]!);
-  expect(
-    row.getByRole("button", { name: /Ticket twelve/ }),
-  ).toHaveAttribute("aria-expanded", "false");
+  const row = within(rows[0] as HTMLElement);
+  expect(row.getByRole("button", { name: /Ticket twelve/ })).toHaveAttribute(
+    "aria-expanded",
+    "false",
+  );
   expect(row.getByText(/your turn/)).toBeVisible();
   expect(row.getByText(/3 things for you to do, 1 done/)).toBeVisible();
 });

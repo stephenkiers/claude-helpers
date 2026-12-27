@@ -92,30 +92,39 @@ const buttons = (name: string) =>
   screen.queryAllByRole<HTMLButtonElement>("button", { name });
 const resultBoxes = () =>
   screen.queryAllByPlaceholderText<HTMLTextAreaElement>(PLACEHOLDER);
+/** The element at an index, failing the test with a clear message when it is missing. */
+function at<T>(list: readonly T[], index: number): T {
+  const item = list.at(index);
+  if (item === undefined) throw new Error(`no element at index ${index}`);
+  return item;
+}
 const pageText = () => document.body.textContent ?? "";
 const type = (el: Element, value: string) =>
   fireEvent.change(el, { target: { value } });
 
 /** The reason box that "Drop..." opens: any text box other than a result box. */
-const reasonBox = () =>
-  screen
+const reasonBox = () => {
+  const box = screen
     .getAllByRole<HTMLInputElement>("textbox")
-    .find((el) => el.placeholder !== PLACEHOLDER)!;
+    .find((el) => el.placeholder !== PLACEHOLDER);
+  if (!box) throw new Error("no reason box is open");
+  return box;
+};
 
 /** Press whatever submits the open drop form (its label is not fixed). */
 function submitDrop() {
   const other =
     /^(Done|Do it with Claude|Drop\.\.\.|Finished|Not happening)$|cancel|keep|back|close/i;
-  screen
+  for (const b of screen
     .getAllByRole("button")
-    .filter((b) => !other.test(b.textContent ?? ""))
-    .forEach((b) => fireEvent.click(b));
+    .filter((b) => !other.test(b.textContent ?? ""))) {
+    fireEvent.click(b);
+  }
 }
 
 /** A build choice, whether drawn as a radio or a button. */
 const choice = (name: string) =>
-  screen.queryByRole("radio", { name }) ??
-  screen.getByRole("button", { name });
+  screen.queryByRole("radio", { name }) ?? screen.getByRole("button", { name });
 
 beforeEach(() => localStorage.clear());
 afterEach(() => vi.unstubAllGlobals());
@@ -145,7 +154,7 @@ test("shows the checklist in the ticket's wording", () => {
 test("Done waits for a required result, and typed text survives a remount", () => {
   const first = setup(view([step("aaaa1111", { asks: "the client ID" })]));
   expect(buttons("Done")[0]).toBeDisabled();
-  type(resultBoxes()[0]!, "client-42");
+  type(at(resultBoxes(), 0), "client-42");
   expect(buttons("Done")[0]).toBeEnabled();
   first.unmount();
   first.ui();
@@ -159,15 +168,15 @@ test("saving one step sends its result and leaves the others usable", async () =
       step("bbbb2222", { asks: "the URL" }),
     ]),
   );
-  type(resultBoxes()[0]!, "client-42");
-  fireEvent.click(buttons("Done")[0]!);
+  type(at(resultBoxes(), 0), "client-42");
+  fireEvent.click(at(buttons("Done"), 0));
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0]).toMatchObject({
     repo: "alpha",
     kind: "step_done",
     payload: { issue: 12, step: "aaaa1111", result: "client-42" },
   });
-  const other = resultBoxes().at(-1)!;
+  const other = at(resultBoxes(), -1);
   expect(other).toBeEnabled();
   type(other, "https://example.test");
   expect(buttons("Done").at(-1)).toBeEnabled();
@@ -175,7 +184,7 @@ test("saving one step sends its result and leaves the others usable", async () =
 
 test("Drop... needs a reason", async () => {
   const { posts } = setup(view([step("aaaa1111")]));
-  fireEvent.click(buttons("Drop...")[0]!);
+  fireEvent.click(at(buttons("Drop..."), 0));
   submitDrop();
   expect(posts).toEqual([]);
   type(reasonBox(), "not needed any more");
@@ -197,7 +206,7 @@ test("dropping the last step of a steps-only ticket asks how the ticket ends", a
       { steps_only: true },
     ),
   );
-  fireEvent.click(buttons("Drop...")[0]!);
+  fireEvent.click(at(buttons("Drop..."), 0));
   type(reasonBox(), "plans changed");
   if (!screen.queryByText("Not happening")) submitDrop();
   expect(await screen.findByText("Finished")).toBeInTheDocument();
@@ -219,7 +228,7 @@ test("Do it with Claude copies the loaded prompt", async () => {
   });
   setup(view([step("aaaa1111")]));
   await waitFor(() => {
-    fireEvent.click(buttons("Do it with Claude")[0]!);
+    fireEvent.click(at(buttons("Do it with Claude"), 0));
     expect(writeText).toHaveBeenCalledWith(PROMPT);
   });
 });
@@ -292,7 +301,7 @@ test("the result box and the drop reason have names", () => {
   expect(
     screen.getByRole("textbox", { name: "Result for: Task aaaa1111" }),
   ).toBeInTheDocument();
-  fireEvent.click(buttons("Drop...")[0]!);
+  fireEvent.click(at(buttons("Drop..."), 0));
   expect(screen.getByRole("textbox", { name: "Reason" })).toBeInTheDocument();
 });
 
@@ -337,7 +346,7 @@ test("found steps can be removed one by one and only kept ids are sent", async (
     }),
   );
   expect(pageText()).toContain("The check found these steps");
-  fireEvent.click(screen.getAllByRole("button", { name: /remove/i })[1]!);
+  fireEvent.click(at(screen.getAllByRole("button", { name: /remove/i }), 1));
   expect(pageText()).not.toContain("Buy the domain");
   expect(pageText()).toContain("Sign the form");
   fireEvent.click(choice("Build it"));

@@ -790,13 +790,16 @@ export function TicketRow(props: {
             )}
           </RefRepo.Provider>
         )}
-        {entry.kind === "human_steps" && expanded && !readOnly && entry.steps && (
-          <HumanSteps
-            repo={entry.repo}
-            issue={entry.issue}
-            view={entry.steps}
-          />
-        )}
+        {entry.kind === "human_steps" &&
+          expanded &&
+          !readOnly &&
+          entry.steps && (
+            <HumanSteps
+              repo={entry.repo}
+              issue={entry.issue}
+              view={entry.steps}
+            />
+          )}
         {entry.kind === "merge_gate" && (
           <>
             {expanded && <MergeRecapPanel entry={entry} />}

@@ -153,7 +153,11 @@ export function useRejected(repo: string, issue: number) {
 }
 
 /** The draft key for one human step's typed result: repo, ticket and step id. */
-export function stepDraftKey(repo: string, issue: number, stepId: string): string {
+export function stepDraftKey(
+  repo: string,
+  issue: number,
+  stepId: string,
+): string {
   return `tower:step:${repo}#${issue}:${stepId}`;
 }
 

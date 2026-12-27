@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { getCommand, postCommand, stepPrompt } from "../api";
 import { readStepDraft, stepDraftKey, writeStepDraft } from "../drafts";
+import { qk } from "../queries";
 import type { HumanStep, HumanStepsView } from "../types";
 
 /** Wording from the ticket, verbatim. */
@@ -15,6 +16,15 @@ const MARK: Record<HumanStep["status"], string> = {
   done: "☑",
   dropped: "☒",
 };
+const BUTTON =
+  "rounded border border-slate-400 px-3 py-1 text-sm disabled:opacity-50";
+const PRIMARY =
+  "rounded bg-blue-600 px-3 py-1 text-sm text-white disabled:opacity-50";
+const INPUT =
+  "block w-full rounded border border-slate-400 bg-transparent px-2 py-1 text-sm";
+const HINT = "text-xs text-slate-500";
+const ERROR = "text-sm text-red-600";
+const BADGE = "rounded-full px-2 py-0.5 text-xs";
 const SAVED_OK = ["ok", "dry_run"];
 const SAVE_FAILED = ["error", "rejected", "expired"];
 
@@ -26,7 +36,12 @@ const BUILD_CHOICES: { value: Build; label: string }[] = [
 ];
 
 /** A command in flight for one step (or the panel): its id once flow3 has taken it. */
-type Pending = { kind: string; id?: string; error?: string; clearText?: string };
+type Pending = {
+  kind: string;
+  id?: string;
+  error?: string;
+  clearText?: string;
+};
 
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -83,33 +98,39 @@ export function HumanSteps({
 
   // Ask flow3 whether each command in flight has been saved. The typed text goes only after the save is confirmed.
   useEffect(() => {
-    const live = Object.entries(pending).filter(([, p]) => p.id && !p.error);
+    const live = Object.entries(pending).flatMap(([slot, p]) =>
+      p.id && !p.error ? [{ slot, p, id: p.id }] : [],
+    );
     if (live.length === 0) return;
     const timer = setInterval(() => {
-      for (const [slot, p] of live) {
-        getCommand(repo, p.id!).then((rec) => {
-          if (!rec) return;
-          if (SAVED_OK.includes(rec.status)) {
-            if (p.clearText) {
-              const key = stepDraftKey(repo, issue, p.clearText);
-              setTexts((t) => ({ ...t, [p.clearText!]: "" }));
-              writeStepDraft(key, "");
+      for (const { slot, p, id } of live) {
+        getCommand(repo, id).then(
+          (rec) => {
+            if (!rec) return;
+            if (SAVED_OK.includes(rec.status)) {
+              const cleared = p.clearText;
+              if (cleared) {
+                const key = stepDraftKey(repo, issue, cleared);
+                setTexts((t) => ({ ...t, [cleared]: "" }));
+                writeStepDraft(key, "");
+              }
+              setPending((cur) => {
+                const next = { ...cur };
+                delete next[slot];
+                return next;
+              });
+            } else if (SAVE_FAILED.includes(rec.status)) {
+              setPending((cur) => ({
+                ...cur,
+                [slot]: {
+                  kind: p.kind,
+                  error: rec.detail ?? "flow3 did not save this",
+                },
+              }));
             }
-            setPending((cur) => {
-              const next = { ...cur };
-              delete next[slot];
-              return next;
-            });
-          } else if (SAVE_FAILED.includes(rec.status)) {
-            setPending((cur) => ({
-              ...cur,
-              [slot]: {
-                kind: p.kind,
-                error: rec.detail ?? "flow3 did not save this",
-              },
-            }));
-          }
-        }, () => undefined);
+          },
+          () => undefined,
+        );
       }
     }, 1000);
     return () => clearInterval(timer);
@@ -130,23 +151,33 @@ export function HumanSteps({
     !waiting &&
     total > 0 &&
     !view.steps.some(
-      (s) => s.status === "open" && (view.steps_only || s.when === "before_build"),
+      (s) =>
+        s.status === "open" && (view.steps_only || s.when === "before_build"),
     );
 
   return (
-    <details className="human-steps" open>
-      <summary>
-        <span className="tag">your turn</span> {panelOnly ? null : collapsed}
+    <details
+      className="human-steps mt-2 space-y-2 rounded border border-slate-300 p-3"
+      open
+    >
+      <summary className="cursor-pointer text-sm">
+        <span className="mr-1 rounded bg-blue-100 px-1.5 py-0.5 text-xs font-semibold text-blue-800">
+          your turn
+        </span>{" "}
+        {panelOnly ? null : collapsed}
       </summary>
       {!panelOnly && (
-        <>
-          <h3>{heading}</h3>
-          <p>{count}</p>
-        </>
+        <div className="flex flex-wrap items-baseline gap-x-3">
+          <h3 className="font-semibold">{heading}</h3>
+          <p className={HINT}>{count}</p>
+        </div>
       )}
 
       {view.notes.map((note, i) => (
-        <p key={i} className="human-steps-note">
+        <p
+          key={i}
+          className="human-steps-note rounded bg-amber-50 px-2 py-1 text-sm text-amber-800"
+        >
           {note}
         </p>
       ))}
@@ -168,7 +199,7 @@ export function HumanSteps({
         />
       )}
 
-      <ol className="human-steps-list">
+      <ol className="human-steps-list space-y-2">
         {view.steps.map((step) => {
           const p = pending[step.id];
           return (
@@ -216,7 +247,11 @@ export function HumanSteps({
         })}
       </ol>
 
-      {resuming && <p className="human-steps-resuming">All done, resuming</p>}
+      {resuming && (
+        <p className="human-steps-resuming text-sm font-semibold text-green-700">
+          All done, resuming
+        </p>
+      )}
     </details>
   );
 }
@@ -224,7 +259,12 @@ export function HumanSteps({
 function Panel(props: {
   repo: string;
   issue: number;
-  found: { id: string; text: string; asks: string | null; when: HumanStep["when"] }[];
+  found: {
+    id: string;
+    text: string;
+    asks: string | null;
+    when: HumanStep["when"];
+  }[];
   preselect: boolean;
   more: boolean;
   error?: string;
@@ -238,18 +278,21 @@ function Panel(props: {
   const kept = props.found.filter((f) => !removed.includes(f.id));
 
   return (
-    <section className="human-steps-panel">
+    <section className="human-steps-panel space-y-2 rounded border border-slate-400 p-3 text-sm">
       {props.found.length > 0 && (
         <>
-          <h4>The check found these steps</h4>
-          <ul>
+          <h4 className="font-semibold">The check found these steps</h4>
+          <ul className="space-y-1">
             {kept.map((f) => (
-              <li key={f.id}>
+              <li key={f.id} className="flex flex-wrap items-center gap-2">
                 <span>{f.text}</span>{" "}
-                <span>{WHEN_LABEL[f.when]}</span>
-                {f.asks && <span> Bring back: {f.asks}</span>}{" "}
+                <span className={`${BADGE} bg-slate-100 text-slate-700`}>
+                  {WHEN_LABEL[f.when]}
+                </span>
+                {f.asks && <span className={HINT}> Bring back: {f.asks}</span>}{" "}
                 <button
                   type="button"
+                  className={BUTTON}
                   onClick={() => setRemoved([...removed, f.id])}
                 >
                   Remove
@@ -260,7 +303,11 @@ function Panel(props: {
           {removed.length > 0 && (
             <p>
               {`${removed.length} removed `}
-              <button type="button" onClick={() => setRemoved([])}>
+              <button
+                type="button"
+                className={BUTTON}
+                onClick={() => setRemoved([])}
+              >
                 Put back all
               </button>
             </p>
@@ -269,10 +316,12 @@ function Panel(props: {
       )}
       {props.more && <p>More steps were found than are shown.</p>}
 
-      <fieldset>
-        <legend>Is there also something to build?</legend>
+      <fieldset className="space-y-1">
+        <legend className="font-semibold">
+          Is there also something to build?
+        </legend>
         {BUILD_CHOICES.map((c) => (
-          <label key={c.value} style={{ display: "block" }}>
+          <label key={c.value} className="block">
             <input
               type="radio"
               name={`build-${props.repo}-${props.issue}`}
@@ -285,12 +334,23 @@ function Panel(props: {
       </fieldset>
       <button
         type="button"
+        className={PRIMARY}
         disabled={build === null || props.saving}
-        onClick={() => build && props.onConfirm(kept.map((f) => f.id), build)}
+        onClick={() =>
+          build &&
+          props.onConfirm(
+            kept.map((f) => f.id),
+            build,
+          )
+        }
       >
         Confirm
       </button>
-      {props.error && <p role="alert">{props.error}</p>}
+      {props.error && (
+        <p role="alert" className={ERROR}>
+          {props.error}
+        </p>
+      )}
     </section>
   );
 }
@@ -320,7 +380,7 @@ function StepRow(props: {
 
   // The prompt loads when the checklist opens, so a click can copy at once.
   const prompt = useQuery({
-    queryKey: ["step-prompt", props.repo, props.issue, step.id],
+    queryKey: qk.stepPrompt(props.repo, props.issue, step.id),
     queryFn: async () =>
       (await stepPrompt(props.repo, props.issue, step.id)).prompt,
     enabled: step.status === "open",
@@ -333,7 +393,9 @@ function StepRow(props: {
     setPromptText(null);
     setPromptError(null);
     try {
-      const text = prompt.data ?? (await stepPrompt(props.repo, props.issue, step.id)).prompt;
+      const text =
+        prompt.data ??
+        (await stepPrompt(props.repo, props.issue, step.id)).prompt;
       try {
         await navigator.clipboard.writeText(text);
         setCopied(true);
@@ -357,83 +419,160 @@ function StepRow(props: {
   }
 
   return (
-    <li className={`human-step human-step-${step.status}`}>
-      <span aria-hidden="true">{MARK[step.status]}</span>{" "}
-      <span>{step.text}</span>{" "}
-      <span>{WHEN_LABEL[step.when]}</span>
-      {step.asks && <span> Bring back: {step.asks}</span>}
-      {step.source === "check" && <span> found by the check</span>}
-      {step.ticked_in_issue && <span> ticked in the issue</span>}
-      {!step.in_issue && <span> no longer in the issue</span>}
+    <li
+      className={`human-step human-step-${step.status} space-y-2 rounded border border-slate-300 p-3 text-sm ${step.status === "open" ? "" : "text-slate-500"}`}
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <span aria-hidden="true" className="text-lg leading-none">
+          {MARK[step.status]}
+        </span>{" "}
+        <span
+          className={`font-semibold ${step.status === "dropped" ? "line-through" : ""}`}
+        >
+          {step.text}
+        </span>{" "}
+        <span
+          className={`${BADGE} ${step.when === "before_build" ? "bg-amber-100 text-amber-800" : "bg-slate-100 text-slate-700"}`}
+        >
+          {WHEN_LABEL[step.when]}
+        </span>
+        {step.source === "check" && (
+          <span className={`${BADGE} bg-blue-50 text-blue-800`}>
+            {" "}
+            found by the check
+          </span>
+        )}
+        {step.ticked_in_issue && (
+          <span className={`${BADGE} bg-green-50 text-green-800`}>
+            {" "}
+            ticked in the issue
+          </span>
+        )}
+        {!step.in_issue && (
+          <span className={`${BADGE} bg-amber-50 text-amber-800`}>
+            {" "}
+            no longer in the issue
+          </span>
+        )}
+      </div>
+      {step.asks && <p className={HINT}> Bring back: {step.asks}</p>}
 
       {step.status === "open" && (
-        <div>
+        <div className="space-y-2">
           {step.asks && (
-            <div>
+            <div className="space-y-1">
               <textarea
+                className={`${INPUT} min-h-20`}
                 placeholder={RESULT_PLACEHOLDER}
                 aria-label={`Result for: ${step.text}`}
                 value={props.text}
                 onChange={(e) => props.onText(e.target.value)}
                 aria-describedby={needsResult ? hintId : undefined}
               />
-              {needsResult && <span id={hintId}>Paste the result to finish</span>}
-              <p>
-                Don&apos;t paste secrets. This stays on this machine and goes to the plan and build.
+              {needsResult && (
+                <span id={hintId} className="text-xs text-amber-700">
+                  Paste the result to finish
+                </span>
+              )}
+              <p className={HINT}>
+                Don&apos;t paste secrets. This stays on this machine and goes to
+                the plan and build.
               </p>
             </div>
           )}
-          <button
-            type="button"
-            disabled={props.saving || needsResult}
-            aria-describedby={needsResult ? hintId : undefined}
-            onClick={() => props.onDone(props.text.trim())}
-          >
-            Done
-          </button>{" "}
-          <button type="button" disabled={props.saving} onClick={() => void copyPrompt()}>
-            Do it with Claude
-          </button>{" "}
-          <button
-            type="button"
-            disabled={props.waiting || props.saving}
-            onClick={() => setDropOpen(true)}
-          >
-            Drop...
-          </button>
-          {props.waiting && <span> Answer the question above first</span>}
-          {copied && <p>Copied. Claude records the result after your yes.</p>}
-          {promptError && <p role="alert">{promptError}</p>}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className={PRIMARY}
+              disabled={props.saving || needsResult}
+              aria-describedby={needsResult ? hintId : undefined}
+              onClick={() => props.onDone(props.text.trim())}
+            >
+              Done
+            </button>{" "}
+            <button
+              type="button"
+              className={BUTTON}
+              disabled={props.saving}
+              onClick={() => void copyPrompt()}
+            >
+              Do it with Claude
+            </button>{" "}
+            <button
+              type="button"
+              className={BUTTON}
+              disabled={props.waiting || props.saving}
+              onClick={() => setDropOpen(true)}
+            >
+              Drop...
+            </button>
+            {props.waiting && (
+              <span className={HINT}> Answer the question above first</span>
+            )}
+          </div>
+          {copied && (
+            <p className="text-sm text-green-700">
+              Copied. Claude records the result after your yes.
+            </p>
+          )}
+          {promptError && (
+            <p role="alert" className={ERROR}>
+              {promptError}
+            </p>
+          )}
           {promptText && (
-            <textarea readOnly value={promptText} aria-label="Prompt for Claude" />
+            <textarea
+              className={`${INPUT} min-h-24`}
+              readOnly
+              value={promptText}
+              aria-label="Prompt for Claude"
+            />
           )}
 
           {dropOpen && (
-            <div>
+            <div className="space-y-2 rounded border border-slate-400 p-3">
               {!askOutcome ? (
                 <>
-                  <label>
+                  <label className="block">
                     Reason{" "}
                     <input
                       type="text"
+                      className={INPUT}
                       value={reason}
                       onChange={(e) => setReason(e.target.value)}
                     />
                   </label>
-                  <button type="button" disabled={!reason.trim()} onClick={confirmDrop}>
+                  <button
+                    type="button"
+                    className={PRIMARY}
+                    disabled={!reason.trim()}
+                    onClick={confirmDrop}
+                  >
                     Confirm
                   </button>{" "}
-                  <button type="button" onClick={() => setDropOpen(false)}>
+                  <button
+                    type="button"
+                    className={BUTTON}
+                    onClick={() => setDropOpen(false)}
+                  >
                     Cancel
                   </button>
                 </>
               ) : (
                 <>
                   <p>Is the ticket finished, or not happening?</p>
-                  <button type="button" onClick={() => dropWith("finished")}>
+                  <button
+                    type="button"
+                    className={BUTTON}
+                    onClick={() => dropWith("finished")}
+                  >
                     Finished
                   </button>{" "}
-                  <button type="button" onClick={() => dropWith("not_happening")}>
+                  <button
+                    type="button"
+                    className={BUTTON}
+                    onClick={() => dropWith("not_happening")}
+                  >
                     Not happening
                   </button>
                 </>
@@ -444,11 +583,22 @@ function StepRow(props: {
       )}
 
       {step.status === "done" && (
-        <div>
-          {step.via === "claude_session" && <span>recorded by Claude after your yes</span>}
-          {step.stale && <p>The code changed since you did this</p>}
+        <div className="flex flex-wrap items-center gap-2">
+          {step.via === "claude_session" && (
+            <span className={HINT}>recorded by Claude after your yes</span>
+          )}
+          {step.stale && (
+            <p className="rounded bg-amber-50 px-2 py-1 text-xs text-amber-800">
+              The code changed since you did this
+            </p>
+          )}
           {step.can_reopen && (
-            <button type="button" disabled={props.saving} onClick={props.onReopen}>
+            <button
+              type="button"
+              className={BUTTON}
+              disabled={props.saving}
+              onClick={props.onReopen}
+            >
               Reopen
             </button>
           )}
@@ -456,10 +606,11 @@ function StepRow(props: {
       )}
 
       {step.status === "dropped" && (
-        <div>
+        <div className="flex flex-wrap items-center gap-2">
           {step.reason && <span>Dropped: {step.reason}</span>}{" "}
           <button
             type="button"
+            className={BUTTON}
             disabled={!step.can_reopen || props.saving}
             onClick={props.onReopen}
           >
@@ -468,8 +619,12 @@ function StepRow(props: {
         </div>
       )}
 
-      {props.saving && <span> saving</span>}
-      {props.error && <p role="alert">{props.error}</p>}
+      {props.saving && <span className={HINT}> saving</span>}
+      {props.error && (
+        <p role="alert" className={ERROR}>
+          {props.error}
+        </p>
+      )}
     </li>
   );
 }
