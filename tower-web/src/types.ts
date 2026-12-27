@@ -267,6 +267,8 @@ export interface NeedsEntry {
   recheck_running?: boolean;
   /** What a person can do about a stop, in order (scripts/flow3/stop_actions.py `actions_for`; #1398). */
   actions?: StopAction[] | null;
+  /** The stop's own card, checked by flow3 on every read; null shows the fixed wording (#1420). */
+  card?: StopCard | null;
   /** The commit the stop and its actions were made at, or null when none was recorded. */
   made_at?: string | null;
   /** The flow's folder under the flow home (its logs), for a stop entry (#1398). */
@@ -465,7 +467,7 @@ export interface CommandPayloads {
   /** Raise one budget-stopped ticket's limit; a person confirmed the amount. Does not resume (#1398). */
   raise_budget: { issue: number; usd: number; confirmed: true };
   /** Read words typed on a stop into a proposed action, put on the receipt; runs nothing (#1398). */
-  read_note: { issue: number; text: string };
+  read_note: { issue: number; text: string; from_suggestion?: true };
   /** Save words as a direction (`flow3 say`); nothing else happens (#1398). */
   say_note: { issue: number; text: string };
   add: {
@@ -940,6 +942,17 @@ export interface RecheckResult {
   command: string;
 }
 
+/** A stop's own card (scripts/flow3/stop_card.py `view`; #1420). Every field is plain text. */
+export interface StopCard {
+  why_blocked: string;
+  why_matters: string;
+  decision: string;
+  recommended_why: string;
+  /** A direction the model proposes. Shown only; nothing uses it until the person confirms it. */
+  suggestion?: string;
+  source?: string;
+}
+
 export interface StopCopy {
   headline: string;
   what_happened: string;
@@ -999,6 +1012,8 @@ export interface FlowDetail {
     git_in_progress?: string | null;
     last_refusal?: string | null;
     suitability?: Suitability | null;
+    card?: StopCard | null;
+    actions?: StopAction[] | null;
     copy?: StopCopy | null;
   } | null;
   open_questions: {

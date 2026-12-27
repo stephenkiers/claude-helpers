@@ -375,7 +375,21 @@ export function FlowDetail({
               blocked={stop.blocked}
               lastRefusal={stop.last_refusal ?? null}
               copy={stop.copy ?? null}
+              card={stop.card ?? null}
+              actions={stop.actions ?? null}
             />
+          ) : null}
+          {stop?.card && !stop.suitability && stop.actions?.length ? (
+            <ul
+              className="list-disc pl-5 text-sm text-slate-700"
+              data-testid="stop-options"
+            >
+              {stop.actions.map((a) => (
+                <li key={a.kind}>
+                  <strong>{a.label}</strong>: {a.effect}
+                </li>
+              ))}
+            </ul>
           ) : null}
           {stop?.suitability ? (
             <NotFitBlock

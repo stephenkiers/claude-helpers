@@ -179,6 +179,8 @@ export function CardNote(props: { entry: NeedsEntry; disabled?: boolean }) {
   const cmd = useCommand(entry.repo);
   const [text, setText] = useState("");
   const [sentText, setSentText] = useState("");
+  // True once the model's suggestion went into the box: flow3 then saves nothing without a confirmed action (#1420).
+  const [suggested, setSuggested] = useState(false);
   const receiptId = cmd.id === null ? null : (cmd.record?.receipt_id ?? cmd.id);
   const receipt = useReceipt(entry.repo, receiptId, {
     enabled: mode === "stop" && cmd.phase === "ok",
@@ -189,9 +191,12 @@ export function CardNote(props: { entry: NeedsEntry; disabled?: boolean }) {
   const fieldId = `card-note-${sanitizeId(entry.repo)}-${entry.issue}`;
   const hintId = `${fieldId}-hint`;
   const trimmed = text.trim();
+  const suggestion = mode === "stop" ? entry.card?.suggestion : undefined;
+  const withSuggestion = trimmed ? `${trimmed}\n\n${suggestion}` : suggestion;
   const again = () => {
     cmd.reset();
     setText("");
+    setSuggested(false);
   };
 
   if (proposal)
@@ -226,8 +231,27 @@ export function CardNote(props: { entry: NeedsEntry; disabled?: boolean }) {
         value={text}
         disabled={disabled || cmd.busy}
         aria-describedby={hintId}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => {
+          setText(e.target.value);
+          if (!e.target.value.trim()) setSuggested(false);
+        }}
       />
+      {suggestion && withSuggestion ? (
+        <p className="text-xs text-slate-600">
+          The model suggested a direction.{" "}
+          <button
+            type="button"
+            className="underline disabled:opacity-50"
+            disabled={disabled || cmd.busy || withSuggestion.length > NOTE_MAX}
+            onClick={() => {
+              setText(withSuggestion);
+              setSuggested(true);
+            }}
+          >
+            Use as a starting text
+          </button>
+        </p>
+      ) : null}
       <p id={hintId} className="text-xs text-slate-600">
         {HINT[mode]}
       </p>
@@ -237,10 +261,15 @@ export function CardNote(props: { entry: NeedsEntry; disabled?: boolean }) {
         disabled={disabled || cmd.busy || !trimmed}
         onClick={() => {
           setSentText(trimmed);
-          cmd.send({
-            kind: mode === "stop" ? "read_note" : "say_note",
-            payload: { issue: entry.issue, text: trimmed },
-          });
+          const payload = { issue: entry.issue, text: trimmed };
+          if (mode !== "stop") cmd.send({ kind: "say_note", payload });
+          else
+            cmd.send({
+              kind: "read_note",
+              payload: suggested
+                ? { ...payload, from_suggestion: true }
+                : payload,
+            });
         }}
       >
         {mode === "stop" ? "Suggest an action" : "Save my words"}
