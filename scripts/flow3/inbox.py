@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 from scripts.flow3 import (agents, budget_raise, dead_driver, hold, mainsweep, paths, questions, recheck, record,
-                           reply_state, score, shutdown, state, stop_actions, stop_copy, tickets)
+                           reply_state, score, shutdown, state, stop_actions, stop_card, stop_copy, tickets)
 from scripts.flow3.types import HUMAN_ANSWER
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
@@ -248,6 +248,7 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
             item["copy"]["headline"] = headline
         item["actions"] = stop_actions.actions_for(item["cls"], item["reason"], stop,
                                                    raised_usd=budget_raise.raised_usd(flow))
+        item["card"] = stop_card.view(stop)  # the stop's own card, None for the fixed wording (#1420)
         item["made_at"] = str(stop.get("head") or "")  # the commit the stop, and any action it proposes, was made at
         item["recheck"] = recheck_view(recheck.current(flow, stop_event_at))  # #1398
         item["flow_dir"] = str(flow.path)
@@ -292,6 +293,7 @@ def _dead_driver_item(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str,
     item["dirty_protected"] = record.protected_dirty(flow, item["dirty"])
     item["copy"] = stop_copy.describe(stop_copy.DRIVER_DIED)
     item["actions"] = stop_actions.actions_for(stop_copy.DRIVER_DIED)
+    item["card"] = None  # no stop was recorded, so nothing wrote one
     item["made_at"] = ""  # no stop was recorded, so there is no commit to compare with
     item["recheck"] = None
     item["flow_dir"] = str(flow.path)
@@ -552,6 +554,18 @@ def status_table(data: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _card_lines(headline: Any, card: Mapping[str, Any], actions: Sequence[Mapping[str, Any]]) -> List[str]:
+    """A stop's own card as text: what is wrong, why, what to decide, and the recommended action (#1420)."""
+    pick = next((a["label"] for a in actions if a.get("recommended")), "")
+    out = ["    %s" % headline, "    Why: %s %s" % (card["why_blocked"], card["why_matters"]),
+           "    Decide: %s" % card["decision"],
+           "    Recommended: %s. %s" % (pick, card["recommended_why"])]
+    if card.get("suggestion"):
+        out.append("    The model suggests (not applied):")
+        out += ["      %s" % line for line in card["suggestion"].splitlines()]
+    return out
+
+
 def render(data: Dict[str, Any]) -> str:
     """The inbox as text."""
     banner = shutdown_banner()  # `status` prints its own line, so the banner is not part of `status_table`
@@ -592,7 +606,10 @@ def render(data: Dict[str, Any]) -> str:
     for s in stops:
         out.append("  #%s %s (stopped %s, score %s)" % (s["issue"], s["title"], s["since"][:19], s.get("score", 0)))
         copy = s.get("copy") or {}
-        if copy.get("headline"):
+        card = s.get("card")
+        if card:
+            out += _card_lines(copy.get("headline"), card, s.get("actions") or [])
+        elif copy.get("headline"):
             out.append("    %s. %s" % (copy["headline"], copy.get("recommended", "")))
         out.append("    class: %s" % s["cls"])
         if s["cls"] == "not_fit":

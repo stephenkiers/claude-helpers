@@ -99,10 +99,11 @@ class Gateway:
         and an amount not above the limit in force; the flow is not resumed."""
         return self._go(["raise-budget", str(issue), "--repo", repo, "--usd=%s" % usd])
 
-    def read_note(self, repo: str, issue: int, text: str) -> Dict[str, Any]:
+    def read_note(self, repo: str, issue: int, text: str, from_suggestion: bool = False) -> Dict[str, Any]:
         """`flow3 read-note`: read words typed on a stop card (stdin) into a proposed action, printed as JSON. It may
         make one model call, so it gets the long limit; it runs no action."""
-        return self._go(["read-note", str(issue), "--repo", repo], stdin_bytes=text.encode("utf-8"),
+        flag = ["--from-suggestion"] if from_suggestion else []
+        return self._go(["read-note", str(issue), "--repo", repo] + flag, stdin_bytes=text.encode("utf-8"),
                         timeout=self.answer_timeout)
 
     def say(self, repo: str, issue: int, text: str) -> Dict[str, Any]:

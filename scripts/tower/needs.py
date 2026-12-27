@@ -191,6 +191,8 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
                 "copy": item.get("copy") if kind == "stop" else None,
                 # The actions this stop offers, from flow3's closed table, and the commit they were proposed at (#1398).
                 "actions": (item.get("actions") or []) if kind == "stop" else None,
+                # The stop's own card, checked by flow3 on every read; None shows the fixed wording (#1420).
+                "card": item.get("card") if kind == "stop" else None,
                 "made_at": (item.get("made_at") or "") if kind == "stop" else None,
                 # Ways forward (#1398): the last recheck of this stop, and the flow's folder for its logs.
                 "recheck": item.get("recheck") if kind == "stop" else None,

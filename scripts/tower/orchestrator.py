@@ -489,16 +489,24 @@ class Orchestrator:
         out["say"] = said.get("gateway")
         return out
 
-    def _read_note(self, cid: str, issue: int, text: str) -> dict[str, Any]:
+    def _read_note(self, cid: str, issue: int, text: str, from_suggestion: bool = False) -> dict[str, Any]:
         """Read words typed on a stop card (#1398). The receipt carries flow3's proposal, which the page shows with a
         confirm button; no action is run here. When flow3 cannot read them (busy, timed out, no stop), they are saved
-        with `flow3 say`, so they are not lost."""
-        out = self._gw(self.gateway.read_note, self.repo, issue, text)
+        with `flow3 say`, so they are not lost. Words that started as the card's suggestion are the exception (#1420):
+        those are never saved without a confirmed action."""
+        flag = {"from_suggestion": True} if from_suggestion else {}
+        out = self._gw(self.gateway.read_note, self.repo, issue, text, **flag)
         proposal: Optional[dict[str, Any]] = None
         if out.get("ok") and not (out.get("gateway") or {}).get("dry_run"):
             proposal = _proposal((out.get("gateway") or {}).get("stdout"))
         if proposal is None and not (out.get("gateway") or {}).get("dry_run"):
             why = str(out.get("error") or "flow3 gave no reading")
+            if from_suggestion:
+                proposal = {"action": None, "heard": "", "saved": False,
+                            "why": "Your words were not read (%s). Nothing was saved, because the text started from "
+                                   "the model's suggestion." % why}
+                self._receipt(cid, "read_note", issue, out, proposal=proposal)
+                return out
             out = self._gw(self.gateway.say, self.repo, issue, text)
             if out.get("ok"):
                 proposal = {"action": None, "heard": "", "saved": True, "why": "Your words were not read (%s)." % why}
@@ -739,7 +747,7 @@ class Orchestrator:
                 return self._reply(cid, issue, p["text"], prio)
             try:
                 if kind == "read_note":
-                    return self._read_note(cid, issue, p["text"])
+                    return self._read_note(cid, issue, p["text"], p.get("from_suggestion") is True)
                 if kind == "resume":
                     out = self._gw(self.gateway.resume, repo, issue, priority=prio)
                 elif kind == "abandon":  # Put away (#1394): flow3 refuses any flow that is not stopped

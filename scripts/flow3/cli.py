@@ -347,6 +347,8 @@ def _parser() -> argparse.ArgumentParser:
     p = sub.add_parser("read-note", help="read words typed on a stop card (stdin) into one of its actions, as a "
                                          "proposal (JSON); runs nothing, and saves the words when none fits")
     p.add_argument("issue", type=int)
+    p.add_argument("--from-suggestion", action="store_true",
+                   help="the words started as the card's suggestion: when no action fits, save nothing")
     _common(p)
     p = sub.add_parser("abandon", help="put a stopped flow away so it leaves status and the inbox")
     p.add_argument("issue", type=int)
@@ -2296,7 +2298,7 @@ def cmd_read_note(args: Any) -> int:
     flow = _find(args, args.issue)
     text = _read_stdin("the words")
     try:
-        out = stop_note.run(flow, text.strip())
+        out = stop_note.run(flow, text.strip(), from_suggestion=args.from_suggestion)
     except stop_note.NoteRefused as exc:
         raise CliError(str(exc)) from None
     except stop_note.NoteBusy as exc:
