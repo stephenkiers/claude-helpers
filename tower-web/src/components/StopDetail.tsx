@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { getFlowLog, holdPreview } from "../api";
+import { qk, useInvalidateSnapshot } from "../queries";
 import { isPlacedHold, type StopBlocked } from "../types";
 import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
@@ -34,7 +35,7 @@ export function CheckLogView({
   name: string;
 }) {
   const q = useQuery({
-    queryKey: ["flow-log", repo, flow, name],
+    queryKey: qk.flowLog(repo, flow, name),
     queryFn: () => getFlowLog(repo, flow, name),
   });
   if (q.isError) return <p className="text-red-700">Log unavailable.</p>;
@@ -169,9 +170,10 @@ export function StopSummary(props: {
 /** Refresh the flow queries of one repo and the snapshot after a recovery command settles. */
 function useRefreshAfter(repo: string) {
   const qc = useQueryClient();
+  const invalidateSnapshot = useInvalidateSnapshot();
   return () => {
-    void qc.invalidateQueries({ queryKey: ["flow", repo] });
-    void qc.invalidateQueries({ queryKey: ["snapshot"] });
+    void qc.invalidateQueries({ queryKey: qk.flowPrefix(repo) });
+    void invalidateSnapshot();
   };
 }
 
@@ -374,7 +376,7 @@ function HeldActions(props: {
 }) {
   const { repo, issue, uncovered } = props;
   const q = useQuery({
-    queryKey: ["held-stop", repo, issue],
+    queryKey: qk.heldStop(repo, issue),
     queryFn: () => holdPreview(repo, "ticket", issue),
     // A release, from here or from the CLI, shows up without a reload.
     refetchInterval: 5000,

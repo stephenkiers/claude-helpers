@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { getReceipt } from "../api";
 import {
@@ -11,6 +11,7 @@ import {
   useRejected,
 } from "../drafts";
 import { sanitizeId, ticketDomId, useJump } from "../focus";
+import { useInvalidateSnapshot } from "../queries";
 import {
   type Hold,
   isPlacedHold,
@@ -38,7 +39,7 @@ function refusedText(r: ReceiptData): string {
 }
 
 function useReplyFlow(entry: NeedsEntry) {
-  const qc = useQueryClient();
+  const invalidateSnapshot = useInvalidateSnapshot();
   const cmd = useCommand(entry.repo, {
     initialId: loadSendId(entry.repo, entry.issue),
     onAccepted: (id) => saveSendId(entry.repo, entry.issue, id),
@@ -88,7 +89,7 @@ function useReplyFlow(entry: NeedsEntry) {
       cmd.reset();
       saveSendId(entry.repo, entry.issue, null);
       // A command may have succeeded after the wait: refresh the snapshot so its picks are pruned.
-      void qc.invalidateQueries({ queryKey: ["snapshot"] });
+      void invalidateSnapshot();
     },
   };
 }

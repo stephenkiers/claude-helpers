@@ -1,8 +1,7 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
   controlOrchestrator,
-  getSnapshot,
   postCommand,
   registerRepo,
   removeRepo,
@@ -11,6 +10,7 @@ import {
 } from "../api";
 import { OrchestratorControl } from "../components/OrchestratorControl";
 import { REPO_COLORS, type RepoColor } from "../components/repoColors";
+import { useInvalidateSnapshot, useLiveSnapshot } from "../queries";
 import { formatDuration } from "../time";
 import {
   type CommandRecord,
@@ -387,13 +387,8 @@ function AddRepo(props: { refresh: () => void }) {
 
 /** Manage orchestrators page, reached from the gear in the top bar. One card per repo, side by side. */
 export function Orchestrators() {
-  const qc = useQueryClient();
-  const snap = useQuery({
-    queryKey: ["snapshot"],
-    queryFn: getSnapshot,
-    refetchInterval: 5000,
-  });
-  const refresh = () => qc.invalidateQueries({ queryKey: ["snapshot"] });
+  const snap = useLiveSnapshot();
+  const refresh = useInvalidateSnapshot();
   const [removed, setRemoved] = useState<string | null>(null);
   const data = snap.data;
   // The router does not scroll to client-rendered content, so do it once the cards exist.

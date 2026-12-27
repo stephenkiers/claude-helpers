@@ -2,8 +2,6 @@ import {
   QueryClient,
   QueryClientProvider,
   useMutation,
-  useQuery,
-  useQueryClient,
 } from "@tanstack/react-query";
 import {
   createRootRoute,
@@ -15,12 +13,7 @@ import {
   useParams,
 } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import {
-  controlOrchestrator,
-  getSnapshot,
-  postCommand,
-  setRepoShown,
-} from "./api";
+import { controlOrchestrator, postCommand, setRepoShown } from "./api";
 import { RepoChips } from "./components/RepoChips";
 import { SlowNotice } from "./components/SlowNotice";
 import { TimingsFooter } from "./components/TimingsFooter";
@@ -35,16 +28,9 @@ import { FlowPage } from "./routes/FlowPage";
 import { NeedsYou } from "./routes/NeedsYou";
 import { Orchestrators } from "./routes/Orchestrators";
 import { Precedents } from "./routes/Precedents";
+import { useInvalidateSnapshot, useLiveSnapshot } from "./queries";
 
 const queryClient = new QueryClient();
-
-function useSnapshot() {
-  return useQuery({
-    queryKey: ["snapshot"],
-    queryFn: getSnapshot,
-    refetchInterval: 5000,
-  });
-}
 
 const tabs = [
   { to: "/", label: "Needs you" },
@@ -54,9 +40,8 @@ const tabs = [
 ] as const;
 
 function Layout() {
-  const qc = useQueryClient();
-  const snap = useSnapshot();
-  const refresh = () => qc.invalidateQueries({ queryKey: ["snapshot"] });
+  const snap = useLiveSnapshot();
+  const refresh = useInvalidateSnapshot();
   const shown = useMutation({
     mutationFn: (v: { repo: string; shown: boolean }) =>
       setRepoShown(v.repo, v.shown),

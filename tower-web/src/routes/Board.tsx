@@ -1,11 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { getSnapshot } from "../api";
 import { AddTicket } from "../components/AddTicket";
 import { CheckLineup } from "../components/CheckLineup";
 import { FlowDetail } from "../components/FlowDetail";
 import { HoldControl } from "../components/HoldControl";
 import { PrioritySelect } from "../components/PrioritySelect";
+import { useLiveSnapshot } from "../queries";
 import { SearchBox } from "../components/SearchBox";
 import { type BoardItem, isHeld, TicketCard } from "../components/TicketCard";
 import { Timeline } from "../components/Timeline";
@@ -193,11 +192,7 @@ function Select({
 }
 
 export function Board() {
-  const snapQ = useQuery({
-    queryKey: ["snapshot"],
-    queryFn: getSnapshot,
-    refetchInterval: 5000,
-  });
+  const snapQ = useLiveSnapshot();
   const [, setTick] = useState(0);
   useEffect(() => {
     const t = setInterval(() => setTick((n) => n + 1), 1000);

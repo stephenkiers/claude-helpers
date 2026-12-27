@@ -1,6 +1,7 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { getCommand, postCommand } from "./api";
+import { useInvalidateSnapshot } from "./queries";
 import type { CommandInput, CommandRecord, CommandStatus } from "./types";
 
 /**
@@ -87,7 +88,7 @@ export function useCommand(
     onAccepted?: (id: string) => void;
   } = {},
 ) {
-  const qc = useQueryClient();
+  const invalidateSnapshot = useInvalidateSnapshot();
   // The repo and id of the command being followed; the repo may differ per send (see `send`).
   const [target, setTarget] = useState<{ repo: string; id: string } | null>(
     () => (opts.initialId ? { repo, id: opts.initialId } : null),
@@ -119,10 +120,10 @@ export function useCommand(
   useEffect(() => {
     if (record && isTerminal(record) && settledFor.current !== record.id) {
       settledFor.current = record.id;
-      void qc.invalidateQueries({ queryKey: ["snapshot"] });
+      void invalidateSnapshot();
       onSettled.current?.(record);
     }
-  }, [record, qc]);
+  }, [record, invalidateSnapshot]);
 
   let phase: CommandPhase = "idle";
   if (send.isPending) phase = "sending";
