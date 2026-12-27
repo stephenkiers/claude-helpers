@@ -36,7 +36,10 @@ from .tickets import PRIORITY_DEFAULT, effective_priorities, epic_labels, read_p
 from .util import parse_iso
 
 # Within one ticket the most actionable item wins.
-_KIND_SOURCE = (("merge_gates", "merge_gate"), ("questions", "question"), ("stops", "stop"))
+_KIND_SOURCE = (("merge_gates", "merge_gate"), ("questions", "question"), ("stops", "stop"),
+                ("human_steps", "human_steps"))
+# Kinds whose entry carries the steps view (the merge gate too, when its flow has steps).
+_STEPS_KINDS = ("merge_gate", "human_steps")
 
 
 _parse = parse_iso
@@ -201,6 +204,8 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
             }
             if kind == "merge_gate":
                 best[issue]["head"] = item.get("head")
+            if kind in _STEPS_KINDS:
+                best[issue]["steps"] = item.get("steps")  # the steps view; its since is the park time
             if skipped is not None:
                 best[issue]["shutdown_skip"] = skipped
             if group != "needs":
