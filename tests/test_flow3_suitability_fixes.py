@@ -84,7 +84,7 @@ for verdict in ("fit", "not_fit"):
     except ValueError:
         ok = True
     h.test_result("_check_card refuses a %s verdict" % verdict, ok)
-for verdict, steps in (("unsure", ()), ("has_human_steps", ("sign it",))):
+for verdict, steps in (("unsure", ()), ("has_human_steps", ({"do": "sign it", "bring_back": "", "when": "before_build"},))):
     j = suitability.Judgement(verdict, None, "r", steps, "")  # type: ignore[arg-type]
     try:
         card = worktree._check_card(CARD_CTX, j)  # type: ignore[arg-type]
