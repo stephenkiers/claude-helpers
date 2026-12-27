@@ -56,7 +56,7 @@ from .util import exc_line, parse_iso
 COOLOFF_SECS = {"limit": 900, "merge-contended": 120}
 # Stop classes Tower never resumes on its own. COOLOFF_SECS must never contain `held`: a held flow waits for
 # `flow3 release`, and only a human's command may start it.
-NEVER_HEALED = ("held", "human")
+NEVER_HEALED = ("held", "human", "not_fit")
 MAX_PER_CLASS = 2
 RESET_SLACK_SECS = 60  # a limit stop with a known reset time is resumed this long after it
 RESET_HORIZON_SECS = 7 * 24 * 3600  # a reset time further than this after the stop is treated as unknown

@@ -37,6 +37,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Optional, TypeGuard
 
+from scripts.flow3 import stop_actions
+
 from . import tickets
 from .paths import repo_dir
 from .store import atomic_write_json, read_json
@@ -59,8 +61,15 @@ KINDS: dict[str, tuple[str, ...]] = {
     "release_resume": ("issue",),
     "commit_resume": ("issue",),
     "commit_release_resume": ("issue",),
+    "abandon": ("issue",),
+    "recheck": ("issue",),
+    "resume_note": ("issue", "text"),
+    "raise_budget": ("issue", "usd", "confirmed"),
+    "read_note": ("issue", "text"),
+    "say_note": ("issue", "text"),
     "add": ("issue", "title"),
     "set_priority": ("issue", "priority"),
+    "set_requires": ("issue", "requires"),
     "pause": ("paused",),
     "retire_precedent": ("decision_key", "retired"),
     "requeue": ("issue",),
@@ -70,8 +79,12 @@ KINDS: dict[str, tuple[str, ...]] = {
     "make_rule": ("issue", "epic", "text"),
     "hold": ("scope",),
     "release": ("scope",),
+    "run_anyway": ("issue", "text_sha"),
+    "remove_not_fit": ("issue",),
 }
 
+# Words a person typed on a card. Only resume_note resumes; read_note proposes and say_note saves (#1398).
+NOTE_KINDS = ("resume_note", "read_note", "say_note")
 REQUIRE_SOURCES = ("github-link", "body", "sub-issue", "task-list")
 CHECK_MOVES = ("front", "up", "down")
 CHECK_LIMIT_MAX = 8
@@ -90,6 +103,7 @@ _HOLD_SCOPES = ("ticket", "epic", "repo")
 _HOLD_CONTROL_RE = re.compile(r"[\x00-\x09\x0b-\x1f\x7f]")  # a hold reason or say line may span lines
 HOLD_TEXT_MAX = 2000
 _HEAD_RE = re.compile(r"^[0-9a-f]{7,64}$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")  # a suitability text hash: sha256 hex, lowercase
 _last_ts = [0]
 _ts_lock = threading.Lock()
 
@@ -174,6 +188,12 @@ def validate(kind: Any, payload: Any) -> None:
             payload["priority"] = tickets.parse_priority(payload["priority"])
         except ValueError as exc:
             raise ValueError("set_priority: %s" % exc) from None
+    if kind == "set_requires":
+        requires = payload["requires"]
+        if not isinstance(requires, list) or not all(_is_int(d) for d in requires):
+            raise ValueError("set_requires: requires must be a list of integers")
+        if not all(MIN_ISSUE <= d <= MAX_ISSUE for d in requires):
+            raise ValueError("set_requires: requires must be issue numbers from %d to %d" % (MIN_ISSUE, MAX_ISSUE))
     if kind == "check_move":
         if not isinstance(payload["key"], str) or not _QUEUE_KEY_RE.fullmatch(payload["key"]):
             raise ValueError("check_move: key must be a queue key")
@@ -197,6 +217,18 @@ def validate(kind: Any, payload: Any) -> None:
         if len(text) > RULE_TEXT_MAX or _RULE_CONTROL_RE.search(text):
             raise ValueError("make_rule: text must be at most %d characters with no control characters"
                              % RULE_TEXT_MAX)
+    if kind == "raise_budget":
+        if payload["confirmed"] is not True:
+            raise ValueError("raise_budget: a person must confirm the new limit")
+        if not stop_actions.valid_usd(payload["usd"]):
+            raise ValueError("raise_budget: usd must be an amount above 0 and at most %d" % int(stop_actions.MAX_USD))
+    if kind in NOTE_KINDS:
+        text = payload["text"]
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("%s: text must be a non-blank string" % kind)
+        if len(text) > HOLD_TEXT_MAX or _HOLD_CONTROL_RE.search(text):
+            raise ValueError("%s: text must be at most %d characters with no control characters other "
+                             "than newline" % (kind, HOLD_TEXT_MAX))
     if kind in ("hold", "release"):
         _validate_scope(kind, payload)
     if kind == "hold":
@@ -207,6 +239,10 @@ def validate(kind: Any, payload: Any) -> None:
             if not isinstance(text, str) or len(text) > HOLD_TEXT_MAX or _HOLD_CONTROL_RE.search(text):
                 raise ValueError("hold: %s must be at most %d characters with no control characters other "
                                  "than newline" % (key, HOLD_TEXT_MAX))
+    if kind == "run_anyway":
+        sha = payload["text_sha"]
+        if not isinstance(sha, str) or not _SHA256_RE.fullmatch(sha):
+            raise ValueError("run_anyway: text_sha must be 64 lowercase hex characters")
     if kind == "pause" and not isinstance(payload["paused"], bool):
         raise ValueError("pause: paused must be a boolean")
     if kind == "retire_precedent":

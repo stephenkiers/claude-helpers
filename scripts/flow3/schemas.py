@@ -387,13 +387,17 @@ REVIEW_SCOUT: Schema = _obj(
     }
 )
 
-REVIEWER: Schema = _obj({"findings": _arr(_FINDING)})
+# Optional on every reviewer: its doubt about an answer in the person's own words, asked as a card before triage.
+_REVIEWER_ASKS: Dict[str, Schema] = {
+    "status": {"type": "string", "enum": ["done", "needs_answers"]}, "questions": QUESTIONS}
+REVIEWER: Schema = _obj({"findings": _arr(_FINDING), **_REVIEWER_ASKS}, required=["findings"])
 
 # Contrarian Carl reads the other reviewers' findings: his own findings, and the ones he disputes.
 REVIEW_CARL: Schema = _obj(
     {
         "findings": _arr(_FINDING),
         "challenges": _arr(_obj({"finding_id": _TEXT, "why": _TEXT}, required=["finding_id", "why"])),
+        **_REVIEWER_ASKS,
     },
     required=["findings"],
 )
@@ -472,7 +476,7 @@ _FIX_REVIEW_FINDING: Schema = _obj(
     dict(_FINDING["properties"], security=_BOOL),
     required=list(_FINDING["required"]),
 )
-FIX_REVIEW: Schema = _obj({"findings": _arr(_FIX_REVIEW_FINDING)})
+FIX_REVIEW: Schema = _obj({"findings": _arr(_FIX_REVIEW_FINDING), **_REVIEWER_ASKS}, required=["findings"])
 
 FACT_SCOUT: Schema = _obj(
     {
@@ -623,6 +627,22 @@ REPOSE: Schema = _obj(
     required=["question", "what_changed"],
 )
 
+# One typed answer read against its card (questions.read_free_text). `option_id` is one of the card's option ids, or ""
+# when the words name none. `clear` says the decision and the path are both plain from the words; `pivot` is set when
+# they change scope beyond the card. `directions` are instructions the words also give, beside the answer.
+READ_FREE_TEXT: Schema = _obj(
+    {
+        "option_id": _STR,
+        "instruction": _STR,  # the path in plain words, as the flow will carry it out
+        "clear": _BOOL,
+        "heard": _STR,  # what the reader understood the person to say
+        "plan_instead": _STR,  # what the flow will do instead, in plain words
+        "pivot": _STR,
+        "directions": _arr(_STR),
+    },
+    required=["option_id", "instruction", "clear", "heard", "plan_instead", "pivot", "directions"],
+)
+
 FINDING_SUMMARY = _obj({"problems": _arr(_obj({"headline": _TEXT, "points": _arr(_TEXT, 1),
                                                "finding_ids": _arr(_TEXT, 1)}), 1)})
 
@@ -638,6 +658,18 @@ PRINCIPLE_SUGGEST: Schema = _obj(
             )
         )
     }
+)
+
+# Whether a ticket asks flow3 to build something (suitability.py). The model says only the kind, a reason and the
+# human steps; the driver derives the verdict. "build" comes first so the fake model's default answer is fit.
+SUITABILITY: Schema = _obj(
+    {
+        "ticket_kind": {"type": "string",
+                        "enum": ["build", "experiment", "investigation", "human_action", "mixed", "unsure"]},
+        "reason": _STR,
+        "steps": _arr(_STR),
+    },
+    required=["ticket_kind", "reason", "steps"],
 )
 
 BY_ROLE: Dict[str, Schema] = {
@@ -671,10 +703,12 @@ BY_ROLE: Dict[str, Schema] = {
     "proposer": PROPOSER,
     "resolver": PRINCIPLE_RESOLVER,
     "epic_matcher": EPIC_MATCHER,
+    "suitability": SUITABILITY,
     "card_matcher": CARD_MATCHER,
     "dup_judge": DUP_JUDGE,
     "voice": VOICE,
     "reposer": REPOSE,
+    "free_text_reader": READ_FREE_TEXT,
     "pr_text": PR_TEXT,
     "finding_summary": FINDING_SUMMARY,
 }

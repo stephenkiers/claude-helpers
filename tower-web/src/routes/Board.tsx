@@ -16,6 +16,7 @@ import { matchesQuery, type SearchFields } from "../search";
 import { ticketIndex, ticketKey } from "../ticketRef";
 import { needsYouKind } from "../ticketStatus";
 import {
+  isNotFit,
   isReadable,
   type ReadableFlowRow,
   type Snapshot,
@@ -155,6 +156,7 @@ function buildItems(snap: Snapshot): BoardItem[] {
         held: r.held_by ?? [],
         shutdownSkip: r.shutdown_skip,
         stopCls,
+        suitability: r.suitability ?? null,
         // Only the owner card of an issue the row flags takes the row's kind; its sibling flows do not.
         needsYou:
           owners.has(ticketKey(rrepo, r.issue)) &&
@@ -238,6 +240,7 @@ function boardFields(i: BoardItem): SearchFields {
     epic: i.epic,
     requires: i.requires?.map((r) => r.issue),
     required_by: i.requiredBy,
+    not_fit: isNotFit(i),
   };
 }
 
@@ -339,7 +342,8 @@ export function Board() {
       const n = epicNumber(i.epic);
       if (n === null) continue;
       const key = `${i.repo}#${n}`;
-      if (!found.has(key)) found.set(key, { repo: i.repo, epic: n, label: i.epic });
+      if (!found.has(key))
+        found.set(key, { repo: i.repo, epic: n, label: i.epic });
     }
     return [...found.values()];
   })();

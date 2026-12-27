@@ -75,7 +75,7 @@ def load(repo: str) -> List[Ticket]
 def ensure(repo: str, issue: int, title: str, *, state: str, source: str, priority: Optional[int | str] = None, requires: Optional[Iterable[int]] = None, now: Optional[str] = None, lock_retries: Optional[int] = None) -> Ticket
 def add(repo: str, issue: int, title: str = "", priority: Optional[int | str] = None, requires: Iterable[int] = (), now: Optional[str] = None) -> Ticket
 def set_priority(repo: str, issue: int, priority: int | str) -> Ticket   # parse_priority; ValueError on bad input
-def set_requires(repo: str, issue: int, requires: Optional[Iterable[int]]) -> Ticket
+def set_requires(repo: str, issue: int, requires: Iterable[int]) -> Ticket   # total replace; [] clears; ValueError on refusal
 def set_state(repo: str, issue: int, state: str, **extra) -> Ticket
 def mark_launched(repo: str, issue: int, now: datetime) -> Ticket
 def launch_failed(repo: str, issue: int, error: str, now: datetime) -> Ticket
@@ -225,7 +225,10 @@ and cleared when that attempt ends. A leftover `resume`-owned release is swept a
 
 `cli.py` `resume <repo> <issue> [--release] [--path=P]... [--commit]` (`--path` needs `--release`) runs `resume_refusal` before
 the kick and before any detached driver starts. A refusal prints to stderr and exits 1. The detached `drive`
-subcommand forwards `--release`, `--path` and `--commit`, and the engine re-checks under the lock. Tower runs `resume --release --detach`
+subcommand forwards `--release`, `--path` and `--commit`, and the engine re-checks under the lock. With `--detach`,
+and with `--check-only` (which runs the refusal checks and then exits without resuming), a held `.run.lock` (a running
+recheck or driver) raises `FlowBusy`. Tower asks `resume --check-only` (`flow3cli.Gateway.resume_check`) before it
+saves a resume note, so a refused resume saves nothing. Tower runs `resume --release --detach`
 through `flow3cli.Gateway.release_resume`, which never passes `--path`. Tower's **Commit, release and resume**
 runs `resume --commit --release --detach` through `flow3cli.Gateway.commit_release_resume` (kind
 `commit_release_resume`), offered only where a release is offered.
@@ -261,6 +264,10 @@ def write_step_record(flow: FlowDir, stage: str, sections: List[Tuple[str, str]]
     # steps/<nn>-<stage>.md (nn = position in STAGES, from 01). A second call for the same stage appends.
 def save_human(flow: FlowDir, text: str, kind: str = "reply") -> str # writes human/<ts>-<kind>.md verbatim, returns the relative path
 def save_interpretation(flow: FlowDir, human_rel: str, interpretation: Dict[str, Any]) -> None
+def note_free_text(flow: FlowDir, row: Dict[str, Any]) -> str        # one `answer` row in free_text_answers.jsonl; returns its key; a repeat adds nothing
+def note_free_text_outcome(flow: FlowDir, key: str, outcome: str) -> None
+    # one `outcome` row per key: read_as:<option>, sent_back, followup, fact_provided, context_only, unplaced or reposed
+def read_free_text_rows(flow: FlowDir) -> List[Dict[str, Any]]       # both kinds, oldest first, joined by `key`
 def write_decision(flow: FlowDir, card: Dict[str, Any], answer: Answer, stage: str) -> str
     # decisions/<question id>.json (card, answer, stage, ts, "downstream": ""). Returns the relative path.
 def note_downstream(flow: FlowDir, question_id: str, text: str) -> None
@@ -554,6 +561,18 @@ def open_batch(flow: FlowDir) -> Optional[Dict[str, Any]]
 def apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]
 def take_answers(ctx: Ctx, stage: str) -> Dict[str, Answer]
 def answers_for_prompt(answers: Dict[str, Answer]) -> str
+def put_back_typed(ctx: Ctx, stage: str, gated: Callable[[str], bool]) -> bool
+    # Before take_answers at a gate: typed answers to gated questions become follow-up cards. True: wait again.
+def read_free_text(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer, gated: bool = False) -> FreeTextReading
+def followup_card(card: Dict[str, Any], answer: Answer, reading: FreeTextReading) -> Dict[str, Any]
+def clarify_card(card: Dict[str, Any], answer: Answer, reading: FreeTextReading) -> Dict[str, Any]
+def settle_typed(ctx: Ctx, stage: str, decide: Callable[[Dict[str, Any], FreeTextReading], Tuple[str, str]],
+                 only: Callable[[str], bool] = lambda qid: True) -> bool
+    # Before take_answers on a review: follow, check or follow up each typed answer. True: wait again.
+def reply_entries(flow: FlowDir, before: Sequence[Mapping[str, Any]],
+                  after: Sequence[Mapping[str, Any]]) -> List[Dict[str, str]]
+    # {question_id, how, text} per card a reply touched, for Tower's receipt. how: option, read_as, own_words,
+    # sent_back, followup or reposed
 def render_md(batch: Dict[str, Any]) -> str
 ```
 
@@ -579,6 +598,65 @@ direction carries that id, so a re-run of the same fan-out (`flow3 say --epic`) 
 ```python
 def render(name: str, **values: str) -> str     # prompts/flow3/<name>.md with {{key}} placeholders; raises on a missing key or file
 ```
+
+## Stop actions: `recheck`, `raise-budget`, `read-note`
+
+- `recheck <issue> [--detach]` (`recheck.py`): the flow data key `recheck` holds the last result for one stop,
+  including a fingerprint of the tree it checked. A passing result whose tree has changed since is reported with
+  `changed: true`. The key `recheck_running` is set while a recheck holds `.run.lock`; the inbox stop item carries
+  `recheck_running` only when the marker is set and the lock is held.
+- `raise-budget <issue> --usd N` (`budget_raise.py`): the flow data key `budget_raise` is `{usd, from_usd, at,
+  spent_usd}`. It is the authority for this flow's hard limit when higher than `budget.hard_usd`
+  (`budget_raise.effective`, used by `heal.admit_stage` and the per-call budget check). Written under `.run.lock`,
+  only for a flow stopped on `budget`.
+- `read-note <issue>` (`stop_note.py`): words on stdin, one JSON object on stdout (`action`, `heard`, `saved`,
+  `why`). The action is a proposal from the closed table; its label is the table's. Nothing is run.
+- `abandon <issue>` marks the ticket's registry row `removed` for any stop class, so Tower does not relaunch it.
+
+Tower's API appends `$TOWER_HOME/card-feedback.jsonl` (`scripts/tower/feedback.py`), the one file under
+`$TOWER_HOME` besides `commands/` that the orchestrator does not write.
+
+## suitability.py, and the `not_fit` commands
+
+Suitability check (ADR-0031). The model role is `suitability` (`config.py`, `schemas.py`): `ticket_kind` enum
+`build`, `experiment`, `investigation`, `human_action`, `mixed`, `unsure`; `reason`; `steps` (array of strings).
+
+- `derive(raw) -> Judgement`: `Judgement(verdict, ticket_kind, reason, steps, cause, error="")`. Verdict is one of `fit`,
+  `not_fit`, `has_human_steps`, `unsure`. `cause` is `""`, `"model"` or `"check_failed"`. `error` is a defaulted
+  field holding the failure text when the check failed (read by `scripts/flow3-suitability-eval.py`); it is not part
+  of the verdict. Kind table: build → fit;
+  experiment, investigation, human_action → not_fit; mixed → has_human_steps; unsure → unsure. Never `not_fit` by guess.
+- `judge(ctx, text, truncated, note="") -> Judgement`: limit, budget, held and shutdown stops propagate; any other
+  call failure is `unsure` with cause `check_failed`.
+- `ticket_text(issue, trust_org_members=False) -> (text, truncated)`: title, body, then the comments block from
+  `comments.comments_text(..., tag="ticket")`. `truncated` is true when a comment was capped or a shown comment
+  body exceeds `MAX_COMMENT_CHARS`. Title and body are not capped.
+- `clean_text(s, limit)`, `text_sha(text)`: sha256 hex after CRLF→LF and per-line trailing-whitespace strip.
+  `REASON_MAX=200`, `STEP_MAX=160`, `STEPS_MAX=5`.
+- `copy_prompt(kind, repo, issue)`: `investigation` → `/expert-spike <repo>#<issue>`; never contains model or ticket text.
+- `LOOKS_LIKE`: experiment → "an experiment", investigation → "an investigation", human_action → "a human action".
+
+Flow data `flow.data("suitability")`: `{state, text_sha, verdict, ticket_kind, reason, steps, override_sha}`, where
+`state` is `pending`, `judged`, `overridden` or `declined`. Absent means never checked.
+
+Check card (`steps/worktree.py`): `must_ask: True`, `human_only: True`, options `build` and `dont_build`. On re-entry,
+a current `text_sha` that differs from the record's discards the answer and re-judges. Otherwise `build` →
+`overridden` (`override_sha` = judged `text_sha`); `dont_build` → `declined` and `FlowStop("not_fit")`.
+
+Stop class `not_fit` (`types.py`): in `STOP_CLASSES`; `STOP_BUCKET["not_fit"] == "person"`; in `heals.NEVER_HEALED`;
+`is_broken_merge(..., cls="not_fit")` is False.
+
+CLI (`cli.py`):
+
+- `run-anyway <issue> [--text-sha SHA]`: refused (CliError, non-zero exit, flow unchanged) unless the flow is stopped
+  with class `not_fit`; checked again under the run lock (`FlowBusy` if held).
+- `remove <issue>`: same refusal and lock rule.
+- `run <issue>` on an existing `not_fit` flow re-checks only if the text hash changed.
+
+Tower (`scripts/tower/commands.py`): `KINDS["run_anyway"] = ("issue", "text_sha")`, `KINDS["remove_not_fit"] = ("issue",)`.
+Snapshot (`scripts/tower/needs.py`): `entry["suitability"] = record.not_fit_view(flow)` on not_fit stop items, flow rows
+and Needs You entries, `{}` when the flow has no check record; fields `state, verdict, ticket_kind, looks_like,
+reason, suggestion, copy_prompt, text_sha` (`looks_like` and `suggestion` null when declined).
 
 ## Stages
 

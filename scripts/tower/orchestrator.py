@@ -26,7 +26,8 @@ apply only to Tower-sourced rows (``source == "tower"``). The tickets live in fl
 Requirements: a queued ticket starts only when every issue it ``requires`` is met, meaning its flow is
 ``done`` or its issue is closed. Issue states come from one batched lookup per tick (``issue_states``, by
 default the repo's flow3 provider), asked only for requirements of live tickets that no done flow already
-meets, and not at all when there are none. A failed lookup is logged and leaves those requirements unmet
+meets, epic issues, and the issues of flows waiting on the human (``WAITING_STATUSES``, so Needs you can set
+a closed issue's card aside, #1394), and not at all when there are none. A failed lookup is logged and leaves those requirements unmet
 (fail closed). The result is saved to ``$TOWER_HOME/<repo>/issue_states.json`` for the server, which never
 calls GitHub itself (``saved_issue_states``).
 
@@ -67,7 +68,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
 
-from scripts.flow3 import agents, hold, shutdown
+from scripts.flow3 import agents, hold, questions, shutdown, stop_actions
 from scripts.flow3.state import FlowDir
 from scripts.flow3.tickets import occupies_slot
 from scripts.workflow import check_queue
@@ -82,7 +83,10 @@ LAUNCH_GRACE_SECS = 300
 # In live mode, record any flow dir that has no registry row every this many ticks (about 1 min at a
 # 5 s poll). A flow started while the registry lock was held gets no row at creation; this recovers it.
 BACKFILL_EVERY_TICKS = 12
-GATEWAY_KINDS = ("resume", "release_resume", "commit_resume", "commit_release_resume", "reply", "answer_option", "merge")
+GATEWAY_KINDS = ("resume", "release_resume", "commit_resume", "commit_release_resume", "reply", "answer_option", "merge",
+                 "abandon", "recheck", "resume_note", "raise_budget", "read_note", "say_note")
+# Flow statuses that may wait on the human; their issues' states are looked up each tick (#1394).
+WAITING_STATUSES = ("stopped", "waiting_human", "merge_gate")
 log = logging.getLogger("tower")
 
 
@@ -105,6 +109,21 @@ def lane_of_repo_key(repo_key: Optional[str], key: Any) -> Optional[str]:
     if repo_key is None or not isinstance(key, str):
         return None
     return next((lane for lane in check_queue.LANES if check_queue.lane_key(repo_key, lane) == key), None)
+
+
+def _proposal(stdout: Any) -> Optional[dict[str, Any]]:
+    """`flow3 read-note`'s JSON as the receipt's proposal; None when it is not one, or names an unknown action."""
+    try:
+        got = json.loads(str(stdout or ""))
+    except ValueError:
+        return None
+    if not isinstance(got, dict):
+        return None
+    action = got.get("action")
+    if action is not None and not (isinstance(action, dict) and action.get("kind") in stop_actions.KINDS):
+        return None
+    return {"action": action, "heard": str(got.get("heard") or ""), "saved": got.get("saved") is True,
+            "why": str(got.get("why") or "")}
 
 
 def _gateway_error(res: Any) -> Optional[str]:
@@ -409,16 +428,21 @@ class Orchestrator:
             return None if refresh else self._flow_for(issue, refresh=True)
         return max(rows, key=lambda f: (str(f.get("created") or ""), str(f.get("name") or "")))
 
+    def _flow_path(self, issue: int, refresh: bool = False) -> Optional[Path]:
+        """The directory of the issue's newest flow; None when it has none, or its name is not a plain one."""
+        flow = self._flow_for(issue, refresh=refresh)
+        name = str(flow.get("name") or "") if flow is not None else ""
+        if not name or "/" in name or name in (".", ".."):
+            return None
+        return reader._home() / self.repo / name
+
     def _questions(self, issue: int, refresh: bool = False) -> list[dict[str, Any]]:
         """The cards of the issue's questions.json (read-only); [] when there is none."""
-        flow = self._flow_for(issue, refresh=refresh)
-        if flow is None:
-            return []
-        name = str(flow.get("name") or "")
-        if not name or "/" in name or name in (".", ".."):
+        path = self._flow_path(issue, refresh=refresh)
+        if path is None:
             return []
         try:
-            batch = read_json(reader._home() / self.repo / name / "questions.json", None)
+            batch = read_json(path / "questions.json", None)
         except OSError:
             return []
         if not isinstance(batch, dict):
@@ -432,7 +456,9 @@ class Orchestrator:
         return {"ok": err is None, "error": err, "gateway": _jsonable(res)}
 
     def _receipt(self, cid: str, kind: str, issue: int, out: dict[str, Any],
-                 cards: Optional[list[dict[str, Any]]] = None, output: str = "") -> None:
+                 cards: Optional[list[dict[str, Any]]] = None, output: str = "",
+                 entries: Optional[list[dict[str, str]]] = None,
+                 proposal: Optional[dict[str, Any]] = None) -> None:
         raw = out.get("gateway")
         gw: dict[str, Any] = raw if isinstance(raw, dict) else {}
         status, detail = commands.status_of_result(out)
@@ -440,8 +466,46 @@ class Orchestrator:
                           {"command": cid, "kind": kind, "issue": issue, "status": status,
                            "ok": bool(out.get("ok")), "error": detail if status == "error" else None,
                            "dry_run": bool(gw.get("dry_run")), "cards": cards or [],
-                           **({"output": output} if output else {})})
+                           **({"output": output} if output else {}),
+                           **({"entries": entries} if entries else {}),
+                           **({"proposal": proposal} if proposal else {})})
         out["receipt"] = cid
+
+    def _resume_note(self, issue: int, text: str, priority: int) -> dict[str, Any]:
+        """Resume with a note (#1398): `flow3 say` the note, then resume. A held ticket, and a resume flow3 would
+        refuse (busy, uncommitted files, a git operation, an unchanged tree), are refused before the note is saved,
+        so a refused resume leaves no direction behind; a failed say does not resume."""
+        if _launch_held(self.repo, issue):
+            return {"ok": False, "error": "#%d is held; release it before resuming" % issue}
+        checked = self._gw(self.gateway.resume_check, self.repo, issue)
+        if not checked.get("ok"):
+            return {"ok": False, "error": "the note was not saved, because the flow cannot be resumed now: %s"
+                    % checked.get("error"), "gateway": checked.get("gateway")}
+        said = self._gw(self.gateway.say, self.repo, issue, text)
+        if not said.get("ok"):
+            return {"ok": False, "error": "the note was not saved, so the flow was not resumed: %s" % said.get("error"),
+                    "gateway": said.get("gateway")}
+        out = self._gw(self.gateway.resume, self.repo, issue, priority=priority)
+        out["say"] = said.get("gateway")
+        return out
+
+    def _read_note(self, cid: str, issue: int, text: str) -> dict[str, Any]:
+        """Read words typed on a stop card (#1398). The receipt carries flow3's proposal, which the page shows with a
+        confirm button; no action is run here. When flow3 cannot read them (busy, timed out, no stop), they are saved
+        with `flow3 say`, so they are not lost."""
+        out = self._gw(self.gateway.read_note, self.repo, issue, text)
+        proposal: Optional[dict[str, Any]] = None
+        if out.get("ok") and not (out.get("gateway") or {}).get("dry_run"):
+            proposal = _proposal((out.get("gateway") or {}).get("stdout"))
+        if proposal is None and not (out.get("gateway") or {}).get("dry_run"):
+            why = str(out.get("error") or "flow3 gave no reading")
+            out = self._gw(self.gateway.say, self.repo, issue, text)
+            if out.get("ok"):
+                proposal = {"action": None, "heard": "", "saved": True, "why": "Your words were not read (%s)." % why}
+            else:
+                out["error"] = "your words were not read (%s) and not saved: %s" % (why, out.get("error"))
+        self._receipt(cid, "read_note", issue, out, proposal=proposal)
+        return out
 
     def _reply(self, cid: str, issue: int, text: str, priority: int) -> dict[str, Any]:
         before = [c for c in self._questions(issue) if c.get("status") == "open"]
@@ -449,7 +513,8 @@ class Orchestrator:
             out = self._gw(self.gateway.reply, self.repo, issue, text, priority=priority)
         except Exception as exc:  # the receipt is still written, so the human sees what happened
             out = {"ok": False, "error": _one_line(exc)}
-        after = {str(c.get("id")): c for c in self._questions(issue, refresh=True)}
+        current = self._questions(issue, refresh=True)
+        after = {str(c.get("id")): c for c in current}
         cards = []
         for c in before:
             now = after.get(str(c.get("id")), {})
@@ -458,8 +523,21 @@ class Orchestrator:
             cards.append({"card": c.get("id"), "question": question, "before": "open",
                           "after": "answered" if answered else "open",
                           "answer": _answer_text(now.get("answer")) if answered else ""})
-        self._receipt(cid, "reply", issue, out, cards)
+        self._receipt(cid, "reply", issue, out, cards, entries=self._reply_entries(issue, before, current))
         return out
+
+    def _reply_entries(self, issue: int, before: list[dict[str, Any]],
+                       after: list[dict[str, Any]]) -> list[dict[str, str]]:
+        """How each card's answer was taken (questions.reply_entries). [] when it cannot be worked out: the receipt
+        is written either way."""
+        path = self._flow_path(issue)
+        if path is None:
+            return []
+        try:
+            return questions.reply_entries(FlowDir(path), before, after)
+        except Exception as exc:
+            log.warning("could not say how the reply to #%s was taken: %s", issue, _one_line(exc))
+            return []
 
     def _check_merge(self, p: dict[str, Any]) -> None:
         """Refuse a merge decision that no longer matches the flow it was made for.
@@ -605,6 +683,24 @@ class Orchestrator:
         self._receipt(cid, kind, target or 0, out, output="\n".join(printed.strip().splitlines()[-10:])[-1000:])
         return out
 
+    def _not_fit_command(self, cid: str, kind: str, p: dict[str, Any]) -> dict[str, Any]:
+        """Run anyway or remove a not_fit flow through flow3, with a receipt. flow3 does the refusing.
+
+        A refusal from flow3 (a stale hash, a flow that is not stopped as not_fit) is a non-zero exit, so it
+        is recorded as an error receipt, never raised.
+        """
+        issue = p["issue"]
+        try:
+            if kind == "run_anyway":
+                prio = tickets.priority_of(self.repo, issue)
+                out = self._gw(self.gateway.run_anyway, self.repo, issue, p["text_sha"], priority=prio)
+            else:
+                out = self._gw(self.gateway.remove_not_fit, self.repo, issue)
+        except Exception as exc:  # the receipt is still written, so the human sees what happened
+            out = {"ok": False, "error": _one_line(exc)}
+        self._receipt(cid, kind, issue, out)
+        return out
+
     def _handle(self, cmd: dict[str, Any]) -> dict[str, Any]:
         kind, p, cid = cmd.get("kind"), cmd.get("payload") or {}, str(cmd.get("id"))
         commands.validate(kind, p)
@@ -616,6 +712,8 @@ class Orchestrator:
                         requires_source=p.get("requires_source"), kind=p.get("kind"))
         elif kind == "set_priority":
             tickets.set_priority(repo, p["issue"], p["priority"])
+        elif kind == "set_requires":
+            tickets.set_requires(repo, p["issue"], p["requires"])
         elif kind == "close_epic":
             return self._close_epic(p["issue"])
         elif kind == "requeue":
@@ -632,14 +730,28 @@ class Orchestrator:
             return self._make_rule(cid, p)
         elif kind in ("hold", "release"):
             return self._hold_command(cid, kind, p)
+        elif kind in ("run_anyway", "remove_not_fit"):
+            return self._not_fit_command(cid, kind, p)
         elif kind in GATEWAY_KINDS:
             issue = p["issue"]
             prio = tickets.priority_of(repo, issue)
             if kind == "reply":
                 return self._reply(cid, issue, p["text"], prio)
             try:
+                if kind == "read_note":
+                    return self._read_note(cid, issue, p["text"])
                 if kind == "resume":
                     out = self._gw(self.gateway.resume, repo, issue, priority=prio)
+                elif kind == "abandon":  # Put away (#1394): flow3 refuses any flow that is not stopped
+                    out = self._gw(self.gateway.abandon, repo, issue)
+                elif kind == "recheck":  # #1398: flow3 refuses a held or unstopped flow, as resume does
+                    out = self._gw(self.gateway.recheck, repo, issue)
+                elif kind == "resume_note":
+                    out = self._resume_note(issue, p["text"], prio)
+                elif kind == "raise_budget":  # validate() refused it unless a person confirmed the amount
+                    out = self._gw(self.gateway.raise_budget, repo, issue, float(p["usd"]))
+                elif kind == "say_note":
+                    out = self._gw(self.gateway.say, repo, issue, p["text"])
                 elif kind == "commit_resume":
                     out = self._gw(self.gateway.commit_resume, repo, issue, priority=prio)
                 elif kind == "release_resume":
@@ -695,7 +807,9 @@ class Orchestrator:
 
     def _lookup_states(self, rows: list[dict[str, Any]], flows: list[dict[str, Any]],
                        now: datetime) -> dict[int, str]:
-        """One batched issue-state lookup for the requirements of live tickets no done flow meets.
+        """One batched issue-state lookup for the requirements of live tickets no done flow meets, the epics,
+        and the issue of every flow that waits on the human (stopped, waiting or at the merge gate), so Needs
+        you can set finished work aside without a GitHub call of its own (#1394).
 
         No call when there are none. A raised lookup is logged and returns cached result briefly (back off,
         do not demote). The result, or the error, is saved for the server when it differs from what is saved.
@@ -709,6 +823,8 @@ class Orchestrator:
                           if isinstance(n, int) and not isinstance(n, bool) and n not in merged)
             if tk.get("kind") == "epic":
                 wanted.add(tk["issue"])  # an epic closed elsewhere is done
+        wanted.update(f["issue"] for f in flows if f.get("status") in WAITING_STATUSES
+                      and isinstance(f.get("issue"), int) and not isinstance(f.get("issue"), bool))
         states: dict[int, str] = {}
         error: Optional[str] = None
         if wanted:

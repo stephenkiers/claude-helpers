@@ -1,14 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
 import { holdPreviewQuery, useReceipt } from "../queries";
-import { useCommand, errorText } from "../useCommand";
 import {
-  isPlacedHold,
   type CommandInput,
   type Hold,
   type HoldPreview,
   type HoldScope,
+  isPlacedHold,
 } from "../types";
+import { errorText, useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
 import { TicketTitle } from "./TicketTitle";
 

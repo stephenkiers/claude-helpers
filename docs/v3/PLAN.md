@@ -1,7 +1,8 @@
 # Flow v3: plan
 
-Status: plan, not yet built. Branch `feature/v3-flow`. v1 (`/expert-flow`) and v2 (`scripts/flow_driver/`)
-stay untouched and keep working while v3 is built and tried.
+Status: built on branch `feature/v3-flow`; experimental, not yet run on a real ticket (see REPORT.md). Later decisions are recorded in ADR-0027 to ADR-0031
+(the shared registry, hold, shutdown, the suitability check); the stop classes are listed in section 5. v1 (`/expert-flow`) and v2 (`scripts/flow_driver/`)
+stay untouched and keep working.
 
 ## 1. What this is for
 
@@ -125,10 +126,22 @@ State lives in `~/.claude/flow3/<repo>/<issue>-<slug>/`:
 
 ## 5. Stops and healing
 
-A flow stops for exactly four things: a question that needs the human, the merge gate, a failure
-that survived its heal budget, or a human hold that covers the flow (`held`, ADR-0029). Finishing a step
-is never a reason to stop. A `flow3 shutdown` parks flows with the same `held` class, and Tower resumes those
+A flow stops for a human decision, the merge gate, or a failure that survived its heal budget. Every stop
+carries exactly one class from `STOP_CLASSES` (`scripts/flow3/types.py`). Finishing a step
+is never a reason to stop. A stop offers actions from a closed table (`scripts/flow3/stop_actions.py`), and
+`flow3 recheck` runs the fast check again on a stopped flow and records the result without resuming it (#1398). A `flow3 shutdown` parks flows with the same `held` class, and Tower resumes those
 without a release (ADR-0030).
+
+The stop classes, all of them, as `STOP_CLASSES` lists them today:
+
+- `limit`, `runner`, `environment`, `conflict`, `check`, `implement`, `permission`, `protected`, `base-red`,
+  `budget`, `merge-contended`, `merge`, `dependency`, `config`, `human`: failures and gates, as the table below and section 7 describe.
+- `held`: a human hold, or a shutdown, covers the flow (ADR-0029, ADR-0030).
+- `split`: a plan too large for one ticket. The human chooses to split it, and the flow finishes on purpose;
+  its sub-tickets carry the work.
+- `not_fit`: the suitability check judged the ticket not something to run in flow3 (experiment,
+  investigation, or human action). A deliberate non-failure stop: never healed, a person's decision to
+  run it anyway or remove it (ADR-0031).
 
 Every failure is classified by `heal.py` before anything else happens:
 
@@ -343,12 +356,24 @@ several questions, argues with the framing, and adds instructions nobody asked a
 
 1. The reply is saved verbatim first (`human/<timestamp>.md`), before anything interprets it.
 2. One call (`voice.py`) reads the reply against the open cards and returns, per question: the answer,
-   the reason in the human's own words (quoted), and a confidence. It also returns **directions**:
+   the reason in the human's own words (quoted), and a confidence. A line `<card-id>: <option-id>` or
+   `<card-id>: <words>` names its card, so it needs no such call. It also returns **directions**:
    anything said that is not an answer to a card ("and stop adding wrappers around everything").
 3. The interpretation is shown back in a few lines. Confident items proceed immediately. Only
    an item the call could not place, or a contradiction, is asked again.
 4. Each answer becomes a decision record (section 8). Each direction is binding on every later step
    of that flow, is shown at the merge gate with how it was honoured, and is a candidate principle.
+
+A typed answer is the decision. It is never silently dropped, and it never silently grants anything:
+
+- At a gate, and wherever an issue would be filed, typed words grant nothing. A **follow-up card** quotes
+  them, says "This is what we're going to do instead: ...", and offers `go_ahead` beside the original options.
+- On review and fact cards a clear reading is followed. An unclear one changes nothing and raises a
+  **check card**, "Is this what you meant?".
+- Everywhere else the step receives the words as the decision. An agent that doubts them raises a new
+  question that quotes them; it does not override them.
+- In an epic, typed words with no option chosen appear on similar cards as context and are never applied.
+- `free_text_answers.jsonl` in the flow keeps each typed answer and what became of it.
 
 `flow3 say <flow> "<text>"` gives a direction at any time, not only when asked. It reaches the next
 step that starts; a running step is not interrupted.
@@ -738,7 +763,9 @@ with step, role, and model. `flow3 status` and the inbox show cost and elapsed t
 step, and a running total for the day. A repo sets a soft budget per ticket (default 15 USD): crossing
 it adds a line to the inbox and does not stop the flow. A hard ceiling (default 40 USD) is a stop
 (`budget`) between stages: a stage that started under the ceiling runs to its end, including after a
-park or a resume, and may go over it by up to 25%; past the ceiling plus 25% it stops before its next call. The next stage that needs a model call stops. On a subscription these are notional figures; they are still the honest measure of which
+park or a resume, and may go over it by up to 25%; past the ceiling plus 25% it stops before its next call. The next stage that needs a model call stops. A person can
+raise the ceiling for one ticket stopped on `budget` with `flow3 raise-budget` (#1398); it is kept in that flow's own
+data (`budget_raise`), the higher of it and `budget.hard_usd` applies to that flow only, and `flow.yaml` is not edited. On a subscription these are notional figures; they are still the honest measure of which
 steps are expensive. Per-call limits (turns, wall clock) are in the config table.
 
 **Speed.** Experts run in parallel, reviewers run in parallel, tickets run in parallel. Mid-flow
@@ -795,7 +822,8 @@ models: {}                   # overrides for the table in section 7
   safe values (`trust: low`, `epic_answers` no higher than `suggest`, `confirm_plan` on, `consensus`
   `show`, `trust_org_members` off, budgets capped at the defaults). `flow3 doctor`, `flow3 run` and
   Tower's ticket start warn loudly about each ignored key, and say where to put it to use it. Commands
-  and `protected_paths` are still read from the committed file, with a warning. `.claude/flow.yaml`
+  and `protected_paths` are still read from the committed file, with a warning. A ticket's own raise
+  (`flow3 raise-budget`, section 8) is a person's command recorded in the flow's data, not a config key. `.claude/flow.yaml`
   and the principles file are always protected from agents, whatever the config says.
 - `flow3 doctor` proves the file works before any ticket runs: installs, runs both checks on the
   untouched base, and dry-runs the merge procedure as far as it safely can. A repo that fails doctor

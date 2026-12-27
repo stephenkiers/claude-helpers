@@ -71,6 +71,7 @@ token                           the API token, mode 0600
 <repo>/receipts/<id>.json       what a reply did, card by card
 <repo>/precedents-retired.json  ids of decisions the human retired from suggestion
 <repo>/control.json             paused or not; orchestrator is the only writer
+card-feedback.jsonl             "This card isn't helping" notes (#1395); appended by the API, under a flock
 ```
 
 `$FLOW3_HOME/<repo>/tickets.json` (default `~/.claude/flow3/<repo>/tickets.json`):
@@ -94,8 +95,8 @@ If flow3 could not write a registry row when a flow was created (the registry lo
 
 - **Repos are sandboxed.** An orchestrator touches one repo's directory. Nothing reads another repo's
   decisions. The app shows all repos, but each request names its repo.
-- **One writer per file under `$TOWER_HOME`.** The API writes commands. The orchestrator writes everything
-  else. Two files under `$FLOW3_HOME` are shared, and Tower and flow3 both write them, always under a flock:
+- **One writer per file under `$TOWER_HOME`.** The API writes commands and `card-feedback.jsonl`. The
+  orchestrator writes everything else. Two files under `$FLOW3_HOME` are shared, and Tower and flow3 both write them, always under a flock:
   the ticket registry, through `scripts.flow3.tickets`, and the shutdown record, through
   `scripts.flow3.shutdown`. The shutdown record covers every repo; an orchestrator changes only its own
   repo's entries.

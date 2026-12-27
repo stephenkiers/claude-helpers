@@ -25,6 +25,7 @@ FAILURE_CLASSES: Tuple[str, ...] = (
 STOP_CLASSES: Tuple[str, ...] = (
     "limit", "runner", "environment", "conflict", "check", "implement", "permission", "protected",
     "base-red", "budget", "merge-contended", "merge", "dependency", "config", "human", "held", "split",
+    "not_fit",
 )
 
 # What a failure class becomes once its heal budget is spent. "check-flaky" and "cleanup" never stop.
@@ -420,6 +421,10 @@ class Answer:
     settled: str = ""
     # The verified basis lines behind a low-stakes answer (stakes.verify_basis), one per finding it covers.
     basis: Tuple[str, ...] = ()
+    # Set when the human said `go_ahead` on the follow-up to an answer they typed at a gate (questions.put_back_typed,
+    # #1232): their words verbatim, and the plan they agreed to.
+    words: str = ""
+    plan_instead: str = ""
 
     def __post_init__(self) -> None:
         """Validate the answer. Each rule below raises ValueError when broken:

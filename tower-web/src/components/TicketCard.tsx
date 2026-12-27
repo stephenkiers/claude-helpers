@@ -3,11 +3,13 @@ import { formatDuration } from "../time";
 import { needsYouLabel } from "../ticketStatus";
 import {
   type Hold,
+  isNotFit,
   isPlacedHold,
   type NeedsYouKind,
   type Priority,
   type PriorityReason,
   type RequirementLink,
+  type Suitability,
 } from "../types";
 import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
@@ -44,6 +46,8 @@ export interface BoardItem {
   stopCls?: string;
   /** Why a human is needed on this card, or null; from the server's needs_you (see ticketStatus.ts). */
   needsYou: NeedsYouKind | null;
+  /** Set on a ticket flow3 should not run (a not_fit stop); shown neutrally, not as stopped. */
+  suitability?: Suitability | null;
 }
 
 export function TicketCard({
@@ -123,7 +127,15 @@ export function TicketCard({
             Not restarted: {item.shutdownSkip}
           </span>
         ) : null}
-        {needs !== null && needs !== "information" ? (
+        {isNotFit(item) ? (
+          <span
+            data-testid={`not-fit-${id}`}
+            className="rounded bg-slate-200 px-1 text-slate-800"
+          >
+            not for flow3
+          </span>
+        ) : null}
+        {needs !== null && needs !== "information" && !isNotFit(item) ? (
           <span
             data-testid={`need-${id}`}
             className={`rounded px-1 ${needs === "problem" ? "bg-amber-100 text-amber-800" : "bg-blue-100 text-blue-800"}`}
@@ -175,6 +187,7 @@ export function TicketCard({
   // buttons of their own), so the card is always a wrapper around them. A click on the
   // wrapper itself opens the card, as a click on the card's button does.
   return (
+    // biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: a mouse-only convenience; the card's own button inside is the keyboard path
     <div
       data-testid={`card-${id}`}
       className="relative space-y-1"

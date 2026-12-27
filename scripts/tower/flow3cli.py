@@ -81,6 +81,34 @@ class Gateway:
         return self._go(["resume", repo, str(issue), "--detach"] + (["--auto"] if auto else []),
                         env_extra=self._prio(priority))
 
+    def resume_check(self, repo: str, issue: int) -> Dict[str, Any]:
+        """`flow3 resume --check-only`: exit 0 when a resume would be accepted now. It starts nothing."""
+        return self._go(["resume", repo, str(issue), "--check-only"])
+
+    def abandon(self, repo: str, issue: int) -> Dict[str, Any]:
+        """`flow3 abandon`: put a stopped flow away (Tower's confirmed Put away, #1394). flow3 refuses any other."""
+        return self._go(["abandon", str(issue), "--repo", repo])
+
+    def recheck(self, repo: str, issue: int) -> Dict[str, Any]:
+        """A detached `flow3 recheck`: run a stopped flow's fast check again, no model call, no resume (#1398).
+        flow3 refuses a flow that is not stopped, has no worktree or is held."""
+        return self._go(["recheck", str(issue), "--repo", repo, "--detach"])
+
+    def raise_budget(self, repo: str, issue: int, usd: float) -> Dict[str, Any]:
+        """`flow3 raise-budget`: a higher hard limit for one budget-stopped flow (#1398). flow3 refuses any other flow
+        and an amount not above the limit in force; the flow is not resumed."""
+        return self._go(["raise-budget", str(issue), "--repo", repo, "--usd=%s" % usd])
+
+    def read_note(self, repo: str, issue: int, text: str) -> Dict[str, Any]:
+        """`flow3 read-note`: read words typed on a stop card (stdin) into a proposed action, printed as JSON. It may
+        make one model call, so it gets the long limit; it runs no action."""
+        return self._go(["read-note", str(issue), "--repo", repo], stdin_bytes=text.encode("utf-8"),
+                        timeout=self.answer_timeout)
+
+    def say(self, repo: str, issue: int, text: str) -> Dict[str, Any]:
+        """`flow3 say`: give one flow a direction that binds its later steps (the text goes on stdin)."""
+        return self._go(["say", str(issue), "--repo", repo], stdin_bytes=text.encode("utf-8"))
+
     def commit_resume(self, repo: str, issue: int, priority: Optional[int] = None) -> Dict[str, Any]:
         return self._go(["resume", repo, str(issue), "--commit", "--detach"],
                         env_extra=self._prio(priority))
@@ -143,6 +171,14 @@ class Gateway:
         return self._go(["answer", str(issue), "--repo", repo],
                         stdin_bytes=("%s: %s\n" % (card, option)).encode(), env_extra=self._prio(priority),
                         timeout=self.answer_timeout)
+
+    def run_anyway(self, repo: str, issue: int, text_sha: str, priority: Optional[int] = None) -> Dict[str, Any]:
+        """Record an override for a not_fit flow bound to the judged text hash, then resume it (flow3 refuses a stale hash)."""
+        return self._go(["run-anyway", str(issue), "--text-sha", text_sha], env_extra=self._prio(priority))
+
+    def remove_not_fit(self, repo: str, issue: int) -> Dict[str, Any]:
+        """Move a stopped not_fit flow aside (flow3 refuses any other flow)."""
+        return self._go(["remove", str(issue)])
 
     def merge(self, repo: str, issue: int, action: str, notes: str,
               priority: Optional[int] = None, expect_head: Optional[str] = None) -> Dict[str, Any]:

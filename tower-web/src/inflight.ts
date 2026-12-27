@@ -22,6 +22,7 @@ const MOVING: ReadonlySet<string> = new Set([
   "answer_option",
   "merge",
   "resume",
+  "resume_note",
   "release_resume",
   "commit_resume",
   "commit_release_resume",

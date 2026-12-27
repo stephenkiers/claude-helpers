@@ -22,8 +22,8 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
-from scripts.flow3 import (agents, dead_driver, hold, mainsweep, paths, questions, record, reply_state, score, shutdown,
-                           state, tickets)
+from scripts.flow3 import (agents, budget_raise, dead_driver, hold, mainsweep, paths, questions, recheck, record,
+                           reply_state, score, shutdown, state, stop_actions, stop_copy, tickets)
 from scripts.flow3.types import HUMAN_ANSWER
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
@@ -226,7 +226,11 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
         if not (isinstance(wt, str) and wt):
             wt = flow.get("worktree")
         wt = wt if isinstance(wt, str) and wt else None
-        item.update(since=stopped_at, stale=record.head_moved_since(flow, parse_ts(stopped_at)),
+        stopped_ts = parse_ts(stopped_at)
+        # commits_since: commits after the stop's recorded head (time fallback), None when unknown (#1395).
+        commits = record.commits_since_stop(flow, stop, stopped_ts)
+        stale = commits > 0 if commits is not None else record.head_moved_since(flow, stopped_ts)
+        item.update(since=stopped_at, stale=stale, commits_since=commits,
                     blocked=blocked_view(stop.get("blocked"), stop.get("released")), worktree=wt,
                     dirty=record.uncommitted(wt or ""),
                     git_in_progress=record.git_in_progress(flow), last_refusal=last_refusal(stop.get("tried")),
@@ -235,10 +239,34 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
                     resume_command=str(stop.get("resume_command") or ""),
                     last_answer=last_human_answer(events, stop_event_at) if stop_event_at else "")
         item["dirty_protected"] = record.protected_dirty(flow, item["dirty"])
+        if item["cls"] == "not_fit":
+            # The check's view: looks-like, reason, suggestion and the copy prompt (built in code, see record.not_fit_view).
+            item["suitability"] = record.not_fit_view(flow) or {}
+        item["copy"] = stop_copy.describe(item["cls"], item["reason"])  # plain wording (#1396)
+        headline = stop_actions.headline_for(stop)
+        if headline:
+            item["copy"]["headline"] = headline
+        item["actions"] = stop_actions.actions_for(item["cls"], item["reason"], stop,
+                                                   raised_usd=budget_raise.raised_usd(flow))
+        item["made_at"] = str(stop.get("head") or "")  # the commit the stop, and any action it proposes, was made at
+        item["recheck"] = recheck_view(recheck.current(flow, stop_event_at))  # #1398
+        item["flow_dir"] = str(flow.path)
+        # The run lock is only probed when a recheck marked itself, so a plain read takes no lock.
+        if recheck.running_marked(flow) and is_busy(flow, "stopped"):
+            item["recheck_running"] = True
         return ("stops", item)
     if row["status"] == "running":
         return _dead_driver_item(flow, row, events, base, now or datetime.now(timezone.utc))
     return None
+
+
+def recheck_view(rec: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    """What a stop card shows of a `flow3 recheck` run against this stop; None when there is none (#1398)."""
+    if not rec:
+        return None
+    return {"at": str(rec.get("at") or ""), "ok": bool(rec.get("ok")), "summary": recheck.summary(rec),
+            "first_errors": [str(e) for e in rec.get("first_errors") or []], "tree": str(rec.get("tree") or ""), "changed": bool(rec.get("changed")),
+            "output": str(rec.get("output") or ""), "command": str(rec.get("command") or "")}
 
 
 def _dead_driver_item(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]], base: Dict[str, Any],
@@ -255,12 +283,18 @@ def _dead_driver_item(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str,
     wt = flow.get("worktree")
     wt = wt if isinstance(wt, str) and wt else None
     item = dict(base)
-    item.update(since=row["last_activity"] or row["created"], stale=False, blocked=None, worktree=wt,
+    item.update(since=row["last_activity"] or row["created"], stale=False, commits_since=None, blocked=None,
+                worktree=wt,
                 dirty=record.uncommitted(wt or ""), git_in_progress=record.git_in_progress(flow),
                 last_refusal=None, cls="driver-died", reason=dead_driver.describe(last, tail),
                 evidence=str(log) if log.is_file() else None, resume_command=resume_command(flow), log_tail=tail,
                 last_answer="")
     item["dirty_protected"] = record.protected_dirty(flow, item["dirty"])
+    item["copy"] = stop_copy.describe(stop_copy.DRIVER_DIED)
+    item["actions"] = stop_actions.actions_for(stop_copy.DRIVER_DIED)
+    item["made_at"] = ""  # no stop was recorded, so there is no commit to compare with
+    item["recheck"] = None
+    item["flow_dir"] = str(flow.path)
     return ("stops", item)
 
 
@@ -557,8 +591,15 @@ def render(data: Dict[str, Any]) -> str:
     out += ["", "STOPS (%d)" % len(stops)]
     for s in stops:
         out.append("  #%s %s (stopped %s, score %s)" % (s["issue"], s["title"], s["since"][:19], s.get("score", 0)))
+        copy = s.get("copy") or {}
+        if copy.get("headline"):
+            out.append("    %s. %s" % (copy["headline"], copy.get("recommended", "")))
         out.append("    class: %s" % s["cls"])
-        out.append("    why:   %s" % s["reason"])
+        if s["cls"] == "not_fit":
+            # Not a resume: the choices are run anyway, remove, or edit the ticket and run again.
+            out += ["    " + line if line else "" for line in record.not_fit_lines(s.get("suitability"), int(s["issue"]), DRIVER)]
+        else:
+            out.append("    why:   %s" % s["reason"])
         out.append("    evidence: %s" % (s["evidence"] or "none recorded"))
         tail = s.get("log_tail") or []
         if tail:
@@ -566,7 +607,8 @@ def render(data: Dict[str, Any]) -> str:
             out += ["      %s" % line for line in tail[-8:]]
         if s.get("stale"):
             out.append("    note: %s" % record.STALE_NOTE)
-        out.append("    resume: %s" % s["resume_command"])
+        if s["cls"] != "not_fit":
+            out.append("    resume: %s" % s["resume_command"])
     if not stops:
         out.append("  (none)")
     if hidden_line:

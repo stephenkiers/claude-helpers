@@ -1,12 +1,12 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import {
   flowLogQuery,
   heldStopQuery,
   qk,
   useInvalidateSnapshot,
 } from "../queries";
-import { isPlacedHold, type StopBlocked } from "../types";
+import { isPlacedHold, type StopBlocked, type StopCopy } from "../types";
 import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
 import { HoldControl } from "./HoldControl";
@@ -117,6 +117,8 @@ export function StopSummary(props: {
   blocked?: StopBlocked | null;
   /** The latest refused resume and why, when one was refused. */
   lastRefusal?: string | null;
+  /** Plain wording from the server (#1396); without it the card leads with a generic headline. */
+  copy?: StopCopy | null;
 }) {
   const {
     stage,
@@ -128,37 +130,68 @@ export function StopSummary(props: {
     worktree,
     blocked,
     lastRefusal,
+    copy,
   } = props;
+  const headline = copy?.headline || "This ticket stopped";
   return (
     <div className="space-y-2" data-testid="stop-summary">
-      <p className="text-sm text-amber-800">
-        Stopped at {stage.replace("_", " ")}
-        {cls ? ` (${cls})` : ""}: {reason ?? "stopped"}
+      <p
+        className="text-sm font-medium text-amber-900"
+        data-testid="stop-headline"
+      >
+        {headline}
       </p>
-      {worktree ? (
-        <p className="text-xs text-slate-600">
-          Worktree: <code>{worktree}</code>
+      {copy?.what_happened ? (
+        <p className="text-sm text-slate-700">{copy.what_happened}</p>
+      ) : null}
+      {copy?.recommended ? (
+        <p className="text-sm text-slate-800" data-testid="stop-recommended">
+          <span className="font-medium">Recommended:</span> {copy.recommended}
         </p>
+      ) : null}
+      {copy?.choices?.length ? (
+        <ul
+          className="list-disc pl-5 text-sm text-slate-700"
+          data-testid="stop-choices"
+        >
+          {copy.choices.map((c) => (
+            <li key={c}>{c}</li>
+          ))}
+        </ul>
       ) : null}
       {blocked ? (
         <BlockedDetail blocked={blocked} repo={repo} flow={flow} />
       ) : null}
-      {lastRefusal ? (
-        <p
-          className="text-xs text-amber-800 whitespace-pre-wrap break-words"
-          data-testid="stop-last-refusal"
-        >
-          Last attempt: {lastRefusal}
-        </p>
-      ) : null}
-      {evidence ? (
-        <details className="text-xs text-slate-600">
-          <summary>Evidence</summary>
-          <pre className="max-h-48 overflow-auto whitespace-pre-wrap">
-            {evidenceText(evidence)}
-          </pre>
-        </details>
-      ) : null}
+      <details className="text-xs text-slate-600" data-testid="stop-details">
+        <summary>Details</summary>
+        <div className="mt-1 space-y-1">
+          <p className="text-amber-800 whitespace-pre-wrap break-words">
+            Stopped at {stage.replace("_", " ")}
+            {cls ? ` (${cls})` : ""}: {reason ?? "stopped"}
+          </p>
+          {worktree ? (
+            <p>
+              Worktree: <code>{worktree}</code>
+            </p>
+          ) : null}
+          {lastRefusal ? (
+            <p
+              className="text-amber-800 whitespace-pre-wrap break-words"
+              data-testid="stop-last-refusal"
+            >
+              Last attempt: {lastRefusal}
+            </p>
+          ) : null}
+          {evidence ? (
+            <div>
+              <p>Evidence</p>
+              <pre className="max-h-48 overflow-auto whitespace-pre-wrap">
+                {evidenceText(evidence)}
+              </pre>
+            </div>
+          ) : null}
+        </div>
+      </details>
     </div>
   );
 }

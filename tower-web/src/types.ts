@@ -8,14 +8,23 @@ export type CommandKind =
   | "release_resume"
   | "commit_resume"
   | "commit_release_resume"
+  | "abandon"
+  | "recheck"
+  | "resume_note"
+  | "raise_budget"
+  | "read_note"
+  | "say_note"
   | "add"
   | "close_epic"
   | "set_priority"
+  | "set_requires"
   | "pause"
   | "retire_precedent"
   | "make_rule"
   | "hold"
-  | "release";
+  | "release"
+  | "run_anyway"
+  | "remove_not_fit";
 
 export type HoldScope = "ticket" | "epic" | "repo";
 
@@ -38,6 +47,36 @@ export type PlacedHold = Hold & { scope: HoldScope };
 
 export function isPlacedHold(hold: Hold): hold is PlacedHold {
   return hold.scope !== "shutdown";
+}
+
+/**
+ * Why flow3 did not run a ticket (scripts/flow3/suitability.py, scripts/tower/needs.py
+ * `suitability`). Judged: the check found it not fit to run. Declined: the human chose not to
+ * build it when asked. Only a not_fit stop carries one.
+ */
+export type Suitability =
+  | {
+      state: "judged";
+      verdict: "not_fit";
+      ticket_kind: "experiment" | "investigation" | "human_action";
+      looks_like: string;
+      reason: string;
+      suggestion: string;
+      copy_prompt: string;
+      text_sha: string;
+    }
+  | {
+      state: "declined";
+      reason: string;
+      copy_prompt: string;
+      text_sha: string;
+    };
+
+/** True when an entry is a ticket flow3 should not run (a not_fit stop). */
+export function isNotFit(
+  entry: { suitability?: Suitability | null } | null | undefined,
+): entry is { suitability: Suitability } {
+  return !!entry && !!entry.suitability;
 }
 
 /** A whole number 0-100 (scripts/flow3/tickets.py); higher runs first. */
@@ -110,6 +149,41 @@ export interface QuestionCard {
   reversible?: boolean;
   /** Set when the question was put again on the human's feedback: what the new version changes. */
   what_changed?: string;
+  /** On a check card: what flow3 heard in a typed answer it could not act on ("This is what I heard: ..."). */
+  open_reason?: string;
+  /** The id of the card this one follows, when a typed answer to that card needs a confirmation. */
+  followup_of?: string;
+  /** An earlier answer in the same epic that bears on this question. Context only, never applied. */
+  earlier?: EarlierAnswer | null;
+}
+
+/** An epic ruling shown on a similar card (scripts/flow3/epic_rulings.py `EpicNote`). */
+export interface EarlierAnswer {
+  ruling_id?: string;
+  issue?: number;
+  /** "stated" for a rule the human stated, not an answer to a card. */
+  source?: string;
+  question?: string;
+  answer_text?: string;
+  option_id?: string;
+  reason?: string;
+  /** The human's own words, with no option chosen. */
+  free_text?: boolean;
+}
+
+/** How a reply was taken for one card (scripts/flow3/questions.py `reply_entries`). */
+export type ReplyHow =
+  | "option"
+  | "read_as"
+  | "own_words"
+  | "sent_back"
+  | "followup"
+  | "reposed";
+
+export interface ReplyEntry {
+  question_id: string;
+  how: ReplyHow;
+  text: string;
 }
 
 /** What a blocked implement fixer is stuck on (a protected spec test file), for a stop entry. */
@@ -172,6 +246,65 @@ export interface NeedsEntry {
   };
   /** When the human last answered this ticket before the card arrived (ISO time), or empty. */
   last_answer?: string;
+  /** Set on a not_fit stop entry: why flow3 will not run it. */
+  suitability?: Suitability | null;
+  /** A stop whose branch has commits made after it stopped (flow3 inbox), so its evidence may be out of
+   * date. Not the board rows' age-based `stale`. */
+  stale?: boolean;
+  /** How many commits came after the stop, or null when git cannot say. */
+  commits_since?: number | null;
+  /** Plain wording for a stop card (scripts/flow3/stop_copy.py), computed when the stop is read. */
+  copy?: StopCopy | null;
+  /** scripts/tower/needs.py `group_of`: needs (waits on you), finished (work already done) or waiting. */
+  group?: NeedsGroup;
+  /** Why an entry is finished or waiting, in plain words. */
+  group_why?: string;
+  /** For a waiting entry: the ticket that would unblock it, or null when the stop names none (#1397). */
+  waiting_on?: number | null;
+  /** The last `flow3 recheck` run against this stop, or null when none (#1398). */
+  recheck?: RecheckResult | null;
+  /** True while a recheck of this stop is running; a resume is refused until it ends. */
+  recheck_running?: boolean;
+  /** What a person can do about a stop, in order (scripts/flow3/stop_actions.py `actions_for`; #1398). */
+  actions?: StopAction[] | null;
+  /** The commit the stop and its actions were made at, or null when none was recorded. */
+  made_at?: string | null;
+  /** The flow's folder under the flow home (its logs), for a stop entry (#1398). */
+  flow_dir?: string | null;
+  /** Whether Put away (flow3 abandon) can stop this flow; if not, why and the command to copy instead. */
+  put_away?: PutAway;
+}
+
+/** One action of a stop, from flow3's closed table. The server refuses any kind outside it. */
+export interface StopAction {
+  kind: string;
+  label: string;
+  /** What pressing it does, in plain words; shown before anything is sent. */
+  effect: string;
+  recommended: boolean;
+  /** resume_note: a note to start from. */
+  note?: string;
+  /** raise_budget: a suggested new limit. */
+  usd?: number;
+  /** A kind this Tower does not know: shown without a button. */
+  unknown?: boolean;
+}
+
+/** What flow3 made of words typed on a stop card (scripts/flow3/stop_note.py). Nothing has been run. */
+export interface NoteProposal {
+  action: StopAction | null;
+  heard: string;
+  /** True when the words were saved as a direction, because no action was read from them. */
+  saved: boolean;
+  why: string;
+}
+
+export type NeedsGroup = "needs" | "finished" | "waiting";
+
+export interface PutAway {
+  can: boolean;
+  why: string;
+  command: string;
 }
 
 /** GET /api/merge-gate, from scripts/tower/mergecard.py `build`. */
@@ -250,6 +383,8 @@ export interface ReadableFlowRow {
   held_by?: Hold[];
   /** Why the flow was not restarted after a shutdown. */
   shutdown_skip?: string;
+  /** Set on a not_fit stopped flow: why flow3 will not run it. */
+  suitability?: Suitability | null;
 }
 
 /** A flow whose state could not be read (reader.py `_unreadable`): no issue, title or stage. */
@@ -322,6 +457,17 @@ export interface CommandPayloads {
   release_resume: { issue: number };
   commit_resume: { issue: number };
   commit_release_resume: { issue: number };
+  abandon: { issue: number };
+  /** Run a stopped flow's fast check again; no model call, never resumes (#1398). */
+  recheck: { issue: number };
+  /** Save a direction (`flow3 say`), then resume (#1398). */
+  resume_note: { issue: number; text: string };
+  /** Raise one budget-stopped ticket's limit; a person confirmed the amount. Does not resume (#1398). */
+  raise_budget: { issue: number; usd: number; confirmed: true };
+  /** Read words typed on a stop into a proposed action, put on the receipt; runs nothing (#1398). */
+  read_note: { issue: number; text: string };
+  /** Save words as a direction (`flow3 say`); nothing else happens (#1398). */
+  say_note: { issue: number; text: string };
   add: {
     issue: number;
     title: string;
@@ -336,6 +482,7 @@ export interface CommandPayloads {
   };
   close_epic: { issue: number };
   set_priority: { issue: number; priority: Priority };
+  set_requires: { issue: number; requires: number[] };
   pause: { paused: boolean };
   retire_precedent: { decision_key: string; retired: boolean };
   /** A stated rule for epic `epic`'s ledger; `issue` must be in that epic's group. */
@@ -348,6 +495,9 @@ export interface CommandPayloads {
     say?: string;
   };
   release: { scope: HoldScope; target?: number };
+  /** Run a not_fit ticket anyway; `text_sha` is the judged text it was checked on. */
+  run_anyway: { issue: number; text_sha: string };
+  remove_not_fit: { issue: number };
 }
 
 /** GET /api/hold-preview: what a hold would cover, and any hold already in place. */
@@ -402,6 +552,10 @@ export interface Snapshot {
     top: NeedsEntry[];
     rest: Record<string, Record<string, number>>;
     entries?: NeedsEntry[];
+    /** Entries whose work is already finished (issue closed, PR already merged): not counted as needing you. */
+    finished?: NeedsEntry[];
+    /** Entries waiting on something other than you (another ticket): not counted as needing you. */
+    waiting?: NeedsEntry[];
   };
   counts: Record<string, unknown>;
   /** Optional: true when the gateway only records commands instead of running flow3. */
@@ -562,6 +716,8 @@ export interface TicketRow {
   held_by?: Hold[];
   /** Why the ticket's flow was not restarted after a shutdown. */
   shutdown_skip?: string;
+  /** Set on a ticket flow3 should not run (a not_fit stop). */
+  suitability?: Suitability | null;
 }
 
 export interface TimelineRow {
@@ -591,6 +747,10 @@ export interface Receipt {
     /** Always a display string (the server projects a structured answer to text). */
     answer: string | null;
   }[];
+  /** Reply only: how each card's answer was taken. Absent on receipts from before this was recorded. */
+  entries?: ReplyEntry[];
+  /** read_note only: the proposed action, for the person to confirm. */
+  proposal?: NoteProposal;
 }
 
 export interface Decision {
@@ -765,6 +925,28 @@ export interface CheckLimit {
 }
 
 /** GET /api/flow: scripts/tower/reader.py `flow_detail` plus the server's priority, epic and head. */
+/** scripts/flow3/stop_copy.py `describe`: what a stop card says, in plain English. */
+/** A `flow3 recheck` result for the current stop (#1398). */
+export interface RecheckResult {
+  at: string;
+  ok: boolean;
+  /** "passes now, ready to resume" or "still failing" (with "(the check timed out)" when it did). */
+  summary: string;
+  first_errors: string[];
+  /** True when a passed check's worktree has changed since, so it no longer says "ready". */
+  changed?: boolean;
+  tree: string;
+  output: string;
+  command: string;
+}
+
+export interface StopCopy {
+  headline: string;
+  what_happened: string;
+  recommended: string;
+  choices: string[];
+}
+
 export interface FlowDetail {
   name: string;
   repo: string;
@@ -816,6 +998,8 @@ export interface FlowDetail {
     dirty_protected?: string[] | null;
     git_in_progress?: string | null;
     last_refusal?: string | null;
+    suitability?: Suitability | null;
+    copy?: StopCopy | null;
   } | null;
   open_questions: {
     id: string;

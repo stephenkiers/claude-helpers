@@ -17,6 +17,7 @@ import { flowTestsLine } from "./CheckLineup";
 import { isReused, MakeRuleButton, ReusedAnswers } from "./EpicRules";
 import { PriorityBadge } from "./PriorityBadge";
 import { CheckLogView, StopActions, StopSummary } from "./StopDetail";
+import { NotFitBlock } from "./TicketRow";
 import { TicketTitle } from "./TicketTitle";
 
 function Ago({ iso }: { iso: string | null | undefined }) {
@@ -360,7 +361,7 @@ export function FlowDetail({
               <strong>{s.cls}</strong>: {s.reason} <Ago iso={s.ts} />
             </p>
           ))}
-          {stop ? (
+          {stop && !stop.suitability ? (
             <StopSummary
               stage={stop.stage ?? d.stage}
               cls={stop.cls}
@@ -371,9 +372,17 @@ export function FlowDetail({
               worktree={stop.worktree ?? d.worktree}
               blocked={stop.blocked}
               lastRefusal={stop.last_refusal ?? null}
+              copy={stop.copy ?? null}
             />
           ) : null}
-          {stop && stop.cls !== "split" ? (
+          {stop?.suitability ? (
+            <NotFitBlock
+              repo={d.repo || repo}
+              issue={d.issue}
+              suitability={stop.suitability}
+            />
+          ) : null}
+          {stop && stop.cls !== "split" && !stop.suitability ? (
             <StopActions
               repo={d.repo || repo}
               issue={d.issue}
@@ -386,7 +395,7 @@ export function FlowDetail({
               branch={d.branch}
             />
           ) : null}
-          {stop?.resume_command && stop.cls !== "split" ? (
+          {stop?.resume_command && stop.cls !== "split" && !stop.suitability ? (
             <p className="flex items-center gap-2">
               <code data-testid="resume-command">{stop.resume_command}</code>
               <Copy text={stop.resume_command} label="resume command" />

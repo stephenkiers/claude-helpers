@@ -1,17 +1,109 @@
-import { useEffect, useState } from "react";
-import { composeReply, draftKey, isPicked } from "../drafts";
-import { sanitizeId, ticketDomId } from "../focus";
-import type { Hold, NeedsEntry } from "../types";
+import { useEffect, useRef, useState } from "react";
+import {
+  composeReply,
+  draftKey,
+  isPicked,
+  loadSendId,
+  saveSendId,
+  useDrafts,
+  useRejected,
+} from "../drafts";
+import { sanitizeId, ticketDomId, useJump } from "../focus";
+import { flowUrl } from "../links";
+import { useInvalidateSnapshot, useReceipt } from "../queries";
+import {
+  type Hold,
+  isNotFit,
+  isPlacedHold,
+  type NeedsEntry,
+  type QuestionCard,
+  type Receipt as ReceiptData,
+  type Similar,
+  type Suitability,
+} from "../types";
+import { isTerminal, useCommand } from "../useCommand";
 import { Card } from "./Card";
+import { CardFeedback, StaleNote } from "./CardFeedback";
+import { CardNote } from "./CardNote";
 import { CommandState } from "./CommandState";
+import { CopyFlowCommand } from "./CopyFlowCommand";
 import { HoldControl } from "./HoldControl";
 import { MergeGate } from "./MergeGate";
 import { MergeRecapPanel } from "./MergeRecapPanel";
 import { Receipt } from "./Receipt";
 import { RefRepo } from "./RefLink";
-import { StopBox } from "./StopBox";
+import { StopSummary } from "./StopDetail";
+import { StopWays } from "./StopWays";
 import { TicketHeader } from "./TicketHeader";
-import { refusedText, useTicketRow } from "./useTicketRow";
+import { refusedText } from "./useTicketRow";
+
+/**
+ * The receipt is written before the step reads typed words. When a card that follows up on them has arrived
+ * since, say so instead of "passed on as written".
+ */
+function withFollowUps(r: ReceiptData, cards: QuestionCard[]): ReceiptData {
+  return {
+    ...r,
+    entries: r.entries?.map((e) => {
+      const next = cards.find((c) => c.followup_of === e.question_id);
+      if (e.how !== "own_words" || !next) return e;
+      return { ...e, how: next.open_reason ? "sent_back" : "followup" };
+    }),
+  };
+}
+
+function useReplyFlow(entry: NeedsEntry) {
+  const invalidateSnapshot = useInvalidateSnapshot();
+  const cmd = useCommand(entry.repo, {
+    initialId: loadSendId(entry.repo, entry.issue),
+    onAccepted: (id) => saveSendId(entry.repo, entry.issue, id),
+  });
+  const receiptId = cmd.id === null ? null : (cmd.record?.receipt_id ?? cmd.id);
+  const receipt = useReceipt(entry.repo, receiptId, {
+    enabled: cmd.phase !== "failed",
+    pollUntilData: true,
+  });
+  const arrived: ReceiptData | undefined = receipt.data;
+  // Success is a receipt that is not refused (ok not false) and not a dry run. The server always sends
+  // `ok`; a receipt without it is read as not refused, which keeps the receipts the older tests send.
+  // Anything refused unlocks Send and keeps the picks.
+  const ok =
+    arrived !== undefined && arrived.ok !== false && arrived.dry_run !== true;
+  const refused = arrived !== undefined && !ok;
+  // Locked until the receipt or a failure arrives, not merely until the status is terminal.
+  const settled = arrived !== undefined || cmd.phase === "failed";
+  // "sending" has no id yet, and must lock Send too.
+  const inFlight = cmd.phase === "sending" || (cmd.id !== null && !settled);
+  const stoppable =
+    cmd.id !== null &&
+    !settled &&
+    (isTerminal(cmd.record) || cmd.statusError || cmd.statusMissing);
+  useEffect(() => {
+    // The reply is no longer in flight once it settled: forget its id.
+    if (settled) saveSendId(entry.repo, entry.issue, null);
+  }, [settled, entry.repo, entry.issue]);
+  return {
+    inFlight,
+    ok,
+    refused,
+    failed: cmd.phase === "failed" || refused,
+    stoppable,
+    receipt: arrived,
+    phase: cmd.phase,
+    error: cmd.error,
+    submit(text: string) {
+      cmd.send({ kind: "reply", payload: { issue: entry.issue, text } });
+    },
+    reset: cmd.reset,
+    /** The way out when no receipt comes: unlock Send and forget the id. The picks stay. */
+    stopWaiting() {
+      cmd.reset();
+      saveSendId(entry.repo, entry.issue, null);
+      // A command may have succeeded after the wait: refresh the snapshot so its picks are pruned.
+      void invalidateSnapshot();
+    },
+  };
+}
 
 function ReplyBox(props: {
   entry: NeedsEntry;
@@ -68,6 +160,143 @@ function ReplyBox(props: {
   );
 }
 
+function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
+  const { entry, disabled } = props;
+  return (
+    <div className="space-y-2">
+      <StaleNote stale={entry.stale} commitsSince={entry.commits_since} />
+      <StopSummary
+        stage={entry.stage}
+        cls={entry.cls}
+        reason={entry.reason}
+        evidence={entry.evidence}
+        repo={entry.repo}
+        flow={entry.flow}
+        worktree={entry.worktree ?? null}
+        blocked={entry.blocked ?? null}
+        lastRefusal={entry.last_refusal ?? null}
+        copy={entry.copy ?? null}
+      />
+      {entry.flow ? (
+        <a
+          className="text-sm text-blue-700 underline"
+          href={flowUrl(entry.repo, entry.flow)}
+        >
+          Open flow
+        </a>
+      ) : null}
+      <StopWays entry={entry} disabled={disabled} />
+    </div>
+  );
+}
+
+/** Plain text for a model's words: control characters and runs of spaces to one space, capped. */
+function plainLine(s: string, max: number): string {
+  const one = s
+    .replace(/\p{Cc}+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return one.length > max ? `${one.slice(0, max - 1)}…` : one;
+}
+
+const REASON_MAX = 200;
+
+/** The collapsed tag of a not_fit ticket: what it looks like, or that the human declined it. */
+export function NotFitTag({ suitability }: { suitability: Suitability }) {
+  return (
+    <p className="flex flex-wrap items-center gap-2 text-sm">
+      <span className="rounded bg-slate-200 px-1 text-xs text-slate-800">
+        not for flow3
+      </span>
+      <span>
+        {suitability.state === "judged"
+          ? `Looks like ${plainLine(suitability.looks_like, 80)}`
+          : "You chose not to build this"}
+      </span>
+    </p>
+  );
+}
+
+/**
+ * The expanded block of a not_fit ticket: why flow3 will not run it, a copyable prompt built in
+ * code, and the two ways on. No Resume: a not_fit stop is answered by Run anyway or Remove.
+ */
+export function NotFitBlock(props: {
+  repo: string;
+  issue: number;
+  suitability: Suitability;
+  disabled?: boolean;
+}) {
+  const { repo, issue, suitability, disabled } = props;
+  const runCmd = useCommand(repo);
+  const removeCmd = useCommand(repo);
+  const busy = runCmd.busy || removeCmd.busy;
+  return (
+    <div className="space-y-2 text-sm">
+      <h4 className="font-semibold">Not something to run in flow3</h4>
+      {suitability.state === "judged" ? (
+        <>
+          <p>Looks like: {plainLine(suitability.looks_like, 80)}</p>
+          <p>
+            <span className="font-medium">Why:</span>{" "}
+            {plainLine(suitability.reason, REASON_MAX)}
+          </p>
+          <p>
+            <span className="font-medium">Try instead:</span>{" "}
+            {plainLine(suitability.suggestion, 80)}
+          </p>
+        </>
+      ) : (
+        <>
+          <p>You chose not to build this</p>
+          <p>
+            <span className="font-medium">Why:</span>{" "}
+            {plainLine(suitability.reason, REASON_MAX)}
+          </p>
+        </>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <CopyFlowCommand
+          command={suitability.copy_prompt}
+          label="Copy prompt"
+          text="Copy prompt"
+          className="rounded border border-slate-400 px-3 py-1 disabled:opacity-50"
+        />
+        <button
+          type="button"
+          className="rounded bg-blue-600 px-3 py-1 text-white disabled:opacity-50"
+          disabled={disabled || busy}
+          onClick={() =>
+            runCmd.send({
+              kind: "run_anyway",
+              payload: { issue, text_sha: suitability.text_sha },
+            })
+          }
+        >
+          Run anyway
+        </button>
+        <button
+          type="button"
+          className="rounded border border-red-500 px-3 py-1 text-red-700 disabled:opacity-50"
+          disabled={disabled || busy}
+          onClick={() =>
+            removeCmd.send({ kind: "remove_not_fit", payload: { issue } })
+          }
+        >
+          Remove from queue
+        </button>
+      </div>
+      <p className="text-xs text-slate-500">
+        Edit the ticket, then run it again to re-check.
+      </p>
+      <CommandState
+        phase={runCmd.phase !== "idle" ? runCmd.phase : removeCmd.phase}
+        error={runCmd.error ?? removeCmd.error}
+      />
+    </div>
+  );
+}
+
 export function TicketRow(props: {
   entry: NeedsEntry;
   worktree: string | null;
@@ -80,6 +309,10 @@ export function TicketRow(props: {
   setAside?: boolean;
   /** Holds covering this row's ticket (any scope); empty or absent when none. */
   held?: Hold[];
+  /** The last successful receipt of an earlier mount of this ticket's row. */
+  keptReceipt?: ReceiptData;
+  /** Keep this ticket's receipt for a later mount; undefined forgets it. */
+  onReceipt?: (receipt: ReceiptData | undefined) => void;
 }) {
   const {
     entry,
@@ -91,29 +324,135 @@ export function TicketRow(props: {
     readOnly,
     setAside,
     held,
+    keptReceipt,
+    onReceipt,
   } = props;
-  const row = useTicketRow({ entry, readOnly, held });
-  const {
-    reply,
-    inFlight,
-    okReceipt,
-    picked,
-    cards,
-    drafts,
-    setDraft,
-    rejected,
-    setRejected,
-    similarRef,
-    enriched,
-    jump,
-    nextAfter,
-    cardDomId,
-    replyDomId,
-    bodyId,
-    titleId,
-    covering,
-    stopping,
-  } = row;
+  const reply = useReplyFlow(entry);
+  const { drafts, setDraft, discardFor, markSent, keepOnly } = useDrafts(
+    entry.repo,
+    entry.issue,
+  );
+  const { rejected, setRejected } = useRejected(entry.repo, entry.issue);
+
+  const seen = useRef<Set<string>>(new Set());
+  // R3: the last non-empty similar list per card id from an enriched entry, so precedents in an open row
+  // do not vanish when the ticket leaves the server's top 3 (an unenriched entry sends `similar: []`).
+  const similarRef = useRef<Map<string, Similar[]>>(new Map());
+
+  // The ticket's own hold first; otherwise the epic or repo hold covering it, so it can be released.
+  // A shutdown hold is never releasable, so it is only shown as text.
+  const placed = held?.filter(isPlacedHold) ?? [];
+  const covering = placed.find((h) => h.scope === "ticket") ?? placed[0];
+  const stopping = held?.find((h) => h.scope === "shutdown");
+
+  // A card id never seen before means a new batch: forget the old receipt, unless every new card follows up
+  // on a card that receipt covers. It then still says what became of the person's words.
+  const ids = entry.cards.map((c) => c.id);
+  const idsKey = ids.join("\n");
+  const inFlight = reply.inFlight;
+  const resetReply = reply.reset;
+  const answeredIds = new Set((reply.receipt?.cards ?? []).map((c) => c.card));
+  const followUps = entry.cards
+    .filter((c) => c.followup_of && answeredIds.has(c.followup_of))
+    .map((c) => c.id)
+    .join("\n");
+  useEffect(() => {
+    const fresh = idsKey
+      .split("\n")
+      .filter((id) => id && !seen.current.has(id));
+    if (fresh.length === 0) return;
+    const firstBatch = seen.current.size === 0;
+    for (const id of fresh) seen.current.add(id);
+    if (firstBatch) return;
+    // A reply still waiting for its receipt is not forgotten because new cards arrived.
+    const follows = new Set(followUps.split("\n"));
+    if (!inFlight && !fresh.every((id) => follows.has(id))) {
+      resetReply();
+      onReceipt?.(undefined);
+    }
+  }, [idsKey, followUps, resetReply, inFlight, onReceipt]);
+
+  // Hide only the cards a successful receipt reports as settled; cards still open stay answerable.
+  const okReceipt = reply.ok ? reply.receipt : undefined;
+  const settled = new Set(
+    (okReceipt?.cards ?? [])
+      .filter((c) => c.after !== "open")
+      .map((c) => c.card),
+  );
+  const cards = entry.cards.filter((c) => !settled.has(c.id));
+  // A kept receipt is only shown, never used to hide cards: a later batch may reuse a card id. It is shown
+  // while every card is one it left open or follows up on one it covers.
+  const kept = new Map(
+    (keptReceipt?.cards ?? []).map((c) => [c.card, c.after]),
+  );
+  const keptFits = entry.cards.every((c) =>
+    kept.has(c.id)
+      ? kept.get(c.id) === "open"
+      : c.followup_of !== undefined && kept.has(c.followup_of ?? ""),
+  );
+  const shownReceipt =
+    okReceipt ??
+    (!reply.receipt && !inFlight && keptFits ? keptReceipt : undefined);
+  const picked = cards.filter((c) => isPicked(drafts[draftKey(c)])).length;
+
+  const rowId = `${sanitizeId(entry.repo)}-${entry.issue}`;
+  const cardDomId = (id: string) => `card-${rowId}-${sanitizeId(id)}`;
+  const replyDomId = `replybox-${rowId}`;
+
+  // An explicit commit moves the page under the reader, so bring the next open question to the top
+  // (the reply box once none is left). The shared jump runs after the fold has rendered.
+  const jump = useJump();
+
+  // The next card after `id` with no pick; if none follows, the first such card; then the reply box.
+  function nextAfter(id: string): string {
+    const at = cards.findIndex((c) => c.id === id);
+    const open = (c: (typeof cards)[number]) => !isPicked(drafts[draftKey(c)]);
+    const next =
+      cards.slice(at + 1).find(open) ??
+      cards.find((c) => c.id !== id && open(c));
+    return next ? cardDomId(next.id) : replyDomId;
+  }
+
+  // A successful receipt says what flow3 recorded: settled picks are spent, and a card still open
+  // keeps its words. A refused receipt changes nothing, so the picks and text stay.
+  const receipt = reply.receipt;
+  const applied = useRef<typeof receipt>(undefined);
+  useEffect(() => {
+    if (!receipt || applied.current === receipt) return;
+    applied.current = receipt;
+    if (!reply.ok) return;
+    onReceipt?.(receipt);
+    const cardsReceipt = receipt.cards ?? [];
+    discardFor(
+      new Set(
+        cardsReceipt.filter((c) => c.after !== "open").map((c) => c.card),
+      ),
+    );
+    markSent(
+      new Set(
+        cardsReceipt.filter((c) => c.after === "open").map((c) => c.card),
+      ),
+    );
+  });
+
+  // Only an enriched entry's list is current, and an empty one there means "nothing found": clear it.
+  const enriched = entry.enriched !== false;
+  const cardsSeen = entry.cards;
+  useEffect(() => {
+    if (!enriched) return;
+    for (const c of cardsSeen) {
+      if (c.similar.length > 0) similarRef.current.set(c.id, c.similar);
+      else similarRef.current.delete(c.id);
+    }
+  }, [enriched, cardsSeen]);
+
+  // Drop stored drafts for cards this current, live entry no longer has.
+  useEffect(() => {
+    if (enriched && !readOnly) keepOnly(cardsSeen);
+  }, [enriched, readOnly, cardsSeen, keepOnly]);
+
+  const bodyId = `ticket-body-${sanitizeId(entry.repo)}-${entry.issue}`;
+  const titleId = `ticket-title-${sanitizeId(entry.repo)}-${entry.issue}`;
 
   return (
     <article
@@ -148,6 +487,9 @@ export function TicketRow(props: {
         <p className="text-sm text-amber-800">
           Not restarted after shutdown: {entry.shutdown_skip}
         </p>
+      ) : null}
+      {isNotFit(entry) && !expanded ? (
+        <NotFitTag suitability={entry.suitability} />
       ) : null}
       <section
         id={bodyId}
@@ -196,7 +538,9 @@ export function TicketRow(props: {
                 </div>
               );
             })}
-            {okReceipt && <Receipt receipt={okReceipt} />}
+            {shownReceipt && (
+              <Receipt receipt={withFollowUps(shownReceipt, entry.cards)} />
+            )}
             <div id={replyDomId} tabIndex={-1} className="scroll-mt-4">
               <ReplyBox
                 entry={entry}
@@ -233,9 +577,21 @@ export function TicketRow(props: {
           <>
             {expanded && <MergeRecapPanel entry={entry} />}
             <MergeGate entry={entry} expanded={expanded} disabled={readOnly} />
+            <CardNote entry={entry} disabled={readOnly} />
           </>
         )}
-        {entry.kind === "stop" && <StopBox entry={entry} disabled={readOnly} />}
+        {entry.kind === "stop" &&
+          (isNotFit(entry) ? (
+            <NotFitBlock
+              repo={entry.repo}
+              issue={entry.issue}
+              suitability={entry.suitability}
+              disabled={readOnly}
+            />
+          ) : (
+            <StopBox entry={entry} disabled={readOnly} />
+          ))}
+        {expanded && !readOnly ? <CardFeedback entry={entry} /> : null}
       </section>
     </article>
   );
