@@ -441,3 +441,24 @@ test("Remove is only enabled for an idle repo and posts after a confirm", async 
   await screen.findByText("Removed beta. Its files are in /x/_removed/beta");
   expect(posts("/api/repo/remove")).toEqual([{ repo: "beta" }]);
 });
+
+test("the removed message still shows when the snapshot refetched after removal drops the repo", async () => {
+  await show(snap());
+  const withoutBeta = snap({ repos: ["alpha"] });
+  // The server moves the files aside and the next snapshot no longer lists beta,
+  // so the beta Card unmounts before the POST's promise settles.
+  fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (String(url) === "/api/snapshot") return reply(current);
+    if (init?.method === "POST" && String(url) === "/api/repo/remove") {
+      current = withoutBeta;
+      return reply({ ok: true, moved_to: "/x/_removed/beta" });
+    }
+    if (init?.method === "POST") return reply(postResult.body, postResult.status);
+    return reply({});
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Remove beta" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm removing beta" }));
+  await screen.findByText("Removed beta. Its files are in /x/_removed/beta");
+  expect(screen.queryByTestId("orchestrator-card-beta")).toBeNull();
+  expect(posts("/api/repo/remove")).toEqual([{ repo: "beta" }]);
+});

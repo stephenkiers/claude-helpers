@@ -252,16 +252,18 @@ function Card(props: {
                 className={`${btn} text-red-700`}
                 disabled={busy}
                 onClick={() =>
-                  remove.mutate(
-                    { repo },
-                    {
-                      onSuccess: (done) =>
+                  // Promise form: per-call mutate callbacks are skipped once this Card unmounts,
+                  // and the snapshot refetch after removal can unmount it before they run.
+                  remove
+                    .mutateAsync({ repo })
+                    .then(
+                      (done) =>
                         onRemoved(
                           `Removed ${repo}. Its files are in ${done.moved_to}`,
                         ),
-                      onSettled: () => setConfirming(false),
-                    },
-                  )
+                      () => {},
+                    )
+                    .finally(() => setConfirming(false))
                 }
               >
                 Confirm removing {repo}
