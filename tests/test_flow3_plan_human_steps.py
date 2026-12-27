@@ -47,7 +47,7 @@ def run_stages(name, result):
     external.parent.mkdir(parents=True, exist_ok=True)
     external.write_text(config)
     issues = TMP / (name + "-origin.git") / "flow3" / "issues"
-    issues.mkdir(parents=True)
+    issues.mkdir(parents=True, exist_ok=True)
     (issues / "1.md").write_text(BODY)
     box.script(CALLS, default={"output": {"advice": ["x"]}})
     ctx = context.build(box.flow)
