@@ -453,7 +453,8 @@ test("the removed message still shows when the snapshot refetched after removal 
       current = withoutBeta;
       return reply({ ok: true, moved_to: "/x/_removed/beta" });
     }
-    if (init?.method === "POST") return reply(postResult.body, postResult.status);
+    if (init?.method === "POST")
+      return reply(postResult.body, postResult.status);
     return reply({});
   });
   fireEvent.click(screen.getByRole("button", { name: "Remove beta" }));

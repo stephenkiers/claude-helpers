@@ -75,8 +75,7 @@ async function show(snapshot: Snapshot) {
   await screen.findByTestId("column-queued");
 }
 
-const column = (name: string) =>
-  within(screen.getByTestId(`column-${name}`));
+const column = (name: string) => within(screen.getByTestId(`column-${name}`));
 
 beforeEach(() => {
   sessionStorage.clear();
