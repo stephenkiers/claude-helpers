@@ -557,8 +557,12 @@ class Supervisor:
         except (OSError, subprocess.TimeoutExpired) as e:
             return f"install.sh did not finish: {type(e).__name__}"
         if r.returncode != 0:
-            tail = ((r.stderr or "") + (r.stdout or "")).strip().splitlines()[-1:] or ["no output"]
-            return f"install.sh exited {r.returncode}: {tail[0]}"
+            # Quote the first stderr line that names an error: the last line is usually a summary such
+            # as "see the error above", which hides the cause. Fall back to the last line of any output.
+            err_lines = [ln for ln in (r.stderr or "").splitlines() if "error" in ln.lower()]
+            all_lines = ((r.stderr or "") + (r.stdout or "")).strip().splitlines()
+            shown = err_lines[0] if err_lines else (all_lines[-1] if all_lines else "no output")
+            return f"install.sh exited {r.returncode}: {shown}"
         for other in self.sides.values():
             if other.checkout.resolve() == side.checkout.resolve():
                 continue
