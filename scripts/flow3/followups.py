@@ -36,6 +36,10 @@ class Match:
     score: float = 0.0
     duplicates: str = ""
     look_alikes: Tuple[Tuple[int, str], ...] = ()
+    unseen: bool = False  # not the issue the human was shown: used so nothing is filed twice, never queued
+
+
+NOT_QUEUED = ("cannot_block", "epic", "done", "unseen")  # queue states where the choice was not carried out
 
 
 NO_MATCH = Match()
@@ -57,7 +61,8 @@ class Finding:
 
 @dataclass(frozen=True)
 class Outcome:
-    """`ok` is False when anything asked for did not happen; `line` says what did, for the human."""
+    """`ok` is False when filing failed or the queueing could not be written. A queueing Tower refused (NOT_QUEUED) is
+    still ok, so it does not hold a merge; `line` says it was not queued and why."""
     ok: bool
     issue: Optional[int]
     line: str
@@ -111,13 +116,17 @@ def _create(ctx: Ctx, rec: Doc, finding: Finding, timing: Timing, save: Callable
 
 
 def _queue(ctx: Ctx, rec: Doc, title: str, timing: Timing, save: Callable[[], None]) -> Tuple[bool, str]:
-    """(whether the queueing did what was asked, the sentence about it), run once per timing."""
+    """(False only when the queue could not be written, the sentence about it), run once per timing. A refusal
+    (NOT_QUEUED) is saved and returns True: it would repeat on a retry."""
     issue = int(rec["issue"])
     done = rec.get("queue") or {}
     if done.get("timing") != timing:
-        if issue == ctx.issue:
-            state: str
-            requires: Tuple[int, ...]
+        state: str
+        requires: Tuple[int, ...]
+        if rec.get("unseen"):
+            state, requires, message = "unseen", (), \
+                "#%d is not the issue you were shown, so queue it yourself if you want it run" % issue
+        elif issue == ctx.issue:
             words = "it cannot be blocked by itself" if timing == "blocked" else "it is already running"
             state, requires, message = "cannot_block" if timing == "blocked" else "already_running", (), \
                 "#%d is this ticket, so %s" % (issue, words)
@@ -136,6 +145,8 @@ def _queue(ctx: Ctx, rec: Doc, title: str, timing: Timing, save: Callable[[], No
         save()
         flow_record.journal(ctx.flow, "Issue #%d: %s." % (issue, message))
     text = str(done.get("message") or "")
+    if done.get("state") in NOT_QUEUED:
+        text = "not queued: " + text
     if done.get("state") in ("queued", "blocked", "already_queued") and not tower_live(ctx.repo):
         text += ". " + common.TOWER_OFF_NOTE
     return True, text
@@ -185,6 +196,8 @@ def file_and_queue(ctx: Ctx, rec: Doc, finding: Finding, timing: Timing, save: C
             rec.update(issue=match.issue, matched="likely" if match.how == "likely" else True)
             if match.how == "likely":
                 rec["score"] = match.score
+            if match.unseen:
+                rec["unseen"] = True
             if match.duplicates:
                 rec["duplicates"] = match.duplicates
             flow_record.journal(ctx.flow, "%s %s already tracked as #%d; not filed again."

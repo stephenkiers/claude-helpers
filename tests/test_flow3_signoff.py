@@ -426,6 +426,13 @@ res = signoff.apply(f.ctx, {"f1": "later"})
 h.test_result("an open issue with exactly the same title is used instead",
               res[0].ok and signoff.items(f.flow)[0]["issue"] == 4243 and len(f.filed()) == 2, repr((res, f.filed())))
 
+f = tracked(closed=True, same_title=True)
+res = signoff.apply(f.ctx, {"f1": "now"})
+status = signoff.status_text(signoff.items(f.flow)[0])
+h.test_result("a same-title issue that was never shown is not queued, and the status says why",
+              res[0].ok and f.queued() == {} and len(f.filed()) == 2 and "not queued: #4243" in status
+              and "not queued: #4243" in res[0].line, repr((res, status, f.queued())))
+
 # ---- the same problem filed from a card ---------------------------------------------------------
 f = Flow()
 rec, _ = f.add("a")

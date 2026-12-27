@@ -96,7 +96,12 @@ def status_text(item: Mapping[str, Any]) -> str:
     """What has happened to an item, in a few words."""
     status = item.get("status")
     if status == "done":
-        return ("already tracked as #%s" if item.get("matched") else "filed as #%s") % item.get("issue")
+        from scripts.flow3.followups import NOT_QUEUED  # lazy: followups imports this module
+        words = ("already tracked as #%s" if item.get("matched") else "filed as #%s") % item.get("issue")
+        queued = item.get("queue") or {}
+        if queued.get("state") in NOT_QUEUED:
+            words += "; not queued: %s" % queued.get("message")
+        return words
     if status == "declined":
         return "you chose to leave it" + (" (it was filed as #%s)" % item["issue"] if item.get("issue") else "")
     if status == "dropped":
@@ -470,7 +475,7 @@ def _file(ctx: Any, item: Doc) -> Applied:
             title = normal_title(str(item["title"]))
             hits = [i.number for i in review_route.open_issues(ctx)
                     if normal_title(i.title) == title and i.number not in others]
-        return followups.Match(min(hits) if hits else None, "exact" if hits else "", look_alikes=alikes)
+        return followups.Match(min(hits) if hits else None, "exact" if hits else "", look_alikes=alikes, unseen=stale and bool(hits))
 
     if (item.get("match") or {}).get("seen") is not None:
         item["seen"] = item["match"]["seen"]  # already counted when it was listed
