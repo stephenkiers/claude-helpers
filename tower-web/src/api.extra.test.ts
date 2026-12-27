@@ -5,9 +5,11 @@ import { captureToken, registerRepo, TOKEN_KEY } from "./api";
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
+  window.location.hash = "";
 });
 
 test("captureToken accepts the bare-fragment token that tower up prints", () => {
+  localStorage.clear();
   window.location.hash = "#abc-XYZ_9";
   captureToken();
   expect(localStorage.getItem(TOKEN_KEY)).toBe("abc-XYZ_9");

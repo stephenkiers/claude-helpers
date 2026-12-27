@@ -1,9 +1,9 @@
 // Assumed interface (the implementer writes api.ts and types.ts to match; this file cannot be edited):
 //
 //   // api.ts, the only module that calls fetch
-//   export const TOKEN_KEY: string;                 // the key holding the token (localStorage; sessionStorage is the fallback)
+//   export const TOKEN_KEY: string;                 // the key holding the token in localStorage (and in sessionStorage, the old store)
 //   export function captureToken(): void;           // reads "#token=<value>" (or bare "#<value>" on "/") from location.hash,
-//                                                   // stores it in localStorage under TOKEN_KEY, clears the fragment
+//                                                   // saves it in localStorage under TOKEN_KEY (replacing any saved token), clears the fragment
 //   export class ApiError extends Error { status: number }   // thrown for any non-2xx answer; message is the
 //                                                   // server's {"error": "..."} text when present
 //   export function getSnapshot(): Promise<Snapshot>                                 // GET  /api/snapshot
@@ -14,7 +14,7 @@
 //   export function setRepoShown(repo: string, shown: boolean): Promise<unknown>     // POST /api/view {repo, shown}
 //
 //   Every request is made with fetch(url, init), url a relative string ("/api/..."), carries the header
-//   X-Tower-Token read from localStorage (else sessionStorage) at call time, and POSTs also send Content-Type: application/json.
+//   X-Tower-Token read at call time from localStorage, then sessionStorage, and POSTs also send Content-Type: application/json.
 //
 //   // types.ts (shapes mirror scripts/tower/server.py)
 //   type CommandKind = "reply" | "answer_option" | "merge" | "resume" | "add" | "set_priority" | "pause"
