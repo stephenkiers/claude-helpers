@@ -387,13 +387,17 @@ REVIEW_SCOUT: Schema = _obj(
     }
 )
 
-REVIEWER: Schema = _obj({"findings": _arr(_FINDING)})
+# Optional on every reviewer: its doubt about an answer in the person's own words, asked as a card before triage.
+_REVIEWER_ASKS: Dict[str, Schema] = {
+    "status": {"type": "string", "enum": ["done", "needs_answers"]}, "questions": QUESTIONS}
+REVIEWER: Schema = _obj({"findings": _arr(_FINDING), **_REVIEWER_ASKS}, required=["findings"])
 
 # Contrarian Carl reads the other reviewers' findings: his own findings, and the ones he disputes.
 REVIEW_CARL: Schema = _obj(
     {
         "findings": _arr(_FINDING),
         "challenges": _arr(_obj({"finding_id": _TEXT, "why": _TEXT}, required=["finding_id", "why"])),
+        **_REVIEWER_ASKS,
     },
     required=["findings"],
 )
@@ -472,7 +476,7 @@ _FIX_REVIEW_FINDING: Schema = _obj(
     dict(_FINDING["properties"], security=_BOOL),
     required=list(_FINDING["required"]),
 )
-FIX_REVIEW: Schema = _obj({"findings": _arr(_FIX_REVIEW_FINDING)})
+FIX_REVIEW: Schema = _obj({"findings": _arr(_FIX_REVIEW_FINDING), **_REVIEWER_ASKS}, required=["findings"])
 
 FACT_SCOUT: Schema = _obj(
     {
