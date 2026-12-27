@@ -1,8 +1,4 @@
-import {
-  QueryClient,
-  QueryClientProvider,
-  useMutation,
-} from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   createRootRoute,
   createRoute,
@@ -13,7 +9,6 @@ import {
   useParams,
 } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { controlOrchestrator, postCommand, setRepoShown } from "./api";
 import { RepoChips } from "./components/RepoChips";
 import { SlowNotice } from "./components/SlowNotice";
 import { TimingsFooter } from "./components/TimingsFooter";
@@ -28,7 +23,8 @@ import { FlowPage } from "./routes/FlowPage";
 import { NeedsYou } from "./routes/NeedsYou";
 import { Orchestrators } from "./routes/Orchestrators";
 import { Precedents } from "./routes/Precedents";
-import { useInvalidateSnapshot, useLiveSnapshot } from "./queries";
+import { useLiveSnapshot, useSnapshot } from "./queries";
+import { useRepoControls } from "./mutations";
 
 const queryClient = new QueryClient();
 
@@ -41,25 +37,7 @@ const tabs = [
 
 function Layout() {
   const snap = useLiveSnapshot();
-  const refresh = useInvalidateSnapshot();
-  const shown = useMutation({
-    mutationFn: (v: { repo: string; shown: boolean }) =>
-      setRepoShown(v.repo, v.shown),
-    onSuccess: refresh,
-  });
-  const pause = useMutation({
-    mutationFn: (v: { repo: string; paused: boolean }) =>
-      postCommand(v.repo, "pause", { paused: v.paused }),
-    onSuccess: refresh,
-  });
-  const control = useMutation({
-    mutationFn: (v: {
-      repo: string;
-      action: "start" | "stop";
-      repoRoot?: string;
-    }) => controlOrchestrator(v.repo, v.action, v.repoRoot),
-    onSuccess: refresh,
-  });
+  const { control, pause, shown } = useRepoControls();
   const data = snap.data;
   const [permission, setPermission] = useState(notificationPermission);
   const notifier = useRef(createNotifier());

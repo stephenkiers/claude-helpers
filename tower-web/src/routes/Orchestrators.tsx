@@ -1,15 +1,9 @@
 import { useMutation } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import {
-  controlOrchestrator,
-  postCommand,
-  registerRepo,
-  removeRepo,
-  setRepoShown,
-  setView,
-} from "../api";
+import { registerRepo } from "../api";
 import { OrchestratorControl } from "../components/OrchestratorControl";
 import { REPO_COLORS, type RepoColor } from "../components/repoColors";
+import { useRepoControls } from "../mutations";
 import { useInvalidateSnapshot, useLiveSnapshot } from "../queries";
 import { formatDuration } from "../time";
 import {
@@ -65,33 +59,21 @@ function Card(props: {
   const [picked, setPicked] = useState<RepoColor | null | undefined>(undefined);
   const colorRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
-  const control = useMutation({
-    mutationFn: (action: "start" | "stop") => controlOrchestrator(repo, action),
-    onSuccess: refresh,
-  });
+  const { control, pause, shown: view, color: colour, remove } =
+    useRepoControls();
   const save = useMutation({
     mutationFn: () => registerRepo(repo, path.trim()),
     onSuccess: refresh,
-  });
-  const pause = useMutation({
-    mutationFn: () => postCommand(repo, "pause", { paused: !paused }),
-    onSuccess: refresh,
-  });
-  const view = useMutation({
-    mutationFn: () => setRepoShown(repo, !shown),
-    onSuccess: refresh,
-  });
-  const colour = useMutation({
-    mutationFn: (c: RepoColor | null) => setView(repo, { color: c }),
-    onSuccess: refresh,
-    onError: () => setPicked(undefined),
   });
   // One colour POST at a time: overlapping POSTs could commit out of order on the threaded server,
   // and an older request's error would clear a newer pick. A pick made while one is in flight is ignored.
   function pickColour(c: RepoColor | null) {
     if (colour.isPending) return;
     setPicked(c);
-    colour.mutate(c);
+    colour.mutate(
+      { repo, color: c },
+      { onError: () => setPicked(undefined) },
+    );
   }
 
   useEffect(() => {
@@ -103,14 +85,6 @@ function Card(props: {
   const shownValue = picked !== undefined ? picked : current;
 
   const [confirming, setConfirming] = useState(false);
-  const remove = useMutation({
-    mutationFn: () => removeRepo(repo),
-    onSuccess: (done) => {
-      onRemoved(`Removed ${repo}. Its files are in ${done.moved_to}`);
-      refresh();
-    },
-    onSettled: () => setConfirming(false),
-  });
   // An unreadable flow counts: it might be live, and the server refuses it too.
   const idle =
     !alive &&
@@ -194,14 +168,14 @@ function Card(props: {
           repo={repo}
           state={state}
           busy={busy}
-          onControl={(action) => control.mutate(action)}
+          onControl={(action) => control.mutate({ repo, action })}
         />
         <button
           type="button"
           className={btn}
           disabled={busy || !alive}
           title={alive ? undefined : "No orchestrator is running for this repo"}
-          onClick={() => pause.mutate()}
+          onClick={() => pause.mutate({ repo, paused: !paused })}
         >
           {paused ? "Resume" : "Pause"} launches for {repo}
         </button>
@@ -209,7 +183,7 @@ function Card(props: {
           type="button"
           className={btn}
           disabled={busy}
-          onClick={() => view.mutate()}
+          onClick={() => view.mutate({ repo, shown: !shown })}
         >
           {shown ? "Hide" : "Show"} {repo}
         </button>
@@ -284,7 +258,18 @@ function Card(props: {
                 type="button"
                 className={`${btn} text-red-700`}
                 disabled={busy}
-                onClick={() => remove.mutate()}
+                onClick={() =>
+                  remove.mutate(
+                    { repo },
+                    {
+                      onSuccess: (done) =>
+                        onRemoved(
+                          `Removed ${repo}. Its files are in ${done.moved_to}`,
+                        ),
+                      onSettled: () => setConfirming(false),
+                    },
+                  )
+                }
               >
                 Confirm removing {repo}
               </button>
