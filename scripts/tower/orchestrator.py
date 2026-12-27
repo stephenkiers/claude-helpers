@@ -68,7 +68,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
 
-from scripts.flow3 import agents, hold, questions, shutdown
+from scripts.flow3 import agents, hold, questions, shutdown, stop_actions
 from scripts.flow3.state import FlowDir
 from scripts.flow3.tickets import occupies_slot
 from scripts.workflow import check_queue
@@ -84,7 +84,7 @@ LAUNCH_GRACE_SECS = 300
 # 5 s poll). A flow started while the registry lock was held gets no row at creation; this recovers it.
 BACKFILL_EVERY_TICKS = 12
 GATEWAY_KINDS = ("resume", "release_resume", "commit_resume", "commit_release_resume", "reply", "answer_option", "merge",
-                 "abandon", "recheck", "resume_note")
+                 "abandon", "recheck", "resume_note", "raise_budget", "read_note", "say_note")
 # Flow statuses that may wait on the human; their issues' states are looked up each tick (#1394).
 WAITING_STATUSES = ("stopped", "waiting_human", "merge_gate")
 log = logging.getLogger("tower")
@@ -109,6 +109,21 @@ def lane_of_repo_key(repo_key: Optional[str], key: Any) -> Optional[str]:
     if repo_key is None or not isinstance(key, str):
         return None
     return next((lane for lane in check_queue.LANES if check_queue.lane_key(repo_key, lane) == key), None)
+
+
+def _proposal(stdout: Any) -> Optional[dict[str, Any]]:
+    """`flow3 read-note`'s JSON as the receipt's proposal; None when it is not one, or names an unknown action."""
+    try:
+        got = json.loads(str(stdout or ""))
+    except ValueError:
+        return None
+    if not isinstance(got, dict):
+        return None
+    action = got.get("action")
+    if action is not None and not (isinstance(action, dict) and action.get("kind") in stop_actions.KINDS):
+        return None
+    return {"action": action, "heard": str(got.get("heard") or ""), "saved": got.get("saved") is True,
+            "why": str(got.get("why") or "")}
 
 
 def _gateway_error(res: Any) -> Optional[str]:
@@ -442,7 +457,8 @@ class Orchestrator:
 
     def _receipt(self, cid: str, kind: str, issue: int, out: dict[str, Any],
                  cards: Optional[list[dict[str, Any]]] = None, output: str = "",
-                 entries: Optional[list[dict[str, str]]] = None) -> None:
+                 entries: Optional[list[dict[str, str]]] = None,
+                 proposal: Optional[dict[str, Any]] = None) -> None:
         raw = out.get("gateway")
         gw: dict[str, Any] = raw if isinstance(raw, dict) else {}
         status, detail = commands.status_of_result(out)
@@ -451,7 +467,8 @@ class Orchestrator:
                            "ok": bool(out.get("ok")), "error": detail if status == "error" else None,
                            "dry_run": bool(gw.get("dry_run")), "cards": cards or [],
                            **({"output": output} if output else {}),
-                           **({"entries": entries} if entries else {})})
+                           **({"entries": entries} if entries else {}),
+                           **({"proposal": proposal} if proposal else {})})
         out["receipt"] = cid
 
     def _resume_note(self, issue: int, text: str, priority: int) -> dict[str, Any]:
@@ -465,6 +482,24 @@ class Orchestrator:
                     "gateway": said.get("gateway")}
         out = self._gw(self.gateway.resume, self.repo, issue, priority=priority)
         out["say"] = said.get("gateway")
+        return out
+
+    def _read_note(self, cid: str, issue: int, text: str) -> dict[str, Any]:
+        """Read words typed on a stop card (#1398). The receipt carries flow3's proposal, which the page shows with a
+        confirm button; no action is run here. When flow3 cannot read them (busy, timed out, no stop), they are saved
+        with `flow3 say`, so they are not lost."""
+        out = self._gw(self.gateway.read_note, self.repo, issue, text)
+        proposal: Optional[dict[str, Any]] = None
+        if out.get("ok") and not (out.get("gateway") or {}).get("dry_run"):
+            proposal = _proposal((out.get("gateway") or {}).get("stdout"))
+        if proposal is None and not (out.get("gateway") or {}).get("dry_run"):
+            why = str(out.get("error") or "flow3 gave no reading")
+            out = self._gw(self.gateway.say, self.repo, issue, text)
+            if out.get("ok"):
+                proposal = {"action": None, "heard": "", "saved": True, "why": "Your words were not read (%s)." % why}
+            else:
+                out["error"] = "your words were not read (%s) and not saved: %s" % (why, out.get("error"))
+        self._receipt(cid, "read_note", issue, out, proposal=proposal)
         return out
 
     def _reply(self, cid: str, issue: int, text: str, priority: int) -> dict[str, Any]:
@@ -698,6 +733,8 @@ class Orchestrator:
             if kind == "reply":
                 return self._reply(cid, issue, p["text"], prio)
             try:
+                if kind == "read_note":
+                    return self._read_note(cid, issue, p["text"])
                 if kind == "resume":
                     out = self._gw(self.gateway.resume, repo, issue, priority=prio)
                 elif kind == "abandon":  # Put away (#1394): flow3 refuses any flow that is not stopped
@@ -706,6 +743,10 @@ class Orchestrator:
                     out = self._gw(self.gateway.recheck, repo, issue)
                 elif kind == "resume_note":
                     out = self._resume_note(issue, p["text"], prio)
+                elif kind == "raise_budget":  # validate() refused it unless a person confirmed the amount
+                    out = self._gw(self.gateway.raise_budget, repo, issue, float(p["usd"]))
+                elif kind == "say_note":
+                    out = self._gw(self.gateway.say, repo, issue, p["text"])
                 elif kind == "commit_resume":
                     out = self._gw(self.gateway.commit_resume, repo, issue, priority=prio)
                 elif kind == "release_resume":

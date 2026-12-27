@@ -24,7 +24,7 @@ from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from scripts.flow3 import awake, detach, driver as driver_mod, engine, epic, hold, inbox, record, repoconfig, voice
 from scripts.flow3 import mainsweep, mustdo, principles, questions, scratch, ticket_metrics, tickets, tower_view, watch
-from scripts.flow3 import agents, budget_raise, recheck, shutdown, suitability
+from scripts.flow3 import agents, budget_raise, recheck, shutdown, stop_note, suitability
 from scripts.flow3 import profile as profile_mod
 from scripts.flow3 import stages as stages_mod
 from scripts.flow3.engine import FlowBusy
@@ -341,6 +341,10 @@ def _parser() -> argparse.ArgumentParser:
                                             "flow.yaml is not changed and the flow is not resumed")
     p.add_argument("issue", type=int)
     p.add_argument("--usd", type=float, required=True, help="the new hard limit for this ticket, in USD")
+    _common(p)
+    p = sub.add_parser("read-note", help="read words typed on a stop card (stdin) into one of its actions, as a "
+                                         "proposal (JSON); runs nothing, and saves the words when none fits")
+    p.add_argument("issue", type=int)
     _common(p)
     p = sub.add_parser("abandon", help="put a stopped flow away so it leaves status and the inbox")
     p.add_argument("issue", type=int)
@@ -2275,6 +2279,23 @@ def cmd_raise_budget(args: Any) -> int:
     return 0
 
 
+def cmd_read_note(args: Any) -> int:
+    """
+    Read what a person typed on a stop card into one of the card's actions (#1398; see stop_note.py). Prints one JSON
+    object, a proposal to confirm; no action is run. Words that fit no action are saved as a direction, as `say` does.
+    """
+    flow = _find(args, args.issue)
+    text = _read_stdin("the words")
+    try:
+        out = stop_note.run(flow, text.strip())
+    except stop_note.NoteRefused as exc:
+        raise CliError(str(exc)) from None
+    except stop_note.NoteBusy as exc:
+        raise FlowBusy(str(exc)) from None
+    print(json.dumps(out))
+    return 0
+
+
 def cmd_abandon(args: Any) -> int:
     """
     Put a stopped flow away. Its directory is moved, whole, to `<flow home>/_abandoned/<repo>/`, so it
@@ -2860,6 +2881,8 @@ def main(argv: Optional[List[str]] = None,
             return cmd_run_anyway(args)
         if cmd == "remove":
             return cmd_remove(args)
+        if cmd == "read-note":
+            return cmd_read_note(args)
         if cmd == "raise-budget":
             return cmd_raise_budget(args)
         if cmd == "recheck":

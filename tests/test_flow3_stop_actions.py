@@ -23,7 +23,7 @@ os.environ["HOME"] = str(TMP / "userhome")
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import budget_raise, cli, heal, inbox, record, repoconfig, stop_actions, stop_copy  # noqa: E402
+from scripts.flow3 import budget_raise, cli, heal, inbox, record, repoconfig, stop_actions, stop_copy, stop_note  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import FlowState, FlowStop, make_stop  # noqa: E402
 from scripts.workflow.fsutil import nonblocking_flock  # noqa: E402
@@ -235,6 +235,77 @@ def test_inbox_item():
     h.test_result("the inbox reads the recorded raise", pick(item["actions"]) == ["resume"], str(pick(item["actions"])))
 
 
+def reading(option="", clear=True, directions=()):
+    return {"option_id": option, "instruction": "", "clear": clear, "heard": "You want: %s" % option,
+            "plan_instead": "", "pivot": "", "directions": list(directions)}
+
+
+def typed(flow, text, got=None, error=None):
+    """stop_note.run with a fake reader: (result, how many times it was asked, the saved directions)."""
+    asked = []
+
+    def reader(_flow, card, _answer):
+        asked.append(card)
+        if error:
+            raise error
+        return got
+
+    out = stop_note.run(flow, text, reader)
+    return out, asked, [d["text"] for d in flow.get("directions") or []]
+
+
+def test_note_proposals():
+    flow = stopped(10, "check")
+    out, asked, saved = typed(flow, "just run it again", reading("resume"))
+    h.test_result("typed words become a proposal from the card's own actions, and nothing is run or saved",
+                  out["action"]["kind"] == "resume" and not out["saved"] and saved == []
+                  and flow.flow_state().status == "stopped", str(out))
+    h.test_result("the reader is offered exactly the card's actions",
+                  [o["id"] for o in asked[0]["options"]] == kinds(stop_actions.actions_for("check")), str(asked))
+    words = "resume, but keep the old parser"
+    out, _, _ = typed(flow, words, reading("resume", directions=["a model's version of it"]))
+    h.test_result("a resume with a direction carries the person's own words as the note",
+                  out["action"]["kind"] == "resume_note" and out["action"]["note"] == words, str(out))
+    amounts = [typed(stopped(11 + i), t, reading("raise_budget"))[0]["action"]["usd"]
+               for i, t in enumerate(("raise it to $45", "raise it", "$30 or $50?", "raise to $99999"))]
+    h.test_result("one amount in the words fills in the raise; otherwise the suggested one stays",
+                  amounts == [45.0, 33.0, 33.0, 33.0], str(amounts))
+    h.test_result("a proposed raise is not recorded", not FlowDir.find("acme.widgets", 11).data("budget_raise"))
+
+
+def test_note_saved():
+    cases = {
+        "unclear words": dict(got=reading("resume", clear=False)),
+        "an action the card does not have": dict(got=reading("raise_budget")),
+        "a refused model call": dict(error=FlowStop("budget", "no money", "", "")),
+        "a broken reader": dict(error=RuntimeError("boom")),
+    }
+    lost = []
+    for i, (name, kw) in enumerate(cases.items()):
+        out, _, saved = typed(stopped(20 + i, "check"), "look at the parser", **kw)
+        if out["action"] is not None or not out["saved"] or not out["why"] or saved != ["look at the parser"]:
+            lost.append((name, out, saved))
+    h.test_result("words that give no action are saved for the next step, with the reason", not lost, str(lost))
+    dead = stopped(30, "check", "running")
+    log = dead.path / "events.jsonl"
+    rows = [dict(json.loads(line), ts="2026-01-01T00:00:00+00:00") for line in log.read_text(encoding="utf-8").splitlines()]
+    log.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")  # silent past the grace period
+    out, asked, saved = typed(dead, "go on", reading("resume"))
+    h.test_result("a dead driver's ticket saves the words without a model call",
+                  asked == [] and out["saved"] and saved == ["go on"], str(out))
+
+
+def test_note_refused():
+    flow = stopped(31, "check")
+    with nonblocking_flock(flow.path / ".run.lock"):
+        try:
+            typed(flow, "go on", reading("resume"))
+            outcome = "read"
+        except (stop_note.NoteBusy, stop_note.NoteRefused) as exc:
+            outcome = type(exc).__name__
+    h.test_result("a flow being driven is not read", outcome != "read" and not flow.get("directions"), outcome)
+
+
 if __name__ == "__main__":
     make_project()
     test_every_class()
@@ -246,4 +317,7 @@ if __name__ == "__main__":
     test_raise_budget()
     test_raise_refused()
     test_inbox_item()
+    test_note_proposals()
+    test_note_saved()
+    test_note_refused()
     h.summarize_and_exit()

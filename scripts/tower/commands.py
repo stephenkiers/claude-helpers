@@ -37,6 +37,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Optional, TypeGuard
 
+from scripts.flow3 import stop_actions
+
 from . import tickets
 from .paths import repo_dir
 from .store import atomic_write_json, read_json
@@ -62,6 +64,9 @@ KINDS: dict[str, tuple[str, ...]] = {
     "abandon": ("issue",),
     "recheck": ("issue",),
     "resume_note": ("issue", "text"),
+    "raise_budget": ("issue", "usd", "confirmed"),
+    "read_note": ("issue", "text"),
+    "say_note": ("issue", "text"),
     "add": ("issue", "title"),
     "set_priority": ("issue", "priority"),
     "set_requires": ("issue", "requires"),
@@ -78,6 +83,8 @@ KINDS: dict[str, tuple[str, ...]] = {
     "remove_not_fit": ("issue",),
 }
 
+# Words a person typed on a card. Only resume_note resumes; read_note proposes and say_note saves (#1398).
+NOTE_KINDS = ("resume_note", "read_note", "say_note")
 REQUIRE_SOURCES = ("github-link", "body", "sub-issue", "task-list")
 CHECK_MOVES = ("front", "up", "down")
 CHECK_LIMIT_MAX = 8
@@ -210,13 +217,18 @@ def validate(kind: Any, payload: Any) -> None:
         if len(text) > RULE_TEXT_MAX or _RULE_CONTROL_RE.search(text):
             raise ValueError("make_rule: text must be at most %d characters with no control characters"
                              % RULE_TEXT_MAX)
-    if kind == "resume_note":
+    if kind == "raise_budget":
+        if payload["confirmed"] is not True:
+            raise ValueError("raise_budget: a person must confirm the new limit")
+        if not stop_actions.valid_usd(payload["usd"]):
+            raise ValueError("raise_budget: usd must be an amount above 0 and at most %d" % int(stop_actions.MAX_USD))
+    if kind in NOTE_KINDS:
         text = payload["text"]
         if not isinstance(text, str) or not text.strip():
-            raise ValueError("resume_note: text must be a non-blank string")
+            raise ValueError("%s: text must be a non-blank string" % kind)
         if len(text) > HOLD_TEXT_MAX or _HOLD_CONTROL_RE.search(text):
-            raise ValueError("resume_note: text must be at most %d characters with no control characters other "
-                             "than newline" % HOLD_TEXT_MAX)
+            raise ValueError("%s: text must be at most %d characters with no control characters other "
+                             "than newline" % (kind, HOLD_TEXT_MAX))
     if kind in ("hold", "release"):
         _validate_scope(kind, payload)
     if kind == "hold":
