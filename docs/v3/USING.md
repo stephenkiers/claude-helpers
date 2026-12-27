@@ -998,6 +998,21 @@ stop; a later stop makes it stale. It is refused, like `resume`, for a held tick
 flow whose worktree is gone, and a flow whose run lock is held (busy). `--detach` checks those refusals, then runs
 the check in the background and logs to `recheck.log` in the flow folder.
 
+`raise-budget <issue> --usd N` raises the hard spending limit of one ticket that stopped on its budget (#1398). The
+new limit is kept in that flow's own working data and used in place of `budget.hard_usd` for that flow only, when it
+is the higher of the two. `flow.yaml` is never edited, no other flow changes, and the flow is not resumed: run
+`resume` when you want the spend to go on. It is refused for a flow that did not stop on its budget, for an amount
+not above the limit in force or over 1000 USD, and for a flow whose run lock is held. An amount above the limit but
+not above what is already spent is accepted, with a line saying a resume will stop again.
+
+`read-note <issue>` reads the words on stdin into one of the stop's own actions, with the same reader as a typed
+answer, and prints JSON: `action` (or null), `heard`, `saved` and `why` (#1398). It is a proposal only: it never
+resumes, raises, rechecks or puts away the flow. When no action fits, or no model call is possible, the words are
+saved as `say` does, so the next step gets them. Tower's stop cards use it.
+
+`flow3 inbox` lists each stop with its `actions` (from the closed table in `scripts/flow3/stop_actions.py`) and
+`made_at`, the commit it stopped at.
+
 `abandon <issue>` puts a stopped flow away when you will not resume it. Its record is moved, whole, to
 `_abandoned/` under the flow home, so it leaves `status` and the inbox. Nothing is deleted. The ticket's worktree
 and branch are left in place, and a new `run` for the issue reuses them, so it starts on the abandoned work.

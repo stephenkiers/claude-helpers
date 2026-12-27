@@ -539,16 +539,29 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   reason, worktree, last refused attempt and evidence are under a collapsed **Details**. A class with no wording
   gets the generic headline "This ticket stopped". The field is `copy` on the stop's Needs you entry and on
   `stop` in the flow detail.
-- **Ways forward.** Under its resume buttons, every stop card in Needs you offers (#1398):
-  **Recheck**, which runs `flow3 recheck` (the fast check again in the worktree, no model call, no resume) and then
-  shows "passes now, ready to resume" or "still failing" with the first errors; **Resume with a note**, which
-  saves your note with `flow3 say` (a direction that binds every later step) and then resumes, and does not
-  resume if the note could not be saved; **Copy a Claude prompt**, a prompt with the stop's facts, the worktree, the
-  flow folder with its logs and the last recheck's errors, which asks for a fix and a commit but no resume, merge or
-  push; and the confirmed **Put away**. Recheck and Resume with a note are not offered for a dead driver or a held
-  stop; a held ticket is refused by the orchestrator before its note is saved, as `resume` is. In dry run both only
-  record the flow3 command. The Needs you entry carries `recheck` (the last result for this stop, or null) and
-  `flow_dir`.
+- **Ways forward.** A stop card in Needs you shows one row per action the stop carries, each with what it does, and
+  marks the recommended one (#1398). The actions come from one closed table, `scripts/flow3/stop_actions.py`, by
+  stop class; a stop may add its own entries from the same table, and what a button does is always the table's to
+  say. The kinds are: **Recheck**, which runs `flow3 recheck` (the fast check again in the worktree, no model call,
+  no resume) and then shows "passes now, ready to resume" or "still failing" with the first errors; **Resume**;
+  **Resume with a note**, which saves your note with `flow3 say` (a direction that binds every later step) and then
+  resumes, and does not resume if the note could not be saved; **Raise this ticket's limit**, on a budget stop only,
+  which asks you to confirm the amount and runs `flow3 raise-budget` for this ticket (`flow.yaml` is not edited and
+  the ticket is not resumed); **Copy a Claude prompt**, a prompt with the stop's facts, the worktree, the flow folder
+  with its logs and the last recheck's errors, which asks for a fix and a commit but no resume, merge or push; and
+  the confirmed **Put away**. An action Tower does not know is shown without a button, and the server refuses to run
+  one. When commits were made after the stop, the card says its suggestions are older than the code and puts Recheck
+  first. A dead driver or a held stop offers no Recheck and no note; a held ticket is refused by the orchestrator
+  before its note is saved, as `resume` is. In dry run these only record the flow3 command. The Needs you entry
+  carries `actions`, `made_at` (the commit the stop was made at, or null), `recheck` (the last result for this stop,
+  or null) and `flow_dir`.
+- **Say it in your own words.** Every card in Needs you takes typed text (#1398). Question cards read a typed answer
+  as before. On a stop, **Or say what to do** sends your words to `flow3 read-note` (one small model call), which
+  reads them into one of the card's own actions; the card shows what was understood and what the action does, and
+  nothing runs until you confirm it. **No, just save my words** keeps them instead. Words that name no action, or
+  that could not be read (a dead driver, the usage limit, a spent budget), are saved with `flow3 say`, and the next
+  step gets them when the ticket resumes. On a merge gate or a finished card the box only saves the words, and says
+  so: typed text never merges and never sends a ticket back.
 - **Out of date.** A stop whose worktree has commits after the HEAD recorded when it stopped says so at the top
   of its card: "The code has changed since this stopped: N new commits" (#1395). The count is
   `git rev-list --count <stopped head>..HEAD` in the flow's worktree; when stop.json has no usable head, it
