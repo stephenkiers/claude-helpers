@@ -20,9 +20,13 @@ the composition and the filing.
 """
 
 import json
+import os
+import re
+from pathlib import Path
 from typing import Any, Callable, Dict, List, NoReturn, Optional, Sequence, Tuple, cast
 
-from scripts.flow3 import epic_rulings, heal, plan_split, prompts, principles, record, schemas, split_record
+from scripts.flow3 import (epic_rulings, heal, human_steps, paths, plan_split, prompts, principles, record, schemas,
+                           split_record)
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import ProviderError
 from scripts.flow3.steps import common
@@ -37,8 +41,12 @@ READ_ONLY = ("Read", "Grep", "Glob")
 OPEN_SEARCH = 200
 # The gap card's extra option: the ticket is filed with no answer to that question.
 FILE_AS_IS = "file-as-is"
+# The card that asks which new ticket gets the parent's open before-the-merge human steps.
+HUMAN_CARD = "split-human-steps"
+HUMAN_SECTION = "## Human steps"
+RESULTS_DIR = "human_step_results"
 
-Save = Callable[[Dict[str, Any]], None]
+Save =Callable[[Dict[str, Any]], None]
 Settle = Callable[[Ctx, Dict[str, Any], List[Dict[str, Any]], str, str, Optional[str]],
                   Optional[Dict[str, Answer]]]
 
@@ -195,9 +203,114 @@ def _compose(ctx: Ctx, d: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[sp
         if mine:
             tickets[i] = plan_split.ticket_bodies(ctx.issue, plan, split, decisions=list(rows) + mine,
                                                   directions=directions)[i]
+    chosen = _state(d).get("human_child")
+    if isinstance(chosen, int) and 0 <= chosen < len(tickets):
+        tickets[chosen]["body"] = _with_steps(tickets[chosen]["body"], _open_before_merge(ctx))
     for ticket in tickets:
         ticket["body"] = _cut(plan_split.defuse(common.sanitize_body(ticket["body"])))
     return tickets, list(rows) + gaps
+
+
+# -- human steps carried into a child ---------------------------------------------------------
+
+def _open_before_merge(ctx: Ctx) -> List[human_steps.Step]:
+    """The parent's open steps that gate the merge. A record that cannot be read stops the flow as blocked."""
+    try:
+        book = human_steps.load(ctx.flow)
+    except human_steps.StepError as exc:
+        raise FlowStop("human", "the human steps record cannot be read: %s" % exc)
+    return [s for s in book.steps if s.status == "open" and s.when == "before_merge"]
+
+
+def _parent_results(ctx: Ctx) -> List[Dict[str, str]]:
+    """The parent's completed steps with their pasted results. Local only: never written to an issue."""
+    try:
+        book = human_steps.load(ctx.flow)
+    except human_steps.StepError as exc:
+        raise FlowStop("human", "the human steps record cannot be read: %s" % exc)
+    return [{"step": s.id, "text": s.text, "result": str(s.result)} for s in book.steps
+            if s.status == "done" and s.result]
+
+
+def _one_line(text: str) -> str:
+    """Text on one line, so a step cannot start a new checklist item or heading."""
+    return " ".join(str(text).split())
+
+
+def _with_steps(body: str, steps: Sequence[human_steps.Step]) -> str:
+    """The body with the steps added to its '## Human steps' section (created when missing). Existing lines stay."""
+    if not steps:
+        return body
+    rest, section = human_steps.split_body(body)
+    lines = [section.rstrip()] if section.strip() else []
+    for s in steps:
+        lines.append("- [ ] %s (before the merge)" % _one_line(s.text))
+        if s.asks:
+            lines.append("  Bring back: %s" % _one_line(s.asks))
+    return rest.rstrip() + "\n\n" + HUMAN_SECTION + "\n" + "\n".join(lines) + "\n"
+
+
+def _child_card(ctx: Ctx, d: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The must-ask card asking which new ticket gets the open before-the-merge steps. None when there are none,
+    or when the child is already chosen."""
+    st = _state(d)
+    if st.get("human_child") is not None:
+        return None
+    tickets = [t for t in (st.get("proposal") or {}).get("tickets") or [] if isinstance(t, dict)]
+    steps = _open_before_merge(ctx)
+    if not tickets or not steps:
+        return None
+    options = [{"id": "child-%d" % i, "label": "Ticket %d: %s" % (i + 1, str(t.get("title") or "").strip()),
+                "consequence": "The steps are added to this ticket's checklist under '## Human steps'."}
+               for i, t in enumerate(tickets)]
+    return {
+        "id": HUMAN_CARD,
+        "question": "Which new ticket gets the %d human step%s still open on this ticket?"
+                    % (len(steps), "" if len(steps) == 1 else "s"),
+        "context": "\n".join("- %s" % _one_line(s.text) for s in steps),
+        "options": options, "recommended": options[0]["id"], "kind": "behaviour", "reversible": True,
+        "themes": ["plan-split"], "must_ask": True,
+    }
+
+
+def take_child_answer(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer], save: Save) -> None:
+    """Keep which child the open human steps go to. Nothing is kept when the card was not answered."""
+    a = answers.get(HUMAN_CARD)
+    if a is None or not a.option_id.startswith("child-"):
+        return
+    try:
+        index = int(a.option_id[len("child-"):])
+    except ValueError:
+        return
+    _state(d)["human_child"] = index
+    save(d)
+    record.journal(ctx.flow, "Plan: the open human steps go to ticket %d of the split." % (index + 1))
+
+
+def _results_dir(repo: str) -> Path:
+    """flow home / human_step_results / <repo key>, created on demand. The key is the repo name, made file-safe."""
+    key = re.sub(r"[^A-Za-z0-9._-]", "_", repo or "")
+    if key in ("", ".", ".."):
+        raise FlowStop("environment", "no repo name to keep human-step results under")
+    path = paths.flow_home() / RESULTS_DIR / key
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _write_results(ctx: Ctx, number: int, results: List[Dict[str, str]]) -> None:
+    """The parent's results for one child, saved locally with mode 0600. Overwritten each time, so it is re-entrant."""
+    path = _results_dir(ctx.repo) / ("%d.json" % number)
+    tmp = path.with_name(path.name + ".tmp")
+    data = json.dumps({"parent": ctx.issue, "results": results}, indent=2, sort_keys=True) + "\n"
+    try:
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(data)
+        os.chmod(str(tmp), 0o600)
+        os.replace(str(tmp), str(path))
+    except OSError as exc:
+        raise FlowStop("environment", "could not save the human-step results for #%d locally: %s"
+                       % (number, type(exc).__name__))
 
 
 def _store_bodies(ctx: Ctx, d: Dict[str, Any], save: Save) -> None:
@@ -344,6 +457,17 @@ def _ready_and_file(ctx: Ctx, d: Dict[str, Any], settle: Settle, save: Save) -> 
     if stop is not None:
         return stop
     if "bodies" not in _state(d):
+        # Open human steps need a child chosen before the bodies are saved; a choice that was not given on the
+        # split card is asked here, on its own card.
+        human = _child_card(ctx, d)
+        if human is not None:
+            answers = settle(ctx, d, [human], "split", "plan_synthesis", d.get("session"))
+            if answers is None:
+                save(d)
+                return StageResult("needs_human")
+            take_child_answer(ctx, d, answers, save)
+            if _state(d).get("human_child") is None:
+                return StageResult("needs_human")
         _store_bodies(ctx, d, save)
     file_and_stop(ctx, d, save)
     return None
@@ -390,14 +514,18 @@ def check(ctx: Ctx, d: Dict[str, Any], settle: Settle, save: Save) -> Optional[S
         save(d)
     d["phase"] = "split"
     cards_before = d.get("human_cards")
-    answers = settle(ctx, d, [plan_split.split_question(plan, st["proposal"], limit)], "split", "plan_synthesis",
-                     d.get("session"))
+    cards = [plan_split.split_question(plan, st["proposal"], limit)]
+    human = _child_card(ctx, d)
+    if human is not None:
+        cards.append(human)
+    answers = settle(ctx, d, cards, "split", "plan_synthesis", d.get("session"))
     if answers is None:
         # The split card is not a question about the plan, so it does not stand in for the confirm card.
         d["human_cards"] = int(cards_before or 0)
         save(d)
         return StageResult("needs_human")
     take_answer(ctx, d, answers, save)
+    take_child_answer(ctx, d, answers, save)
     if _state(d).get("choice") == "split":
         return _ready_and_file(ctx, d, settle, save)
     return None
@@ -504,6 +632,7 @@ def file_and_stop(ctx: Ctx, d: Dict[str, Any], save: Save) -> NoReturn:
     checked = ready.get("checked") is not False
     filed: List[Dict[str, Any]] = st.setdefault("filed", [])
     if not st.get("done"):
+        results = _parent_results(ctx)
         for k, ticket in enumerate(tickets):
             fresh = k >= len(filed)
             if fresh:
@@ -513,6 +642,13 @@ def file_and_stop(ctx: Ctx, d: Dict[str, Any], save: Save) -> NoReturn:
             if not rec.get("number"):
                 done_so_far = ["filed #%d (ticket %d)" % (int(r["number"]), i + 1)
                                for i, r in enumerate(filed[:k]) if r.get("number")]
+                # A pasted result never goes into an issue: a ticket that would carry one is not filed.
+                hits = human_steps.private_hits(ctx.flow, "\n".join([ticket["title"], ticket["body"]]))
+                if hits:
+                    save(d)
+                    raise FlowStop("human", "ticket %d of %d was not filed: its text holds a pasted human-step result "
+                                   "(step %s). Remove it and resume." % (k + 1, len(tickets), ", ".join(hits)),
+                                   tried=done_so_far)
                 try:
                     # An intent saved by an earlier run with no number may have been filed before that run ended.
                     number = None if fresh else _find_open(ctx, str(rec.get("title") or ticket["title"]))
@@ -525,6 +661,8 @@ def file_and_stop(ctx: Ctx, d: Dict[str, Any], save: Save) -> NoReturn:
                                    % (k + 1, len(tickets), exc), tried=done_so_far)
                 rec["number"] = int(number)
                 save(d)
+            if results:
+                _write_results(ctx, int(rec["number"]), results)
             rec["depends_on"] = [int(filed[a]["number"]) for a in ticket["after"]]
             save(d)
             if not rec.get("linked") and not rec.get("link_error"):
