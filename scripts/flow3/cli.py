@@ -1051,8 +1051,11 @@ def cmd_run(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx
         # Without the marker the flow would build as an old flow that was never checked. Move it aside instead.
         try:
             _move_aside(flow)
-        except OSError:
-            pass
+        except OSError as move_exc:
+            # Not silent: the flow stays in place with no record, so say so loudly.
+            raise CliError("#%d was not started: its suitability check could not be recorded (%s), and the new flow "
+                           "could not be moved aside (%s); remove %s by hand before running again"
+                           % (args.issue, exc, move_exc, flow.path)) from None
         raise CliError("#%d was not started: its suitability check could not be recorded (%s); the new flow was moved "
                        "aside, so nothing was built" % (args.issue, exc)) from None
     _forget_parked(repo, args.issue)  # a new run replaces whatever an old shutdown recorded
