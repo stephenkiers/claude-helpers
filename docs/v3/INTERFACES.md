@@ -75,7 +75,7 @@ def load(repo: str) -> List[Ticket]
 def ensure(repo: str, issue: int, title: str, *, state: str, source: str, priority: Optional[int | str] = None, requires: Optional[Iterable[int]] = None, now: Optional[str] = None, lock_retries: Optional[int] = None) -> Ticket
 def add(repo: str, issue: int, title: str = "", priority: Optional[int | str] = None, requires: Iterable[int] = (), now: Optional[str] = None) -> Ticket
 def set_priority(repo: str, issue: int, priority: int | str) -> Ticket   # parse_priority; ValueError on bad input
-def set_requires(repo: str, issue: int, requires: Optional[Iterable[int]]) -> Ticket
+def set_requires(repo: str, issue: int, requires: Iterable[int]) -> Ticket   # total replace; [] clears; ValueError on refusal
 def set_state(repo: str, issue: int, state: str, **extra) -> Ticket
 def mark_launched(repo: str, issue: int, now: datetime) -> Ticket
 def launch_failed(repo: str, issue: int, error: str, now: datetime) -> Ticket

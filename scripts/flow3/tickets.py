@@ -362,21 +362,34 @@ def _find(rows: list[Ticket], issue: int) -> Ticket:
     raise KeyError(issue)
 
 
-def _has_cycle(rows: list[Ticket], issue: int, deps: list[int]) -> bool:
-    """True if adding ``issue`` requiring ``deps`` would let ``issue`` reach itself through ``requires``."""
+def _cycle_path(rows: list[Ticket], issue: int, deps: list[int]) -> Optional[list[int]]:
+    """The loop that adding ``issue`` requiring ``deps`` would close, as ``[issue, ..., issue]``, or None.
+
+    Only a loop through ``issue`` itself counts; an existing loop elsewhere is ignored.
+    """
     graph = {r["issue"]: _int_list(r.get("requires")) for r in rows
              if r["issue"] != issue and r.get("state") != "removed"}
-    stack = list(deps)
-    seen: set[int] = set()
+    parent: dict[int, int] = {}
+    stack: list[tuple[int, int]] = [(d, issue) for d in deps]
     while stack:
-        node = stack.pop()
+        node, via = stack.pop()
         if node == issue:
-            return True
-        if node in seen:
+            chain: list[int] = []
+            cur = via
+            while cur != issue:
+                chain.append(cur)
+                cur = parent[cur]
+            return [issue] + chain[::-1] + [issue]
+        if node in parent:
             continue
-        seen.add(node)
-        stack.extend(graph.get(node, []))
-    return False
+        parent[node] = via
+        stack.extend((n, node) for n in graph.get(node, []))
+    return None
+
+
+def cycle_message(loop: list[int]) -> str:
+    """The one refusal wording for a dependency cycle, e.g. 'dependency cycle: #5 -> #6 -> #5'."""
+    return 'dependency cycle: ' + ' -> '.join('#%d' % n for n in loop)
 
 
 def _parse_iso(ts: Any) -> Optional[datetime.datetime]:
@@ -425,6 +438,7 @@ def _ensure_locked(
     issue: int,
     title: str,
     *,
+    repo: str,
     state: str,
     source: str,
     priority: Optional[int] = None,
@@ -446,8 +460,9 @@ def _ensure_locked(
     _check_state_source(state, source)
     if priority is not None:
         priority = parse_priority(priority)
-    if _has_cycle(rows, issue, deps):
-        raise ValueError(f"requirement cycle: issue {issue} cannot require {deps}")
+    loop = _cycle_path(rows, issue, deps)
+    if loop is not None:
+        raise ValueError(cycle_message(loop))
 
     def fresh() -> Ticket:
         row = _new_row(issue, title, state=state, source=source, priority=priority,
@@ -507,8 +522,9 @@ def _ensure_locked(
             raise ValueError(f"issue {issue} is already launched")
         union = _int_list(existing.get("requires"))
         union += [n for n in deps if n not in union]
-        if _has_cycle(rows, issue, union):
-            raise ValueError(f"requirement cycle: issue {issue} cannot require {union}")
+        loop = _cycle_path(rows, issue, union)
+        if loop is not None:
+            raise ValueError(cycle_message(loop))
         also = _int_list(existing.get("related"))
         also += [n for n in links if n not in also]
         existing.update(kind=kind, requires=union, related=also, state="queued", attempts=0,
@@ -523,7 +539,13 @@ def _ensure_locked(
 
     # Rule 3: a Tower add on a live Tower row -> refused.
     if tower_add and existing_state != "removed":
-        raise ValueError(f"issue {issue} is already recorded")
+        if existing_state == "launched":
+            raise ValueError(f"issue {issue} is already recorded and has launched, so tower requires cannot change it "
+                             f"(hold it with: python3 -m scripts.tower hold {issue} --repo {repo})")
+        if existing_state == "done":
+            raise ValueError(f"issue {issue} is already recorded and done, so tower requires cannot change it")
+        raise ValueError(f"issue {issue} is already recorded (replace its whole requirement list with: "
+                         f"python3 -m scripts.tower requires {issue} --repo {repo} --on A,B)")
 
     # Rule 4: a Tower add on a removed row -> a fresh row replaces it.
     if tower_add:
@@ -612,7 +634,7 @@ def ensure(
     with _locked(repo, _mutator_retries() if lock_retries is None else lock_retries):
         rows = _load_strict(repo)
         row, changed = _ensure_locked(
-            rows, issue, title, state=state, source=source, priority=prio, kind=kind,
+            rows, issue, title, repo=repo, state=state, source=source, priority=prio, kind=kind,
             requires=deps, related=links, stamp=stamp, flow_status=flow_status,
             requires_source=requires_source,
         )
@@ -656,8 +678,8 @@ def _update_or_backfill(repo: str, issue: int, field: str, value: Any) -> Ticket
             if found is None:
                 raise
             status, title = found
-            row, _ = _ensure_locked(rows, issue, title, state=_backfill_state(status), source="backfill",
-                                    stamp=_now_iso(), **{field: value})
+            row, _ = _ensure_locked(rows, issue, title, repo=repo, state=_backfill_state(status),
+                                    source="backfill", stamp=_now_iso(), **{field: value})
         else:
             row[field] = value
         _save(repo, rows)
@@ -672,6 +694,46 @@ def set_priority(repo: str, issue: int, priority: int | str) -> Ticket:
     dir exists, RegistryCorrupt when tickets.json cannot be parsed.
     """
     return _update_or_backfill(repo, issue, "priority", parse_priority(priority))
+
+
+def set_requires(repo: str, issue: int, requires: Iterable[int]) -> Ticket:
+    """Replace a Tower ticket's whole requires list and return its row. An empty list clears it.
+
+    The replacement is total: the given numbers (de-duplicated, in order) become the requires list, and
+    any ``requires_source`` is removed. An empty list clears it. Allowed only for a row Tower queued, in state
+    ``queued``, ``launch_failed`` or ``ready_to_close``. A ``ready_to_close`` row whose list changes goes back
+    to ``queued`` in the same write, so a ``close_epic`` queued behind this one is refused until the epic is
+    recomputed and every requirement is met. Raises ValueError, leaving the registry unchanged, for:
+    an issue with no row or a ``removed`` row ("not recorded"); a row not queued by Tower ("not queued by
+    Tower"); a ``done`` row ("already done"); a ``launched`` row ("already launched", since changing it would
+    not stop it: hold it with ``tower hold``); or a dependency cycle, including requiring itself.
+    RegistryCorrupt when tickets.json cannot be parsed.
+    """
+    deps = list(dict.fromkeys(int(n) for n in requires))
+    with _locked(repo, _mutator_retries()):
+        rows = _load_strict(repo)
+        row = next((r for r in rows if r["issue"] == issue), None)
+        if row is None or row.get("state") == "removed":
+            raise ValueError(f"issue {issue} is not recorded")
+        if source_of(row) != "tower":
+            raise ValueError(f"issue {issue} was not queued by Tower; its requirements cannot be changed")
+        state = row.get("state")
+        if state == "done":
+            raise ValueError(f"issue {issue} is already done")
+        if state == "launched":
+            raise ValueError(f"issue {issue} is already launched; changing its requirements would not stop it "
+                             f"(hold it with: python3 -m scripts.tower hold {issue} --repo {repo})")
+        if state not in ("queued", "launch_failed", "ready_to_close"):
+            raise ValueError(f"issue {issue} is {state}; its requirements cannot be changed")
+        loop = _cycle_path(rows, issue, deps)
+        if loop is not None:
+            raise ValueError(cycle_message(loop))
+        if state == "ready_to_close" and set(deps) != set(_int_list(row.get("requires"))):
+            row["state"] = "queued"
+        row["requires"] = deps
+        row.pop("requires_source", None)
+        _save(repo, rows)
+    return row
 
 
 def _iter_flows(repo: str, failed: Optional[list[str]] = None) -> Iterator[FlowInfo]:
@@ -1076,15 +1138,16 @@ def _import_legacy(rows: list[Ticket], legacy: list[Any], result: dict[str, list
     return changed
 
 
-def _backfill_flows(rows: list[Ticket], flows: list[FlowInfo], result: dict[str, list[Any]], stamp: str) -> bool:
+def _backfill_flows(repo: str, rows: list[Ticket], flows: list[FlowInfo], result: dict[str, list[Any]],
+                    stamp: str) -> bool:
     """Record a ``backfill`` row for each flow with no row (caller holds the lock). True when rows changed."""
     known = {r["issue"] for r in rows}
     changed = False
     for info in flows:
         if info.issue in known:
             continue
-        _ensure_locked(rows, info.issue, info.title, state=_backfill_state(info.status), source="backfill",
-                       stamp=info.created or stamp)
+        _ensure_locked(rows, info.issue, info.title, repo=repo, state=_backfill_state(info.status),
+                       source="backfill", stamp=info.created or stamp)
         known.add(info.issue)
         result["backfilled"].append(info.issue)
         changed = True
@@ -1115,7 +1178,7 @@ def backfill(
     with _locked(repo, _mutator_retries()):
         rows = _load_strict(repo)
         changed = _import_legacy(rows, legacy, result, stamp)
-        changed = _backfill_flows(rows, found, result, stamp) or changed
+        changed = _backfill_flows(repo, rows, found, result, stamp) or changed
         if changed:
             _save(repo, rows)
     return result
@@ -1153,6 +1216,7 @@ __all__ = [
     "ensure",
     "add",
     "set_priority",
+    "set_requires",
     "set_state",
     "mark_launched",
     "launch_failed",
