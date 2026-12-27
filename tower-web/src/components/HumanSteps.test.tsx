@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { HumanStepsView } from "../types";
-import { HumanSteps } from "./HumanSteps";
+import { HumanSteps, yourTurnLabel } from "./HumanSteps";
 
 type StepView = HumanStepsView["steps"][number];
 type Post = { repo: string; kind: string; payload: Record<string, unknown> };
@@ -258,6 +258,21 @@ test("'All done, resuming' shows only for a flow parked before the build", () =>
   merge.unmount();
   setup(view(done, { gate: null }));
   expect(pageText()).not.toContain("All done, resuming");
+});
+
+test("an open before-merge step does not hide 'All done, resuming' before the build", () => {
+  setup(
+    view([
+      step("aaaa1111", { status: "done" }),
+      step("bbbb2222", { when: "before_merge" }),
+    ]),
+  );
+  expect(pageText()).toContain("All done, resuming");
+});
+
+test("a proposal-only view is 'your turn' with no count", () => {
+  const proposal = { found: [], preselect_build: false, more: false };
+  expect(yourTurnLabel(view([], { proposal }))).toBe("your turn");
 });
 
 test("a waiting panel with no steps shows no counts, and notes show as written", () => {

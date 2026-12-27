@@ -13,7 +13,7 @@ For every registry ticket:
   batch. ``ANSWERED_GRACE_SECS`` after the last of those it is listed ``stalled``.
 - Checklist refresh: flows waiting on steps or at a merge gate have their issue re-read (``gateway.step_sync``)
   at most every ``STEP_SYNC_SECS``, three per run, held ones included and not counted as slots. Steps are only added.
-  A read that times out ends the refreshes for that run.
+  A read that reports a failure or times out ends the refreshes for that run.
 - Steps resume: a parked flow the inbox marks ``ready`` is sent on (``gateway.drive_answered``) with the same
   checks as the answered heal, at most ``MAX_ANSWERED`` times while it stays parked; then it is listed ``stalled``.
 - Epic sweep: for each epic group whose ledger exists and has parked cards not checked against its newest
@@ -475,8 +475,10 @@ def _refresh_steps(repo: str, doc: dict[str, Any], cands: list[dict[str, Any]], 
             failed.pop(str(issue), None)
         else:
             failed[str(issue)] = _iso(now)
-            if isinstance(res, dict) and res.get("timed_out"):
-                break  # the issue host is not answering: the rest wait for a later tick
+            # A failed or timed-out read: the issue host may be down, so the rest wait for a later tick. A call that
+            # raised (res is None) says nothing about the host, and a dry run is not a failure.
+            if isinstance(res, dict) and not res.get("dry_run"):
+                break
     return refreshed
 
 

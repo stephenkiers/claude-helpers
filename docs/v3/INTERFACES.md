@@ -716,8 +716,9 @@ locked update.
 - `secret_shape(text) -> Optional[str]`: a plain name such as "a private key" or "a GitHub token", else `None`.
   Never returns the text.
 - `Book`: `@dataclass(frozen=True)` with `steps, proposal, build` (`build` | `steps_only` | `dont_build`),
-  `asked_sha, removed, parked, passed, outcome, notes`; property `steps_only` is `build == 'steps_only'`.
-  `proposal` is `{'found': [...], 'preselect_build': bool, 'more': bool}` while the panel waits.
+  `asked_sha, removed, parked, passed, outcome, notes, inherited`; property `steps_only` is `build == 'steps_only'`.
+  `proposal` is `{'found': [...], 'preselect_build': bool, 'more': bool}` while the panel waits. `inherited` holds a
+  split child's parent results, each `{'parent', 'step', 'text', 'result'}`.
 - `load(flow) -> Book`: empty when nothing is stored; `StepError` when the record is corrupt, which every gate
   treats as blocked.
 - `sync(flow, issue) -> Book`: reads `issue.title` and `issue.body`; adds new steps only. A `None` or empty body
@@ -737,8 +738,10 @@ locked update.
   open, steps_only, notes, proposal, steps` (each with `id, text, asks, when, source, status, reason, via,
   ticked_in_issue, in_issue, has_result, can_reopen, stale`). Never contains a result.
 - `results_block(flow) -> str`: `''` with no results; else a random-tag fenced block that says its content is data.
-- `private_hits(flow, text) -> ids`: steps whose stored result (12 or more characters, whitespace-normalised) occurs
-  in `text`. Used by `guard_issue_text` before an issue or PR write.
+  It includes the inherited results.
+- `private_hits(flow, text) -> ids`: steps, whatever their status, whose stored result (12 or more characters,
+  whitespace-normalised) occurs in `text`; an inherited result is reported as `inherited-<parent>-<i>`. Used by
+  `guard_issue_text` before an issue or PR write.
 - `claude_prompt(flow, step_id) -> str`: the step, bring-back text and the fenced ticket, with the instruction to get
   a clear yes first. Ends with `step done <issue> <step id> --confirmed`.
 - `check_actor(env, action, *, confirmed=False) -> 'person' | 'claude_session'`: `StepError` when `FLOW3_ROLE` is set,
