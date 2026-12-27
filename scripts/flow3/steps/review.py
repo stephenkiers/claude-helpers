@@ -1628,6 +1628,27 @@ def _rebuttal(ctx: Ctx, cur: Doc, triage: Doc, by_id: Dict[str, Doc], views: Map
     return rb
 
 
+def _typed_action(card: Doc, reading: questions.FreeTextReading, triage: Doc,
+                  groups: Dict[str, List[str]]) -> Tuple[str, str]:
+    """
+    What a review card's typed answer may do (questions.settle_typed, #1232). A clear `fix` is followed; a clear
+    reading as any other option that files nothing (a deferral) is followed; a reading that would file an issue
+    files nothing and gets a follow-up card. Anything unclear, a reading with no option, a split, and every typed
+    answer on a private security finding get the check card, and the finding stays open.
+    """
+    root = str((card.get("followup") or {}).get("root") or card.get("id") or "")
+    members = set(groups.get(root, [root]))
+    if any((i.get("deferral") or {}).get("private_security") for i in triage["needs_you"]
+           if str(i.get("finding_id")) in members):
+        return questions.CLARIFY, ""
+    option = reading["option_id"]
+    if not reading["clear"] or not option or option == questions.SPLIT_OPTION:
+        return questions.CLARIFY, ""
+    if option in (common.FILE_OPTION, common.FILE_START_OPTION):
+        return questions.FOLLOWUP, ""
+    return questions.FOLLOW, option
+
+
 def _apply_answers(ctx: Ctx, cur: Doc, triage: Doc, answers: Dict[str, Answer], by_id: Dict[str, Doc],
                    groups: Optional[Dict[str, List[str]]] = None) -> Tuple[Doc, List[str]]:
     """
@@ -1661,6 +1682,8 @@ def _apply_answers(ctx: Ctx, cur: Doc, triage: Doc, answers: Dict[str, Answer], 
                 note = _fix_text(f)
                 if a.source == "human" and a.text.strip() and a.text.strip() != "Fix it":
                     note += " Human note: %s" % a.text.strip()
+                if a.source == "human" and a.reason.startswith(questions.READ_PREFIX):
+                    note += " %s" % a.reason.strip()
                 triage["doing_it"].append({"finding_id": fid, "fix": note,
                                            "files": review_route.raw_files(item, f) or [str(f.get("file") or "")]})
             elif (item.get("deferral") or {}).get("private_security"):
@@ -2023,6 +2046,9 @@ def run(ctx: Ctx) -> StageResult:
         if "cards_before_merge" not in cur:
             cur["cards_before_merge"] = cur["cards_after_merge"] = len(pending)
         if not cur.get("split_pending"):
+            if questions.settle_typed(ctx, STAGE, lambda card, reading: _typed_action(card, reading, triage, groups)):
+                _save(flow, cur, "waiting_answers")
+                return StageResult("needs_human")
             taken = questions.take_answers(ctx, STAGE)
             stored, split = _apply_answers(ctx, cur, triage, taken, by_id, groups)
             cur["answers"] = {**cur.get("answers", {}), **stored}

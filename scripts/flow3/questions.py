@@ -1439,6 +1439,59 @@ _FIXED_TEXT = {
     "leave_untested": "Do not write a test for this; leave it out of the spec tests.",
     "revisit_plan": "Stop: the human asked to revisit the plan.",
 }
+# The options typed words on a fact card are followed as, once read clearly (_read_fact_words).
+_FACT_FOLLOWS = _AMEND_OPTIONS + tuple(_FIXED_TEXT)
+# Of those, the ones that take the words themselves as the fact (or the change to the proposal).
+_FACT_WORDS = ("accept_changes", "provide")
+
+
+def _plan_card(card: Dict[str, Any]) -> Dict[str, Any]:
+    """The card whose addendum key a fact card's answer writes: a check card's original question, else the card."""
+    made = card.get("followup")
+    if not isinstance(made, dict):
+        return card
+    return dict(card, id=str(made.get("root") or card.get("id") or ""),
+                decision=str(made.get("asked") or card.get("decision") or ""))
+
+
+def _read_fact_words(ctx: Ctx, stage: str, cards: Dict[str, Dict[str, Any]], placed: Dict[str, Dict[str, Any]],
+                     rel: str) -> Dict[str, Dict[str, Any]]:
+    """
+    Typed words on a fact card (#1232), read before anything is amended. Words read clearly as one of the card's
+    options are followed as that option, the words kept (`typed`): `provide` or `accept_changes` take the words as
+    the fact, recorded `fact_provided`; `accept`, `leave_untested` and `revisit_plan` are followed as if picked.
+    Anything else is not acted on: the card leaves `placed`, and its check card ("Is this what you meant?") is
+    returned by the id it replaces, recorded `sent_back`. `yes` on a fact check card is the option it read, with the
+    words, when that is one of those options. A failed read is a FlowStop before anything is saved.
+    """
+    def follows(r: FreeTextReading) -> bool:
+        return r["clear"] and r["option_id"] in _FACT_FOLLOWS
+
+    def outcome(r: FreeTextReading) -> str:
+        if not follows(r):
+            return "sent_back"
+        return "fact_provided" if r["option_id"] in _FACT_WORDS else "read_as:%s" % r["option_id"]
+
+    checks: Dict[str, Dict[str, Any]] = {}
+    for cid in list(placed):
+        card, p = cards[cid], placed[cid]
+        if not card.get("from_fact"):
+            continue
+        made = card.get("followup") or {}
+        if made and p["option_id"] == made.get("added"):
+            if made.get("read_as") in _FACT_FOLLOWS:
+                p.update(option_id=str(made["read_as"]), text=str(made["words"]), typed=str(made["words"]))
+            continue
+        if p["option_id"] or not str(p["text"]).strip():
+            continue
+        answer = Answer(cid, "", str(p["text"]), "human", reason=str(p.get("reason") or ""), verbatim_path=rel)
+        reading = read_free_text(ctx, stage, card, answer, outcome=outcome)
+        if follows(reading):
+            p.update(option_id=reading["option_id"], typed=str(p["text"]))
+            continue
+        del placed[cid]
+        checks[cid] = clarify_card(card, answer, reading)
+    return checks
 def _settle_fact_choices(cards: Dict[str, Dict[str, Any]], placed: Dict[str, Dict[str, str]],
                          unplaced: List[str]) -> None:
     """
@@ -2620,14 +2673,7 @@ def _address(text: str, cards: Dict[str, Dict[str, Any]]) -> Addressed:
                                 "words alone cannot answer it" % cid)
             out.unused[cid] = body
             continue
-        if card.get("from_fact"):
-            via = next((o for o in ("provide", "accept_changes") if o in options), "")
-            if not via:
-                out.unplaced.append("%s: pick one of its options; words alone cannot answer it" % cid)
-                out.unused[cid] = body
-                continue
-            out.answers[cid] = {"option_id": via, "text": body, "reason": ""}
-            continue
+        # Words alone, on a fact card too: _read_fact_words reads them before anything is amended (#1232).
         out.answers[cid] = {"option_id": "", "text": body, "reason": ""}
     out.rest = "\n".join(kept)
     return out
@@ -2889,7 +2935,11 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     stage = str(batch.get("stage") or "")
     batch_id = _batch_id(batch)
     _note_typed_answers(flow, stage, batch_id, rel, addressed.answers, cards, placed)
+    checks = _read_fact_words(ctx, stage, cards, placed, rel)
     _settle_fact_choices(cards, placed, unplaced)
+    for p in placed.values():
+        if p.get("typed") and p["option_id"] not in _FACT_WORDS:
+            p["text"] = '%s\nYou answered: "%s"' % (p["text"], p["typed"])
     _note_unplaced(flow, stage, batch_id, rel, text, addressed.unused, cards, unplaced)
     answered: List[str] = []
     amend: List[Tuple[Dict[str, Any], Answer]] = []
@@ -2905,7 +2955,7 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
         else:
             record.journal(flow, "Question %s answered by you: %s. %s" % (cid, answer.text, answer.reason))
         if card.get("from_fact") and answer.option_id in _AMEND_OPTIONS:
-            amend.append((card, answer))
+            amend.append((_plan_card(card), answer))
         answered.append(cid)
         if card.get("followup"):
             if answer.option_id == GO_AHEAD:
@@ -2952,9 +3002,18 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     for cid, p in placed.items():
         card = cards[cid]
         if card.get("from_fact") and p["option_id"] not in _AMEND_OPTIONS:
-            drop_plan_addendum(ctx, stage, card)
+            drop_plan_addendum(ctx, stage, _plan_card(card))
     for card, answer in amend:
         amend_plan_interfaces(ctx, stage, card, answer)
+    # Typed words on a fact card that could not be read clearly: the card is put again as its check card, and
+    # nothing was amended or dropped for it.
+    for cid, check in checks.items():
+        batch["cards"] = [check if str(c.get("id")) == cid else c for c in batch["cards"]]
+        del cards[cid]
+        cards[str(check["id"])] = check
+        record.journal(flow, "Your words on %s were not clear enough to act on; nothing changed, and %s asks whether "
+                             "this is what you meant: %s" % (cid, check["id"], check["decision"]))
+        flow.event("typed_answer_sent_back", stage=stage, question=cid, card=check["id"])
     if placed and not any(c.get("status") == "open" for c in batch["cards"]):
         batch["answered_at"] = _now()  # the batch's last open card was just closed
     _save_batch(flow, batch)
@@ -2989,13 +3048,16 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
                      "nothing else to approve.")
     for cid in reposed:
         lines.append("Put again on your feedback: %s. What changed: %s" % (cid, cards[cid]["what_changed"]))
+    for cid, check in checks.items():
+        lines.append("Not acted on yet: your words on %s. %s asks: %s" % (cid, check["id"], check["decision"]))
+    sent = {str(c["id"]) for c in checks.values()}
     for cid in still_open:
-        if cid not in reposed:
+        if cid not in reposed and cid not in sent:
             lines.append("Still open: %s" % cid)
     if not lines:
         lines.append("Nothing in the reply could be placed.")
     return {"answered": answered, "still_open": still_open, "directions": directions, "reposed": reposed,
-            "summary": "\n".join(lines), "complete": not still_open}
+            "sent_back": sorted(sent), "summary": "\n".join(lines), "complete": not still_open}
 
 
 # -- the epic sweep (docs/tower/USING.md "Epic groups") ------------------------------------------------------
@@ -3195,13 +3257,14 @@ def _original_options(card: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [dict(o) for o in _options(card) if not added or o.get("id") != added]
 
 
-def read_free_text(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer, gated: bool = False) -> FreeTextReading:
+def read_free_text(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer, gated: bool = False,
+                   outcome: Optional[Callable[[FreeTextReading], str]] = None) -> FreeTextReading:
     """
     Read a typed answer against its card's options (one model call) and record the reading and what becomes of the
     answer: `followup` on a `gated` card, which never acts on words, else `read_as:<option>` (`read_as:own_words`
-    when clear without an option) or `sent_back` when unclear. An option the card does not have is dropped, and a
-    reading with neither an option nor an instruction is never clear. A failed call is a FlowStop; the answer stays
-    in the batch, so a resume reads it again.
+    when clear without an option) or `sent_back` when unclear. `outcome`, when given, names it instead, from the
+    reading. An option the card does not have is dropped, and a reading with neither an option nor an instruction is
+    never clear. A failed call is a FlowStop; the answer stays in the batch, so a resume reads it again.
     """
     cid = str(card.get("id") or "")
     options = _original_options(card)
@@ -3225,8 +3288,11 @@ def read_free_text(ctx: Ctx, stage: str, card: Dict[str, Any], answer: Answer, g
     key = record.note_free_text(ctx.flow, {
         "stage": stage, "batch": _batch_id(_load_batch(ctx.flow) or {}), "question_id": cid, "entry": "own",
         "text": answer.text, "human": answer.verbatim_path})
-    outcome = "followup" if gated else "read_as:%s" % (option or _OWN_WORDS) if reading["clear"] else "sent_back"
-    record.note_free_text_outcome(ctx.flow, key, outcome, reading)
+    if outcome is not None:
+        became = outcome(reading)
+    else:
+        became = "followup" if gated else "read_as:%s" % (option or _OWN_WORDS) if reading["clear"] else "sent_back"
+    record.note_free_text_outcome(ctx.flow, key, became, reading)
     return reading
 
 
@@ -3239,6 +3305,7 @@ def _words_card(card: Dict[str, Any], answer: Answer, reading: FreeTextReading, 
                recommended=first["id"], must_ask=True, no_low_stakes=True, status="open", answer=None,
                panel=False, principle_pick=None, revisit=None,
                followup={"root": root, "n": n, "of": str(card.get("id") or ""), "added": first["id"],
+                         "asked": str(before.get("asked") or card.get("decision") or ""),
                          "words": answer.text, "human": answer.verbatim_path, "read_as": reading["option_id"],
                          "plan_instead": plan, "asked_why": str(before.get("asked_why") or card.get("why") or "")})
     for key in ("consensus_eval", "feedback_rounds", "what_changed", "low_stakes", "epic_checked", "epic_tries"):
@@ -3290,39 +3357,89 @@ def clarify_card(card: Dict[str, Any], answer: Answer, reading: FreeTextReading)
     return new
 
 
-def put_back_typed(ctx: Ctx, stage: str, gated: Callable[[str], bool]) -> bool:
+FOLLOW, CLARIFY, FOLLOWUP = "follow", "clarify", "followup"  # what settle_typed may do with one typed answer
+READ_PREFIX = "Read from your words: "  # the reason settle_typed gives an answer it follows
+# The free-text outcome each action records when the caller gives none (record.FREE_TEXT_OUTCOMES).
+_ACTION_OUTCOME = {CLARIFY: "sent_back", FOLLOWUP: "followup"}
+
+
+def settle_typed(ctx: Ctx, stage: str, decide: Callable[[Dict[str, Any], FreeTextReading], Tuple[str, str]],
+                 only: Callable[[str], bool] = lambda qid: True) -> bool:
     """
-    A gate never acts on typed words (#1232). Call this before take_answers: in the stage's fully answered batch,
-    every card answered in words whose question id `gated` accepts is replaced by its follow-up card. True when any
-    was, and the stage must wait for the person again. The other cards keep their answers in the same batch, so
-    nothing is held elsewhere, and a stop while reading leaves the batch as it was. take_answers later gives the
-    follow-up's answer under the original question id.
+    Read every typed answer in the stage's fully answered batch (read_free_text) and do what `decide(card, reading)`
+    allows (#1232). Call it before take_answers. `only` limits it to the cards whose question id it accepts.
+
+    - (FOLLOW, option): the answer stays, now as `option`, with the words as its text and the reading's
+      instruction as its reason ("Read from your words: ..."); recorded as `read_as:<option>`.
+    - (CLARIFY, ""): the card is replaced by its check card ("Is this what you meant?"); recorded as `sent_back`.
+    - (FOLLOWUP, ""): the card is replaced by its follow-up card, which grants nothing; recorded as `followup`.
+
+    True when any card was replaced, and the stage must wait for the person again. The other cards keep their answers
+    in the same batch, and a stop while reading leaves the batch as it was. take_answers later gives a follow-up's or
+    check card's answer under the original question id. `decide` must be pure: it is called once for the record and
+    once to act.
     """
     batch = open_batch(ctx.flow)
     if not peek_answers(ctx, stage) or batch is None:
         return False
     new: Dict[str, Dict[str, Any]] = {}
+    followed: Dict[str, Tuple[str, str]] = {}
     for card in batch["cards"]:
         raw = card["answer"]
-        if raw.get("source") != "human" or raw.get("option_id") or not gated(_root_id(card)):
+        if raw.get("source") != "human" or raw.get("option_id") or not only(_root_id(card)):
             continue
         answer = Answer(str(card["id"]), "", str(raw.get("text") or ""), "human", reason=str(raw.get("reason") or ""),
                         verbatim_path=str(raw.get("verbatim_path") or ""))
-        new[str(card["id"])] = followup_card(card, answer, read_free_text(ctx, stage, card, answer, gated=True))
-    if not new:
+
+        def outcome(r: FreeTextReading, card: Dict[str, Any] = card) -> str:
+            action, option = decide(card, r)
+            return "read_as:%s" % option if action == FOLLOW else _ACTION_OUTCOME[action]
+
+        reading = read_free_text(ctx, stage, card, answer, gated=False, outcome=outcome)
+        action, option = decide(card, reading)
+        if action == FOLLOW:
+            followed[str(card["id"])] = (option, reading["instruction"])
+        elif action == FOLLOWUP:
+            new[str(card["id"])] = followup_card(card, answer, reading)
+        else:
+            new[str(card["id"])] = clarify_card(card, answer, reading)
+    if not new and not followed:
         return False
     with _batch_lock(ctx.flow):
         latest = open_batch(ctx.flow)
         if latest is None or _batch_id(latest) != _batch_id(batch):
             raise RuntimeError("the question batch at %s changed while a typed answer was read" % stage)
+        for card in latest["cards"]:
+            if str(card["id"]) in followed:
+                option, instruction = followed[str(card["id"])]
+                card["answer"] = dict(card["answer"], option_id=option,
+                                      reason=READ_PREFIX + instruction if instruction else "")
         latest["cards"] = [new.get(str(c["id"]), c) for c in latest["cards"]]
-        latest.pop("answered_at", None)
+        if new:
+            latest.pop("answered_at", None)
         _save_batch(ctx.flow, latest)
+    for cid, (option, _) in followed.items():
+        record.journal(ctx.flow, "Your words on %s were read clearly as %s, and that is what happens." % (cid, option))
+        ctx.flow.event("typed_answer_followed", stage=stage, question=cid, option=option)
     for cid, card in new.items():
-        record.journal(ctx.flow, "Your words on %s granted nothing by themselves; %s asks you to confirm: %s"
-                       % (cid, card["id"], card["followup"]["plan_instead"]))
-        ctx.flow.event("typed_answer_followup", stage=stage, question=cid, card=card["id"])
-    return True
+        if card["followup"]["added"] == GO_AHEAD:
+            record.journal(ctx.flow, "Your words on %s granted nothing by themselves; %s asks you to confirm: %s"
+                           % (cid, card["id"], card["followup"]["plan_instead"]))
+            ctx.flow.event("typed_answer_followup", stage=stage, question=cid, card=card["id"])
+        else:
+            record.journal(ctx.flow, "Your words on %s were not clear enough to act on; nothing changed, and %s asks "
+                                     "whether this is what you meant: %s" % (cid, card["id"], card["decision"]))
+            ctx.flow.event("typed_answer_sent_back", stage=stage, question=cid, card=card["id"])
+    return bool(new)
+
+
+def put_back_typed(ctx: Ctx, stage: str, gated: Callable[[str], bool]) -> bool:
+    """
+    A gate never acts on typed words (#1232). Call this before take_answers: in the stage's fully answered batch,
+    every card answered in words whose question id `gated` accepts is replaced by its follow-up card (settle_typed).
+    True when any was, and the stage must wait for the person again.
+    """
+    return settle_typed(ctx, stage, lambda card, reading: (FOLLOWUP, ""), only=gated)
 
 
 def _followup_answer(card: Mapping[str, Any], answer: Answer) -> Answer:
