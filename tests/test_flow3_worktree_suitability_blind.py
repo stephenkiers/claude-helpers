@@ -244,7 +244,9 @@ def test_cards_and_failures():
     run(second)
     proposal = (human_steps.load(flow(second)).proposal or {})
     h.test_result("T6 mixed shows the steps panel listing the step, not answered by the epic",
-                  flow(second).flow_state().status == "waiting_human" and "ROTATE-THE-KEY" in json.dumps(proposal),
+                  flow(second).flow_state().status == "waiting_human"
+                  and [(f["text"], f["asks"], f["when"]) for f in proposal.get("found", [])]
+                  == [("ROTATE-THE-KEY", "the new key id", "before_merge")],
                   str(proposal))
     human_steps.confirm(flow(second), keep=[s["id"] for s in proposal.get("found", [])], build="dont_build")
     h.test_result("T6 Don't build it stops as not_fit, declined, with no worktree",

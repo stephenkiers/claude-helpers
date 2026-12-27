@@ -69,12 +69,12 @@ def _judgement_of(rec: Dict[str, Any]) -> suitability.Judgement:
     return suitability.Judgement(verdict=cast(suitability.Verdict, rec.get("verdict")), ticket_kind=kind if kind else None,
                                  reason=str(rec.get("reason") or ""),
                                  steps=tuple(s if isinstance(s, dict) else {"do": str(s), "bring_back": "", "when": "before_build"}
-                                             for s in rec.get("steps") or []), cause="")
+                                             for s in rec.get("steps") or []), cause="", more=bool(rec.get("more")))
 
 
 def _record_of(text_sha: str, j: suitability.Judgement, state: str) -> Dict[str, Any]:
     return {"state": state, "text_sha": text_sha, "verdict": j.verdict, "ticket_kind": j.ticket_kind,
-            "reason": j.reason, "steps": list(j.steps), "override_sha": ""}
+            "reason": j.reason, "steps": [dict(s) for s in j.steps], "more": bool(j.more), "override_sha": ""}
 
 
 def _check_card(ctx: Ctx, j: suitability.Judgement) -> Dict[str, Any]:
@@ -82,7 +82,7 @@ def _check_card(ctx: Ctx, j: suitability.Judgement) -> Dict[str, Any]:
     decision = "Should flow3 build this?"
     if j.verdict == "has_human_steps":
         why = ("This ticket mixes work flow3 can do with steps only a person can do. The steps:\n"
-               + "\n".join("- %s" % s for s in j.steps))
+               + "\n".join("- %s" % s["do"] for s in j.steps))
         recommended = BUILD
     elif j.verdict == "unsure":
         why = ("The check could not tell what kind of work this ticket asks for. The reason given: \"%s\"."
@@ -127,9 +127,10 @@ def _act(ctx: Ctx, j: suitability.Judgement, text_sha: str, listed: int) -> Opti
     The panel comes first: a ticket with listed or found steps to confirm is asked on the steps panel, not stopped.
     A checklist-only ticket never reaches here (it returns early in _suitability_gate), so checklist_only is False.
     """
-    found = [{"do": s, "bring_back": "", "when": "before_build"} for s in j.steps]
+    found = [dict(s) for s in j.steps]
     if human_steps.needs_panel(j.verdict, j.ticket_kind, listed=listed, found=len(found), checklist_only=False):
-        _guard(human_steps.propose, ctx.flow, found, preselect_build=j.ticket_kind == "mixed", text_sha=text_sha)
+        _guard(human_steps.propose, ctx.flow, found, preselect_build=j.ticket_kind == "mixed", text_sha=text_sha,
+               more=j.more)
         return None
     if j.verdict == "fit":
         return None
