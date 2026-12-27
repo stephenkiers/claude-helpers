@@ -192,6 +192,31 @@ def note_free_text_outcome(flow: FlowDir, key: str, outcome: str,
     _append_free_text(flow, doc)
 
 
+# -- human steps ----------------------------------------------------------------------------
+
+def human_steps_section(flow: FlowDir) -> str:
+    """The human-steps part of the audit record: each step's text, status, time, drop reason and who finished it
+    (via). A pasted result is never written here; it stays in the flow's own store. '' when there are no steps."""
+    from scripts.flow3 import human_steps  # lazy: human_steps loads the flow store, which this module need not
+    try:
+        steps = human_steps.load(flow).steps
+    except human_steps.StepError:
+        return ""
+    if not steps:
+        return ""
+    lines = ["## Human steps", ""]
+    for step in steps:
+        bits = [step.status]
+        if step.at:
+            bits.append(step.at)
+        if step.via:
+            bits.append("via %s" % step.via)
+        if step.status == "dropped" and step.reason:
+            bits.append("dropped: %s" % step.reason)
+        lines.append("- %s (%s)" % (step.text, ", ".join(bits)))
+    return "\n".join(lines) + "\n"
+
+
 # -- decisions -------------------------------------------------------------------------------
 
 def _decision_path(flow: FlowDir, question_id: str) -> Path:

@@ -1017,20 +1017,27 @@ def requirement_status(
 ) -> list[RequirementStatus]:
     """Each requirement as ``{"issue", "met", "why"}``, in the given order. Pure.
 
-    ``flows`` are flow rows (``issue``, ``status``); ``states`` maps issue numbers to ``"open"`` or
-    ``"closed"`` for what is known. ``why`` is ``merged`` (a flow is done), ``closed`` (the issue is
-    closed), ``stopped`` (unmet, its flow is stopped), ``open`` (unmet, the issue is open) or
-    ``unknown`` (unmet, its state is not known). A done flow wins over any other flow for the issue.
+    ``flows`` are flow rows (``issue``, ``status``, and optionally ``steps_only``); ``states`` maps issue numbers
+    to ``"open"`` or ``"closed"`` for what is known. ``why`` is ``merged`` (a flow is done), ``closed`` (the issue
+    is closed, or the done flow row has ``steps_only`` true: a steps-only finish has no pull request, so it is
+    closed, not merged), ``stopped`` (unmet, its flow is stopped), ``open`` (unmet, the issue is open) or
+    ``unknown`` (unmet, its state is not known). A done flow wins over any other flow for the issue. Rows
+    without ``steps_only`` are read as before.
     """
     status: dict[int, str] = {}
+    steps_only_done: set[int] = set()
     for f in flows:
         issue, st = f.get("issue"), f.get("status")
         if isinstance(issue, int) and isinstance(st, str) and status.get(issue) != "done":
             status[issue] = st
+            if st == "done" and f.get("steps_only") is True:
+                steps_only_done.add(issue)
+            else:
+                steps_only_done.discard(issue)
     out: list[RequirementStatus] = []
     for n in requires:
         if status.get(n) == "done":
-            met, why = True, "merged"
+            met, why = True, "closed" if n in steps_only_done else "merged"
         elif states.get(n) == "closed":
             met, why = True, "closed"
         elif status.get(n) == "stopped":

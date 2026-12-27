@@ -22,8 +22,8 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
-from scripts.flow3 import (agents, budget_raise, dead_driver, hold, mainsweep, paths, questions, recheck, record,
-                           reply_state, score, shutdown, state, stop_actions, stop_card, stop_copy, tickets)
+from scripts.flow3 import (agents, budget_raise, dead_driver, hold, human_steps, mainsweep, paths, questions, recheck,
+                           record, reply_state, score, shutdown, state, stop_actions, stop_card, stop_copy, tickets)
 from scripts.flow3.types import HUMAN_ANSWER
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
@@ -158,7 +158,7 @@ def build_row(flow: FlowDir, events: List[Dict[str, Any]],
     for row in events:
         if row.get("kind") == "budget_soft":
             soft = row
-    return {
+    out: Dict[str, Any] = {
         "split_into": split_into(doc, st),
         "name": flow.name, "repo": str(doc.get("repo") or ""), "issue": int(doc.get("issue") or 0),
         "title": str(doc.get("title") or ""), "stage": st.stage, "status": st.status,
@@ -170,21 +170,29 @@ def build_row(flow: FlowDir, events: List[Dict[str, Any]],
         "over_soft_budget": bool(doc.get("budget_soft_noted")) or soft is not None,
         "soft_usd": soft.get("soft_usd") if soft else None,
     }
+    if human_steps.load(flow).steps_only:  # a steps-only finish: no build, no pull request
+        out["steps_only"] = True
+    return out
 
 
 def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
              now: Optional[datetime] = None) -> Optional[Tuple[str, Dict[str, Any]]]:
     """The inbox item for a flow waiting on the human, as (kind, dict); None for any other status.
 
-    kind is 'questions' (waiting_human), 'merge_gates' (merge_gate) or 'stops' (stopped, or a `running` flow
+    kind is 'human_steps' (a waiting_human flow parked on its steps, or whose steps panel waits), 'questions'
+    (waiting_human), 'merge_gates' (merge_gate) or 'stops' (stopped, or a `running` flow
     whose driver died: see `dead_driver`; `now`, default the current time, dates that rule's grace period).
-    A merge gate carries the shipped head (None unless it looks like a commit sha). A stop carries
+    A merge gate carries the shipped head (None unless it looks like a commit sha) and its steps view, which is
+    None when it has no steps. A stop carries
     its blocked record and the worktree's uncommitted files, read with git.
     Read-only: never writes under the flow home.
     """
     base = {"flow": row["name"], "repo": row["repo"], "issue": row["issue"], "title": row["title"],
             "stage": row["stage"]}
     if row["status"] == "waiting_human":
+        book = human_steps.load(flow)
+        if book.parked is not None or book.proposal is not None:
+            return ("human_steps", _steps_item(flow, row, events, base))
         batch = questions.open_batch(flow)
         item: Dict[str, Any] = dict(base)
         if batch is None:
@@ -213,7 +221,8 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
                     last_answer=last_human_answer(events, gate_at) if gate_at else "",
                     created=row["created"],
                     see="%s gate %d" % (DRIVER, row["issue"]),
-                    head=head if isinstance(head, str) and _HEAD_RE.fullmatch(head) else None)
+                    head=head if isinstance(head, str) and _HEAD_RE.fullmatch(head) else None,
+                    steps=human_steps.view(flow))
         return ("merge_gates", item)
     if row["status"] == "stopped":
         stop = record.read_stop(flow) or {}
@@ -268,6 +277,17 @@ def recheck_view(rec: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
     return {"at": str(rec.get("at") or ""), "ok": bool(rec.get("ok")), "summary": recheck.summary(rec),
             "first_errors": [str(e) for e in rec.get("first_errors") or []], "tree": str(rec.get("tree") or ""), "changed": bool(rec.get("changed")),
             "output": str(rec.get("output") or ""), "command": str(rec.get("command") or "")}
+
+
+def _steps_item(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
+                base: Dict[str, Any]) -> Dict[str, Any]:
+    """The inbox item for a flow waiting on the human's steps: the steps view (steps, panel question and the open
+    gate) and the time it was parked. The view never holds a pasted result."""
+    book = human_steps.load(flow)
+    item: Dict[str, Any] = dict(base)
+    item.update(since=last_ts(events, "park") or row["last_activity"], steps=human_steps.view(flow) or {},
+                gate=book.parked or "", cards=[], markdown="", note="", last_answer="", answered_at="")
+    return item
 
 
 def _dead_driver_item(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]], base: Dict[str, Any],
@@ -385,7 +405,7 @@ def _failed_read(flow: FlowDir, events: List[Dict[str, Any]]) -> str:
     return "its question, stop or ship records"
 
 
-_SECTION_KIND = {"questions": "question", "merge_gates": "merge_gate", "stops": "stop"}
+_SECTION_KIND = {"questions": "question", "merge_gates": "merge_gate", "stops": "stop", "human_steps": "human_steps"}
 
 
 def _waiting_secs(item: Mapping[str, Any], moment: datetime) -> float:
@@ -409,8 +429,9 @@ def collect(repo: Optional[str], now: Optional[datetime] = None, *,
     waiting_q: List[Dict[str, Any]] = []
     gates: List[Dict[str, Any]] = []
     stops: List[Dict[str, Any]] = []
+    steps_waiting: List[Dict[str, Any]] = []
     alerts: List[Dict[str, Any]] = []
-    groups = {"questions": waiting_q, "merge_gates": gates, "stops": stops}
+    groups = {"questions": waiting_q, "merge_gates": gates, "stops": stops, "human_steps": steps_waiting}
     today_cost = 0.0
     today_flows = 0
     for flow in FlowDir.all(repo):
@@ -461,9 +482,13 @@ def collect(repo: Optional[str], now: Optional[datetime] = None, *,
         group.sort(key=lambda r: score.order_key(
             int(r["score"]), kind, len(r.get("cards") or []) if kind == "question" else 0, _waiting_secs(r, moment)))
     return {"generated": moment.isoformat(), "repo": repo, "flows": flows, "questions": waiting_q,
-            "merge_gates": gates, "stops": stops, "alerts": alerts, "main_red": mainsweep.red_lines(repo),
+            "merge_gates": gates, "stops": stops, "human_steps": steps_waiting, "alerts": alerts,
+            "main_red": mainsweep.red_lines(repo),
             "hidden_repos": sorted(hidden),
             "today": {"date": today, "cost_usd": round(today_cost, 4), "flows": today_flows}}
+
+
+_WHEN_LABEL = {"before_build": "before the build", "before_merge": "before the merge"}
 
 
 def _held_label(held: Mapping[str, Any], waiting: bool) -> str:
@@ -574,9 +599,10 @@ def render(data: Dict[str, Any]) -> str:
     if red:  # a red regression sweep of the default branch (#792): loud, above everything else
         out += ["DEFAULT BRANCH RED (%d)" % len(red)] + ["  " + line for line in red] + [""]
     qs, gates, stops = data["questions"], data["merge_gates"], data["stops"]
+    steps_waiting = data.get("human_steps") or []
     hidden = data.get("hidden_repos") or []
     hidden_line = ("Hidden in Tower, not listed: %s. Use --repo NAME to see one." % ", ".join(hidden)) if hidden else ""
-    if not (qs or gates or stops):
+    if not (qs or gates or stops or steps_waiting):
         out.append("Nothing is waiting for you.")
         if hidden_line:
             out += ["", hidden_line]
@@ -593,6 +619,22 @@ def render(data: Dict[str, Any]) -> str:
         out.append("Answer with: %s answer %d   (your words on stdin, or `<card id>: <option id>` lines)"
                    % (DRIVER, q["issue"]))
     if not qs:
+        out.append("  (none)")
+    out += ["", "YOUR STEPS (%d)" % len(steps_waiting)]
+    for s in steps_waiting:
+        view = s.get("steps") or {}
+        out.append("  #%s %s (waiting since %s, score %s)" % (s["issue"], s["title"], s["since"][:19],
+                                                              s.get("score", 0)))
+        out.append("    %d of %d done" % (int(view.get("done") or 0), int(view.get("total") or 0)))
+        for step in view.get("steps") or []:
+            if step.get("status") == "open":
+                out.append("    [ ] %s (%s)" % (step.get("text"), _WHEN_LABEL.get(step.get("when"), step.get("when"))))
+                out.append("        done: %s step done %s %s   (paste the result on stdin)"
+                           % (DRIVER, s["issue"], step.get("id")))
+        if view.get("proposal") is not None:
+            out.append("    confirm what to build: %s step confirm %s --build build|steps_only|dont_build"
+                       % (DRIVER, s["issue"]))
+    if not steps_waiting:
         out.append("  (none)")
     out += ["", "MERGE GATES (%d)" % len(gates)]
     for g in gates:
