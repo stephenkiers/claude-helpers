@@ -23,6 +23,7 @@ export interface NeedItem {
 const KIND_RANK: Record<NeedItem["kind"], number> = {
   merge_gate: 0,
   question: 1,
+  human_steps: 1,
   stop: 2,
   information: 3,
 };
@@ -61,7 +62,7 @@ export function allNeeds(snapshot: Snapshot): NeedItem[] {
       put({
         repo,
         issue: t.issue,
-        kind: KEY_OF_KIND[kind],
+        kind: kind === "your_steps" ? "human_steps" : KEY_OF_KIND[kind],
         priority: t.priority,
         title: t.title,
       });
@@ -78,6 +79,12 @@ export function allNeeds(snapshot: Snapshot): NeedItem[] {
       title: e.title,
     });
   }
+  // A ticket whose waiting is its human steps keeps the kind human_steps, so saving a step is no new need.
+  const stepIssues = new Set(
+    (snapshot.needs.entries ?? snapshot.needs.top)
+      .filter((e) => e.kind === "human_steps")
+      .map((e) => `${e.repo}#${e.issue}`),
+  );
   const index = ticketIndex(snapshot);
   for (const [repo, rows] of Object.entries(snapshot.flows)) {
     for (const r of rows) {
@@ -86,10 +93,17 @@ export function allNeeds(snapshot: Snapshot): NeedItem[] {
       const kind = needsYouKind(undefined, r);
       if (!kind) continue;
       const ticket = index.get(ticketKey(repo, r.issue));
+      const stepsWait =
+        r.status === "waiting_human" &&
+        (ticket?.needs_you_kind === "your_steps" ||
+          stepIssues.has(`${repo}#${r.issue}`));
       put({
         repo,
         issue: r.issue,
-        kind: KEY_OF_KIND[kind],
+        kind:
+          stepsWait || kind === "your_steps"
+            ? "human_steps"
+            : KEY_OF_KIND[kind],
         priority: ticket?.priority ?? r.priority ?? PRIORITY_DEFAULT,
         title: r.title,
       });

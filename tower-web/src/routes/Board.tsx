@@ -15,6 +15,7 @@ import { matchesQuery, type SearchFields } from "../search";
 import { ticketIndex, ticketKey } from "../ticketRef";
 import { needsYouKind } from "../ticketStatus";
 import {
+  type HumanStepsView,
   isNotFit,
   isReadable,
   type ReadableFlowRow,
@@ -40,10 +41,31 @@ const COLUMNS = [
 ] as const;
 const COLUMN_LABEL: Record<string, string> = { needs_action: "Needs action" };
 const DAY = 86400;
-/** Whether the ticket waits on the human, by the server's needs_you ("Needs me only"). */
-const waitsOnHuman = (i: BoardItem) => i.needsYou !== null;
+/**
+ * Whether the ticket waits on the human ("Needs me only"): by the server's needs_you, or open human steps.
+ * A held ticket's steps do not count: it waits on the hold.
+ */
+const waitsOnHuman = (i: BoardItem) =>
+  i.needsYou !== null ||
+  ((i.steps?.open ?? 0) > 0 && (i.held?.length ?? 0) === 0);
 
-/** The pinned column: every ticket waiting on the human (question, merge gate or stop). */
+/** The human-steps view of a flow, from its needs entry (kind human_steps or a merge gate with steps). */
+function stepsOf(
+  snap: Snapshot,
+  repo: string,
+  issue: number,
+  flow: string,
+): HumanStepsView | null {
+  const list = snap.needs.entries ?? snap.needs.top;
+  return (
+    list.find(
+      (e) =>
+        e.repo === repo && e.issue === issue && e.flow === flow && e.steps,
+    )?.steps ?? null
+  );
+}
+
+/** The pinned column: every ticket waiting on the human (question, merge gate, steps or stop). */
 const columnOf = (i: BoardItem) => (waitsOnHuman(i) ? "needs_action" : i.stage);
 
 /** The epic issue an epic label names ("#100 Walls"), or null when it names none. */
@@ -157,6 +179,7 @@ function buildItems(snap: Snapshot): BoardItem[] {
         shutdownSkip: r.shutdown_skip,
         stopCls,
         suitability: r.suitability ?? null,
+        steps: stepsOf(snap, rrepo, r.issue, r.name),
         // Only the owner card of an issue the row flags takes the row's kind; its sibling flows do not.
         needsYou:
           owners.has(ticketKey(rrepo, r.issue)) &&

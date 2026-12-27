@@ -64,6 +64,13 @@ export function TicketHeader(props: {
     summary = `${n} question${n === 1 ? "" : "s"} · ${waiting}`;
   } else if (entry.kind === "merge_gate") {
     summary = `merge gate · ${waiting}`;
+  } else if (entry.kind === "human_steps") {
+    // The steps' own wording: "your turn", not the question wording.
+    const s = entry.steps;
+    const left = s
+      ? `${s.total} ${s.total === 1 ? "thing" : "things"} for you to do, ${s.done} done`
+      : "";
+    summary = `your turn${left ? ` · ${left}` : ""} · ${waiting}`;
   } else if (entry.kind === "stop") {
     summary = `stopped · ${waiting}`;
   }

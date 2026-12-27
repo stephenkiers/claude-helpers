@@ -53,7 +53,11 @@ function otherTickets(
 function otherFields(repo: string, row: TicketRowData): SearchFields {
   // The same words the entry rows use (kind:question, status:stopped ...), so the search means one thing.
   const needs = needsYouKind(row);
-  const kind = needs ? KEY_OF_KIND[needs] : null;
+  const kind = !needs
+    ? null
+    : needs === "your_steps"
+      ? "human_steps"
+      : KEY_OF_KIND[needs];
   return {
     issue: row.issue,
     title: row.title,
@@ -61,7 +65,7 @@ function otherFields(repo: string, row: TicketRowData): SearchFields {
     repo,
     epic: row.epic ?? null,
     kind,
-    status: kind && kind !== "information" ? ENTRY_STATUS[kind] : null,
+    status: kind && kind !== "information" ? entryStatus(kind) : null,
     reason: null,
   };
 }
@@ -82,6 +86,11 @@ function worktreeOf(snapshot: Snapshot, e: NeedsEntry): string | null {
   return rows.find((r) => r.name === e.flow)?.worktree ?? null;
 }
 
+/** The `status:` word of an entry kind; a ticket on its human steps is a waiting_human flow. */
+function entryStatus(kind: NeedsEntry["kind"]): string {
+  return kind === "human_steps" ? "waiting_human" : ENTRY_STATUS[kind];
+}
+
 function needsFields(e: NeedsEntry): SearchFields {
   return {
     issue: e.issue,
@@ -90,7 +99,7 @@ function needsFields(e: NeedsEntry): SearchFields {
     repo: e.repo,
     epic: e.epic ?? null,
     kind: e.kind,
-    status: ENTRY_STATUS[e.kind],
+    status: entryStatus(e.kind),
     reason: e.reason,
   };
 }

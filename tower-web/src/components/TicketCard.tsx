@@ -3,6 +3,7 @@ import { needsYouLabel } from "../ticketStatus";
 import { formatDuration } from "../time";
 import {
   type Hold,
+  type HumanStepsView,
   isNotFit,
   isPlacedHold,
   type NeedsYouKind,
@@ -48,6 +49,8 @@ export interface BoardItem {
   needsYou: NeedsYouKind | null;
   /** Set on a ticket flow3 should not run (a not_fit stop); shown neutrally, not as stopped. */
   suitability?: Suitability | null;
+  /** The ticket's human steps, when it has any (from its needs entry). Done and dropped count as finished. */
+  steps?: HumanStepsView | null;
 }
 
 export function TicketCard({
@@ -75,6 +78,12 @@ export function TicketCard({
   );
   const done = item.stage === "done" || item.status === "done";
   const needs = item.needsYou;
+  const waiting = needs !== null && needs !== "information";
+  // Open steps show even without a needs kind, except on a held ticket: that one waits on the hold.
+  const steps =
+    item.steps && (waiting || (item.steps.open > 0 && !held))
+      ? item.steps
+      : null;
   // A launch failure with no flow reads "launch failed" alone.
   const launchFailed = item.flow === null && item.status === "launch_failed";
   const card = (
@@ -135,14 +144,20 @@ export function TicketCard({
             not for flow3
           </span>
         ) : null}
-        {needs !== null && needs !== "information" && !isNotFit(item) ? (
+        {(steps || waiting) && !isNotFit(item) ? (
           <span
             data-testid={`need-${id}`}
-            className={`rounded px-1 ${needs === "problem" ? "bg-amber-100 text-amber-800" : "bg-blue-100 text-blue-800"}`}
+            className={`rounded px-1 ${needs === "problem" && !steps ? "bg-amber-100 text-amber-800" : "bg-blue-100 text-blue-800"}`}
           >
-            {launchFailed
-              ? needsYouLabel(needs, true)
-              : `${needsYouLabel(needs)} · ${item.stage.replace("_", " ")}`}
+            {launchFailed && !steps
+              ? needsYouLabel("problem", true)
+              : `${
+                  steps
+                    ? `your turn (${steps.done + steps.dropped}/${steps.total})`
+                    : needs === null || needs === "your_steps"
+                      ? "your turn"
+                      : needsYouLabel(needs)
+                } · ${item.stage.replace("_", " ")}`}
           </span>
         ) : null}
         {item.stale ? (
