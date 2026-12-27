@@ -24,7 +24,7 @@ from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from scripts.flow3 import awake, detach, driver as driver_mod, engine, epic, hold, inbox, record, repoconfig, voice
 from scripts.flow3 import mainsweep, mustdo, principles, questions, scratch, ticket_metrics, tickets, tower_view, watch
-from scripts.flow3 import agents, shutdown, suitability
+from scripts.flow3 import agents, recheck, shutdown, suitability
 from scripts.flow3 import profile as profile_mod
 from scripts.flow3 import stages as stages_mod
 from scripts.flow3.engine import FlowBusy
@@ -331,6 +331,11 @@ def _parser() -> argparse.ArgumentParser:
     _common(p)
     p = sub.add_parser("stop-screen", help="show why a flow stopped")
     p.add_argument("issue", type=int)
+    _common(p)
+    p = sub.add_parser("recheck", help="run a stopped flow's fast check again and record the result on its stop; "
+                                       "no model call, never resumes")
+    p.add_argument("issue", type=int)
+    p.add_argument("--detach", action="store_true", help="run it in the background")
     _common(p)
     p = sub.add_parser("abandon", help="put a stopped flow away so it leaves status and the inbox")
     p.add_argument("issue", type=int)
@@ -2223,6 +2228,32 @@ def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
 ABANDONED_DIR = "_abandoned"
 
 
+def cmd_recheck(args: Any) -> int:
+    """
+    Run a stopped flow's fast check again (#1398). Refused for a flow that is not stopped, has no worktree, or is held
+    (as `resume` is). Under the run lock it runs `check.fast` in the worktree through the check queue, records the
+    result on the flow (see recheck.py) and prints it. No model call; the flow is not resumed and its stop is unchanged.
+    --detach checks the refusals here, then runs the check in a background child that logs to recheck.log.
+    """
+    flow = _find(args, args.issue)
+    _refuse_if_held(str(flow.get("repo")), int(args.issue))
+    try:
+        recheck.refuse_unless_ready(flow)
+        if args.detach:
+            log_path = flow.path / "recheck.log"
+            pid = detach.launch_detached(["recheck", str(args.issue), "--repo", str(flow.get("repo"))], log_path)
+            print("%s: rechecking in the background (pid %d). Log: %s. The result shows on the stop's card."
+                  % (flow.name, pid, log_path))
+            return 0
+        rec = recheck.run(flow)
+    except recheck.RecheckRefused as exc:
+        raise CliError(str(exc)) from None
+    except recheck.RecheckBusy as exc:
+        raise FlowBusy(str(exc)) from None
+    print(recheck.describe(rec))
+    return 0
+
+
 def cmd_abandon(args: Any) -> int:
     """
     Put a stopped flow away. Its directory is moved, whole, to `<flow home>/_abandoned/<repo>/`, so it
@@ -2808,6 +2839,8 @@ def main(argv: Optional[List[str]] = None,
             return cmd_run_anyway(args)
         if cmd == "remove":
             return cmd_remove(args)
+        if cmd == "recheck":
+            return cmd_recheck(args)
         if cmd == "wait":
             return cmd_wait(args)
         if cmd == "stop-screen":

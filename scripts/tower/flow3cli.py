@@ -85,6 +85,15 @@ class Gateway:
         """`flow3 abandon`: put a stopped flow away (Tower's confirmed Put away, #1394). flow3 refuses any other."""
         return self._go(["abandon", str(issue), "--repo", repo])
 
+    def recheck(self, repo: str, issue: int) -> Dict[str, Any]:
+        """A detached `flow3 recheck`: run a stopped flow's fast check again, no model call, no resume (#1398).
+        flow3 refuses a flow that is not stopped, has no worktree or is held."""
+        return self._go(["recheck", str(issue), "--repo", repo, "--detach"])
+
+    def say(self, repo: str, issue: int, text: str) -> Dict[str, Any]:
+        """`flow3 say`: give one flow a direction that binds its later steps (the text goes on stdin)."""
+        return self._go(["say", str(issue), "--repo", repo], stdin_bytes=text.encode("utf-8"))
+
     def commit_resume(self, repo: str, issue: int, priority: Optional[int] = None) -> Dict[str, Any]:
         return self._go(["resume", repo, str(issue), "--commit", "--detach"],
                         env_extra=self._prio(priority))

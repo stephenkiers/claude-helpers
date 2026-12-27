@@ -390,21 +390,28 @@ class _Stage:
         if "edit_range" not in d:
             unit = {"id": EDITS_UNIT, "title": "Edit existing tests as the plan says", "files": files,
                     "steps": ["%s: %s" % (e["file"], e.get("why")) for e in wanted], "acceptance": []}
-            if "edit_base" not in d:
-                # Saved before the call: a stop that leaves the call's partial edit committed must not move
-                # the base to after that edit, or a re-entry would never judge it.
-                d["edit_base"] = gitops.head_sha(wt)
-            d["edit_scope"] = scope
-            self.save()
-            pre = str(d["edit_base"])
-            spec = work.worker_spec(ctx, "implementer", _unit_prompt(ctx, self.plan, unit), EDITS_UNIT)
-            result = heal.write_call(ctx, spec, work.allowed_with_released(ctx, files, role="implementer"), work.protected_paths(ctx, role="implementer"),
-                                     "flow3 #%d: edit existing tests" % ctx.issue,
-                                     done_when=lambda: work.unit_files_touched(ctx, files, pre))
-            if work.needs_answers(result):
-                raise FlowStop("implement", "the implementer asked questions while editing existing tests",
-                               evidence=json.dumps((result.output or {}).get("questions"))[:500])
-            d["edit_range"] = [pre, gitops.head_sha(wt)]
+            if d.get("edit_questions"):
+                # #1397: the implementer's questions were put to the human as cards; resume it with the answers.
+                if self._edit_answers(files):
+                    return True
+            else:
+                if "edit_base" not in d:
+                    # Saved before the call: a stop that leaves the call's partial edit committed must not move
+                    # the base to after that edit, or a re-entry would never judge it.
+                    d["edit_base"] = gitops.head_sha(wt)
+                d["edit_scope"] = scope
+                self.save()
+                pre = str(d["edit_base"])
+                prompt = _unit_prompt(ctx, self.plan, unit)
+                spec = work.worker_spec(ctx, "implementer", prompt, EDITS_UNIT)
+                result = heal.write_call(ctx, spec, work.allowed_with_released(ctx, files, role="implementer"),
+                                         work.protected_paths(ctx, role="implementer"),
+                                         "flow3 #%d: edit existing tests" % ctx.issue,
+                                         done_when=lambda: work.unit_files_touched(ctx, files, pre))
+                if work.needs_answers(result) and self._edit_cards(files, prompt, result):
+                    return True
+            d.pop("edit_questions", None)
+            d["edit_range"] = [str(d["edit_base"]), gitops.head_sha(wt)]
             self.save()
         pre, post = d["edit_range"]
         if pre == post:
@@ -604,6 +611,61 @@ class _Stage:
                            evidence="Make the change to %s by hand in the worktree %s and commit it there, %s."
                                     % (listed, wt, again))
         return changed
+
+    def _edit_cards(self, files: List[str], prompt: str, result: CallResult) -> bool:
+        """
+        #1397: the implementer asked questions while editing existing tests. Each becomes an ordinary card
+        (its own options, recommendation and consequences); a question settled without a human is answered at
+        once. True when the stage parked for the human. More than MAX_QUESTION_ROUNDS rounds is the old stop.
+        """
+        ctx, d = self.ctx, self.d
+        while work.needs_answers(result):
+            pend = d.setdefault("edit_questions", {"asked": 0})
+            pend["asked"] = int(pend.get("asked") or 0) + 1
+            if pend["asked"] > MAX_QUESTION_ROUNDS:
+                d.pop("edit_questions", None)
+                self.save()
+                raise FlowStop("implement", "the implementer asked questions while editing existing tests",
+                               evidence=json.dumps((result.output or {}).get("questions"))[:500],
+                               tried=["answered %d rounds of questions" % (pend["asked"] - 1)])
+            pend["session"] = result.session_id
+            pend["prompt"] = prompt
+            self.save()
+            qs = [q for q in (result.output or {}).get("questions") or [] if isinstance(q, dict)]
+            message = "flow3 #%d: edit existing tests" % ctx.issue
+            auto, cards = questions.resolve(
+                ctx, STAGE, qs, owner={"unit": EDITS_UNIT, "files": list(files),
+                                       "unit_ids": [str(x["id"]) for x in ordered_units(self.plan)]},
+                propose=True,
+                repair=worker_repair(ctx, "implementer", result.session_id, prompt, list(files), message,
+                                     "implement-edits-repair"))
+            if cards:
+                self.park("waiting_edit_questions")
+                return True
+            result = self._resume_edits(files, questions.answers_for_prompt(auto))
+        return False
+
+    def _edit_answers(self, files: List[str]) -> bool:
+        """Resume the implementer with the answers to its existing-test questions. True when it parked again."""
+        ctx = self.ctx
+        check_revisit(STAGE, questions.peek_answers(ctx, STAGE))
+        answers = questions.take_answers(ctx, STAGE)
+        result = self._resume_edits(files, questions.answers_for_prompt(answers))
+        return self._edit_cards(files, str(self.d["edit_questions"].get("prompt") or ""), result)
+
+    def _resume_edits(self, files: List[str], answers_text: str) -> CallResult:
+        ctx, d = self.ctx, self.d
+        pend = d["edit_questions"]
+        pre = str(d["edit_base"])
+        try:
+            return work.resume_worker(ctx, "implementer", pend.get("session"), str(pend.get("prompt") or ""),
+                                      answers_text, files, "flow3 #%d: edit existing tests" % ctx.issue,
+                                      "edits-answers", done_when=lambda: work.unit_files_touched(ctx, files, pre))
+        except heal.Blocked:
+            # The answers are spent; a re-entry after this block runs the edit call afresh, as before #1397.
+            d.pop("edit_questions", None)
+            self.save()
+            raise
 
     def _owe(self, text: str) -> None:
         """A hand edit the flow did not stop for, listed in the step record at the merge gate."""

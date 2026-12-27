@@ -527,6 +527,11 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   finished question, merge gate or dead driver cannot be abandoned; the group says why and shows a
   `merged-elsewhere` command to copy. `GET /api/snapshot` carries these entries in `needs.finished` and their
   count in `counts.needs_finished`.
+- **Waiting on another ticket.** A stop of class `dependency` waits on another ticket, not on you (#1397): it
+  is not a row in Needs you and is not counted, but is listed in a collapsed **Waiting on another ticket** group
+  under the list, naming the ticket that would unblock it ("Waits on #N, which is not merged yet"). It has the
+  same confirmed **Put away**. `GET /api/snapshot` carries these entries in `needs.waiting` (each with
+  `waiting_on`, the blocking issue or null) and their count in `counts.needs_waiting`.
 - **Readable stops.** A stop card (in Needs you and on the flow page) leads with plain wording: a headline,
   what happened, a recommended next step and the choices you have (#1396). The wording comes from
   `scripts/flow3/stop_copy.py`, one entry per stop class plus `driver-died`, worked out when the stop is read, so
@@ -534,6 +539,16 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   reason, worktree, last refused attempt and evidence are under a collapsed **Details**. A class with no wording
   gets the generic headline "This ticket stopped". The field is `copy` on the stop's Needs you entry and on
   `stop` in the flow detail.
+- **Ways forward.** Under its resume buttons, every stop card in Needs you offers (#1398):
+  **Recheck**, which runs `flow3 recheck` (the fast check again in the worktree, no model call, no resume) and then
+  shows "passes now, ready to resume" or "still failing" with the first errors; **Resume with a note**, which
+  saves your note with `flow3 say` (a direction that binds every later step) and then resumes, and does not
+  resume if the note could not be saved; **Copy a Claude prompt**, a prompt with the stop's facts, the worktree, the
+  flow folder with its logs and the last recheck's errors, which asks for a fix and a commit but no resume, merge or
+  push; and the confirmed **Put away**. Recheck and Resume with a note are not offered for a dead driver or a held
+  stop; a held ticket is refused by the orchestrator before its note is saved, as `resume` is. In dry run both only
+  record the flow3 command. The Needs you entry carries `recheck` (the last result for this stop, or null) and
+  `flow_dir`.
 - **Out of date.** A stop whose worktree has commits after the HEAD recorded when it stopped says so at the top
   of its card: "The code has changed since this stopped: N new commits" (#1395). The count is
   `git rev-list --count <stopped head>..HEAD` in the flow's worktree; when stop.json has no usable head, it

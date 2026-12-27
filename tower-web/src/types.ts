@@ -9,6 +9,8 @@ export type CommandKind =
   | "commit_resume"
   | "commit_release_resume"
   | "abandon"
+  | "recheck"
+  | "resume_note"
   | "add"
   | "close_epic"
   | "set_priority"
@@ -254,6 +256,12 @@ export interface NeedsEntry {
   group?: NeedsGroup;
   /** Why an entry is finished or waiting, in plain words. */
   group_why?: string;
+  /** For a waiting entry: the ticket that would unblock it, or null when the stop names none (#1397). */
+  waiting_on?: number | null;
+  /** The last `flow3 recheck` run against this stop, or null when none (#1398). */
+  recheck?: RecheckResult | null;
+  /** The flow's folder under the flow home (its logs), for a stop entry (#1398). */
+  flow_dir?: string | null;
   /** Whether Put away (flow3 abandon) can stop this flow; if not, why and the command to copy instead. */
   put_away?: PutAway;
 }
@@ -417,6 +425,10 @@ export interface CommandPayloads {
   commit_resume: { issue: number };
   commit_release_resume: { issue: number };
   abandon: { issue: number };
+  /** Run a stopped flow's fast check again; no model call, never resumes (#1398). */
+  recheck: { issue: number };
+  /** Save a direction (`flow3 say`), then resume (#1398). */
+  resume_note: { issue: number; text: string };
   add: {
     issue: number;
     title: string;
@@ -873,6 +885,18 @@ export interface CheckLimit {
 
 /** GET /api/flow: scripts/tower/reader.py `flow_detail` plus the server's priority, epic and head. */
 /** scripts/flow3/stop_copy.py `describe`: what a stop card says, in plain English. */
+/** A `flow3 recheck` result for the current stop (#1398). */
+export interface RecheckResult {
+  at: string;
+  ok: boolean;
+  /** "passes now, ready to resume" or "still failing" (with "(the check timed out)" when it did). */
+  summary: string;
+  first_errors: string[];
+  tree: string;
+  output: string;
+  command: string;
+}
+
 export interface StopCopy {
   headline: string;
   what_happened: string;

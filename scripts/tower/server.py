@@ -502,6 +502,7 @@ class TowerApp:
             "needs_top": len(queue.get("top") or []),
             "needs_rest": sum(n for kinds in rest.values() for n in kinds.values()),
             "needs_finished": len(queue.get("finished") or []),
+            "needs_waiting": len(queue.get("waiting") or []),
             "stale": sum(1 for rs in flows.values() for r in rs if r.get("stale")),
         }
         paused: Dict[str, bool] = {}

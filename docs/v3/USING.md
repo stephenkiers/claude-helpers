@@ -929,6 +929,14 @@ with the worker's reason. A second block in that attempt is a stop. A block nami
 source files parks one card `blocked-other-files` with the same three options. A protected file, a test that
 is not a spec test, or a file that does not exist still stops as before.
 
+When the implementer asks questions while it edits existing tests (the plan's `existing_test_edits`), the driver
+does not stop (#1397): each question is an ordinary card with the implementer's own options, recommendation and
+consequences, and on resume the implementer continues with your answers, then the edits are judged as usual.
+After three rounds of questions it is the old stop, "the implementer asked questions while editing existing
+tests". Other stops that ask for a decision (uncommitted changes, a protected path, a spend ceiling) are still
+stops: answering them as cards could commit, widen what an agent may edit, or raise spending without a plain
+option saying so.
+
 A driver that dies without recording a stop (killed, crashed, the machine slept) leaves its flow `running`, and
 `status` prints `running (no live process: resume it)`. Once no process holds the run lock and the flow's last
 event (or, with none, its creation) is more than 300 seconds old, the inbox lists it under stops with class
@@ -979,6 +987,16 @@ command that restores them first; `--commit` stays available.
   files). If git cannot say whether one is in progress, it is refused too.
 - It is refused when the PR is already merged, and on a done or parked (waiting for a human) flow. Refusals
   print `resume refused: ...` to stderr and exit 1.
+
+`recheck <issue> [--detach]` runs a stopped flow's fast check (`check.fast`) again in its worktree, to see whether
+a fix made by hand, or a flaky check, has cleared the stop (#1398). It takes the flow's run lock and waits in the
+same check queue as every flow3 check. It makes no model call, never resumes the flow and never changes its status
+or stop class. The result (pass or fail, the tree checked, the output path and the first error lines) is kept in
+the flow's working data under `recheck`, logged as a `recheck` event, and printed: "passes now, ready to resume"
+or "still failing" with the first errors. The inbox and Tower show it on the stop's card while it belongs to that
+stop; a later stop makes it stale. It is refused, like `resume`, for a held ticket, a flow that is not stopped, a
+flow whose worktree is gone, and a flow whose run lock is held (busy). `--detach` checks those refusals, then runs
+the check in the background and logs to `recheck.log` in the flow folder.
 
 `abandon <issue>` puts a stopped flow away when you will not resume it. Its record is moved, whole, to
 `_abandoned/` under the flow home, so it leaves `status` and the inbox. Nothing is deleted. The ticket's worktree
