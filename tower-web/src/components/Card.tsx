@@ -406,7 +406,7 @@ export function Card(props: {
         <ul className="text-sm italic text-slate-600">
           {card.similar.map((s) => (
             <li key={s.key}>
-              {formatDay(s.ts)}:{s.question ?? ""} {s.answer_text ?? s.reason ?? ""}
+              {formatDay(s.ts)}: {s.question ?? ""} {s.answer_text ?? s.reason ?? ""}
             </li>
           ))}
         </ul>
