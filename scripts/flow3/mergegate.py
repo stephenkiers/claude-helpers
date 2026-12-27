@@ -14,8 +14,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-from scripts.flow3 import (checks, config, finding_dedupe, finding_summary, gate_checks, gitops, heal, mainsweep,
-                           mustdo, north_star, panel_decided, record, repoconfig, ticket_metrics)
+from scripts.flow3 import (checks, config, finding_dedupe, finding_summary, gate_checks, gitops, heal, human_steps,
+                           mainsweep, mustdo, north_star, panel_decided, record, repoconfig, ticket_metrics)
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import BaseMoved, ProviderError
 from scripts.flow3.types import FlowStop, StageResult
@@ -536,8 +536,45 @@ def _approve_head(ctx: Ctx) -> None:
         ctx.flow.set_data("merge_expect", {"head": gitops.head_sha(ctx.worktree)})
 
 
+class _StepsOpen(Exception):
+    """Raised inside the merge line when a before-merge human step is open. run turns it into a stage result."""
+
+
+def _steps_gate(ctx: Ctx) -> None:
+    """
+    Read the issue again, sync its checklist, and park on the before-merge gate. Raises _StepsOpen when any step is
+    open. A failed issue read or a corrupt record stops the merge as a resumable environment stop.
+    """
+    try:
+        issue = ctx.provider.get_issue(ctx.issue)
+    except Exception as exc:
+        raise FlowStop("environment", "could not check the checklist: issue #%d could not be read (%s); nothing was "
+                       "merged" % (ctx.issue, exc), tried=["read issue #%d from the provider" % ctx.issue])
+    try:
+        human_steps.sync(ctx.flow, issue)
+        blocks = human_steps.enter_gate(ctx.flow, "before_merge")
+    except human_steps.StepError as exc:
+        raise FlowStop("environment", "the human steps record for this ticket is corrupt, so no gate can pass: %s"
+                       % exc, tried=["read the human steps record"])
+    if blocks:
+        record.journal(ctx.flow, "Merge is off: %d step(s) left for you: %s." % (
+            len(blocks), "; ".join(s.text for s in blocks)))
+        raise _StepsOpen()
+
+
+def _clear_merge_passed(ctx: Ctx) -> None:
+    """A merge attempt that did not end in a merge re-opens the before-merge gate, so a step can be reopened."""
+    def apply(doc: Dict[str, Any]) -> None:
+        data = doc.get("data")
+        rec = data.get(human_steps.KEY) if isinstance(data, dict) else None
+        if isinstance(rec, dict) and "before_merge" in (rec.get("passed") or []):
+            rec["passed"] = [g for g in rec["passed"] if g != "before_merge"]
+    ctx.flow.update(apply)
+
+
 def _merge_locked(ctx: Ctx) -> Optional[Dict[str, Any]]:
     """Merge the PR. None means nothing was merged because the branch left the approved head."""
+    _steps_gate(ctx)
     wt = ctx.worktree
     branch = str(ctx.flow.get("branch"))
     ship = ctx.flow.data("ship")
@@ -572,6 +609,7 @@ def _merge_locked(ctx: Ctx) -> Optional[Dict[str, Any]]:
         if _base_moved(ctx):  # moved during the check
             record.journal(ctx.flow, "Merge attempt %d: base moved during the check; going round again." % attempts)
             continue
+        _steps_gate(ctx)  # a step added or ticked since the start of this attempt still holds the merge
         if _merge_once(ctx, pr, branch, head, title):
             return {"attempts": attempts, "head": head}
         record.journal(ctx.flow, "Merge attempt %d: the provider reported base moved; going round again." % attempts)
@@ -651,8 +689,16 @@ def run(ctx: Ctx) -> StageResult:
             # The head the gate last judged, not the head now: a hand commit since then must not pass as judged.
             won: Dict[str, Any] = {"attempts": 0, "head": _judged_head(ctx.flow) or gitops.head_sha(wt)}
         else:
-            result = _merge_locked(ctx)
+            try:
+                result = _merge_locked(ctx)
+            except _StepsOpen:
+                _clear_merge_passed(ctx)
+                return StageResult("done", {"human_steps": True})
+            except Exception:
+                _clear_merge_passed(ctx)
+                raise
             if result is None:
+                _clear_merge_passed(ctx)
                 record.journal(ctx.flow, "Not merged: the branch is at %s, not the approved commit. Shipping it "
                                          "again, then asking again." % gitops.head_sha(wt)[:12])
                 return StageResult("done", {"reship": True})
