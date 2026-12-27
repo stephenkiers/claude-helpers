@@ -151,7 +151,13 @@ EXPECTED_GATES = [scored(item("5-merge-gate", 5, "merge", ts(4), see="python3 -m
 EXPECTED_STOPS = [scored(item("6-stopped", 6, "implement", ts(5), cls="runner", reason="the call failed",
                               evidence="exit 1", resume_command="python3 -m scripts.flow3 resume proj 6",
                               stale=False, blocked=None, worktree=None, dirty=[], dirty_protected=[],
-                              git_in_progress="", last_refusal=None, last_answer=""), 242)]
+                              git_in_progress="", last_refusal=None, last_answer="", commits_since=None,
+                              copy={"headline": "A model call failed",
+                                    "what_happened": "A call to the model failed or came back in a form the flow "
+                                                     "could not use, more times than it retries by itself.",
+                                    "recommended": "Resume. This is usually a one-off; if it stops the same way "
+                                                   "again, look at Details.",
+                                    "choices": ["Resume", "Put it away if the work is no longer wanted"]}), 242)]
 
 h = Harness("Flow v3 and Tower parity")
 
