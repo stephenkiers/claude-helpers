@@ -187,6 +187,7 @@ def _not_fit_refusal(flow: FlowDir) -> Optional[str]:
     """A not_fit stop whose verdict was not overridden is refused on resume: only `run-anyway` or `remove` moves it on.
     Read-only. None when the stop is not a not_fit stop, or its record is not judged or declined."""
     from scripts.flow3 import suitability  # imported late: the check imports the model layer
+    from scripts.flow3.inbox import DRIVER  # lazy: inbox imports this module
     state = flow.flow_state()
     if state.status != "stopped" or state.stop is None or state.stop.cls != "not_fit":
         return None
@@ -194,8 +195,8 @@ def _not_fit_refusal(flow: FlowDir) -> Optional[str]:
     if record_now is None or record_now.get("state") not in ("judged", "declined"):
         return None
     number = flow.name.split("-", 1)[0]
-    return ("#%s is not something to run in flow3: run `flow3 run-anyway %s` to build it anyway, or "
-            "`flow3 remove %s` to take it off the queue." % (number, number, number))
+    return ("#%s is not something to run in flow3: run `%s run-anyway %s` to build it anyway, or "
+            "`%s remove %s` to take it off the queue." % (number, DRIVER, number, DRIVER, number))
 
 
 def _dirty_files(flow: FlowDir) -> List[str]:

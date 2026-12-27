@@ -528,9 +528,9 @@ instead of a build. This is the suitability check (ADR-0031), not a fit check.
   investigation or human action. The row shows "Looks like: <kind>" in the expanded block, with "Why:" and
   "Try instead:". A declined ticket shows "You chose not to build this" instead.
 - **Copy prompt**: copies a prompt for continuing the work in Claude outside flow3.
-- **Run anyway**: starts the flow anyway (`flow3 run-anyway <issue> --text-sha SHA`). It is offered only while the
+- **Run anyway**: starts the flow anyway (`python3 -m scripts.flow3 run-anyway <issue> --text-sha SHA`). It is offered only while the
   flow is stopped as `not_fit`, and it uses the hash of the text you saw.
-- **Remove from queue**: drops the row (`flow3 remove <issue>`). Offered only for a stopped `not_fit` flow.
+- **Remove from queue**: drops the row (`python3 -m scripts.flow3 remove <issue>`). Offered only for a stopped `not_fit` flow.
 
 A row stays until you remove it. Tower never removes it automatically, even when the GitHub issue is closed.
 
