@@ -206,7 +206,7 @@ def human_steps_section(flow: FlowDir) -> str:
         return ""
     lines = ["## Human steps", ""]
     for step in steps:
-        bits = [step.status]
+        bits: List[str] = [step.status]
         if step.at:
             bits.append(step.at)
         if step.via:

@@ -162,7 +162,7 @@ def _steps_refusal(flow: FlowDir) -> Optional[str]:
     if book.proposal is not None:
         return ("resume refused: the steps panel is waiting for your answer first (`%s`), then resume."
                 % step_list)
-    open_steps = human_steps.blocking(book.steps, book.parked, steps_only=book.steps_only)
+    open_steps = human_steps.blocking(book.steps, book.parked, steps_only=book.steps_only)  # type: ignore[arg-type]
     return ("resume refused: %s is parked on human steps still open: %s. Finish them (`%s`), then resume."
             % (flow.name, _steps_names(open_steps), step_list))
 

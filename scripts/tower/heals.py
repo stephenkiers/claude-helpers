@@ -487,7 +487,8 @@ def _resume_steps(repo: str, doc: dict[str, Any], items: list[dict[str, Any]], o
         path = _flow_path(repo, item)
         if path is None or not isinstance(issue, int) or not ok(item) or issue in refreshed:
             continue  # a checklist just re-read may have new steps: judged next tick
-        steps = item.get("steps") if isinstance(item.get("steps"), dict) else {}
+        steps_raw = item.get("steps")
+        steps: dict[str, Any] = steps_raw if isinstance(steps_raw, dict) else {}
         if int(steps.get("open") or 0) or steps.get("proposal"):
             continue  # a step still blocks, or the panel waits
         if paused or sent >= room or _held(repo, issue) or _driver_running(path):

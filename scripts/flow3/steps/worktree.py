@@ -68,7 +68,8 @@ def _judgement_of(rec: Dict[str, Any]) -> suitability.Judgement:
     kind = rec.get("ticket_kind")
     return suitability.Judgement(verdict=cast(suitability.Verdict, rec.get("verdict")), ticket_kind=kind if kind else None,
                                  reason=str(rec.get("reason") or ""),
-                                 steps=tuple(str(s) for s in rec.get("steps") or []), cause="")
+                                 steps=tuple(s if isinstance(s, dict) else {"do": str(s), "bring_back": "", "when": "before_build"}
+                                             for s in rec.get("steps") or []), cause="")
 
 
 def _record_of(text_sha: str, j: suitability.Judgement, state: str) -> Dict[str, Any]:

@@ -282,7 +282,7 @@ def _swap(steps: Sequence[Step], new: Step) -> Tuple[Step, ...]:
 
 
 def mark_done(steps: Sequence[Step], step_id: str, result: Optional[str], *, now: str,
-              head: Optional[str] = None, via: str = "person") -> Tuple[Step, ...]:
+              head: Optional[str] = None, via: Literal["person", "claude_session"] = "person") -> Tuple[Step, ...]:
     step = _find(steps, step_id)
     if step.status == "done":
         return tuple(steps)
@@ -547,7 +547,7 @@ def propose(flow: FlowDir, found: Sequence[Dict[str, Any]], *, preselect_build: 
             if not do:
                 continue
             asks = str(f.get("bring_back") or "").strip() or None
-            when = f.get("when") if f.get("when") in WHENS else "before_build"
+            when = str(f.get("when")) if f.get("when") in WHENS else "before_build"
             sid = step_id(do, asks, when)
             if sid in known or sid in seen:
                 continue
@@ -594,7 +594,7 @@ def _passed(book: Book, step: Step) -> bool:
 
 
 def complete(flow: FlowDir, step_id: str, result: Optional[str], *, now: str,
-             head: Optional[str] = None, via: str = "person") -> Book:
+             head: Optional[str] = None, via: Literal["person", "claude_session"] = "person") -> Book:
     def change(book: Book) -> Book:
         step = _find(book.steps, step_id)
         if step.status != "done" and _passed(book, step):

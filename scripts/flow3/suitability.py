@@ -97,7 +97,7 @@ def _step(raw: Any) -> Optional[Tuple[Dict[str, str], bool]]:
     if not do:
         return None
     bring_back = clean_text(str(raw.get("bring_back") or ""), STEP_MAX)
-    when = raw.get("when") if raw.get("when") in WHEN_VALUES else "before_build"
+    when = str(raw.get("when")) if raw.get("when") in WHEN_VALUES else "before_build"
     return {"do": do, "bring_back": bring_back, "when": when}, too_long
 
 
