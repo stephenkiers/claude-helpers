@@ -111,9 +111,10 @@ The command is queued in
 Adding a ticket looks for what it needs, using the checkout recorded for the repo (`control.json`):
 
 - native blocked-by links (GitHub's issue dependencies; links to other repositories are ignored);
-- `Requires: #N`, `Blocked by #N` and `Depends on #N` lines in the issue body (the phrase starts the
+- `Requires: #N`, `Blocked by #N`, `Depends on #N` and `Needs #N` lines in the issue body (the phrase starts the
   line, a list bullet may precede it, the colon is optional, one line may name several issues; lines in
-  code blocks are ignored).
+  code blocks are ignored). The `#N` must follow the phrase directly, so `Needs a decision on #5` is not read
+  as a requirement.
 
 Each open requirement Tower does not hold is listed with its title, and so are its own requirements,
 all the way down. `tower add` asks once for the whole list; `y` or `yes` accepts, anything else (or no
@@ -159,6 +160,13 @@ issue provider, `--epic` needs `--requires`. The web **Add ticket** form does no
 Running it again, or on a ticket Tower already holds, marks that ticket an epic and adds the newly
 found requirements; none are removed.
 
+The epic plan also lists, at most once per sub-issue that is being queued or is still editable, the lines
+starting `Needs`, `After` or `Wait` that mention other sub-issues but were not read as requirements. A `Needs` line is
+listed only when it was not read as a requirement, such as `Needs a decision on #5`. `After` and `Wait` lines are never read as requirements; they only warn. The list is a heuristic warning:
+it does not stop `--yes`. For each listed sub-issue, the plan prints one
+`tower requires` command that keeps its current requirements and adds every listed number. A sub-issue that
+has already launched is pointed to `tower hold` instead, because its requirements can no longer change.
+
 When every requirement is met the epic becomes `ready_to_close` (and goes back to `queued` if one
 stops being met). Its Board card shows **ready to close** and a **Close** button, which sends the
 `close_epic` command: the orchestrator runs `gh issue close` and marks the epic done. Tower never
@@ -190,6 +198,36 @@ A met requirement stays on the row; the board strikes it through.
 
 `--related` lists issues that are related but impose no order. It never affects launching and is not
 part of the cycle check; adding a ticket whose requirements would form a cycle is refused.
+
+`tower add` on a ticket Tower already holds is refused, with a pointer to `tower requires` (see
+"Changing a queued ticket's requirements" below).
+
+### Changing a queued ticket's requirements
+
+```sh
+python3 -m scripts.tower requires 42 --repo alpha --on 40,41
+python3 -m scripts.tower requires 42 --repo alpha --none
+```
+
+`tower requires N --repo R --on A,B` replaces the whole requirement list of ticket N with A and B;
+`--none` clears it. It is not an addition: any requirement left out of the list is dropped. The links
+you type this way carry no `requires_source`. The command prints `#N requires: <old> -> <new>` (`(none)`
+for an empty list, numbers as `#a, #b`), then the command id.
+
+It applies to Tower tickets that are `queued`, `launch_failed` or `ready_to_close`. It is refused, and
+nothing is queued, for:
+
+- a ticket that has launched or is done;
+- a dependency cycle, or a ticket that would require itself;
+- a number the issue provider cannot return. If the provider was unreachable, retry the command.
+- a ticket Tower does not hold, or one that was removed.
+
+Without an issue provider (no usable checkout), the command warns and accepts the list as typed.
+
+A ticket that already launched too early cannot be changed this way. Hold it with
+`python3 -m scripts.tower hold N --repo R` until its requirements are met or it is released. Note that
+re-running `tower add --epic` can add links back to the epic row itself, because that path only adds.
+Check the epic's requirements after running it.
 
 The snapshot API returns, for each ticket row, `requires` as
 `[{issue, met, why, queued, source, label}]` (`why` is `merged`, `closed`, `stopped`, `open` or
