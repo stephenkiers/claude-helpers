@@ -246,9 +246,10 @@ def test_cards_and_failures():
     h.test_result("T6 mixed shows the steps panel listing the step, not answered by the epic",
                   flow(second).flow_state().status == "waiting_human"
                   and [(f["text"], f["asks"], f["when"]) for f in proposal.get("found", [])]
-                  == [("ROTATE-THE-KEY", "the new key id", "before_merge")],
+                  == [("ROTATE-THE-KEY", "the new key id", "before_build")],
                   str(proposal))
     human_steps.confirm(flow(second), keep=[s["id"] for s in proposal.get("found", [])], build="dont_build")
+    resume(second)  # the panel's answer is only recorded; the flow carries on when it is resumed
     h.test_result("T6 Don't build it stops as not_fit, declined, with no worktree",
                   stop_class(second) == "not_fit" and state_of(second) == "declined"
                   and not flow(second).get("worktree"), "%s %s" % (stop_class(second), state_of(second)))
