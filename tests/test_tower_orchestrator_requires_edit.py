@@ -91,6 +91,31 @@ def launched_row_refused() -> None:
     h.test_result("launched row is unchanged", row["requires"] == [1] and row["state"] == "launched", repr(row))
 
 
+def epic_close_refused_after_requirement_added() -> None:
+    """A ready epic gets an unmet requirement and a close_epic queued behind it: the close is refused."""
+    repo = "reqepic"
+    tickets.add(repo, 1, "Met")
+    tickets.add(repo, 2, "Open")
+    tickets.add(repo, 10, "Epic", None, [1], kind="epic")
+    tickets.set_state(repo, 10, "ready_to_close")
+    commands.submit(repo, "set_requires", {"issue": 10, "requires": [1, 2]}, ttl_secs=None)
+    close_cid = commands.submit(repo, "close_epic", {"issue": 10}, ttl_secs=None)
+    closed: List[int] = []
+
+    def states(numbers: Any) -> dict:
+        return {n: ("closed" if n == 1 else "open") for n in numbers}
+
+    gw = flow3cli.Gateway(dry_run=False, runner=Fake())
+    orch = Orchestrator(repo, str(TMP / "repos" / repo), gw, {"max_running": 0}, states, closed.append)
+    orch.tick(NOW)
+    st = commands.status(repo, close_cid) or {}
+    h.test_result("the close_epic after the edit is refused", st.get("status") != "ok", repr(st))
+    h.test_result("no issue is closed on GitHub", closed == [], repr(closed))
+    row = row_of(repo, 10)
+    h.test_result("the epic is not done and keeps the new open requirement",
+                  row["state"] != "done" and row["requires"] == [1, 2], repr(row))
+
+
 def scenario(name: str, fn: Any) -> None:
     try:
         fn()
@@ -100,4 +125,5 @@ def scenario(name: str, fn: Any) -> None:
 
 scenario("queued row", queued_row_changes)
 scenario("launched row", launched_row_refused)
+scenario("epic close after an added requirement", epic_close_refused_after_requirement_added)
 h.summarize_and_exit()

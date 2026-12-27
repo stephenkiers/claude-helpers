@@ -199,8 +199,9 @@ A met requirement stays on the row; the board strikes it through.
 `--related` lists issues that are related but impose no order. It never affects launching and is not
 part of the cycle check; adding a ticket whose requirements would form a cycle is refused.
 
-`tower add` on a ticket Tower already holds is refused, with a pointer to `tower requires` (see
-"Changing a queued ticket's requirements" below).
+`tower add` without `--epic` on a ticket Tower already holds is refused, with a pointer to `tower requires` (see
+"Changing a queued ticket's requirements" below). `tower add --epic` on a held ticket that has not launched
+instead adds requirements to it (see Epics).
 
 ### Changing a queued ticket's requirements
 
@@ -211,8 +212,13 @@ python3 -m scripts.tower requires 42 --repo alpha --none
 
 `tower requires N --repo R --on A,B` replaces the whole requirement list of ticket N with A and B;
 `--none` clears it. It is not an addition: any requirement left out of the list is dropped. The links
-you type this way carry no `requires_source`. The command prints `#N requires: <old> -> <new>` (`(none)`
-for an empty list, numbers as `#a, #b`), then the command id.
+you type this way carry no `requires_source`. `--on` replaces the whole list, so to add one link, list the
+existing requirements too. The command prints `#N requires: <old> -> <new>` (`(none)` for an empty list,
+numbers as `#a, #b`), then a line saying the change is queued and is applied at the next orchestrator tick,
+which can still refuse it (for example if the ticket launches first), then the command id.
+
+The `<old>` list includes requirement edits still waiting for the orchestrator, so back-to-back edits of one
+ticket, and a cycle between them, are judged in the order they were typed.
 
 It applies to Tower tickets that are `queued`, `launch_failed` or `ready_to_close`. It is refused, and
 nothing is queued, for:
@@ -223,6 +229,10 @@ nothing is queued, for:
 - a ticket Tower does not hold, or one that was removed.
 
 Without an issue provider (no usable checkout), the command warns and accepts the list as typed.
+
+This changes Tower's ordering only. When the ticket launches, flow3 still stops it if its issue body has a
+`Depends on #N` or `Blocked by #N` line naming an open issue. So when you drop such a requirement, edit the
+issue body too, or the ticket launches and stops at once on the requirement you removed.
 
 A ticket that already launched too early cannot be changed this way. Hold it with
 `python3 -m scripts.tower hold N --repo R` until its requirements are met or it is released. Note that
@@ -276,7 +286,8 @@ Adding an issue that a `/flow3 run` started depends on its flow directory. If th
 Tower adopts the row, records its priority, `--requires` and `--related` lists, and leaves the running flow alone;
 no second launch is queued. If the flow is done, the add is refused (`issue N is already done`). If
 there is no flow directory (the run was abandoned), the row is replaced with a fresh Tower queued row.
-Adding an issue Tower already recorded is refused.
+Adding an issue Tower already recorded is refused. `tower add --epic` on such an issue is the exception: it
+adds the new requirements to it (see Epics).
 
 If a flow could not be recorded in the registry when it was created, it is missing from the registry
 until the running orchestrator's periodic backfill records it, within about one minute (live mode only).

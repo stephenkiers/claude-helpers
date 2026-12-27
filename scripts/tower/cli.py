@@ -279,7 +279,7 @@ def _cmd_requires(args: argparse.Namespace, out: IO[str]) -> int:
     if args.none:
         new: list[int] = []
     else:
-        new = _issue_list(args.on, "--on")
+        new = list(dict.fromkeys(_issue_list(args.on, "--on")))
         if not new:
             raise _UsageError("--on needs at least one issue number; use --none to clear")
     payload: dict[str, Any] = {"issue": args.issue, "requires": new}
@@ -302,6 +302,8 @@ def _cmd_requires(args: argparse.Namespace, out: IO[str]) -> int:
                 raise ValueError("#%d could not be looked up: not found; nothing was queued "
                                  "(retry when the provider is reachable)" % n)
     out.write("#%d requires: %s -> %s\n" % (args.issue, _issues_text(old), _issues_text(new)))
+    out.write("queued; applied at the next orchestrator tick, which can still refuse it "
+              "(for example if the ticket launches first)\n")
     out.write("%s\n" % commands.submit(args.repo, "set_requires", payload, ttl_secs=None))
     return 0
 
@@ -506,7 +508,7 @@ def main(argv: Optional[Sequence[str]] = None, *, make_server: Optional[Callable
                 return 0
             raise
         if args.cmd is None:
-            raise _UsageError("usage: tower up|add|hold|release|status|timings|token")
+            raise _UsageError("usage: tower up|add|requires|hold|release|status|timings|token")
         if args.cmd == "up":
             return _cmd_up(args, out, make_server, gateway_factory)
         if args.cmd == "add":

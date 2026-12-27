@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import _test_harness  # noqa: F401  (isolates direct runs)
 
+import datetime
 import os
 import sys
 from pathlib import Path
@@ -66,16 +67,18 @@ tickets.ensure(repo, 4, "flow3 row", state="launched", source="flow3")
 tickets.add(repo, 5, "queued five")
 tickets.add(repo, 6, "queued six", requires=[5])
 tickets.add(repo, 7, "queued seven")
+tickets.ensure(repo, 8, "flow3 done", state="done", source="flow3")
 
 # (name, issue, requires, message fragments)
 REFUSALS = [
-    ("a launched row", 1, [7], ["launched", "hold"]),
-    ("a done row", 2, [7], []),
-    ("a removed row", 3, [7], []),
-    ("an issue with no row", 99, [7], []),
-    ("a flow3-source row", 4, [7], []),
-    ("the issue itself", 7, [7], []),
-    ("a cycle through another row", 5, [6], []),
+    ("a launched row", 1, [7], ["already launched", "tower hold 1 --repo r5"]),
+    ("a done row", 2, [7], ["already done"]),
+    ("a removed row", 3, [7], ["not recorded"]),
+    ("an issue with no row", 99, [7], ["not recorded"]),
+    ("a flow3-source row", 4, [7], ["not queued by Tower"]),
+    ("a flow3-source done row", 8, [7], ["not queued by Tower"]),
+    ("the issue itself", 7, [7], ["requirement cycle"]),
+    ("a cycle through another row", 5, [6], ["requirement cycle"]),
 ]
 for name, issue, requires, fragments in REFUSALS:
     before = registry_bytes(repo)
@@ -88,14 +91,52 @@ for name, issue, requires, fragments in REFUSALS:
                   f"error={err!r}")
     h.test_result(f"{name}: registry unchanged", registry_bytes(repo) == before, "bytes differ")
 
+# --- ready_to_close: a changed list goes back to queued in the same write -----------------------
+repo = "r14"
+tickets.add(repo, 20, "epic", requires=[21], kind="epic")
+tickets.set_state(repo, 20, "ready_to_close")
+tickets.set_requires(repo, 20, [21, 22])
+h.test_result("a ready_to_close row whose list changes goes back to queued",
+              row_of(repo, 20)["state"] == "queued" and row_of(repo, 20)["requires"] == [21, 22],
+              str(row_of(repo, 20)))
+tickets.set_state(repo, 20, "ready_to_close")
+tickets.set_requires(repo, 20, [22, 21])  # same members, new order
+h.test_result("a ready_to_close row whose list is the same stays ready_to_close",
+              row_of(repo, 20)["state"] == "ready_to_close", str(row_of(repo, 20)))
+tickets.set_requires(repo, 20, [])
+h.test_result("clearing a ready_to_close row's list ([]) goes back to queued",
+              row_of(repo, 20)["state"] == "queued" and row_of(repo, 20)["requires"] == [],
+              str(row_of(repo, 20)))
+
 # --- T16: adding an already recorded issue points at `tower requires` ---------------------------
-tickets.add("r16", 1, "one")
-try:
-    tickets.add("r16", 1, "one again")
-    err16 = ""
-except ValueError as exc:
-    err16 = str(exc)
+repo = "r16"
+tickets.add(repo, 1, "one")
+tickets.add(repo, 2, "two")
+tickets.mark_launched(repo, 2, datetime.datetime.now(datetime.timezone.utc))
+tickets.add(repo, 3, "three")
+tickets.set_state(repo, 3, "done")
+
+
+def add_error(issue: int) -> str:
+    try:
+        tickets.add(repo, issue, "again")
+    except ValueError as exc:
+        return str(exc)
+    return ""
+
+
+err16 = add_error(1)
 h.test_result("re-adding a live Tower row names 'already recorded' and 'tower requires'",
               "already recorded" in err16 and "tower requires" in err16, f"error={err16!r}")
+h.test_result("a queued row's remedy is the runnable requires command with --repo",
+              "python3 -m scripts.tower requires 1 --repo r16 --on A,B" in err16, f"error={err16!r}")
+err16_launched = add_error(2)
+h.test_result("a launched row names hold with the repo and says requires cannot change it",
+              "already recorded" in err16_launched and "tower requires" in err16_launched
+              and "python3 -m scripts.tower hold 2 --repo r16" in err16_launched, f"error={err16_launched!r}")
+err16_done = add_error(3)
+h.test_result("a done row says requires cannot change it and gives no command",
+              "already recorded" in err16_done and "tower requires" in err16_done
+              and "tower hold" not in err16_done and "--on" not in err16_done, f"error={err16_done!r}")
 
 h.summarize_and_exit()

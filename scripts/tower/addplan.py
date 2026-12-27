@@ -111,14 +111,33 @@ def _running_flows(repo: str) -> dict[int, str]:
 
 
 def _known(repo: str) -> dict[int, dict[str, Any]]:
-    """Live registry rows by issue, plus add commands still waiting for the orchestrator."""
+    """Live registry rows by issue, plus the pending commands the orchestrator has not consumed yet.
+
+    A pending add contributes its payload when the issue has no row. A pending set_requires replaces the
+    ``requires`` of a Tower row that is queued, launch_failed or ready_to_close (the same rule as
+    ``tickets.set_requires``), applied in queue order on a copy, so later checks see the edit that will
+    be applied first. Loaded rows and command payloads are never mutated.
+    """
     rows = {t["issue"]: t for t in tickets.load(repo) if t.get("state") != "removed"}
     for cmd in commands.pending(repo):
         payload = cmd.get("payload")
-        if cmd.get("kind") != "add" or not isinstance(payload, dict):
+        if cmd.get("kind") not in ("add", "set_requires") or not isinstance(payload, dict):
             continue
-        if commands.record(cmd, commands.PENDING)["status"] == "pending" and isinstance(payload.get("issue"), int):
-            rows.setdefault(payload["issue"], payload)
+        if commands.record(cmd, commands.PENDING)["status"] != "pending" or not isinstance(payload.get("issue"), int):
+            continue
+        number = payload["issue"]
+        if cmd.get("kind") == "add":
+            rows.setdefault(number, payload)
+            continue
+        requires = payload.get("requires")
+        row = rows.get(number)
+        if row is None or not isinstance(requires, list):
+            continue
+        if tickets.source_of(row) == "tower" and row.get("state", "queued") in ("queued", "launch_failed",
+                                                                               "ready_to_close"):
+            copy = {k: v for k, v in row.items() if k != "requires_source"}
+            copy["requires"] = list(requires)
+            rows[number] = copy
     return rows
 
 
@@ -239,22 +258,28 @@ def build(repo: str, issue: int, provider: Any, *, title: Optional[str] = None, 
 
     hints: list[dict[str, Any]] = []
     for n in sorted(kids):
-        if n in running or (n in known and known[n].get("state") == "launched"):
+        child = cache.get(n)
+        # A closed or merged sub-issue is finished work: no hint, whatever Tower holds for it.
+        if child is None or str(child.state).lower() in ("closed", "merged"):
+            continue
+        row = known.get(n)
+        if n not in sources and row is None:  # never queued
+            continue
+        if row is not None and row.get("state") == "done":
+            continue
+        if n in running or (row is not None and row.get("state") == "launched"):
             launched = True
         elif n in sources:
             launched = False
-        elif n in known and tickets.source_of(known[n]) == "tower" and \
-                known[n].get("state") in ("queued", "launch_failed", "ready_to_close"):
-            launched = False
+        elif row is not None and tickets.source_of(row) == "tower" and \
+                row.get("state", "queued") in ("queued", "launch_failed", "ready_to_close"):
+            launched = False  # a pending add payload has no state yet: it is queued
         else:
-            continue
-        child = cache.get(n)
-        if child is None:
             continue
         if n in sources:
             have = list(sources[n])
         else:
-            have = [d for d in known[n].get("requires") or [] if isinstance(d, int)]
+            have = [d for d in (row.get("requires") or []) if isinstance(d, int)]
         pairs = missed_links(child.body or "", kids - {n}, have)
         if not pairs:
             continue
@@ -309,17 +334,19 @@ def build(repo: str, issue: int, provider: Any, *, title: Optional[str] = None, 
 def check_requires(repo: str, issue: int, requires: list[int]) -> list[int]:
     """Refuse a ``requires`` replacement for ``issue`` that could not be queued; return its current requires.
 
-    ValueError for an unknown ticket, a launched or done one (same wording as ``tickets.set_requires``), or a
-    cycle against the registry plus pending adds. Nothing is written.
+    ``_known`` supplies the registry plus pending adds and pending requirement edits, so the current list
+    returned is the one the orchestrator will hold when this command is applied. ValueError for an unknown
+    ticket, a launched or done one (same wording as ``tickets.set_requires``), or a cycle against that view
+    ('dependency cycle: #a -> #b -> #a'). Nothing is written.
     """
     known = _known(repo)
     row = known.get(issue)
     if row is None:
-        raise ValueError(f"#{issue} is not recorded in {repo}")
+        raise ValueError(f"issue {issue} is not recorded in {repo}")
     state = row.get("state")
     if state == "launched":
         raise ValueError(f"issue {issue} is already launched; changing its requirements would not stop it "
-                         f"(hold it with: tower hold {issue} --repo <repo>)")
+                         f"(hold it with: python3 -m scripts.tower hold {issue} --repo {repo})")
     if state == "done":
         raise ValueError(f"issue {issue} is already done")
     graph = {n: [d for d in r.get("requires") or [] if isinstance(d, int)] for n, r in known.items()}

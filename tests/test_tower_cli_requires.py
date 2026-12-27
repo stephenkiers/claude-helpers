@@ -52,14 +52,18 @@ def scenario(fn):
 
 
 class Fake:
-    """Fake provider: get_issue raises for numbers not in ``known`` and records every lookup."""
+    """Fake provider: get_issue raises for numbers not in ``known``, returns None for numbers in ``none``,
+    and records every lookup."""
 
-    def __init__(self, known=()) -> None:
+    def __init__(self, known=(), none=()) -> None:
         self.known = set(known)
+        self.none = set(none)
         self.calls = []
 
     def get_issue(self, number):
         self.calls.append(number)
+        if number in self.none:
+            return None
         if number not in self.known:
             raise RuntimeError(f"issue #{number} not found")
         return SimpleNamespace(number=number, title=f"t{number}", body="", state="open")
@@ -157,6 +161,70 @@ def test_t9_existing_requirement_not_looked_up_again():
     rc, out, err = run(["requires", "12", "--repo", repo, "--on", "10,11"], prov)
     check(rc == 0, (rc, out, err))
     check(prov.calls == [11], prov.calls)
+
+
+@scenario
+def test_t8_more_refusals_queue_nothing():
+    repo = "t8d.repo"
+    queued(repo)
+    queued(repo, 16)
+    tickets.set_state(repo, 16, "done")
+    cases = {
+        "done ticket": (["requires", "16", "--repo", repo, "--on", "10"], None),
+        "no row": (["requires", "99", "--repo", repo, "--on", "10"], None),
+        "provider returns None": (["requires", "12", "--repo", repo, "--on", "17"], Fake(known=[10], none=[17])),
+    }
+    for name, (argv, prov) in cases.items():
+        rc, out, err = run(argv, prov)
+        check(rc != 0, (name, rc, out, err))
+    check(pending_sets(repo) == [], pending_sets(repo))
+
+
+@scenario
+def test_t8_duplicate_numbers_listed_once_and_queued_once():
+    repo = "t8e.repo"
+    queued(repo)
+    prov = Fake(known=[5])
+    rc, out, err = run(["requires", "12", "--repo", repo, "--on", "5,5"], prov)
+    check(rc == 0, (rc, out, err))
+    check("#12 requires: (none) -> #5\n" in out and "-> #5, #5" not in out, out)
+    check(prov.calls == [5], prov.calls)
+    cmds = pending_sets(repo)
+    check(len(cmds) == 1 and cmds[0]["payload"]["requires"] == [5], cmds)
+
+
+@scenario
+def test_t8_second_edit_shows_the_first_pending_edit_as_old():
+    repo = "t8f.repo"
+    queued(repo)
+    rc, out, err = run(["requires", "12", "--repo", repo, "--on", "10"], Fake(known=[10, 11]))
+    check(rc == 0, (rc, out, err))
+    rc, out, err = run(["requires", "12", "--repo", repo, "--on", "11"], Fake(known=[10, 11]))
+    check(rc == 0, (rc, out, err))
+    check("#12 requires: #10 -> #11" in out, out)
+
+
+@scenario
+def test_t8_opposite_edits_second_refused_while_first_pending():
+    repo = "t8g.repo"
+    queued(repo, 1)
+    queued(repo, 2)
+    rc, out, err = run(["requires", "1", "--repo", repo, "--on", "2"], Fake(known=[2]))
+    check(rc == 0, (rc, out, err))
+    rc, out, err = run(["requires", "2", "--repo", repo, "--on", "1"], Fake(known=[1]))
+    check(rc != 0 and "dependency cycle" in err, (rc, out, err))
+    check(len(pending_sets(repo)) == 1, pending_sets(repo))
+
+
+@scenario
+def test_t8_output_says_queued_and_ends_with_command_id():
+    repo = "t8h.repo"
+    queued(repo)
+    rc, out, err = run(["requires", "12", "--repo", repo, "--none"])
+    check(rc == 0, (rc, out, err))
+    lines = out.splitlines()
+    check(any("queued; applied at the next orchestrator tick" in ln for ln in lines), out)
+    check(lines[-1] in [c["id"] for c in pending_sets(repo)], (lines, pending_sets(repo)))
 
 
 h.summarize_and_exit()
