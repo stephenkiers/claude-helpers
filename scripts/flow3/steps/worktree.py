@@ -24,6 +24,11 @@ DONT_BUILD = "dont_build"
 def _check_dependencies(ctx: Ctx) -> Tuple[List[int], Issue]:
     """Raise FlowStop("dependency") for the first dependency that is not merged. Returns those checked and the issue."""
     issue = ctx.provider.get_issue(ctx.issue)
+    near = tuple(getattr(issue, "near_misses", ()) or ())
+    if near:
+        record.journal(ctx.flow, "Warning: these dependency lines were NOT read as dependencies, so the order "
+                       "they name is not enforced: %s. Write each as 'Depends on #N' with nothing else on the "
+                       "line. The flow continues." % "; ".join(near))
     for dep in issue.depends_on:
         try:
             state = ctx.provider.get_issue(dep).state

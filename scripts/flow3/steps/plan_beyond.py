@@ -167,7 +167,11 @@ def auto_decide(ctx: Ctx, d: Doc, save: Save) -> None:
 
 
 def apply_answers(ctx: Ctx, d: Doc, answers: Dict[str, Answer], save: Save) -> None:
-    """Record what the human chose for each carded finding, and file the issues they asked for."""
+    """
+    Record what the human chose for each carded finding, and file the issues they asked for. Only the file option
+    files: the plan stage puts typed words back as a follow-up card first, and a plan agreed to there is recorded
+    for the synthesis to carry out.
+    """
     outcomes: Doc = d.setdefault("beyond_out", {})
     for bid, b in (d.get("beyond") or {}).items():
         a = answers.get("beyond-%s" % bid)
@@ -176,6 +180,8 @@ def apply_answers(ctx: Ctx, d: Doc, answers: Dict[str, Answer], save: Save) -> N
         if a.option_id == common.FILE_OPTION:
             file_followup(ctx, d, bid, b, save, "Filed because the human chose to track it separately.")
         outcomes[bid] = {"choice": a.option_id, "text": a.text, "reason": a.reason}
+        if a.plan_instead:
+            outcomes[bid]["plan_instead"] = a.plan_instead
         save(d)
 
 
@@ -216,4 +222,6 @@ def outcome_text(d: Doc, bid: str) -> str:
         return "%s, but it could NOT be filed (%s); the draft is at %s" % (who, filed.get("error"), filed.get("draft"))
     if filed:
         return "%s, but filing stopped part way, so it may or may not be filed: check before filing it again" % who
+    if out.get("plan_instead"):
+        return 'you said: "%s", and agreed to: %s' % (out.get("text"), out["plan_instead"])
     return "you chose: %s" % (out.get("text") or out.get("choice"))

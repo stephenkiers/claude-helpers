@@ -5,7 +5,13 @@ import type { QuestionCard } from "./types";
  * An answer picked on screen and not sent yet: an option (maybe with text), or the human's own words.
  * `sent` marks the words of a card a send left open: they stay on screen but are not a pick.
  */
-export type Draft = { option?: string; text?: string; sent?: boolean };
+export type Draft = {
+  option?: string;
+  text?: string;
+  sent?: boolean;
+  /** The words are feedback: the question is put again with them, not answered. */
+  feedback?: boolean;
+};
 
 export type Drafts = Record<string, Draft>;
 
@@ -42,6 +48,7 @@ export function composeReply(
     const d = drafts[draftKey(c)];
     if (!d || !isPicked(d)) return [];
     const words = d.text ? oneLine(d.text) : "";
+    if (d.feedback) return words ? [`${c.id}: feedback: ${words}`] : [];
     const value = d.option
       ? words
         ? `${d.option} — ${words}`

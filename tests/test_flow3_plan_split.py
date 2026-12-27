@@ -28,8 +28,9 @@ def plan_of(*units: Dict[str, Any]) -> Dict[str, Any]:
     return {"goal": "Make it work", "units": list(units)}
 
 
-def ticket(title: str, units: List[str], after: Tuple[Any, ...] = (), summary: str = "S") -> Dict[str, Any]:
-    return {"title": title, "summary": summary, "units": units, "after": list(after)}
+def ticket(title: str, units: List[str], after: Tuple[Any, ...] = (), summary: str = "S",
+           tests: Tuple[str, ...] = ()) -> Dict[str, Any]:
+    return {"title": title, "summary": summary, "units": units, "after": list(after), "tests": list(tests)}
 
 
 # -- oversize -------------------------------------------------------------------------------------
@@ -154,22 +155,58 @@ h.test_result("split_question: a blank why adds no line", len(no_why["context"].
 
 # -- ticket_bodies --------------------------------------------------------------------------------
 
-MD_PLAN = {"goal": "Ship *fast* `now`", "units": [
-    unit("a", title="Add `foo` [x] *bold*", files=("src/_under_score_.py", "docs/#hash.md")),
-    unit("b", title="Plain", files=("b.py",)),
-]}
-MD_SPLIT = {"tickets": [ticket("Fix `foo` & *bar*", ["a"], summary="First # part"),
-                        ticket("Then b", ["b"], [0], summary="Second")], "why": ""}
-bodies = ticket_bodies(944, MD_PLAN, MD_SPLIT)
-BODY_ONE = ("First # part\n\nSplit from #944.\n\n## Work\n\n"
-            "- Add `foo` [x] *bold* (src/_under_score_.py, docs/#hash.md)\n\n## Goal\n\nShip *fast* `now`\n")
+MD_PLAN = {"goal": "Ship *fast* `now`", "non_goals": ["Rewrite `it`"],
+           "acceptance_criteria": [{"id": "AC1", "text": "It ships"}],
+           "units": [
+               unit("a", title="Add `foo` [x] *bold*", files=("src/_under_score_.py", "docs/#hash.md")),
+               unit("b", title="Plain", files=("b.py",)),
+           ],
+           "interfaces": [{"name": "foo", "signature": "foo() -> None", "file": "src/_under_score_.py"},
+                          {"name": "plain", "signature": "plain() -> int", "file": "b.py"}],
+           "test_spec": [{"id": "T1", "behaviour": "foo is bold", "test_file": "tests/test_foo.py"},
+                         {"id": "T2", "behaviour": "plain stays plain", "test_file": "tests/test_plain.py"}]}
+MD_SPLIT = {"tickets": [ticket("Fix `foo` & *bar*", ["a"], summary="First # part", tests=("T1",)),
+                        ticket("Then b", ["b"], [0], summary="Second", tests=("T2",))], "why": ""}
+RULING = {"parent": 944, "question_id": "cache", "stage": "plan", "kind": "behaviour", "question": "Use the cache?",
+          "options": [{"id": "yes", "label": "Yes, cache it"}, {"id": "no", "label": "No cache"}],
+          "option_id": "yes", "answer_text": "Yes, cache it", "reason": "It is faster.", "source": "human"}
+bodies = ticket_bodies(944, MD_PLAN, MD_SPLIT, [RULING])
+DECIDED = ("- Question: Use the cache? Answer: Yes, cache it. Decided by you on #944 when it was split.\n"
+           "> It is faster.")
+NOTE = "(from the parent plan; background to check against current code)"
+BODY_ONE = "\n\n".join([
+    "First # part",
+    "## Already decided (do not ask again)", DECIDED,
+    "## Work", NOTE,
+    "- Add `foo` [x] *bold* (files: src/_under_score_.py, docs/#hash.md)\n  - Step: do it\n  - Acceptance: It ships",
+    "## Tests", NOTE, "- T1: foo is bold (tests/test_foo.py)",
+    "## Interfaces", NOTE,
+    "- foo: foo() -> None (src/_under_score_.py)\nOther interfaces in the parent plan:\n- plain: plain() -> int (b.py)",
+    "## Out of scope here (sibling tickets)", "- Ticket 2: Then b (comes after this one): Plain",
+    "## Goal", "Ship *fast* `now`", "Non-goals:\n- Rewrite `it`",
+    "Split from #944.",
+])
+BODY_TWO = "\n\n".join([
+    "Second",
+    "## Already decided (do not ask again)", DECIDED,
+    "## Work", NOTE, "- Plain (files: b.py)\n  - Step: do it\n  - Acceptance: It ships",
+    "## Tests", NOTE, "- T2: plain stays plain (tests/test_plain.py)",
+    "## Interfaces", NOTE,
+    "- plain: plain() -> int (b.py)\nOther interfaces in the parent plan:\n- foo: foo() -> None (src/_under_score_.py)",
+    "## Out of scope here (sibling tickets)",
+    "- Ticket 1: Fix `foo` & *bar* (comes before this one): Add `foo` [x] *bold*",
+    "## Goal", "Ship *fast* `now`", "Non-goals:\n- Rewrite `it`",
+    "Split from #944.",
+])
 BODIES: List[Tuple[str, bool]] = [
     ("one body per ticket", len(bodies) == 2),
-    ("keys are title, body, after", all(set(b) == {"title", "body", "after"} for b in bodies)),
+    ("keys are title, body, after, tests, decided",
+     all(set(b) == {"title", "body", "after", "tests", "decided"} for b in bodies)),
     ("title with markdown characters comes through unchanged", bodies[0]["title"] == "Fix `foo` & *bar*"),
-    ("first body: summary, split from, work with files, goal", bodies[0]["body"] == BODY_ONE),
-    ("second body names its own unit only", "- Plain (b.py)" in bodies[1]["body"] and "foo" not in bodies[1]["body"]),
-    ("second body says where it was split from", "Split from #944." in bodies[1]["body"]),
+    ("first body, whole text", bodies[0]["body"] == BODY_ONE),
+    ("second body, whole text", bodies[1]["body"] == BODY_TWO),
+    ("each result carries its own test ids", [b["tests"] for b in bodies] == [["T1"], ["T2"]]),
+    ("each result carries the decided section", [b["decided"] for b in bodies] == [DECIDED, DECIDED]),
     ("after indexes carry over", bodies[0]["after"] == [] and bodies[1]["after"] == [0]),
 ]
 for name, ok in BODIES:

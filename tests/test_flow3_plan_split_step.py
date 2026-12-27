@@ -112,12 +112,13 @@ def big_plan(n=6):
 
 
 GOOD_SPLIT = {"tickets": [
-    {"title": "Split A", "summary": "The first half.", "units": ["u1", "u2", "u3"], "after": []},
-    {"title": "Split B", "summary": "The second half.", "units": ["u4", "u5"], "after": [0]},
-    {"title": "Split C", "summary": "The last part.", "units": ["u6"], "after": [1]},
+    {"title": "Split A", "summary": "The first half.", "units": ["u1", "u2", "u3"], "after": [], "tests": ["t1"]},
+    {"title": "Split B", "summary": "The second half.", "units": ["u4", "u5"], "after": [0], "tests": []},
+    {"title": "Split C", "summary": "The last part.", "units": ["u6"], "after": [1], "tests": []},
 ], "why": "Each half ships alone."}
-BAD_SPLIT = {"tickets": [{"title": "All", "summary": "", "units": ["u1"], "after": []},
-                         {"title": "Rest", "summary": "", "units": ["u2"], "after": []}], "why": ""}
+BAD_SPLIT = {"tickets": [{"title": "All", "summary": "", "units": ["u1"], "after": [], "tests": ["t1"]},
+                         {"title": "Rest", "summary": "", "units": ["u2"], "after": [], "tests": []}], "why": ""}
+READY_OK = {"role": "plan_split_ready", "output": {"gaps": []}}
 
 
 def split_call(output, label=None):
@@ -221,7 +222,7 @@ h.test_result("the card is the split question, tagged split, asked of the synthe
 h.test_result("the split card does not count as a plan question (the confirm card still follows on continue)",
               not d.get("human_cards"), repr(d.get("human_cards")))
 
-script([])
+script([READY_OK])
 plan_split_step.take_answer(ctx, d, human("split"), saver(ctx))
 stop = stop_of(lambda: plan_split_step.check(ctx, d, Settle(), saver(ctx)))
 filed = d["split"].get("filed") or []
@@ -230,6 +231,10 @@ h.test_result("split: three tickets filed in order and the flow stops as split, 
               stop is not None and stop.cls == "split" and len(nums) == 3 and all(nums)
               and all("#%d" % n in stop.reason for n in nums) and "#%d" % ctx.issue in stop.reason
               and "Tower" in stop.reason, repr((stop, filed)))
+ready = invocations()
+h.test_result("filing makes exactly one agent call, a fresh readiness check, which passes",
+              [r["role"] for r in ready] == ["plan_split_ready"] and not ready[0]["resume"]
+              and "not checked" not in stop.reason, repr((ready, stop)))
 a, b, c = nums
 deps = [ctx.provider.get_issue(n).depends_on for n in nums]
 h.test_result("each ticket depends on the tickets in its after", deps == [(), (a,), (b,)], repr(deps))
@@ -240,6 +245,7 @@ h.test_result("each ticket is linked as a sub-issue of the original",
               ctx.provider.sub_issues(ctx.issue) == nums and all(r.get("linked") for r in filed),
               repr(ctx.provider.sub_issues(ctx.issue)))
 h.test_result("the journal lists the filed tickets", all("#%d" % n in journal(ctx) for n in nums))
+script([])
 before = sorted(p.name for p in (ctx.provider.data / "issues").glob("*.md"))
 stop2 = stop_of(lambda: plan_split_step.check(ctx, dict(ctx.flow.data("plan")), Settle(), saver(ctx)))
 after = sorted(p.name for p in (ctx.provider.data / "issues").glob("*.md"))
@@ -270,11 +276,11 @@ ctx = make_ctx()
 script(plan_run_calls(), default={"output": {"advice": ["x"]}})
 plan.run(ctx)
 questions.apply_reply(ctx, "%s: split" % plan_split.SPLIT_ID)
-script([])
+script([READY_OK])
 stop = stop_of(lambda: plan.run(ctx))
 h.test_result("plan.run: split files the tickets and stops the flow as split",
               stop is not None and stop.cls == "split" and len(ctx.provider.sub_issues(ctx.issue)) == 3
-              and invocations() == [], repr(stop))
+              and [r["role"] for r in invocations()] == ["plan_split_ready"], repr((stop, invocations())))
 
 # ---- continue: None, never asked again -------------------------------------------------------------
 ctx = make_ctx()
@@ -294,7 +300,6 @@ h.test_result("after continue: no call and no card, ever again", got is None and
 for label, ans, want, words in (
         ("split", human("split"), "split", None),
         ("continue", human("continue", "Continue as one ticket"), "continue", None),
-        ("free text", human("", "do it as one but be careful"), "continue", "do it as one but be careful"),
         ("no answer", {}, "continue", None)):
     ctx = make_ctx()
     d = plan_data(6)
@@ -302,6 +307,56 @@ for label, ans, want, words in (
     h.test_result("take_answer: %s records %s" % (label, want),
                   d["split"]["choice"] == want and d["split"].get("words") == words
                   and ctx.flow.data("plan")["split"]["choice"] == want, repr(d["split"]))
+
+# #1232: words that chose neither option decide nothing; the plan is revised with them instead
+ctx = make_ctx()
+d = dict(plan_data(6), split={"proposal": GOOD_SPLIT})
+revise = plan_split_step.take_answer(ctx, d, human("go_ahead", "do it as one but be careful"), saver(ctx))
+h.test_result("take_answer: an agreed plan of the person's own records no choice and asks for a revised plan",
+              revise is True and not d["split"].get("choice") and not d["split"].get("proposal"), repr(d["split"]))
+
+def read_words(plan_text, option="", **extra):
+    """The reader's scripted call for a typed answer."""
+    return {"role": "free_text_reader", "output": dict(
+        {"option_id": option, "instruction": plan_text, "clear": True, "heard": plan_text, "plan_instead": plan_text,
+         "pivot": "", "directions": []}, **extra)}
+
+
+ctx = make_ctx()
+script(plan_run_calls(), default={"output": {"advice": ["x"]}})
+plan.run(ctx)
+issues_before = sorted(p.name for p in (ctx.provider.data / "issues").glob("*.md"))
+script([read_words("Drop the last two units and keep one ticket.")])
+questions.apply_reply(ctx, "%s: yes split it but only the first half" % plan_split.SPLIT_ID)
+res = plan.run(ctx)
+cards = (questions.open_batch(ctx.flow) or {}).get("cards") or []
+h.test_result("plan.run: typed words on the split card split and file nothing, and raise the follow-up",
+              res.kind == "needs_human" and [x["id"] for x in cards] == [plan_split.SPLIT_ID + "-words-1"]
+              and [o["id"] for o in cards[0]["options"]] == ["go_ahead", "split", "continue"]
+              and not ctx.flow.data("plan")["split"].get("choice") and ctx.provider.sub_issues(ctx.issue) == []
+              and sorted(p.name for p in (ctx.provider.data / "issues").glob("*.md")) == issues_before
+              and [r["role"] for r in invocations()] == ["free_text_reader"], repr((res, cards)))
+questions.apply_reply(ctx, "%s-words-1: split" % plan_split.SPLIT_ID)
+script([READY_OK])
+stop = stop_of(lambda: plan.run(ctx))
+h.test_result("plan.run: split picked on the follow-up files the tickets like the original card's answer",
+              stop is not None and stop.cls == "split" and len(ctx.provider.sub_issues(ctx.issue)) == 3, repr(stop))
+
+ctx = make_ctx()
+script(plan_run_calls(), default={"output": {"advice": ["x"]}})
+plan.run(ctx)
+script([read_words("Drop the last two units and keep one ticket.")])
+questions.apply_reply(ctx, "%s: only do the first half" % plan_split.SPLIT_ID)
+plan.run(ctx)
+questions.apply_reply(ctx, "%s-words-1: go_ahead" % plan_split.SPLIT_ID)
+script([{"role": "plan_synthesis", "mode": "api_error", "status": 404}])  # enough to see what it was asked
+stop_of(lambda: plan.run(ctx))
+syn = invocations("plan_synthesis")
+h.test_result("plan.run: go_ahead on the person's own plan splits nothing and revises the plan with their words",
+              len(syn) == 1 and "only do the first half" in syn[0]["prompt"]
+              and "Drop the last two units and keep one ticket." in syn[0]["prompt"]
+              and not ctx.flow.data("plan")["split"].get("choice") and ctx.provider.sub_issues(ctx.issue) == [],
+              repr(invocations()))
 
 # ---- an invalid proposal twice: no card, the flow goes on -------------------------------------------
 ctx = make_ctx()
@@ -311,7 +366,7 @@ settle = Settle()
 got = plan_split_step.check(ctx, d, settle, saver(ctx))
 calls = invocations("plan_split")
 h.test_result("an invalid proposal gets one repair call carrying the errors",
-              len(calls) == 2 and "not in any ticket" in calls[1]["prompt"], repr([c["prompt"][-400:] for c in calls]))
+              len(calls) == 2 and "unit u3 is not in any ticket" in calls[1]["prompt"], repr([c["prompt"][-400:] for c in calls]))
 h.test_result("still invalid: no card, choice continue with the reason, a journal line, None",
               got is None and settle.asked == [] and d["split"]["choice"] == "continue"
               and "could not propose a valid split" in d["split"]["why"]
@@ -349,6 +404,7 @@ def flaky_create(title, body, depends_on=()):
 
 
 ctx.provider.create_issue = flaky_create  # type: ignore[method-assign]
+script([READY_OK])
 stop = stop_of(lambda: plan_split_step.check(ctx, d, Settle(), saver(ctx)))
 saved = ctx.flow.data("plan")["split"]["filed"]
 h.test_result("create fails on ticket 2: an environment stop naming it, with what was filed",
@@ -359,6 +415,7 @@ first = saved[0].get("number")
 h.test_result("ticket 1 is recorded and ticket 2 has only its intent", bool(first) and not saved[1].get("number")
               and saved[1]["intent"] == "file", repr(saved))
 d2 = dict(ctx.flow.data("plan"))
+script([])
 stop = stop_of(lambda: plan_split_step.check(ctx, d2, Settle(), saver(ctx)))
 filed = d2["split"]["filed"]
 titles = [ctx.provider.get_issue(int(p.stem)).title for p in (ctx.provider.data / "issues").glob("*.md")]
@@ -366,6 +423,7 @@ h.test_result("resume: ticket 1 is not filed again, tickets 2 and 3 are, and the
               stop is not None and stop.cls == "split" and filed[0]["number"] == first
               and sorted(titles).count("Split A") == 1 and titles.count("Split B") == 1 and titles.count("Split C") == 1,
               repr((stop, titles)))
+h.test_result("resume after a filing failure makes no agent call", invocations() == [], repr(invocations()))
 h.test_result("resume: ticket 2 depends on ticket 1", ctx.provider.get_issue(filed[1]["number"]).depends_on == (first,))
 
 # ---- an intent with no number and an open issue of that exact title: reused -----------------------------
@@ -373,6 +431,7 @@ ctx = make_ctx()
 existing = ctx.provider.create_issue("Split A", "filed before the run ended")
 d = plan_data(6)
 d["split"] = {"proposal": GOOD_SPLIT, "choice": "split", "filed": [{"intent": "file", "title": "Split A"}]}
+script([READY_OK])
 stop = stop_of(lambda: plan_split_step.check(ctx, d, Settle(), saver(ctx)))
 titles = [ctx.provider.get_issue(int(p.stem)).title for p in (ctx.provider.data / "issues").glob("*.md")]
 h.test_result("an interrupted filing is found by its exact title and reused, not filed twice",
@@ -392,12 +451,15 @@ def no_link(parent, child):
 
 
 ctx.provider.add_sub_issue = no_link  # type: ignore[method-assign]
+script([READY_OK])
 stop = stop_of(lambda: plan_split_step.check(ctx, d, Settle(), saver(ctx)))
 h.test_result("a link failure: still a human stop, naming the unlinked tickets",
               stop is not None and stop.cls == "split" and "Not linked as sub-issues" in stop.reason
               and "HTTP 403" in stop.reason and len(tries) == 3, repr(stop))
+script([])
 stop_of(lambda: plan_split_step.check(ctx, d, Settle(), saver(ctx)))
-h.test_result("a link failure is not retried on re-entry", len(tries) == 3, repr(tries))
+h.test_result("a link failure is not retried on re-entry, and re-entry makes no agent call",
+              len(tries) == 3 and invocations() == [], repr((tries, invocations())))
 
 heal._sleep, runner._sleep = _REAL_SLEEPS  # type: ignore[assignment]
 h.summarize_and_exit()

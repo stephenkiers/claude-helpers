@@ -31,7 +31,7 @@ os.environ["FLOW3_FAKE_LOG"] = str(LOG)
 from _test_harness import Harness  # noqa: E402
 from flow3_fake_claude import generate  # noqa: E402
 
-from scripts.flow3 import comments, context, heal, plan_interfaces, questions, repoconfig, runner, schemas  # noqa: E402
+from scripts.flow3 import comments, context, heal, plan_interfaces, questions, record, repoconfig, runner, schemas  # noqa: E402
 from scripts.flow3.provider import IssueComment, ProviderError  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import Answer, FlowStop  # noqa: E402
@@ -379,6 +379,10 @@ script([{"role": "voice", "output": {"answers": [
      "confidence": "high"}], "directions": [], "unplaced": []}}])
 res = questions.apply_reply(ctx, "Take the proposal but %s." % CHANGE)
 h.test_result("T9: a spoken accept_changes with change text closes the card", res["answered"] == ["Q1"], repr(res))
+typed = record.read_free_text_rows(ctx.flow)
+h.test_result("T9: the change is kept in the typed-answer record as said, without the proposal, as fact_provided",
+              [r["text"] for r in typed if r["kind"] == "answer" and r["reading"]] == [CHANGE]
+              and typed[-1].get("outcome") == "fact_provided", repr(typed))
 raw_batch = json.loads((ctx.flow.path / "questions.json").read_text())
 got = questions.take_answers(ctx, "spec_tests")
 text = questions.answers_for_prompt(got)
@@ -438,5 +442,96 @@ card = human[0] if human else {}
 h.test_result("T14: with propose=False a fact miss makes no proposer call and keeps the worker's options",
               invocations("proposer") == [] and option_ids(card) == ["a", "b"] and not card.get("proposal"),
               repr((option_ids(card), len(invocations("proposer")))))
+
+# ---- #1386: typed words on a fact card are read; a clear reading is followed, an unclear one is checked ----
+
+
+def reader(option="", clear=True):
+    return {"role": "free_text_reader", "output": {
+        "option_id": option, "instruction": "use the words as the value", "clear": clear, "heard": "five attempts",
+        "plan_instead": "Use five attempts.", "pivot": "", "directions": []}}
+
+
+def outcomes(ctx):
+    return [r["outcome"] for r in record.read_free_text_rows(ctx.flow) if r["kind"] == "outcome"]
+
+
+def addenda(ctx):
+    return [i for i in interfaces(ctx) if isinstance(i, dict) and isinstance(i.get("addendum"), dict)]
+
+
+WORDS = "a fetch makes 5 attempts, then fails"
+ctx, card, _ = degraded("spec_tests", FAIL)
+script([reader("provide")])
+res = questions.apply_reply(ctx, "Q1: %s" % WORDS)
+got = questions.take_answers(ctx, "spec_tests")
+h.test_result("#1386: words that clearly give the fact amend the interfaces with the words as said",
+              res["answered"] == ["Q1"] and [a["signature"] for a in addenda(ctx)] == [WORDS]
+              and got["Q1"].option_id == "provide" and got["Q1"].text == WORDS
+              and outcomes(ctx) == ["fact_provided"] and len(invocations("free_text_reader")) == 1,
+              repr((res, addenda(ctx), got, outcomes(ctx))))
+
+ctx, card, _ = degraded("spec_tests", FAIL)
+script([reader("leave_untested")])
+res = questions.apply_reply(ctx, "Q1: no, don't test this")
+got = questions.take_answers(ctx, "spec_tests")
+h.test_result("#1386: 'no, don't test this' is followed as leave_untested, the words kept, nothing amended",
+              res["answered"] == ["Q1"] and addenda(ctx) == [] and [a.question_id for a in questions.left_untested(got)] == ["Q1"]
+              and "don't test this" in got["Q1"].text and outcomes(ctx) == ["read_as:leave_untested"],
+              repr((res, got, outcomes(ctx))))
+
+ctx, card, _ = degraded("implement", FAIL)
+script([reader("revisit_plan")])
+res = questions.apply_reply(ctx, "Q1: stop, rethink the plan")
+got = questions.take_answers(ctx, "implement")
+revisit = questions.revisit_requested(got)
+h.test_result("#1386: 'stop, rethink the plan' is followed as revisit_plan, the words kept",
+              res["answered"] == ["Q1"] and revisit is not None and "rethink the plan" in revisit.text
+              and addenda(ctx) == [], repr((res, got)))
+
+for label, call in (("unclear words", reader("provide", clear=False)), ("clear words naming no option", reader())):
+    ctx, card, _ = degraded("spec_tests", FAIL)
+    script([call])
+    res = questions.apply_reply(ctx, "Q1: hmm, whatever the server allows")
+    batch = questions.open_batch(ctx.flow)
+    check = next((c for c in batch["cards"] if c["id"] == "Q1-words-1"), {})
+    h.test_result("#1386: %s on a fact card raise a check card and change nothing" % label,
+                  res["answered"] == [] and res["sent_back"] == ["Q1-words-1"] and "Q1-words-1" in res["still_open"]
+                  and [c["id"] for c in batch["cards"]] == ["Q1-words-1"] and check.get("status") == "open"
+                  and str(check.get("decision") or "").startswith("Is this what you meant?")
+                  and addenda(ctx) == [] and outcomes(ctx) == ["sent_back"]
+                  and any(e["kind"] == "typed_answer_sent_back" for e in ctx.flow.events()),
+                  repr((res, batch, outcomes(ctx))))
+
+script([])
+res = questions.apply_reply(ctx, "Q1: hmm, whatever the server allows")
+h.test_result("#1386: the same reply sent again is not read a second time",
+              res["answered"] == [] and invocations("free_text_reader") == [] and "Already taken" in res["summary"],
+              repr(res))
+
+ctx, card, _ = degraded("spec_tests", FAIL)
+script([reader("provide", clear=False)])
+questions.apply_reply(ctx, "Q1: %s" % WORDS)
+script([])
+res = questions.apply_reply(ctx, "Q1-words-1: yes")
+got = questions.take_answers(ctx, "spec_tests")
+keys = [a["addendum"]["key"] for a in addenda(ctx)]
+h.test_result("#1386: yes on a fact check card gives the fact it read, under the original question's addendum key",
+              res["answered"] == ["Q1-words-1"] and [a["signature"] for a in addenda(ctx)] == [WORDS]
+              and len(keys) == 1 and keys[0].startswith("spec_tests:Q1:") and got["Q1"].option_id == "provide"
+              and got["Q1"].text == WORDS, repr((res, addenda(ctx), got)))
+
+ctx, card, _ = degraded("spec_tests", FAIL)
+script([{"role": "free_text_reader", "mode": "api_error", "status": 404}])
+try:
+    questions.apply_reply(ctx, "Q1: %s" % WORDS)
+    stopped = False
+except FlowStop:
+    stopped = True
+batch = questions.open_batch(ctx.flow)
+h.test_result("#1386: a failed read is a stop that leaves the fact card open and the plan unchanged",
+              stopped and [(c["id"], c["status"]) for c in batch["cards"]] == [("Q1", "open")] and addenda(ctx) == [],
+              repr(batch))
+
 
 h.summarize_and_exit()

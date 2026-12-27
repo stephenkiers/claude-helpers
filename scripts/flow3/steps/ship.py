@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Set
 from scripts.flow3 import finding_summary, gitops, heal, prompts, questions, record, schemas, ticket_metrics
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import PullRequest
-from scripts.flow3.steps import implement, review
+from scripts.flow3.steps import implement, review, work
 from scripts.flow3.types import CallSpec, FlowStop, StageResult
 
 STAGE = "ship"
@@ -184,23 +184,31 @@ def _merge_base_in(ctx: Ctx, base: str) -> Optional[bool]:
         implement.check_revisit(STAGE, questions.peek_answers(ctx, STAGE))
         decisions.append(questions.answers_for_prompt(questions.take_answers(ctx, STAGE)))
         ctx.flow.set_data("base_ask", {"rounds": rounds, "decisions": decisions})
+    # Questions the last run held back at the question-round cap: they are asked before the resolver runs again.
+    held = [q for q in state.get("questions") or [] if isinstance(q, dict)]
     synced = False
     while gitops.is_behind(ctx.worktree, "origin/" + base):
         try:
+            if held:
+                raise heal.Undecided(held, [str(f) for f in state.get("files") or []])
             synced = heal.sync_base(ctx, decisions="\n\n".join(decisions))
             break
         except heal.Undecided as ask:
+            held = []
             rounds += 1
             if rounds > MAX_QUESTION_ROUNDS:
-                ctx.flow.set_data("base_ask", {"decisions": decisions})  # a resume gets a fresh budget
-                raise FlowStop("conflict", "the conflicts in %s kept raising questions" % ", ".join(ask.files),
-                               tried=["answered %d rounds of questions" % (rounds - 1)])
+                # A resume gets a fresh budget and asks the questions still open first.
+                ctx.flow.set_data("base_ask", {"decisions": decisions, "questions": ask.questions, "files": ask.files})
+                raise work.question_cap_stop("conflict", "the conflicts in %s kept raising questions"
+                                             % ", ".join(ask.files), ask.questions, rounds - 1)
             auto, cards = questions.resolve(ctx, STAGE, ask.questions,
                                             repair=implement._local_repair(ask.questions))
             if cards:
                 ctx.flow.set_data("base_ask", {"waiting": True, "rounds": rounds, "decisions": decisions})
                 return None
             decisions.append(questions.answers_for_prompt(auto))
+            # The held questions are answered now: a stop further on must not ask them again.
+            ctx.flow.set_data("base_ask", {"rounds": rounds, "decisions": decisions})
     ctx.flow.set_data("base_ask", {})
     return synced
 

@@ -150,6 +150,16 @@ picked, at_kind = ticket_metrics._lines_of([
 h.test_result("merge(ok, H1) then ship(ok, H2): the row shows H2 counts with lines_at ship",
               picked == counts(2) and at_kind == "ship", "%r %r" % (picked, at_kind))
 
+# Sleep during a call is idle, not active; two calls that slept through one nap count it once.
+napped = ticket_metrics.flow_times([
+    e(0, "transition", status="running"),
+    e(950, "call", duration_ms=40000, slept_ms=900000),
+    e(951, "call", duration_ms=40000, slept_ms=900000),
+    e(1000, "finish"),
+])
+h.test_result("sleep moves from active to idle once",
+              close_to(napped.active_secs, 99.0) and close_to(napped.idle_secs, 901.0), str(napped))
+
 # r0-15: the code/test split uses flow3's test-path rule, for any language.
 saved_git = ticket_metrics.gitops.git
 ticket_metrics.gitops.git = lambda args, repo, **kw: "3\t1\tsrc/foo.test.ts\n2\t0\tpkg/x_test.go\n5\t0\tsrc/main.ts\n"

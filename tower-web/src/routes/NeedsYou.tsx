@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { OrchestratorNotice } from "../components/OrchestratorNotice";
 import { SearchBox } from "../components/SearchBox";
 import { TicketRow } from "../components/TicketRow";
@@ -15,7 +15,7 @@ import {
 import { insertAtRank, useInFlight } from "../inflight";
 import { PRIORITY_URGENT } from "../priority";
 import { matchesQuery, type SearchFields } from "../search";
-import type { NeedsEntry, Snapshot } from "../types";
+import type { NeedsEntry, Receipt, Snapshot } from "../types";
 
 function visible(snapshot: Snapshot, e: NeedsEntry): boolean {
   // A hidden repo is never shown, stops and priority 100 included (#1130).
@@ -80,12 +80,20 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   // paints a frame with the stale order.
   const [storedOrder, setStoredOrder] = useState<string[]>(() => serverKeys);
   const returning = useRef<Set<string>>(new Set());
+  // Tickets asking about the words the reader typed: they go to the top when they come back.
+  const sentBack = new Set(
+    serverList
+      .filter((e) => e.cards.some((c) => c.open_reason || c.followup_of))
+      .map(keyOf),
+  );
+  const comeBack = (list: string[], key: string) =>
+    sentBack.has(key)
+      ? [key, ...list.filter((k) => k !== key)]
+      : insertAtRank(list, key, serverKeys);
   const fresh = serverKeys.filter((k) => !storedOrder.includes(k));
   let order = storedOrder;
   for (const k of fresh) {
-    order = returning.current.has(k)
-      ? insertAtRank(order, k, serverKeys)
-      : [...order, k];
+    order = returning.current.has(k) ? comeBack(order, k) : [...order, k];
   }
   if (fresh.length > 0) setStoredOrder(order);
   // The last entry seen per key, so a row that left the snapshot stays in place (read-only) until Re-sort.
@@ -106,6 +114,14 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   const typed = useRef<Set<string>>(new Set());
   const opened = useRef<Set<string>>(new Set());
   const wasSent = useRef<Set<string>>(new Set());
+  // Sent, but the command settled with the entry unchanged (a lagging snapshot): still owed a place when it returns.
+  const lapsed = useRef<Set<string>>(new Set());
+  const receipts = useRef<Map<string, Receipt>>(new Map());
+  const activeKey = useRef<string | undefined>(undefined);
+  const keepReceipt = useCallback((key: string, receipt?: Receipt) => {
+    if (receipt) receipts.current.set(key, receipt);
+    else receipts.current.delete(key);
+  }, []);
 
   useLayoutEffect(() => {
     const drop: string[] = [];
@@ -122,23 +138,27 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
           (opened.current.has(key) && openByHand.has(key)) ||
           hasDraft(key);
         if (sent || !using) drop.push(key);
-      } else if (sent && !flight) {
+      } else if ((sent || lapsed.current.has(key)) && !flight) {
         wasSent.current.delete(key);
         if (flights.changed(key)) {
+          lapsed.current.delete(key);
           typed.current.delete(key);
           rerank.push(key);
+        } else {
+          lapsed.current.add(key);
         }
       }
     }
     if (drop.length === 0 && rerank.length === 0) return;
     for (const key of drop) {
-      if (wasSent.current.delete(key)) returning.current.add(key);
+      const sent = wasSent.current.delete(key);
+      if (lapsed.current.delete(key) || sent) returning.current.add(key);
       lastSeen.current.delete(key);
       typed.current.delete(key);
       opened.current.delete(key);
     }
     let next = order.filter((k) => !drop.includes(k));
-    for (const key of rerank) next = insertAtRank(next, key, serverKeys);
+    for (const key of rerank) next = comeBack(next, key);
     setStoredOrder(next);
   });
 
@@ -154,8 +174,17 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   );
   const shown = matching.filter((d) => !flights.has(d.key));
 
-  const activeRow = pickActive(waiting, aside.isAside);
+  // A ticket moving above the active one does not take over from a row the reader has typed or picked in.
+  const inUse = waiting.find(
+    (d) =>
+      d.key === activeKey.current &&
+      !d.readOnly &&
+      !aside.isAside(d.entry) &&
+      (typed.current.has(d.key) || hasDraft(d.key)),
+  );
+  const activeRow = inUse ?? pickActive(waiting, aside.isAside);
   const active = activeRow?.key;
+  activeKey.current = active;
   const isExpanded = (key: string) => key === active || openByHand.has(key);
   useJumpOnActiveChange(
     activeRow
@@ -224,6 +253,8 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
         color={snapshot.repo_meta?.[entry.repo]?.color ?? null}
         issueUrlBase={snapshot.repo_meta?.[entry.repo]?.issue_url_base ?? null}
         readOnly={readOnly}
+        keptReceipt={receipts.current.get(key)}
+        onReceipt={(receipt) => keepReceipt(key, receipt)}
       />
     </div>
   );
@@ -263,6 +294,7 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
             for (const k of order) {
               if (!serverSet.has(k)) lastSeen.current.delete(k);
             }
+            activeKey.current = undefined;
             setStoredOrder(serverKeys);
           }}
         >

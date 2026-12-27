@@ -3,9 +3,11 @@ Issue, pull request, and merge operations behind one interface. `LocalProvider` 
 the bare remote that `origin` points at (for tests and sandbox runs); `GithubProvider` shells out to `gh`.
 
 Layout under the bare remote: flow3/issues/<n>.md (first line `# <title>`, then the body; a line
-`Depends on: #4, #5`), flow3/issues/<n>.closed when closed, flow3/prs/<n>.json, and
-flow3/issues/<n>.comments.json (optional: a JSON list of objects with author, association, created, body;
-association defaults to owner; read oldest first by created).
+`Depends on: #4, #5`; dependency lines are 'Depends on' or 'Blocked by' followed only by issue
+references; a line that starts that way but says more is not a dependency, and the worktree stage warns about
+it), flow3/issues/<n>.closed when closed, flow3/prs/<n>.json, and flow3/issues/<n>.comments.json
+(optional: a JSON list of objects with author, association, created, body; association defaults to
+owner; read oldest first by created).
 flow3/issues/<n>.blockedby.json (optional: a JSON list of issue numbers, the native blocked-by links).
 flow3/issues/<n>.subissues.json (optional: a JSON list of issue numbers, the issue's sub-issues).
 """
@@ -66,6 +68,8 @@ class Issue:
     # Oldest first. Comments are kept apart from the body: the body is the ticket, comments are what
     # people said about it afterwards.
     comments: Tuple[IssueComment, ...] = ()
+    # Body lines that look like dependency lines but are not whole ones; they are not dependencies (see dependency_near_misses).
+    near_misses: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -82,6 +86,69 @@ class OpenItem:
     number: int
     title: str
     kind: Literal["issue", "pr"]
+
+
+# A dependency line: 'Depends on' or 'Blocked by' (any case, colon optional), then nothing but issue references
+# separated by commas, 'and' or '&', with an optional final period. Applied per line; see dependency_numbers.
+DEPENDS = re.compile(r"^[ \t]*(?:depends[ \t]+on|blocked[ \t]+by)\b[ \t]*:?[ \t]*(#\d+(?:[ \t]*(?:(?:,|and|&)[ \t]*)?#\d+)*)[ \t]*\.?[ \t]*$",
+                     re.IGNORECASE)
+_DEPENDS = _DEPENDS_LINE = DEPENDS  # kept as aliases
+# A line that starts with the keyword; group 1 is what follows the optional colon. Used to warn about near misses
+# to DEPENDS. Looser about whitespace than DEPENDS (\s, so a non-breaking space is still noticed).
+_KEYWORD_LINE = re.compile(r"^\s*(?:depends\s+on|blocked\s+by)\b\s*:?\s*(.*)$", re.IGNORECASE)
+_FENCE_OPEN = re.compile(r"[ \t]*(`{3,}|~{3,})")
+_FENCE_CLOSE = re.compile(r"[ \t]*(`{3,}|~{3,})[ \t]*")
+
+
+def _lines_outside_fences(body: str) -> List[str]:
+    """The lines of `body` that are not inside a ``` or ~~~ fence. A fence closes only on a line made of the
+    opening fence's character, at least as many times as it was opened, and nothing else."""
+    out: List[str] = []
+    fence: Optional[str] = None  # the run of ` or ~ that opened the current fence
+    for line in body.splitlines():
+        if fence is not None:
+            close = _FENCE_CLOSE.fullmatch(line)
+            if close and close.group(1)[0] == fence[0] and len(close.group(1)) >= len(fence):
+                fence = None
+            continue
+        opened = _FENCE_OPEN.match(line)
+        if opened:
+            fence = opened.group(1)
+            continue
+        out.append(line)
+    return out
+
+
+def dependency_numbers(body: str) -> Tuple[int, ...]:
+    """The issue numbers named by dependency lines in an issue body, in order, without repeats. Lines inside
+    ``` or ~~~ fences are skipped. Only a whole dependency line (DEPENDS) counts; a line with trailing text is
+    not a dependency and is reported by dependency_near_misses instead."""
+    found: List[int] = []
+    for line in _lines_outside_fences(body):
+        match = DEPENDS.fullmatch(line)
+        if match:
+            found += [int(n) for n in re.findall(r"#(\d+)", match.group(1))]
+    return tuple(dict.fromkeys(found))
+
+
+def dependency_near_misses(body: str) -> Tuple[str, ...]:
+    """Lines outside fences that start with 'Depends on' or 'Blocked by' and name an issue, but are not a whole
+    dependency line. They are NOT read as dependencies (see dependency_numbers); they are returned, stripped and
+    in order, so the caller can warn that the line should be tidied. A keyword with nothing after it, whose
+    references start the next non-blank line, is returned joined with that line."""
+    out: List[str] = []
+    lines = _lines_outside_fences(body)
+    for index, line in enumerate(lines):
+        keyword = _KEYWORD_LINE.match(line)
+        if not keyword or DEPENDS.fullmatch(line):
+            continue
+        if re.search(r"#\d+", line):
+            out.append(line.strip())
+        elif not keyword.group(1):
+            following = next((later.strip() for later in lines[index + 1:] if later.strip()), "")
+            if re.match(r"#\d+", following):
+                out.append("%s %s" % (line.strip(), following))
+    return tuple(out)
 
 
 class Provider:
@@ -148,7 +215,6 @@ class Provider:
         raise NotImplementedError
 
 
-_DEPENDS = re.compile(r"^\s*Depends on:\s*(.*)$", re.IGNORECASE | re.MULTILINE)
 _CLOSES = re.compile(r"\bCloses\s+#(\d+)", re.IGNORECASE)
 
 
@@ -188,13 +254,10 @@ class LocalProvider(Provider):
             raise ProviderError("issue #%d not found" % number)
         first, _, rest = text.partition("\n")
         title = first[1:].strip() if first.startswith("#") else first.strip()
-        deps: List[int] = []
-        for match in _DEPENDS.finditer(rest):
-            deps += [int(n) for n in re.findall(r"#(\d+)", match.group(1))]
         closed = (self.data / "issues" / ("%d.closed" % number)).exists()
         return Issue(number=number, title=title, body=rest.strip("\n"),
-                     state="closed" if closed else "open", depends_on=tuple(deps),
-                     comments=self._comments(number))
+                     state="closed" if closed else "open", depends_on=dependency_numbers(rest),
+                     comments=self._comments(number), near_misses=dependency_near_misses(rest))
 
     def _comments(self, number: int) -> Tuple[IssueComment, ...]:
         """Comments from the optional `<number>.comments.json`: a list of author/association/created/body."""
@@ -466,7 +529,6 @@ class LocalProvider(Provider):
 
 _GH_URL = re.compile(r"^(?:https?://[^/]+/|ssh://[^/]+/|[\w.-]+@[^:/]+:|git://[^/]+/)"
                      r"(?P<owner>[\w.-]+)/(?P<name>[\w.-]+?)(?:\.git)?/?$")
-_DEPENDS_LINE = re.compile(r"^\s*(?:depends\s+on|blocked\s+by)\b:?\s*(.*)$", re.IGNORECASE | re.MULTILINE)
 _BASE_MOVED = re.compile(r"head branch was modified|base branch was modified|match-head-commit|"
                          r"not mergeable|merge conflict|out of date|behind", re.IGNORECASE)
 _PR_NUMBER = re.compile(r"/pull/(\d+)")
@@ -530,12 +592,10 @@ class GithubProvider(Provider):
         if not isinstance(rec, dict):
             raise ProviderError("issue #%d: unexpected gh output" % number)
         body = str(rec.get("body") or "")
-        deps: List[int] = []
-        for match in _DEPENDS_LINE.finditer(body):
-            deps += [int(n) for n in re.findall(r"#(\d+)", match.group(1))]
         return Issue(number=int(rec.get("number") or number), title=str(rec.get("title") or ""), body=body,
-                     state=str(rec.get("state") or "").lower(), depends_on=tuple(dict.fromkeys(deps)),
-                     comments=self._as_comments(rec.get("comments")))
+                     state=str(rec.get("state") or "").lower(), depends_on=dependency_numbers(body),
+                     comments=self._as_comments(rec.get("comments")),
+                     near_misses=dependency_near_misses(body))
 
     def blocked_by(self, number: int) -> List[int]:
         """GitHub's issue dependencies. A blocker in another repository is left out."""

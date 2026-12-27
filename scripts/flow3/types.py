@@ -204,6 +204,10 @@ class CallResult:
     # True when stdout held a parseable event array with a result event.
     parsed: bool = False
     schema_errors: Tuple[str, ...] = ()
+    wall_ms: int = 0  # launch to exit, sleep included (duration_ms is what the model reports)
+    slept_ms: int = 0
+    slot_wait_ms: int = 0
+    api_retries: int = 0
     call_dir: Optional[str] = None
 
 
@@ -417,6 +421,10 @@ class Answer:
     settled: str = ""
     # The verified basis lines behind a low-stakes answer (stakes.verify_basis), one per finding it covers.
     basis: Tuple[str, ...] = ()
+    # Set when the human said `go_ahead` on the follow-up to an answer they typed at a gate (questions.put_back_typed,
+    # #1232): their words verbatim, and the plan they agreed to.
+    words: str = ""
+    plan_instead: str = ""
 
     def __post_init__(self) -> None:
         """Validate the answer. Each rule below raises ValueError when broken:

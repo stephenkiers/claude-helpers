@@ -169,6 +169,13 @@ A ticket's `epic` field is the epics that require it (`#100 Title`), so the `epi
 match by number or title. The tickets an epic requires share answers (see
 [Epic groups](#epic-groups-shared-answers-and-rules)). The earlier free-text epic label is gone.
 
+Each ticket row's `epic_links` lists the open epics that require it. Each link gives the epic's `issue`
+and `title`, and `siblings`, the epic's other tickets. An epic's own `ticket_state` is worked out from
+its members (the tickets it requires, following nested epics): `running` when any member is launched, has a
+live flow, or is finished (done, or met outside Tower), and `not_started` when no member has started. An epic
+becomes `ready_to_close` once the orchestrator has marked it so, which it does on a tick after every
+requirement is met; until then it shows `running`.
+
 ### Requires and related
 
 `--requires` lists the issues that must be finished before this one launches. A requirement is met
@@ -178,7 +185,7 @@ orchestrator looks up the open requirements' issue states in one batched call pe
 queued ticket has a requirement no done flow meets, and saves the result to
 `$TOWER_HOME/<repo>/issue_states.json`; the server reads that file and never calls GitHub. If the lookup
 fails, the orchestrator logs a warning and treats every requirement it could not check as unmet, so a
-ticket never launches early. A ticket whose unmet requirement has a stopped flow is reported as blocked.
+ticket never launches early. The launcher never launches a ticket while a requirement is unmet, including when that requirement's flow has stopped.
 A met requirement stays on the row; the board strikes it through.
 
 `--related` lists issues that are related but impose no order. It never affects launching and is not
@@ -193,6 +200,39 @@ computed on read and never stored) and `related`; `/api/flow` carries the same t
 five (with `issue`) for the other two. A row
 written before #783 with `depends_on` loads as `requires` and is rewritten in the new shape on the next
 change to the registry.
+
+### Ticket row fields (#1297)
+
+Each row of the snapshot's `tickets` list also carries these fields. A repo whose read model failed
+omits them, so every reader must treat them as optional.
+
+- `registry_state`: the registry's own state value (today's registry values).
+- `ticket_state`: the lifecycle Tower shows: `not_started`, `running`, `done` or `ready_to_close`.
+  It is null when unknown.
+- `state`: kept only for existing readers, and mirrors `registry_state`. New code reads `registry_state`
+  or `ticket_state`. The follow-up ticket to #1297 removes `state`.
+- `stage`: the stage of the newest matching flow (a done flow for a done ticket, otherwise a readable,
+  unfinished one), or null when there is none.
+- `needs_you` and `needs_you_kind`: whether a human is needed, and why. The kinds are `decision` (a
+  question card), `problem` (a stop), `merge` (a merge gate) and `information`. A dead run counts as a
+  stop. A stop that Tower is still retrying does not count. A ready-to-close epic counts as `information`.
+  A ticket whose launch failed (registry `launch_failed`) with no live flow counts as `problem`, because
+  Tower does not launch it again until a human requeues it.
+- `held`: true when a placed hold (ticket, epic or repo) covers the ticket. A shutdown hold does not count,
+  including the wait to be restarted, although it appears in `held_by`.
+- `blocked` and `blocking`: a not-done ticket is `blocked` when one of its requirements is unmet; a done or
+  removed ticket is never `blocked`. `blocking` is true when the ticket is an unmet requirement of another
+  unfinished ticket and is not itself blocked: the server always reports `blocking: false` for a blocked
+  ticket. Epic membership counts for neither. Both still pass on priority. When a ticket is displayed,
+  `blocked` takes precedence over the other flags; the server keeps reporting `needs_you` and `held` as
+  they are.
+- `priority_reason`: `{own, effective, inherited_from}`. `own` is the stored number, `effective` is the
+  launch priority after inheritance, and `inherited_from` lists only the unfinished tickets (epics included),
+  direct or through a chain, whose own priority raised this ticket's effective priority. Ties are all
+  listed; the list is empty when nothing raised it. It is not a list of every ticket that requires this one
+  (see `required_by`). See "Requires and related" above for how priority is inherited.
+- `epic_links`: the open epics this ticket belongs to, each with `issue`, `title` and `siblings` (the
+  epic's other tickets). See Epics above.
 
 Adding an issue that a `/flow3 run` started depends on its flow directory. If the flow is still live,
 Tower adopts the row, records its priority, `--requires` and `--related` lists, and leaves the running flow alone;
@@ -223,7 +263,10 @@ and reused answers that you did not overrule.
 - **Rulings.** The ledger is `$FLOW3_HOME/<repo>/epics/epic-<N>/rulings.jsonl`, append-only. A row is
   written when you answer a card in a ticket of the group (`source: answer`) and when you state a rule
   (`source: stated`). Rows carry the question, the options offered, the option you chose, your words, the
-  ticket and the batch of questions. An answer is never reused outside its epic. A line that is not JSON, or
+  ticket and the batch of questions. An answer is never reused outside its epic, except within a split: the children of a split share the parent's rulings
+  group (the parent's epic group, or `epic-<parent>` when no live epic owns it), so an answer given in one child can be
+  reused in a sibling. The parent's own answers are written there too, and the matcher reads them like any group
+  ruling. A line that is not JSON, or
   a row with no valid ruling id or source, is skipped and named on stderr; its id is not given to a later
   ruling.
 - **Overruling.** Question ids repeat from one batch to the next, so an overrule is tied to the answer it
@@ -244,8 +287,9 @@ and reused answers that you did not overrule.
   for you alone (a plan confirmation or a review deferral, for example). A match is applied only to an
   `architecture`, `behaviour`, `detail` or `fact` question, and only when the ruling is a rule you stated,
   or its kind is the question's kind and the option it chose is the one being applied (same id or label).
-  An answer in your own words with no option chosen is never applied, only shown; state it as a rule to
-  have it applied. Unlike `questions.trust`, which stops a principle or recommendation answering for you,
+  An answer in your own words with no option chosen is never applied, whatever the matcher returns: a
+  similar card shows it as "Your own words on #N", for context, and still waits for you. State it as a rule
+  to have it applied. Unlike `questions.trust`, which stops a principle or recommendation answering for you,
   an epic ruling is your own answer; `suggest` is the conservative setting.
 - **Failures.** A failed matcher call is not a stop: the question becomes a card. The sweep retries after 60
   seconds, at most 5 times for one state of the ledger; a new ruling starts the count again. The first and
@@ -396,7 +440,8 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   card is **Write my own answer**. **Reject** hides an option from the card; it is listed at the end with
   **Restore**. Rejecting is only a view filter in this browser and is never sent. A row you send something from (reply, merge decision or resume) moves at once to an **In progress**
   list at the bottom. It comes back where it was if the command fails, or if the ticket is still waiting 30
-  seconds after the command finished; a new question or gate brings it back at its ranked place. A row that
+  seconds after the command finished; a new question or gate brings it back at its ranked place. A ticket
+  that comes back with a card about words you typed (a follow-up or check card) goes to the top instead. A row that
   leaves for another reason is removed, unless you opened it, typed in it or picked an answer: then it stays,
   greyed, until Re-sort. A Re-sort button appears when the order changes. Re-sort orders by score, highest first
   (`scripts/flow3/score.py`): the ticket's effective priority (inherited from tickets that require it), plus an
@@ -406,10 +451,13 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   stops, then fewest open cards, then longest waiting. An answer is a reply, an answer, a merge, a send back or a
   resume you started; Tower's own automatic resumes (`resume --auto`) do not count. Nothing is sent until **Send reply**, which
   sends every pick and anything you typed or dictated as one reply. A card your words contradict stays open, and
-  you can send with some cards unanswered. A reply shows its receipt (each card's state before and after, and the
-  answer recorded)
-  when the orchestrator has run it. After sending, picks are cleared only for cards the receipt says were
-  answered; words on cards still open are kept, and the card says it was sent but left open. Merge gates offer
+  you can send with some cards unanswered. **Write my own answer** closes the card with your words kept verbatim (`<id>: <words>`). **Ask again with this** (`<id>: feedback: <words>`) does not answer: the question is put again, with the same id, rewritten and re-judged in light of your words, and says what changed; it stays open (three rounds per card, then answer it). A reply shows its receipt when the orchestrator has run it: for
+  each card, your own words or the option you picked, and how it was taken (option chosen, your words read as an
+  option, passed on as written, not clear enough, a follow-up question, or asked again with your feedback). The
+  receipt stays while the follow-up or check card is open in the same row; if the row leaves the list and returns, the
+  card itself quotes your words. After sending, picks are cleared only for cards the receipt says were
+  answered; words on cards still open are kept, and the card says it was sent but left open. A check card says what was
+  heard instead ("This is what I heard: ..."). Merge gates offer
   merge, send back and stop; a conflicting one offers update from main instead of merge. The repo chips at
   the top hide a repo's items: a hidden repo is never shown, counted or notified, whatever its priority, stops
   and orchestrator banner included. Each tab has a search box to find a ticket by number, text or state.
