@@ -6,9 +6,10 @@ from typing import Any, Dict, List, Optional
 
 import yaml  # type: ignore[import-untyped]
 
-from scripts.flow3 import codepin, gitops, record
+from scripts.flow3 import codepin, gitops, human_steps, record
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import ProviderError
+from scripts.flow3.types import FlowStop
 
 REVIEWERS_DIR = Path(__file__).resolve().parents[3] / "reviewers"
 
@@ -67,6 +68,19 @@ def persona_text(entry: Dict[str, Any]) -> str:
     return codepin.read_text(REVIEWERS_DIR / str(entry.get("file")))
 
 
+def guard_issue_text(ctx: Ctx, title: str, body: str) -> None:
+    """
+    Stop before an issue is created or its text edited when the title or body carries a stored human-step result.
+    The stop names the step ids, never the value, and is resumable once the text is changed.
+    """
+    hits = human_steps.private_hits(ctx.flow, "%s\n%s" % (title, body))
+    if hits:
+        ctx.flow.event("private_hit", where="issue", steps=list(hits))
+        raise FlowStop("environment", "the issue text carries a stored result for human step %s; nothing was "
+                       "written to the issue" % ", ".join(hits), tried=["checked the title and body"],
+                       resumable=True)
+
+
 def file_issue(ctx: Ctx, key: str, title: str, body: str, what: str) -> Dict[str, Any]:
     """
     File a follow-up issue the human chose to track separately.
@@ -78,6 +92,7 @@ def file_issue(ctx: Ctx, key: str, title: str, body: str, what: str) -> Dict[str
     Provider failures (ProviderError, or a provider without issue creation) and OSError from the draft write are caught here, so
     they never stop the flow. Any other exception from the provider propagates.
     """
+    guard_issue_text(ctx, title, body)
     try:
         number = ctx.provider.create_issue(title, body)
         record.journal(ctx.flow, "Filed follow-up #%s for %s: %s" % (number, what, title))
