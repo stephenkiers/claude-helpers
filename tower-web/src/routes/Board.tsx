@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { AddTicket } from "../components/AddTicket";
+import { AppLink } from "../components/AppLink";
 import { CheckLineup } from "../components/CheckLineup";
 import { FlowDetail } from "../components/FlowDetail";
 import { HoldControl } from "../components/HoldControl";
@@ -233,12 +234,12 @@ export function Board(props: {
           />
           {open.flow ? (
             <>
-              <a
+              <AppLink
                 className="text-sm text-blue-700 underline"
                 href={flowUrl(open.repo, open.flow)}
               >
                 Open as a page
-              </a>
+              </AppLink>
               <FlowDetail
                 key={`${open.repo}/${open.flow}`}
                 repo={open.repo}

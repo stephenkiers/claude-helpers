@@ -338,6 +338,14 @@ class FlowState:
     stop: Optional[StopInfo] = None
 
 
+# Event kinds that close a flow from any status, because something outside flow3 ended it. The driver finishes
+# the flow on them.
+CLOSING_EVENT_KINDS: FrozenSet[str] = frozenset({"merged_elsewhere", "superseded"})
+# Event kinds in events.jsonl that end a flow's timeline. "finish" is written by engine.py when the driver
+# returns Action('finish'). If you add a kind, check driver.step and ticket_metrics.flow_times.
+TERMINAL_EVENT_KINDS: FrozenSet[str] = CLOSING_EVENT_KINDS | frozenset({"finish"})
+
+
 @dataclass(frozen=True)
 class Event:
     """
@@ -352,6 +360,10 @@ class Event:
                                                 release_paths ask for the one-attempt spec-file release
       "merged_elsewhere"                        the flow's PR was merged outside flow3, and the caller has
                                                 checked it
+      "superseded"                              the flow's issue was closed by something other than this
+                                                flow's own work, and the caller has checked it; it is not a
+                                                merge. The writer records previous_status and previous_stage,
+                                                as merged_elsewhere does. The supersede command (#1175) writes it.
     """
 
     kind: str
@@ -385,7 +397,7 @@ class Action:
       "park"                     wait for the human to answer the open batch; the process exits
       "merge_gate"               show the merge gate; the process exits
       "stop"       stop          write stop.json; the process exits
-      "finish"                   the flow is merged and done
+      "finish"                   the flow is done: merged, merged elsewhere, or superseded
     """
 
     kind: str

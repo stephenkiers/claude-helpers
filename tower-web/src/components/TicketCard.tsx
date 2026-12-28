@@ -13,7 +13,7 @@ import {
   type RequirementLink,
   type Suitability,
 } from "../types";
-import { CloseEpic } from "./EpicCloseCard";
+import { CloseEpic } from "./CloseEpic";
 import { HoldControl } from "./HoldControl";
 import { yourTurnLabel } from "./HumanSteps";
 import { PriorityBadge } from "./PriorityBadge";
