@@ -131,3 +131,112 @@ def plan(repo: str, parent: int, provider: Any) -> StartPlan:
                 return _error_plan(parent, title, children, "Could not read the blocked-by links of part #%d, so #%d cannot be started." % (number, parent))
         out.append({"issue": number, "title": title, "requires": list(requires)})
     return {"parent": parent, "title": title, "parts": out, "children": children, "skipped": skipped, "error": None}
+
+
+PART_STATES = ('not_queued', 'waiting', 'queued', 'running', 'needs_you', 'stopped', 'split', 'launch_failed', 'done')
+
+
+class SplitPart(TypedDict):
+    issue: int
+    title: str
+    state: str
+    blocked_by: list[int]
+
+
+class SplitCard(TypedDict):
+    parent: int
+    flow: str
+    started: bool
+    can_start: bool
+    closed: bool
+    parts: list[SplitPart]
+    depends_unknown: bool
+
+
+def _requires(row: Optional[dict[str, Any]]) -> list[int]:
+    """The row's requires as ints (empty when there is no row)."""
+    reqs = row.get("requires") if row is not None else None
+    return [n for n in (reqs or []) if isinstance(n, int) and not isinstance(n, bool)]
+
+
+def _newest_flow(fs: list[dict[str, Any]]) -> dict[str, Any]:
+    """The newest flow row by created, then name."""
+    return max(fs, key=lambda f: (str(f.get("created") or ""), str(f.get("name") or "")))
+
+
+def _part_state(number: int, row: Optional[dict[str, Any]], rows_flows: list[dict[str, Any]],
+                flows: list[dict[str, Any]], states: dict[int, str]) -> tuple[str, list[int]]:
+    """A part's state and the parts it waits for (blocked_by is non-empty only for 'waiting')."""
+    if any(f.get("status") == "done" for f in rows_flows) or (row is not None and row.get("state") == "done") \
+            or states.get(number) == "closed":
+        return "done", []
+    if rows_flows:
+        f = _newest_flow(rows_flows)
+        if f.get("split_into"):
+            return "split", []
+        st = f.get("status")
+        if st in ("waiting_human", "merge_gate"):
+            return "needs_you", []
+        if st == "stopped":
+            return "stopped", []
+        return "running", []
+    if row is None or row.get("state") == "removed" or row.get("source") != "tower":
+        return "not_queued", []
+    st = row.get("state")
+    if st == "launch_failed":
+        return "launch_failed", []
+    if st == "launched":
+        return "running", []
+    if st == "queued":
+        unmet = [int(e["issue"]) for e in tickets.requirement_status(_requires(row), flows, states) if not e["met"]]
+        if unmet:
+            return "waiting", unmet
+        return "queued", []
+    return "not_queued", []
+
+
+def card(repo: str, parent: int, rows: list[dict], flows: list[dict], states: dict[int, str]) -> Optional[SplitCard]:
+    """The split card for ``parent``, or None. Read-only: ``rows`` are registry rows, ``flows`` flow rows.
+
+    None when there is no finished split flow, or when a flow row for the parent has no ``split_into``
+    (that other flow carries the issue).
+    """
+    fd = split_flow(repo, parent)
+    if fd is None:
+        return None
+    if any(f.get("issue") == parent and not f.get("split_into") for f in flows):
+        return None
+    children = parts_of(repo, parent)
+    if children is None:
+        return None
+
+    by_issue: dict[int, dict[str, Any]] = {}
+    for r in rows:
+        if isinstance(r.get("issue"), int):
+            by_issue[r["issue"]] = r
+    prow = by_issue.get(parent)
+    closed = bool((prow is not None and prow.get("state") == "done") or states.get(parent) == "closed")
+    started = bool(prow is not None and prow.get("kind") == "epic" and prow.get("state") != "removed")
+    parent_requires = set(_requires(prow))
+
+    parts: list[SplitPart] = []
+    for child in children:
+        number = child["number"]
+        row = by_issue.get(number)
+        rows_flows = [f for f in flows if f.get("issue") == number]
+        state, blocked = _part_state(number, row, rows_flows, flows, states)
+        parts.append({"issue": number, "title": child["title"], "state": state, "blocked_by": blocked})
+
+    missing = any(c["number"] not in parent_requires for c in children)
+    not_queued = any(p["state"] == "not_queued" for p in parts)
+    can_start = (not closed) and ((not started) or missing or not_queued)
+
+    return {
+        "parent": parent,
+        "flow": fd.name,
+        "started": started,
+        "can_start": can_start,
+        "closed": closed,
+        "parts": parts,
+        "depends_unknown": any(c.get("depends_on") is None for c in children),
+    }
