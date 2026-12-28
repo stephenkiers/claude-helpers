@@ -154,7 +154,7 @@ def view(flow: FlowDir, worktree: Path, cfg: Any) -> Optional[Dict[str, Any]]:
     diff_command = "git diff %s %s" % (approved, head)
 
     repair_files = sorted(set(gitops.diff_names(worktree, approved, head)))
-    branch_files = set(gitops.diff_names(worktree, cfg.base, approved))
+    branch_files = set(gitops.diff_names(worktree, "origin/" + cfg.base, approved))
     outside = [f for f in repair_files if f not in branch_files]
     test_edits = [f for f in repair_files if is_test_path(f) and _existed_at(worktree, approved, f)]
 

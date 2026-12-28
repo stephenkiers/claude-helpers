@@ -32,7 +32,7 @@ from scripts.tower import reader  # noqa: E402
 
 h = Harness("Tower merge card: repair, red main, added files")
 
-WIDENED_TITLE = "Files added to a worker's list without asking you"
+WIDENED_TITLE = "Files added to a worker's list without asking"
 RED_TIP = "feedfacecafe" + "0" * 28
 
 
@@ -80,7 +80,7 @@ def test_card_carries_repair_red_main_and_added_files_only_when_there_are_any() 
     before = reader.merge_recap("demo", flow.path.name)
     text = "\n".join(shown(before)).lower()
     assert WIDENED_TITLE not in [s["title"] for s in before["sections"]], before["sections"]
-    assert "repair" not in text and "is red" not in text and RED_TIP[:7] not in text, text
+    assert "repair" not in text and "is frozen" not in text, text
 
     failed = "FAILED tests/test_own.py::test_one - assert 1 == 2"
     output = TMP / "full.out"
@@ -105,7 +105,8 @@ def test_card_carries_repair_red_main_and_added_files_only_when_there_are_any() 
     recap = reader.merge_recap("demo", flow.path.name)
     text = "\n".join(shown(recap))
     assert failed in text and "+repaired-line" in text, "the repair is missing: " + text
-    assert RED_TIP[:7] in text, "nothing says main is red: " + text
+    assert "Main is frozen: no merges until it is green." in text, "nothing says main is frozen: " + text
+    assert "No ticket is marked as fixing it" in text, text
     added = [s["lines"] for s in recap["sections"] if s["title"] == WIDENED_TITLE]
     assert added and len(added[0]) == 2, recap["sections"]
     assert "pkg/from_build.py" in added[0][0] and "the build needed it" in added[0][0], added
