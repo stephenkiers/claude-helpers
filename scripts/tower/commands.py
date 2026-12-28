@@ -118,6 +118,7 @@ FOLLOWUPS_MAX = 500
 _FOLLOWUP_RE = re.compile(r"^f\d{1,6}$")  # a sign-off item's id
 _HEAD_RE = re.compile(r"^[0-9a-f]{7,64}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")  # a suitability text hash: sha256 hex, lowercase
+_TOKEN_RE = re.compile(r"^[0-9a-f]{12}$")  # a put-away confirmation token: 12 lowercase hex characters
 _last_ts = [0]
 _ts_lock = threading.Lock()
 
@@ -265,6 +266,13 @@ def validate(kind: Any, payload: Any) -> None:
         sha = payload["text_sha"]
         if not isinstance(sha, str) or not _SHA256_RE.fullmatch(sha):
             raise ValueError("run_anyway: text_sha must be 64 lowercase hex characters")
+    if kind == "abandon":
+        for key in ("yes", "drop_steps"):
+            if key in payload and not isinstance(payload[key], bool):
+                raise ValueError("abandon: %s must be a boolean" % key)
+        if "expect" in payload and (not isinstance(payload["expect"], str)
+                                    or not _TOKEN_RE.fullmatch(payload["expect"])):
+            raise ValueError("abandon: expect must be 12 lowercase hex characters")
     if kind == "pause" and not isinstance(payload["paused"], bool):
         raise ValueError("pause: paused must be a boolean")
     if kind == "retire_precedent":
