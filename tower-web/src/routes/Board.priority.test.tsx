@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { TOKEN_KEY } from "../api";
 import type { Snapshot, TicketRow } from "../types";
 import { Board } from "./Board";
+import { TicketPage } from "./ticket/TicketPage";
 
 function ticket(over: Partial<TicketRow> & { issue: number }): TicketRow {
   return {
@@ -71,6 +72,12 @@ test("a raised priority is shown on the card, while the filter and the select ke
   render(
     <QueryClientProvider client={client}>
       <Board />
+      <TicketPage
+        repo="alpha"
+        issue={12}
+        search={{}}
+        onSearchChange={() => {}}
+      />
     </QueryClientProvider>,
   );
   await act(async () => {
@@ -87,9 +94,9 @@ test("a raised priority is shown on the card, while the filter and the select ke
   expect(screen.queryByTestId("card-alpha-12")).not.toBeInTheDocument();
 
   fireEvent.change(filter, { target: { value: "normal" } });
-  fireEvent.click(screen.getByTestId("card-alpha-12"));
+  expect(screen.getByTestId("card-alpha-12")).toBeInTheDocument();
   expect(
-    within(screen.getByTestId("ticket-detail")).getByLabelText(
+    within(screen.getByTestId("ticket-head")).getByLabelText(
       "Priority for #12",
     ),
   ).toHaveValue("30");

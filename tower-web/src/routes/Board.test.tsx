@@ -36,8 +36,8 @@
 //   Live seconds = row.in_state_secs plus whole seconds elapsed (client clock, Date.now) since the snapshot
 //   carrying that row arrived. No extra request is made to tick; a newer snapshot replaces the base value.
 //
-//   Clicking a card opens data-testid="ticket-detail" (one at a time) with:
-//     - the timeline: GET /api/timeline?repo=<repo>&flow=<flow name>, rows {ts, flow, issue, from, to};
+//   A card is a link to the ticket's page (routes/ticket/TicketPage.tsx), which shows:
+//     - on its Journal tab, the timeline: GET /api/timeline?repo=<repo>&flow=<flow name>, rows {ts, flow, issue, from, to};
 //       each row's `to` is shown as text.
 //     - a <select> labelled "Priority" (presets urgent (100), high (65), normal (30), low (10)). Choosing a value POSTs
 //       /api/command {repo, kind: "set_priority", payload: {issue, priority}} via api.postCommand.
@@ -47,11 +47,19 @@
 //     "priority" (default: higher number first, ties by arrival) and "arrival" (oldest first by the
 //     flow's `created`, a ticket's `added`).
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { TOKEN_KEY } from "../api";
 import type { FlowRow, ReadableFlowRow, Snapshot } from "../types";
 import { Board } from "./Board";
+import { TicketPage } from "./ticket/TicketPage";
 
 function flow(over: Partial<ReadableFlowRow> = {}): ReadableFlowRow {
   const issue = over.issue ?? 12;
@@ -86,6 +94,23 @@ function snap(
   } as unknown as Snapshot;
 }
 
+/** #12's ticket row; the priority control needs one. The flow's priority is the one the card shows. */
+const ROW_12 = {
+  alpha: [
+    {
+      issue: 12,
+      title: "Ticket 12",
+      priority: 30,
+      requires: [],
+      required_by: [],
+      related: [],
+      epic: null,
+      added: "2026-12-01T10:00:00+00:00",
+      state: "launched",
+    },
+  ],
+};
+
 function reply(body: unknown) {
   return { ok: true, status: 200, statusText: "OK", json: async () => body };
 }
@@ -115,7 +140,11 @@ async function flush(ms = 0) {
   });
 }
 
-async function show(s: Snapshot) {
+/** `page`: also show this ticket's page, which shares the query client as in the app. */
+async function show(
+  s: Snapshot,
+  page?: { issue: number; tab?: "overview" | "journal" },
+) {
   current = s;
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -123,6 +152,14 @@ async function show(s: Snapshot) {
   render(
     <QueryClientProvider client={client}>
       <Board />
+      {page ? (
+        <TicketPage
+          repo="alpha"
+          issue={page.issue}
+          search={{ tab: page.tab ?? "overview" }}
+          onSearchChange={() => {}}
+        />
+      ) : null}
     </QueryClientProvider>,
   );
   await flush(10);
@@ -192,12 +229,13 @@ test("the snapshot is polled every five seconds", async () => {
 
 // Acceptance: Setting priority sends a set_priority command and the card shows pending until the snapshot agrees
 test("setting priority sends set_priority and shows pending until the snapshot agrees", async () => {
-  await show(snap({ alpha: [flow({ issue: 12, priority: 30 })] }));
+  await show(snap({ alpha: [flow({ issue: 12, priority: 30 })] }, ROW_12), {
+    issue: 12,
+  });
   expect(screen.queryByTestId("priority-pending-alpha-12")).toBeNull();
   expect(screen.getByTestId("priority-alpha-12")).toHaveTextContent("30");
 
-  fireEvent.click(screen.getByTestId("card-alpha-12"));
-  const detail = within(screen.getByTestId("ticket-detail"));
+  const detail = within(screen.getByTestId("ticket-head"));
   fireEvent.change(detail.getByLabelText("Priority"), {
     target: { value: "100" },
   });
@@ -535,7 +573,7 @@ test("cards order by priority by default and by arrival on request", async () =>
   ]);
 });
 
-test("clicking a card opens its timeline from /api/timeline", async () => {
+test("a card links to its ticket page, whose journal shows the timeline from /api/timeline", async () => {
   timelineRows = [
     {
       ts: "2026-12-04T10:00:00+00:00",
@@ -553,9 +591,17 @@ test("clicking a card opens its timeline from /api/timeline", async () => {
     },
   ];
   await show(snap({ alpha: [flow({ issue: 12 })] }));
-  expect(screen.queryByTestId("ticket-detail")).toBeNull();
-  fireEvent.click(screen.getByTestId("card-alpha-12"));
-  await flush(10);
+  expect(
+    within(screen.getByTestId("card-alpha-12")).getByRole("link"),
+  ).toHaveAttribute("href", "/ticket/alpha/12");
+  expect(
+    fetchMock.mock.calls.some((c) => String(c[0]).startsWith("/api/timeline")),
+  ).toBe(false);
+  cleanup();
+  await show(snap({ alpha: [flow({ issue: 12 })] }), {
+    issue: 12,
+    tab: "journal",
+  });
 
   const url = new URL(
     String(
@@ -567,7 +613,7 @@ test("clicking a card opens its timeline from /api/timeline", async () => {
   );
   expect(url.searchParams.get("repo")).toBe("alpha");
   expect(url.searchParams.get("flow")).toBe("12-thing-aaaa");
-  const detail = within(screen.getByTestId("ticket-detail"));
+  const detail = within(screen.getByRole("tabpanel"));
   expect(detail.getByText(/plan\/running/)).toBeInTheDocument();
   expect(detail.getByText(/implement\/waiting_human/)).toBeInTheDocument();
 });
@@ -643,9 +689,10 @@ test("a failed priority command clears pending and shows the error", async () =>
     }
     return reply({});
   });
-  await show(snap({ alpha: [flow({ issue: 12, priority: 30 })] }));
-  fireEvent.click(screen.getByTestId("card-alpha-12"));
-  const detail = within(screen.getByTestId("ticket-detail"));
+  await show(snap({ alpha: [flow({ issue: 12, priority: 30 })] }, ROW_12), {
+    issue: 12,
+  });
+  const detail = within(screen.getByTestId("ticket-head"));
   fireEvent.change(detail.getByLabelText("Priority"), {
     target: { value: "100" },
   });
@@ -655,12 +702,14 @@ test("a failed priority command clears pending and shows the error", async () =>
   expect(detail.getByLabelText("Priority")).toHaveValue("30");
 });
 
-test("opening a card moves focus to its detail", async () => {
+test("a card's link takes focus and says which ticket it opens", async () => {
   await show(snap({ alpha: [flow({ issue: 12 })] }));
-  fireEvent.click(screen.getByTestId("card-alpha-12"));
-  await flush(10);
-  const detail = screen.getByTestId("ticket-detail");
-  expect(detail.contains(document.activeElement)).toBe(true);
+  const link = within(screen.getByTestId("card-alpha-12")).getByRole("link", {
+    name: "#12 Ticket 12",
+  });
+  link.focus();
+  expect(document.activeElement).toBe(link);
+  expect(screen.queryByTestId("ticket-detail")).toBeNull();
 });
 
 // Search box tests

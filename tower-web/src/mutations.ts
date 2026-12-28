@@ -2,20 +2,23 @@ import {
   type QueryClient,
   useMutation,
   useMutationState,
-  useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import {
   controlOrchestrator,
-  getSnapshot,
   postCommand,
   removeRepo,
   setRepoShown,
   setView,
 } from "./api";
 import type { StoredColor } from "./components/repoColors";
-import { COMMAND_KEY, qk, useInvalidateSnapshot } from "./queries";
+import {
+  COMMAND_KEY,
+  qk,
+  useCachedSnapshot,
+  useInvalidateSnapshot,
+} from "./queries";
 import type { CommandInput, CommandRecord, Priority, Snapshot } from "./types";
 import { isFailure, isTerminal, SEND_KEY, useCommand } from "./useCommand";
 
@@ -149,12 +152,7 @@ export function usePendingPriorities(): ReadonlyMap<string, Priority> {
       at: m.state.submittedAt,
     }),
   });
-  const commands = useQuery({
-    queryKey: qk.snapshot,
-    queryFn: getSnapshot,
-    enabled: false,
-    select: commandsOf,
-  }).data;
+  const commands = useCachedSnapshot(commandsOf);
 
   // The control that sent it polls the command; that answer can be ahead of the snapshot.
   const [, setPolled] = useState(0);
