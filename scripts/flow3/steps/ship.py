@@ -324,7 +324,6 @@ def run(ctx: Ctx) -> StageResult:
     ctx.flow.set("pr", pr.number)
     ctx.flow.set_data("ship", {"pr": pr.number, "url": pr.url, "title": title, "head": head})
     ticket_metrics.record_changed_lines(ctx.flow, ctx.worktree, "origin/%s" % ctx.cfg.base, head, "ship")
-    set_aside = list(ctx.flow.data("base_set_aside").get("ids") or [])
     did = [
         "- Base merged in first: %s." % ("yes" if synced else "not needed"),
         "- Committed leftovers: %s." % (committed[:12] if committed else "nothing to commit"),
@@ -332,13 +331,16 @@ def run(ctx: Ctx) -> StageResult:
         "- Pushed `%s` (a normal push)." % branch,
         "- Pull request #%d %s (%s): %s" % (pr.number, "reused" if reused else "opened", source, pr.url),
     ]
+    # Read from the stored data, not from this run's _merge_base_in: a ship that stopped after the questions were
+    # set aside still names them on the run that finishes.
+    set_aside = [str(i) for i in ctx.flow.data("base_set_aside").get("ids") or []]
     if set_aside:
-        did.append("- Held conflict questions set aside: %s (base was already in the branch)." % ", ".join(set_aside))
+        did.insert(1, "- Held conflict questions set aside: %s (base was already in the branch)." % ", ".join(set_aside))
     record.write_step_record(ctx.flow, "ship", [
         ("Given", "Branch `%s` at `%s`, base `%s`." % (branch, head[:12], base)),
         ("Did", "\n".join(did)),
     ])
-    if set_aside:
+    if set_aside:  # cleared only once the record is written, so a stop before it keeps the ids
         ctx.flow.set_data("base_set_aside", {})
     record.journal(ctx.flow, "Shipped: %s PR #%d (%s)." % ("reused" if reused else "opened", pr.number, pr.url))
     _refresh_steps(ctx)
