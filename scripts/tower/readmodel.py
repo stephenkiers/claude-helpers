@@ -36,7 +36,8 @@ class TicketReadModel(TypedDict):
     needs_you_kind: Optional[NeedsYouKind]
     held: bool
     blocked: bool
-    blocking: bool
+    blocking: bool  # always bool(blocks)
+    blocks: list[int]  # sorted: the unfinished tickets (never epics) that wait on this one
     priority_reason: PriorityReason
     epic_links: list[EpicLink]
     waits_on_steps: list[int]  # unmet requirements that are parked on the human's steps
@@ -143,16 +144,14 @@ def ticket_read_model(rows: list[dict[str, Any]], flows: list[dict[str, Any]],
         for issue, row in by_issue.items()
     }
 
-    def blocking(issue: int) -> bool:
+    def blocks_of(issue: int) -> list[int]:
         # blocking means top level only: a ticket that is itself blocked is reported only as blocked.
         if ticket_state[issue] in (None, "done") or blocked[issue]:
-            return False
-        for other, row in by_issue.items():
-            if other == issue or row.get("kind") == "epic" or ticket_state[other] in (None, "done"):
-                continue
-            if any(dep == issue and not met for dep, met in _links(row)):
-                return True
-        return False
+            return []
+        return sorted(
+            other for other, row in by_issue.items()
+            if other != issue and row.get("kind") != "epic" and ticket_state[other] not in (None, "done")
+            and any(dep == issue and not met for dep, met in _links(row)))
 
     origins = priority_origins(plain_requires(valid))
 
@@ -174,6 +173,7 @@ def ticket_read_model(rows: list[dict[str, Any]], flows: list[dict[str, Any]],
         effective, inherited = origins.get(issue, (own, []))
         is_held = any(isinstance(h, dict) and h.get("scope") != "shutdown" for h in row.get("held_by") or [])
         kind = kind_of(issue, row)
+        blocks = blocks_of(issue)
         result[issue] = TicketReadModel(
             registry_state=row.get("state"),
             ticket_state=ticket_state[issue],
@@ -182,7 +182,8 @@ def ticket_read_model(rows: list[dict[str, Any]], flows: list[dict[str, Any]],
             needs_you_kind=kind,
             held=is_held,
             blocked=blocked[issue],
-            blocking=blocking(issue),
+            blocking=bool(blocks),
+            blocks=blocks,
             priority_reason=PriorityReason(own=own, effective=int(effective), inherited_from=list(inherited)),
             epic_links=epic_links_of(issue),
             waits_on_steps=sorted({dep for dep, met in _links(row) if not met and waiting.get(dep) == "human_steps"}),
