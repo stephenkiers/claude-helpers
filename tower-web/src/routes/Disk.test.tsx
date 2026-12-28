@@ -105,6 +105,14 @@ async function bodyRows(): Promise<HTMLElement[]> {
   return within(table).getAllByRole("row").slice(1);
 }
 
+// Gone rows are collapsed by default; open the toggle so they are shown.
+async function openGone(): Promise<void> {
+  const toggle = await screen.findByRole("button", { name: /gone worktree/i });
+  if (toggle.getAttribute("aria-expanded") !== "true") {
+    toggle.click();
+  }
+}
+
 test("table has the report columns", async () => {
   render(ui());
   const table = await screen.findByRole("table");
@@ -124,6 +132,8 @@ test("table has the report columns", async () => {
 
 test("rows are sorted by size, largest first, unknown size last", async () => {
   render(ui());
+  await bodyRows();
+  await openGone();
   const rows = await bodyRows();
   const order = [
     "12-huge",
@@ -141,6 +151,8 @@ test("rows are sorted by size, largest first, unknown size last", async () => {
 
 test("each row shows its suggestion", async () => {
   render(ui());
+  await bodyRows();
+  await openGone();
   const rows = await bodyRows();
   expect(rows[0]).toHaveTextContent("remove");
   expect(rows[1]).toHaveTextContent("drop build output");
