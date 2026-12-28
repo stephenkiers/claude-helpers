@@ -20,7 +20,7 @@ saying the pull request is already merged) or ``waiting`` (a ``dependency`` stop
 in ``waiting_on``, not on the human; #1397). Only ``needs`` items are
 waiting items, so the ticket read model and the counts leave the others out. With ``with_entries=True`` the
 queue also returns them, sorted oldest first, as ``finished`` and ``waiting`` lists of entries that carry
-``group``, ``group_why`` and ``put_away`` (whether ``flow3 abandon`` can put the flow away, and if not, why
+``group``, ``group_why`` and ``put_away`` (whether ``flow3 abandon`` can put the flow away, what it would drop, and if not, why
 and the command to copy). An issue whose state is unknown stays in ``needs``.
 """
 from __future__ import annotations
@@ -73,25 +73,25 @@ def group_of(kind: str, item: dict[str, Any], snap: dict[str, Any]) -> tuple[str
 
 
 def put_away(kind: str, item: dict[str, Any], repo: str) -> dict[str, Any]:
-    """Whether Tower's Put away (``flow3 abandon``) can stop this item's flow; if not, why and what to copy.
+    """What Tower's Put away (``flow3 abandon``) shows and does for one parked item.
 
-    ``abandon`` takes only a stopped flow: a question or a merge gate still has a decision open, and a dead
-    driver's flow is still marked running.
+    Putting away is the same as running ``abandon``, for every kind of parked flow. Before a flow that was not
+    stopped is put away, its open questions, open pull request and open steps are shown (``drops``, the item's
+    ``put_away_info``) and confirmation is required. ``can`` is False only when ``drops`` is missing for a kind
+    other than a plain stop, so nothing is confirmed blind; ``command`` is then the abandon command to copy.
+    ``merged_command`` is the ``merged-elsewhere`` command for every kind except a plain stop, else "".
     """
     issue = item.get("issue")
-    if kind == "stop" and item.get("cls") != "driver-died":
-        return {"can": True, "why": "", "command": "python3 -m scripts.flow3 abandon %s --repo %s" % (issue, repo)}
-    if kind == "stop":
-        why = "Its driver died while running, so the flow is not marked stopped and cannot be put away from here."
-    elif kind == "merge_gate":
-        why = "It is at the merge gate, so it still has a decision open and cannot be put away from here."
-    elif kind == "human_steps":
-        why = ("It is waiting on steps for you to do, so it cannot be put away from here. "
-               "Finish or drop those steps first.")
-    else:
-        why = "It has a question open, so it cannot be put away from here."
-    return {"can": False, "why": why + " If its pull request was merged, this closes it:",
-            "command": "python3 -m scripts.flow3 merged-elsewhere %s --repo %s" % (issue, repo)}
+    info = item.get("put_away_info")
+    drops = info if isinstance(info, dict) else None
+    abandon = "python3 -m scripts.flow3 abandon %s --repo %s" % (issue, repo)
+    merged = "" if (kind == "stop" and item.get("cls") != "driver-died") else \
+        "python3 -m scripts.flow3 merged-elsewhere %s --repo %s" % (issue, repo)
+    plain_stop = kind == "stop" and item.get("cls") != "driver-died"
+    if drops is None and not plain_stop:
+        why = "flow3 did not say what would be dropped, so review it from the command line."
+        return {"can": False, "why": why, "command": abandon, "drops": None, "merged_command": merged}
+    return {"can": True, "why": "", "command": abandon, "drops": drops, "merged_command": merged}
 
 
 def _waiting(since: Any, now: datetime) -> float:
@@ -206,7 +206,7 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
                 # Issues flow3 wants to file that wait for a yes, and the queued tickets that wait on this one (None:
                 # the registry could not be read) (#1290). `waiting_on` below is the other direction.
                 "followups": item.get("followups") or [],
-                "waited_on_by": item.get("waited_on_by") if kind != "question" else [],
+                "waited_on_by": item.get("waited_on_by"),
                 "recheck_running": kind == "stop" and bool(item.get("recheck_running")),
             }
             if kind == "merge_gate":
