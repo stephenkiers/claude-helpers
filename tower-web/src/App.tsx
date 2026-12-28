@@ -19,6 +19,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { MonitorLink } from "./components/MonitorLink";
 import { RepoChips } from "./components/RepoChips";
 import { useRepoControls } from "./mutations";
+import { hiddenNeedsCount } from "./needsYouView";
 import {
   createNotifier,
   notificationPermission,
@@ -122,6 +123,9 @@ function Layout() {
               orchestrators={data.orchestrators}
               holds={data.holds}
               repoMeta={data.repo_meta}
+              hiddenCounts={Object.fromEntries(
+                data.repos.map((repo) => [repo, hiddenNeedsCount(data, repo)]),
+              )}
               onToggleShown={(repo, s) => shown.mutate({ repo, shown: s })}
               onTogglePause={(repo, p) => pause.mutate({ repo, paused: p })}
               onControl={(repo, action) => control.mutate({ repo, action })}

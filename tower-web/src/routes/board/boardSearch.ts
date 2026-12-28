@@ -1,22 +1,16 @@
 // The Board's filters as they appear in the URL: /board?q=walls&needsMe=true.
-import { BANDS } from "../../priority";
 
 export interface BoardSearch {
   q: string;
-  /** Lowest priority shown, 0-100. Read and kept in the URL; no filter uses it yet. */
+  /** Lowest priority shown, 0-100; 0 is no minimum. */
   minPriority: number;
   needsMe: boolean;
-  /** Read and kept in the URL; no filter uses it yet. */
+  /** Only blocked tickets. */
   blocked: boolean;
-  /** Read and kept in the URL; no filter uses it yet. */
+  /** Only tickets that block another. */
   blocking: boolean;
   epic: string;
-  /** A band label from BANDS, or "" for all. */
-  priority: string;
-  order: string;
 }
-
-export const ORDERS = ["priority", "arrival"] as const;
 
 export const BOARD_DEFAULTS: Readonly<BoardSearch> = {
   q: "",
@@ -25,8 +19,6 @@ export const BOARD_DEFAULTS: Readonly<BoardSearch> = {
   blocked: false,
   blocking: false,
   epic: "",
-  priority: "",
-  order: "priority",
 };
 
 // The router parses `q=12` as a number and `needsMe=true` as a boolean, so each reader takes any of the three.
@@ -38,11 +30,6 @@ function text(v: unknown): string {
 
 function flag(v: unknown): boolean {
   return ["true", "1"].includes(text(v));
-}
-
-function oneOf(v: unknown, allowed: readonly string[], other: string): string {
-  const s = text(v);
-  return allowed.includes(s) ? s : other;
 }
 
 function priorityNumber(v: unknown): number {
@@ -64,8 +51,6 @@ export function parseBoardSearch(raw: unknown): BoardSearch {
     blocked: flag(r.blocked),
     blocking: flag(r.blocking),
     epic: text(r.epic),
-    priority: oneOf(r.priority, BANDS, BOARD_DEFAULTS.priority),
-    order: oneOf(r.order, ORDERS, BOARD_DEFAULTS.order),
   };
 }
 
@@ -76,4 +61,31 @@ export function toBoardParams(search: BoardSearch): Partial<BoardSearch> {
       ([key, value]) => value !== BOARD_DEFAULTS[key as keyof BoardSearch],
     ),
   );
+}
+
+/** Each filter that is set, in words. */
+export function activeFilters(search: BoardSearch): string[] {
+  const out: string[] = [];
+  if (search.q.trim() !== "") out.push(`search "${search.q.trim()}"`);
+  if (search.epic !== "") out.push(`epic "${search.epic}"`);
+  if (search.minPriority > 0)
+    out.push(`minimum priority ${search.minPriority}`);
+  if (search.needsMe) out.push("Needs me only");
+  if (search.blocking) out.push("Blocking");
+  if (search.blocked) out.push("Blocked");
+  return out;
+}
+
+/** Why a pair of set filters can never match anything. */
+export function impossibleFilters(search: BoardSearch): string[] {
+  const out: string[] = [];
+  if (search.blocked && search.needsMe) {
+    out.push(
+      "A blocked ticket cannot move until its blocker is done, so it is not listed as needing you.",
+    );
+  }
+  if (search.blocked && search.blocking) {
+    out.push("A blocked ticket is never listed as blocking.");
+  }
+  return out;
 }

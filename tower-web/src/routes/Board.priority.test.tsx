@@ -65,7 +65,7 @@ afterEach(() => {
   sessionStorage.clear();
 });
 
-test("a raised priority is shown on the card, while the filter and the select keep the stored one", async () => {
+test("a raised priority is shown on the card and used by the filter, while the select keeps the stored one", async () => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -87,14 +87,15 @@ test("a raised priority is shown on the card, while the filter and the select ke
   expect(screen.getByTestId("priority-alpha-12")).toHaveTextContent("80");
 
   const filter = within(screen.getByTestId("filters")).getByLabelText(
-    "Priority",
+    "Minimum priority",
   );
-  fireEvent.change(filter, { target: { value: "high" } });
+  fireEvent.change(filter, { target: { value: "80" } });
   expect(screen.getByTestId("card-alpha-13")).toBeInTheDocument();
-  expect(screen.queryByTestId("card-alpha-12")).not.toBeInTheDocument();
-
-  fireEvent.change(filter, { target: { value: "normal" } });
   expect(screen.getByTestId("card-alpha-12")).toBeInTheDocument();
+
+  fireEvent.change(filter, { target: { value: "81" } });
+  expect(screen.queryByTestId("card-alpha-13")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("card-alpha-12")).not.toBeInTheDocument();
   expect(
     within(screen.getByTestId("ticket-head")).getByLabelText(
       "Priority for #12",

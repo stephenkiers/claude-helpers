@@ -54,6 +54,8 @@ export function RepoChips(props: {
   holds?: Record<string, Hold[]>;
   /** Server-validated repo metadata; the chip reads each repo's colour from `color` here, never from the view. */
   repoMeta?: Snapshot["repo_meta"];
+  /** How many tickets of a hidden repo need the human, by repo. Shown only on a hidden repo's chip. */
+  hiddenCounts?: Record<string, number>;
 }) {
   const {
     repos,
@@ -65,6 +67,7 @@ export function RepoChips(props: {
     onControl,
     holds,
     repoMeta,
+    hiddenCounts,
   } = props;
   const root = useRef<HTMLDivElement>(null);
   // Which repo menus are open, keyed by repo. Set only from each menu's onToggle.
@@ -107,6 +110,8 @@ export function RepoChips(props: {
         const isPaused = paused[repo] === true;
         const orch = orchestrators?.[repo];
         const note = orchestratorNote(orch);
+        const waiting = shown ? 0 : (hiddenCounts?.[repo] ?? 0);
+        const waitingText = `${waiting} ${waiting === 1 ? "ticket needs" : "tickets need"} you in this hidden repo`;
         const colour = repoMeta?.[repo]?.color ?? null;
         return (
           <div
@@ -155,6 +160,16 @@ export function RepoChips(props: {
                 >
                   {repo}
                 </span>
+                {waiting > 0 && (
+                  <span
+                    data-testid={`hidden-count-${repo}`}
+                    title={waitingText}
+                    className="rounded-full border border-slate-400 px-1.5 text-xs font-medium text-slate-700"
+                  >
+                    <span aria-hidden="true">{waiting}</span>
+                    <span className="sr-only">{waitingText}</span>
+                  </span>
+                )}
                 {isPaused && (
                   <span className="text-xs text-slate-500">paused</span>
                 )}
@@ -166,7 +181,7 @@ export function RepoChips(props: {
                 <button
                   type="button"
                   className="block w-full rounded px-2 py-1 text-left hover:bg-slate-100"
-                  title="Hidden repos are left off every tab (Needs you, Board, Precedents, Monitor's Disk, Running and Lineup), except urgent items on Needs you"
+                  title="Hidden repos are left off every tab (Needs you, Board, Precedents, Monitor's Disk, Running and Lineup)"
                   onClick={() => onToggleShown(repo, !shown)}
                 >
                   {shown

@@ -1,25 +1,28 @@
-import { AddTicket } from "../components/AddTicket";
+import { useMemo } from "react";
 import { HoldControl } from "../components/HoldControl";
 import { QueueLink } from "../components/QueueLink";
 import type { BoardItem } from "../components/TicketCard";
 import { keyOf } from "../focus";
 import { usePendingPriorities } from "../mutations";
-import { band } from "../priority";
+import { boardNeedsYou } from "../needsYouView";
 import { useLiveSnapshot } from "../queries";
 import { matchesQuery } from "../search";
 import { useAgeSecs } from "../useNow";
 import { BoardColumn } from "./board/BoardColumn";
 import { BoardFilters } from "./board/BoardFilters";
-import type { BoardSearch } from "./board/boardSearch";
 import {
+  activeFilters,
+  type BoardSearch,
+  impossibleFilters,
+} from "./board/boardSearch";
+import {
+  boardCards,
   boardFields,
-  buildItems,
   COLUMNS,
-  columnOf,
   epicNumber,
+  reposWithoutReadModel,
   sortItems,
   unreadableRows,
-  waitsOnHuman,
 } from "./board/columns";
 import { useBoardSearch } from "./board/useBoardSearch";
 
@@ -33,17 +36,14 @@ export function Board(props: {
   const snapQ = useLiveSnapshot();
   const elapsed = useAgeSecs(snapQ.dataUpdatedAt);
 
-  const {
-    search,
-    text: query,
-    setText: setQuery,
-    change,
-  } = useBoardSearch(props.search, props.onSearchChange);
-  const { epic, priority, needsMe, order } = search;
+  const { search, setText, setMinPriority, change } = useBoardSearch(
+    props.search,
+    props.onSearchChange,
+  );
   const pending = usePendingPriorities();
 
   const snap = snapQ.data;
-  const all = snap ? buildItems(snap) : [];
+  const all = useMemo(() => (snap ? boardCards(snap) : []), [snap]);
 
   if (!snap) return <p className="text-slate-500">Loading board...</p>;
 
@@ -53,11 +53,11 @@ export function Board(props: {
   // Pre-search visible: filters without the search predicate
   const preSearchVisible = all.filter(
     (i) =>
-      !hiddenRepo(i.repo) &&
-      (epic === "" || i.epic === epic) &&
-      // Filters on the stored priority, not the effective one; the effective filter is #1299.
-      (priority === "" || band(i.priority) === priority) &&
-      (!needsMe || waitsOnHuman(i)),
+      (search.epic === "" || i.epic === search.epic) &&
+      i.priority >= search.minPriority &&
+      (!search.needsMe || i.needsYou) &&
+      (!search.blocking || i.blocking) &&
+      (!search.blocked || i.blocked),
   );
 
   // One group per epic named on the board: its label and the epic's own issue number.
@@ -79,40 +79,37 @@ export function Board(props: {
 
   // Apply search to the pre-search visible list
   const visible = preSearchVisible.filter((i) =>
-    matchesQuery(boardFields(i), query),
+    matchesQuery(boardFields(i), search.q),
   );
 
-  const isOld = (i: BoardItem) => i.stage === "done" && (i.baseSecs ?? 0) > DAY;
-  const searching = query.trim() !== "";
+  // A done card with no run has no finish time, so it never counts as old.
+  const isOld = (i: BoardItem) =>
+    i.column === "done" && (i.baseSecs ?? 0) > DAY && !i.needsYou;
+  const searching = search.q.trim() !== "";
   const collapsed = !searching ? visible.filter(isOld).length : 0;
-  const sorted = sortItems(
-    visible.filter((i) => !isOld(i) || searching),
-    order,
-  );
+  const sorted = sortItems(visible.filter((i) => !isOld(i) || searching));
   const unreadable = unreadableRows(snap).filter((r) => !hiddenRepo(r.repo));
   const isPending = (i: BoardItem) => {
     const c = pending.get(keyOf(i));
-    return c !== undefined && c !== i.priority;
+    return c !== undefined && c !== i.ownPriority;
   };
+  const active = activeFilters(search);
+  const noReadModel = reposWithoutReadModel(snap);
 
   return (
     <div className="space-y-3">
       <BoardFilters
-        query={query}
-        onQueryChange={setQuery}
-        epic={epic}
-        onEpicChange={(v) => change({ epic: v })}
+        search={search}
+        onTextChange={setText}
+        onMinPrioritySlide={setMinPriority}
+        onChange={change}
         epics={epics}
-        priority={priority}
-        onPriorityChange={(v) => change({ priority: v })}
-        needsMe={needsMe}
-        onNeedsMeChange={(v) => change({ needsMe: v })}
-        order={order}
-        onOrderChange={(v) => change({ order: v })}
         shown={visible.length}
         total={preSearchVisible.length}
       />
-      <AddTicket repos={snap.repos} />
+      <p className="text-sm text-slate-500">
+        To add a ticket, ask Claude to add it to Tower.
+      </p>
       <QueueLink hidden={hiddenRepo} repos={snap.repos} />
       {epicGroups.length > 0 ? (
         <section
@@ -138,6 +135,26 @@ export function Board(props: {
           ))}
         </section>
       ) : null}
+      <p data-testid="needs-you-count" className="text-sm font-medium">
+        {boardNeedsYou(snap).length} need you
+      </p>
+      {noReadModel.map((repo) => (
+        <p
+          key={repo}
+          data-testid="read-model-missing"
+          className="text-sm text-slate-600"
+        >
+          Tower could not work out which of {repo}'s tickets need you.
+        </p>
+      ))}
+      {active.length > 0 && visible.length === 0 ? (
+        <div data-testid="board-empty" className="text-sm text-slate-600">
+          <p>No tickets match: {active.join(", ")}.</p>
+          {impossibleFilters(search).map((why) => (
+            <p key={why}>{why}</p>
+          ))}
+        </div>
+      ) : null}
       <div
         data-scroll-restoration-id="board-columns"
         className="flex gap-3 overflow-x-auto"
@@ -146,10 +163,11 @@ export function Board(props: {
           <BoardColumn
             key={col}
             col={col}
-            items={sorted.filter((i) => columnOf(i) === col)}
+            items={sorted.filter((i) => i.column === col)}
             collapsed={collapsed}
             elapsed={elapsed}
             isPending={isPending}
+            filtering={active.length > 0}
           />
         ))}
       </div>

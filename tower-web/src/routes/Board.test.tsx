@@ -14,12 +14,12 @@
 //     FlowRow may carry `created` (ISO string) and `cost` (number) through its index signature.
 //
 //   Columns, in document order, each data-testid="column-<id>":
-//     needs_action (pinned first), queued, worktree, plan, spec_tests, implement, review, fix, ship,
+//     queued (labelled "Not started"), error, worktree, plan, spec_tests, implement, review, fix, ship,
 //     merge_gate, merge, done.
 //   - A flow row with status "unreadable" is not a card; it is listed in data-testid="unreadable-flows" with
 //     its name and error.
-//   - A flow with status "stopped", "waiting_human" or "merge_gate" goes ONLY in column-needs_action (whatever its stage). Any other flow goes in the
-//     column of its stage.
+//   - One card per ticket. A ticket with a run is in the column of that run's stage, stopped or not.
+//     column-error holds only failed launches and tickets that are not for flow3.
 //   - A ticket (snapshot.tickets) with state "queued" and no flow row of the same repo and issue goes in
 //     column-queued.
 //   - A flow with stage "done" and in_state_secs > 86400 is not rendered as a card; instead one element
@@ -42,10 +42,9 @@
 //     - a <select> labelled "Priority" (presets urgent (100), high (65), normal (30), low (10)). Choosing a value POSTs
 //       /api/command {repo, kind: "set_priority", payload: {issue, priority}} via api.postCommand.
 //
-//   Filters live in data-testid="filters": "Epic" (value "" = all, else the epic), "Priority" (value "" = all, else a band: urgent 100, high 65-99, normal 30-64, low 0-29), a checkbox labelled
-//     "Needs me only" (keeps status "waiting_human", "merge_gate" or "stopped"), and a <select> labelled "Order" with values
-//     "priority" (default: higher number first, ties by arrival) and "arrival" (oldest first by the
-//     flow's `created`, a ticket's `added`).
+//   Filters live in data-testid="filters": "Epic" (value "" = all, else the epic), a "Minimum priority" slider, and the
+//     checkboxes "Needs me only", "Blocking" and "Blocked". Cards are ordered by priority (higher number
+//     first), ties oldest first by the flow's `created`, a ticket's `added`.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -287,14 +286,14 @@ test("a card shows repo, issue, title, epic, priority and a stale mark", async (
   expect(screen.queryByTestId("stale-alpha-13")).toBeNull();
 });
 
-test("columns appear in flow order with the stopped lane last", async () => {
+test("columns appear in flow order after Not started and Error", async () => {
   await show(snap({}));
   const ids = Array.from(
     document.querySelectorAll('[data-testid^="column-"]'),
   ).map((e) => e.getAttribute("data-testid"));
   expect(ids).toEqual([
-    "column-needs_action",
     "column-queued",
+    "column-error",
     "column-worktree",
     "column-plan",
     "column-spec_tests",
@@ -308,7 +307,7 @@ test("columns appear in flow order with the stopped lane last", async () => {
   ]);
 });
 
-test("flows land in the column of their stage and stopped flows in the pinned Needs action column", async () => {
+test("flows land in the column of their stage, a stopped flow included", async () => {
   await show(
     snap({
       alpha: [
@@ -321,8 +320,8 @@ test("flows land in the column of their stage and stopped flows in the pinned Ne
   );
   expect(cardsIn("plan")).toEqual(["card-alpha-1"]);
   expect(cardsIn("review")).toEqual(["card-alpha-2"]);
-  expect(cardsIn("implement")).toEqual([]);
-  expect(cardsIn("needs_action")).toEqual(["card-alpha-3"]);
+  expect(cardsIn("implement")).toEqual(["card-alpha-3"]);
+  expect(cardsIn("error")).toEqual([]);
   expect(cardsIn("done")).toEqual(["card-alpha-4"]);
 });
 
@@ -340,7 +339,8 @@ test("a flow that was split into sub-tickets is no card: it is finished, not wai
       ],
     }),
   );
-  expect(cardsIn("needs_action")).toEqual([]);
+  expect(screen.queryByTestId("card-alpha-5")).toBeNull();
+  expect(cardsIn("error")).toEqual([]);
   expect(cardsIn("plan")).toEqual(["card-alpha-6"]);
 });
 
@@ -513,13 +513,15 @@ test("filters narrow the board by epic, priority and needs-me", async () => {
   ).toEqual(["card-alpha-1", "card-beta-3"]);
   fireEvent.change(f.getByLabelText("Epic"), { target: { value: "" } });
 
-  fireEvent.change(f.getByLabelText("Priority"), {
-    target: { value: "urgent" },
+  fireEvent.change(f.getByLabelText("Minimum priority"), {
+    target: { value: "100" },
   });
   expect(
     screen.queryAllByTestId(/^card-/).map((e) => e.dataset.testid),
   ).toEqual(["card-alpha-1"]);
-  fireEvent.change(f.getByLabelText("Priority"), { target: { value: "" } });
+  fireEvent.change(f.getByLabelText("Minimum priority"), {
+    target: { value: "0" },
+  });
 
   fireEvent.click(f.getByLabelText("Needs me only"));
   expect(
@@ -530,7 +532,7 @@ test("filters narrow the board by epic, priority and needs-me", async () => {
   ).toEqual(["card-alpha-2", "card-beta-3", "card-beta-4"]);
 });
 
-test("cards order by priority by default and by arrival on request", async () => {
+test("cards order by priority, ties oldest first", async () => {
   await show(
     snap({
       alpha: [
@@ -554,22 +556,20 @@ test("cards order by priority by default and by arrival on request", async () =>
           priority: 65,
           created: "2026-12-01T04:00:00+00:00",
         }),
+        flow({
+          issue: 5,
+          priority: 65,
+          created: "2026-12-01T00:30:00+00:00",
+        }),
       ],
     }),
   );
   expect(cardsIn("implement")).toEqual([
     "card-alpha-2",
+    "card-alpha-5",
     "card-alpha-4",
     "card-alpha-3",
     "card-alpha-1",
-  ]);
-  const f = within(screen.getByTestId("filters"));
-  fireEvent.change(f.getByLabelText("Order"), { target: { value: "arrival" } });
-  expect(cardsIn("implement")).toEqual([
-    "card-alpha-1",
-    "card-alpha-3",
-    "card-alpha-2",
-    "card-alpha-4",
   ]);
 });
 
@@ -632,17 +632,22 @@ test("a flow in the merge stage lands in the merge column", async () => {
   expect(cardsIn("merge")).toEqual(["card-alpha-8"]);
 });
 
-test("two flow dirs for one issue render as two cards without a key clash", async () => {
+test("two flow dirs for one issue render as one card, for the newest run", async () => {
   const errors = vi.spyOn(console, "error").mockImplementation(() => {});
   await show(
     snap({
       alpha: [
         flow({ issue: 9, name: "9-thing-aaaa", stage: "plan" }),
-        flow({ issue: 9, name: "9-thing-bbbb", stage: "review" }),
+        flow({
+          issue: 9,
+          name: "9-thing-bbbb",
+          stage: "review",
+          created: "2026-12-02T10:00:00+00:00",
+        }),
       ],
     }),
   );
-  expect(cardsIn("plan")).toEqual(["card-alpha-9"]);
+  expect(cardsIn("plan")).toEqual([]);
   expect(cardsIn("review")).toEqual(["card-alpha-9"]);
   expect(errors.mock.calls.some((c) => String(c[0]).includes("same key"))).toBe(
     false,
@@ -833,7 +838,7 @@ test("with an empty query, no role=status search line is rendered", async () => 
   expect(screen.queryByRole("status")).toBeNull();
 });
 
-test("search ANDs with the existing epic and priority selects", async () => {
+test("search ANDs with the epic and minimum priority filters", async () => {
   await show(
     snap({
       alpha: [
@@ -860,8 +865,8 @@ test("search ANDs with the existing epic and priority selects", async () => {
   );
   const f = within(screen.getByTestId("filters"));
   fireEvent.change(f.getByLabelText("Epic"), { target: { value: "e1" } });
-  fireEvent.change(f.getByLabelText("Priority"), {
-    target: { value: "urgent" },
+  fireEvent.change(f.getByLabelText("Minimum priority"), {
+    target: { value: "100" },
   });
   expect(cardsIn("implement")).toEqual(["card-alpha-1"]);
 
@@ -908,9 +913,9 @@ function epicRow(issue: number, state: string) {
 
 test("a ready epic says so and its Close button sends close_epic", async () => {
   await show(snap({}, { alpha: [epicRow(30, "ready_to_close")] }));
-  expect(cardsIn("needs_action")).toEqual(["card-alpha-30"]);
+  expect(cardsIn("merge_gate")).toEqual(["card-alpha-30"]);
   const card = within(screen.getByTestId("card-alpha-30"));
-  expect(card.getByText("ready to close")).toBeInTheDocument();
+  expect(card.getByTestId("need-alpha-30")).toHaveTextContent("Close epic");
   fireEvent.click(card.getByRole("button", { name: "Close issue #30" }));
   await flush(10);
   expect(postedCommands()).toEqual([
@@ -918,14 +923,15 @@ test("a ready epic says so and its Close button sends close_epic", async () => {
   ]);
 });
 
-test("a queued epic has no Close button", async () => {
+test("a queued epic is not on the board, so it has no Close button", async () => {
   await show(snap({}, { alpha: [epicRow(31, "queued")] }));
-  expect(cardsIn("queued")).toEqual(["card-alpha-31"]);
-  expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
-  expect(screen.queryByText("ready to close")).toBeNull();
+  expect(cardsIn("queued")).toEqual([]);
+  expect(screen.queryByTestId("card-alpha-31")).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Close/ })).toBeNull();
+  expect(screen.queryByText("Close epic")).toBeNull();
 });
 
-// Spec 18 (#1129): priority is not searched; the Priority filter works by band.
+// Spec 18 (#1129): priority is not searched; the Minimum priority filter does that.
 test("searching urgent or priority:urgent does not match a ticket by its priority alone", async () => {
   await show(
     snap({ alpha: [flow({ issue: 1, priority: 100, title: "Fix parser" })] }),
@@ -942,7 +948,7 @@ test("searching urgent or priority:urgent does not match a ticket by its priorit
   expect(screen.queryAllByTestId(/^card-/)).toHaveLength(1);
 });
 
-test("the high band filter shows tickets at 65 and 80 and hides one at 30", async () => {
+test("a minimum priority of 65 shows tickets at 65 and 80 and hides one at 30", async () => {
   await show(
     snap({
       alpha: [
@@ -953,8 +959,8 @@ test("the high band filter shows tickets at 65 and 80 and hides one at 30", asyn
     }),
   );
   fireEvent.change(
-    within(screen.getByTestId("filters")).getByLabelText("Priority"),
-    { target: { value: "high" } },
+    within(screen.getByTestId("filters")).getByLabelText("Minimum priority"),
+    { target: { value: "65" } },
   );
   expect(cardsIn("implement").sort()).toEqual(["card-alpha-1", "card-alpha-2"]);
 });
