@@ -1094,6 +1094,8 @@ export interface StopCopy {
   what_happened: string;
   recommended: string;
   choices: string[];
+  /** Set only on a `check` stop that named failing tests. */
+  failing?: { names: string[]; more: number; at_least: boolean };
 }
 
 export interface FlowDetail {

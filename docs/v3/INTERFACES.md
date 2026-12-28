@@ -14,7 +14,9 @@ Conventions for every module:
 - Model outputs are plain dicts already validated against `schemas.py`.
 - State root is `state.flow_home()` (`$FLOW3_HOME`, else `~/.claude/flow3`). Tests set `FLOW3_HOME`
   to a temp dir and never touch the real home.
-- A stage that cannot continue raises `types.FlowStop(cls, reason, evidence, tried)`.
+- A stage that cannot continue raises `types.FlowStop(cls, reason, evidence, tried, resumable=False, failing_tests=None)`.
+  `failing_tests` is a list of at most 10 test names (default empty), stored in stop.json as `"failing_tests"`.
+  A `check` stop's `tried` entries must come from `scripts/flow3/check_attempts.py`, because an unlisted entry can make the card fall back to neutral wording.
 
 ## state.py
 
@@ -216,8 +218,10 @@ class ResumeRefused(Exception)                  # message is the refusal text. T
 
 `StopInfo` (types.py) gains defaulted fields after its existing ones: `blocked` (dict or None: `needs`, `what`,
 `said`, `files`, and `log` or `log_tail`), `worktree` (str), `head` (str), `tree` (str, the `worktree_fingerprint`,
-not a git tree id) and `released` (tuple of paths released for the attempt that produced the stop). `Event`
-gains `blocked` (set on `stage_failed`), `release` (bool), `release_paths` (tuple) and `commit` (bool). Old stop.json and state.json
+not a git tree id), `released` (tuple of paths released for the attempt that produced the stop) and `failing_tests` (tuple of
+at most 10 test names, default empty, stored in stop.json). `Event`
+gains `blocked` (set on `stage_failed`), `release` (bool), `release_paths` (tuple), `commit` (bool) and
+`failing_tests` (tuple of at most 10 test names, default empty). Old stop.json and state.json
 files load with these defaults. `Event.expect_head` (string, empty when none) is the commit approved by a `merge_decision`
 merge; `run_flow` writes it to the flow's `merge_expect` data under `.run.lock`, after checking the flow is at the merge gate.
 With no `expect_head`, `run_flow` writes `record.merge_reference` (the head the gate showed) instead.

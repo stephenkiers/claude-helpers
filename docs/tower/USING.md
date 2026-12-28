@@ -607,7 +607,11 @@ Disk sizes are measured only when Disk is opened. Running and Timings use the sn
   what happened, a recommended next step and the choices you have (#1396). The class wording comes from
   `scripts/flow3/stop_copy.py`, one entry per stop class plus `driver-died`, worked out when the stop is read, so
   stops already on disk get it too; reading a stop never makes a model call. It never quotes the raw reason, a log
-  or a path. The raw
+  or a path. A check stop's wording depends on what flow3 recorded: no fix tried, no fixer could be started, how many
+  fix rounds ran, fixes a judge called for, or neutral wording when the record is missing or not recognised. The card
+  lists up to five failing test names, with "and N more" (or "and at least N more") for the rest. flow3 stores up to
+  10 names per stop. Stops recorded before this change list none. The wording still never quotes the raw
+  reason. The raw
   reason, worktree, last refused attempt and evidence are under a collapsed **Details**. A class with no wording
   gets the generic headline "This ticket stopped". The field is `copy` on the stop's Needs you entry and on
   `stop` in the flow detail. A stop may instead carry a card of its own (#1420), which flow3 writes when the ticket
