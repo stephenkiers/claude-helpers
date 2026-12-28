@@ -42,6 +42,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Literal, NewType, Optional, TypedDict, get_args
 
+from scripts.flow3.split_status import finished_split
 from scripts.workflow.fsutil import atomic_write_text
 
 log = logging.getLogger("flow3")
@@ -60,7 +61,7 @@ class RequirementStatus(TypedDict):
 
     issue: int
     met: bool
-    why: Literal["merged", "closed", "stopped", "open", "unknown"]
+    why: Literal["merged", "closed", "stopped", "open", "unknown", "split"]
 
 
 PRIORITY_MIN = 0
@@ -128,6 +129,7 @@ class FlowInfo:
     status: str
     title: str
     created: Optional[str]
+    finished_split: bool = False
 
 
 def home_dir() -> Path:
@@ -462,7 +464,7 @@ def _ensure_locked(
     tower_add = source == "tower" and state == "queued"
 
     # An epic never runs a flow, so an issue with a live flow cannot become one.
-    if tower_add and kind == "epic" and flow_status is not None and flow_status(issue) not in (None, "done"):
+    if tower_add and kind == "epic" and flow_status is not None and flow_status(issue) not in (None, "done", "split"):
         raise ValueError(f"issue {issue} has a running flow and cannot be an epic")
 
     # Rule 1: no row -> append one.
@@ -482,6 +484,23 @@ def _ensure_locked(
         status = flow_status(issue) if flow_status is not None else "running"
         if status == "done":
             raise ValueError(f"issue {issue} is already done")
+        if kind == "epic" and status == "split":
+            # A finished split becomes an epic in place: queued as a Tower row, never run as a flow.
+            union = _int_list(existing.get("requires"))
+            union += [n for n in deps if n not in union]
+            if _has_cycle(rows, issue, union):
+                raise ValueError(f"requirement cycle: issue {issue} cannot require {union}")
+            also = _int_list(existing.get("related"))
+            also += [n for n in links if n not in also]
+            existing.update(kind=kind, source="tower", state="queued", attempts=0, last_error=None,
+                            next_attempt_at=None, launched_at=None, requires=union, related=also)
+            if origins:
+                existing["requires_source"] = {**origins, **(existing.get("requires_source") or {})}
+            if priority is not None:
+                existing["priority"] = priority
+            if not existing.get("title") and title:
+                existing["title"] = title
+            return existing, True
         if status is None:
             if priority is None:
                 priority = read_priority(existing.get("priority"))
@@ -503,7 +522,7 @@ def _ensure_locked(
     if tower_add and existing_state != "removed" and kind == "epic":
         if existing_state == "done":
             raise ValueError(f"issue {issue} is already done")
-        if existing_state == "launched":
+        if existing_state == "launched" and (flow_status is None or flow_status(issue) != "split"):
             raise ValueError(f"issue {issue} is already launched")
         union = _int_list(existing.get("requires"))
         union += [n for n in deps if n not in union]
@@ -531,8 +550,10 @@ def _ensure_locked(
         rows[idx] = row
         return row, True
 
-    # Rule 5: launched on a launched row -> no change.
+    # Rule 5: launched on a launched row -> no change. A live epic is never launched by a resume.
     if state == "launched" and existing_state == "launched":
+        return existing, False
+    if state == "launched" and existing_state != "removed" and existing.get("kind") == "epic":
         return existing, False
 
     # Rule 6: launched on any other row -> reactivate it, keeping its source. A Tower row gets
@@ -581,17 +602,26 @@ def ensure(
     2. Tower add (``tower``/``queued``) on a live ``flow3`` or ``backfill`` row: with a live flow dir,
        the row is adopted (requires and related are written, and priority when given; state, source,
        added, a non-empty title and, with no priority given, the stored priority are kept); with no flow dir, a fresh Tower row replaces it; a done flow is
-       refused.
+       refused. With ``kind="epic"`` and a finished split (the flow stopped as ``split``), the row is
+       converted in place to a queued Tower epic (source ``tower``, attempts and launch fields cleared,
+       requires and related unioned, requires_source merged, priority written when given, an empty
+       title filled).
     3. Tower add on a live Tower row: refused, unless ``kind`` is ``"epic"``: then the row becomes an
-       epic, the new requires and related are added to its own, and it is queued again.
+       epic, the new requires and related are added to its own, and it is queued again. A launched
+       row is refused too, unless its flow is a finished split (then it goes through the same union).
     4. Tower add on a removed row: a fresh row replaces it.
-    5. ``launched`` on a launched row: nothing changes.
+    5. ``launched`` on a launched row: nothing changes. ``launched`` on a live epic row (any state but
+       removed): nothing changes either, and the row is returned unchanged, so a resume cannot turn an
+       epic back into a launched row.
     6. ``launched`` on any other row: it becomes launched with attempts, last_error and
        next_attempt_at cleared, its source kept, and ``launched_at`` set to ``now`` for a Tower row.
     7. Anything else: only ``state`` is written; the source is kept.
 
     Rules 5 to 7 ignore title, priority, kind, requires and related.
-    A ``kind="epic"`` add is refused for an issue with a live flow: an epic never runs one.
+    A ``kind="epic"`` add is refused for an issue with a live flow: an epic never runs one. A finished
+    split is not live, so it may become an epic.
+
+    The flow status used by rules 2 and 3 is ``issue_flow_status``: over every flow dir of the issue.
 
     Raises:
         ValueError: a bad state, source, (state, source) pair or priority; a ``requires`` cycle
@@ -606,8 +636,7 @@ def ensure(
     stamp = now if now is not None else _now_iso()
 
     def flow_status(i: int) -> Optional[str]:
-        found = _flow_status(repo, i)
-        return found[0] if found is not None else None
+        return issue_flow_status(repo, i)
 
     with _locked(repo, _mutator_retries() if lock_retries is None else lock_retries):
         rows = _load_strict(repo)
@@ -695,7 +724,9 @@ def _iter_flows(repo: str, failed: Optional[list[str]] = None) -> Iterator[FlowI
             flow = FlowDir(child)
             doc = flow.load()
             issue = int(doc.get("issue") or 0)
-            status = flow.flow_state().status
+            state = flow.flow_state()
+            status = state.status
+            stop_cls = state.stop.cls if state.stop is not None else None
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             log.warning("flow3: flow dir %s is unreadable, skipped: %s", child, type(exc).__name__)
             if failed is not None:
@@ -708,7 +739,8 @@ def _iter_flows(repo: str, failed: Optional[list[str]] = None) -> Iterator[FlowI
             continue
         created = doc.get("created")
         yield FlowInfo(issue, str(status), str(doc.get("title") or ""),
-                       created if isinstance(created, str) and created else None)
+                       created if isinstance(created, str) and created else None,
+                       finished_split(str(status), stop_cls))
 
 
 def _flow_status(repo: str, issue: int) -> Optional[tuple[str, str]]:
@@ -716,6 +748,23 @@ def _flow_status(repo: str, issue: int) -> Optional[tuple[str, str]]:
     for info in _iter_flows(repo):
         if info.issue == issue:
             return info.status, info.title
+    return None
+
+
+def issue_flow_status(repo: str, issue: int) -> Optional[str]:
+    """The status that decides an issue's flow state across every flow dir of it. Read-only.
+
+    A flow that is neither done nor a finished split wins (its status); else ``done`` when any flow is
+    done; else ``split`` when any is a finished split; else None (no flow dir).
+    """
+    infos = [info for info in _iter_flows(repo) if info.issue == issue]
+    for info in infos:
+        if info.status != "done" and not info.finished_split:
+            return info.status
+    if any(info.status == "done" for info in infos):
+        return "done"
+    if any(info.finished_split for info in infos):
+        return "split"
     return None
 
 
@@ -1122,5 +1171,6 @@ __all__ = [
     "epic_labels",
     "required_by",
     "backfill",
+    "issue_flow_status",
     "source_of",
 ]

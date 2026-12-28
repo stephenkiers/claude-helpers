@@ -33,6 +33,7 @@ from scripts.flow3.tickets import (
     requirement_status,
     required_by,
     backfill,
+    issue_flow_status,
     source_of,
 )
 
@@ -70,5 +71,6 @@ __all__ = [
     "requirement_status",
     "required_by",
     "backfill",
+    "issue_flow_status",
     "source_of",
 ]
