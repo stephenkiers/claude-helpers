@@ -29,6 +29,11 @@ or a retry, the pre-ship gate asks one card while any must-do item is open (try 
 this ticket or for later, leave as-is with a reason, take over by hand). Every answer but try again records a
 disposition on each open item. A filing that fails records none: the gate asks again and names the draft (#1290).
 
+"Do this first, then rebase" is for items that must land in their own pull request before this one (a migration, say),
+which no fixer can do. It files (or links) an issue for them and saves it in the gate's `prereq`; the stage then stops
+with class `dependency` until that issue is closed by a merge, and only then records the items as `first`. The ship
+stage merges the updated base in before it pushes. Tower resumes the stop once the issue is closed.
+
 Done carries {"after_last_review": bool}: true when the review round it fixed was the last one (its
 `last_round`) and no send-back drove this fix, so the driver ships instead of reviewing again (#945).
 
@@ -46,9 +51,10 @@ from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple, cast
 
 from scripts.flow3 import (config, entries, followups, gitops, heal, human_steps, mustdo, plan_interfaces, prompts, questions,
-                           record, schemas, signoff, spec_weaken, voice)
+                           record, schemas, signoff, spec_weaken, tickets, voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3.followup_match import Marker, finding_key, render_marker
+from scripts.flow3.provider import ProviderError
 from scripts.flow3.steps import common
 from scripts.flow3.steps import implement as implement_stage
 from scripts.flow3.steps import review as review_stage
@@ -62,6 +68,9 @@ MAX_ATTEMPTS = 2
 MAX_QUESTION_ROUNDS = 3
 GATE_RETRY = "retry"
 GATE_HAND = "hand"
+# Words that say an item needs a pull request of its own, which a fixer cannot make.
+_OWN_PR = re.compile(r"\b(?:own|separate)\s+(?:pull request|PR)s?\b|\bsplit\w*\b[^.\n]{0,60}\b(?:pull request|PR)s?\b",
+                     re.IGNORECASE)
 
 Doc = Dict[str, Any]
 
@@ -747,11 +756,22 @@ def _write_record(ctx: Ctx, p: Doc, entry: Doc) -> None:
 
 # -- the pre-ship gate (#1176) ------------------------------------------------------------------
 
-def gate_question(card_id: str, rows: List[Doc], retried: bool, note: str = "", unresolved: Any = ()) -> Doc:
+def _wants_own_pr(p: Doc, ids: List[str]) -> bool:
+    """True when an open item, its fix, or a fixer that worked on it says the work needs its own pull request."""
+    items = [p["items"][i] for i in ids if i in p.get("items", {})]
+    words = [str(x.get(k) or "") for x in items for k in ("title", "detail", "fix")]
+    words += [str(u.get("summary") or "") for u in (p.get("units") or {}).values()
+              if str(u.get("summary") or "").startswith("blocked")]
+    return any(_OWN_PR.search(w) for w in words)
+
+
+def gate_question(card_id: str, rows: List[Doc], retried: bool, note: str = "", unresolved: Any = (),
+                  own_pr: bool = False) -> Doc:
     """
     The one card that lists the open must-do items and asks what to do before this ships. `unresolved` holds the
     _unresolved_text lines of the items whose file entry the driver could not turn into a path: for those a bare
-    retry would not work, so the card says so and does not recommend one.
+    retry would not work, so the card says so and does not recommend one. `own_pr` says the items need a pull request
+    of their own, so the card recommends doing them first.
     """
     listing = ["%d. %s" % (k, mustdo.plain(r)) for k, r in enumerate(rows, 1)]
     if note:
@@ -765,6 +785,10 @@ def gate_question(card_id: str, rows: List[Doc], retried: bool, note: str = "", 
         {"id": GATE_RETRY, "label": "Try again",
          "consequence": "One more fix round on just these items, with any note you add; then this question "
                         "comes back for whatever is still open."},
+        {"id": common.DO_FIRST_OPTION, "label": "Do this first, then rebase",
+         "consequence": "One issue for just these items is filed (or name an existing one as #N) and queued in Tower "
+                        "to start now, in its own pull request. This ticket waits until that is merged, then brings "
+                        "the merged work into its branch and goes on."},
         {"id": common.FILE_BLOCKED_OPTION, "label": "File it, blocked by this ticket",
          "consequence": "One issue listing these items is filed (or name an existing one as #N) and queued in Tower "
                         "to start once this ticket is done; this goes on without them."},
@@ -777,7 +801,7 @@ def gate_question(card_id: str, rows: List[Doc], retried: bool, note: str = "", 
          "consequence": "The flow stops; you finish them in the worktree, commit, and resume the flow."},
     ]
     # A bare retry does not help an item whose entry cannot resolve, so the card does not recommend one for it.
-    rec = common.FILE_BLOCKED_OPTION if (retried or lines) else GATE_RETRY
+    rec = common.DO_FIRST_OPTION if own_pr else common.FILE_BLOCKED_OPTION if (retried or lines) else GATE_RETRY
     return {"id": card_id,
             "question": "%d item%s this ticket must not ship without %s still open. What should happen?"
                         % (len(rows), "" if len(rows) == 1 else "s", "is" if len(rows) == 1 else "are"),
@@ -787,7 +811,9 @@ def gate_question(card_id: str, rows: List[Doc], retried: bool, note: str = "", 
             "expert_views": [{"expert": "The must-do rule", "favours": rec,
                               "why": "A fix you asked for, a send-back point, or a serious finding at the review cap "
                                      "does not ship open without your decision."
-                                     + (" A retry already ran." if retried else "")}]}
+                                     + (" A retry already ran." if retried else "")
+                                     + (" These need a pull request of their own, which a fix round cannot make."
+                                        if own_pr else "")}]}
 
 
 def _human_words(a: Any) -> str:
@@ -798,7 +824,8 @@ def _human_words(a: Any) -> str:
     text = str(a.text or "").strip()
     labels = {"try again", "file a follow-up issue", "file it for later", "file it, blocked by this ticket",
               "leave as-is (say why)", "take over by hand", "leave", "retry", "hand", common.FILE_OPTION,
-              common.FILE_BLOCKED_OPTION, common.FILE_START_OPTION}
+              common.FILE_BLOCKED_OPTION, common.FILE_START_OPTION, common.DO_FIRST_OPTION,
+              "do this first, then rebase"}
     return "" if text.lower() in labels else text
 
 
@@ -826,6 +853,8 @@ def _gate(ctx: Ctx, p: Doc) -> Optional[StageResult]:
             done = _act_on(ctx, p)
             if done is not None:
                 return done
+    if g.get("prereq"):
+        _await_prereq(ctx, p)
     rows = mustdo.open_items(flow)
     if not rows:
         return None
@@ -834,7 +863,8 @@ def _gate(ctx: Ctx, p: Doc) -> Optional[StageResult]:
     open_ids = {str(r["id"]) for r in rows}
     stuck = [_unresolved_text(str(u["id"]), str(u["entry"]), str(u["reason"])) for u in p.get("unresolved") or []
              if str(u["id"]) in open_ids]
-    q = gate_question(card_id, rows, bool(p.get("retry")), str(g.get("note") or ""), stuck)
+    q = gate_question(card_id, rows, bool(p.get("retry")), str(g.get("note") or ""), stuck,
+                      _wants_own_pr(p, [str(r["id"]) for r in rows]))
     g.update({"card": card_id, "ids": [str(r["id"]) for r in rows], "note": ""})
     _save(ctx, p)
     auto, cards = questions.resolve(ctx, STAGE, [q])
@@ -860,24 +890,95 @@ def _act_on(ctx: Ctx, p: Doc) -> Optional[StageResult]:
     return done
 
 
+def _await_prereq(ctx: Ctx, p: Doc) -> None:
+    """Stop with class `dependency` until the issue that goes first is closed by a merge, then record its items. An
+    issue closed with nothing to show it was merged ends the wait with nothing recorded, so the gate asks again."""
+    g = p["gate"]
+    pre = g["prereq"]
+    n = int(pre["issue"])
+    tried = ["read issue #%d from the provider" % n] + ([str(pre["line"])] if pre.get("line") else [])
+    try:
+        state = str(ctx.provider.get_issue(n).state or "")
+        # The wording is the worktree stage's: stop_copy.waiting_on reads the issue number out of it.
+        if state.lower() not in ("closed", "merged"):
+            raise FlowStop("dependency", "issue #%d depends on #%d, which is not merged yet (state: %s)"
+                           % (ctx.issue, n, state or "unknown"), tried=tried)
+        closure = None if pre.get("accepted") else ctx.provider.issue_closures([n]).get(n)
+    except ProviderError as exc:
+        raise FlowStop("dependency", "issue #%d depends on #%d, which could not be read (%s)" % (ctx.issue, n, exc),
+                       tried=tried)
+    g.pop("prereq")
+    if pre.get("accepted") or (closure is not None and closure.kind in ("pr", "commit")):
+        # Recorded before the wait is dropped: a crash between the two repeats this and changes nothing.
+        mustdo.dispose(ctx.flow, pre["ids"], "first", "", n)
+        record.journal(ctx.flow, "#%d is merged, so this ticket goes on; the updated base is merged in before it ships."
+                       % n)
+    else:
+        g["unproven"] = sorted({*(g.get("unproven") or []), n})
+        g["note"] = ("#%d was closed, but nothing shows a merge closed it. If its work is on %s, pick \"Do this first, "
+                     "then rebase\" again and name #%d." % (n, ctx.cfg.base, n))
+        record.journal(ctx.flow, "#%d was closed with no merge to show for it; asking again." % n)
+    _save(ctx, p)
+
+
+def _do_first(ctx: Ctx, p: Doc, a: Any, ids: List[str], named: Optional[int]) -> None:
+    """File or link the issue that must merge before this ticket, and save the wait on it. When that cannot be done,
+    leave a note for the next card instead."""
+    g = p["gate"]
+    refused = ""
+    if a.source != "human":
+        refused = "only you can put other work ahead of this ticket"
+    elif named == ctx.issue:
+        refused = "#%d is this ticket" % ctx.issue
+    elif named is not None:
+        loop = tickets.waits_on(ctx.repo, ctx.issue, named)
+        if loop:
+            refused = "#%d already waits on this ticket (%s)" % (named, loop)
+    if not refused:
+        try:
+            got = _file_items(ctx, p, ids, "now", named, first=True)
+            if got.issue is not None:
+                g["prereq"] = {"issue": got.issue, "ids": ids, "line": got.line,
+                               "accepted": named is not None and named in (g.get("unproven") or [])}
+                record.journal(ctx.flow, "This ticket now waits for #%d to merge: %s." % (got.issue, got.line))
+                return
+            refused = got.line
+        except FlowStop as exc:  # its text is refused: ask again, or the saved answer is replayed forever
+            refused = exc.reason
+    g["note"] = "This ticket is not waiting on anything yet: %s. Nothing was recorded; pick again." % refused
+    record.journal(ctx.flow, "Do this first was not set up (%s); asking again." % refused)
+
+
 def _file_items(ctx: Ctx, p: Doc, ids: List[str], timing: common.Timing, named: Optional[int],
-                human: bool = True) -> followups.Outcome:
+                human: bool = True, first: bool = False) -> followups.Outcome:
     """File one issue for the must-do items `ids`, or link the issue the human named, and queue it by `timing`.
     A filing that failed on an earlier card for the same items is picked up again under its own key. An answer that is
-    not the human's own (`human` off) goes on the sign-off list instead: ok, with no issue yet."""
+    not the human's own (`human` off) goes on the sign-off list instead: ok, with no issue yet. `first` words the
+    issue as work that lands before this ticket."""
     g = p["gate"]
     card = str((g.get("applying") or {}).get("card") or g.get("card") or "mustdo")
     filed: Dict[str, Doc] = g.setdefault("filed", {})
     if card not in filed:
-        filed[card] = next((x for x in filed.values() if x.get("ids") == ids and not x.get("issue")), {"ids": ids})
+        filed[card] = next((x for x in filed.values() if x.get("ids") == ids and not x.get("issue")
+                                  and bool(x.get("first")) == first), {"ids": ids})
+        if first:
+            filed[card]["first"] = True
     rec = filed[card]
     if named is not None and not rec.get("issue"):
         rec.update(issue=named, named=True)
     rows = {str(x["id"]): x for x in mustdo.items(ctx.flow)}
+    listing = "\n".join("- %s" % common.sanitize_body(mustdo.plain(rows[i])) for i in ids if i in rows)
     title = "Follow-up to #%d: items left open" % ctx.issue
     key = str(rec.get("key") or finding_key("", "%s %s %s" % (ctx.flow.path.name, card, " ".join(ids))))
-    body = "Left open when #%d shipped:\n\n%s" % (
-        ctx.issue, "\n".join("- %s" % common.sanitize_body(mustdo.plain(rows[i])) for i in ids if i in rows))
+    body = "Left open when #%d shipped:\n\n%s" % (ctx.issue, listing)
+    if first:
+        title = "Land first, before #%d: %s" % (ctx.issue, _short(rows, ids))
+        fixes = [common.sanitize_body(str(p["items"][i]["fix"])) for i in ids if p["items"].get(i, {}).get("fix")]
+        body = ("#%d waits until this is merged. Land only this work, in its own pull request:\n\n%s\n\n%s"
+                "The code may already be written on #%d's local branch, at commit %s. Take only the part named here "
+                "and leave out everything that uses it; #%d brings the rest."
+                % (ctx.issue, listing, "What was asked for:\n\n%s\n\n" % "\n\n".join(fixes) if fixes else "",
+                   ctx.issue, gitops.head_sha(ctx.worktree), ctx.issue))
     marker = render_marker(Marker(key=key, flow=ctx.flow.path.name, pr=None, severity="", files=()))
     finding = followups.Finding(fid="mustdo-%s" % "-".join(ids)[:60], key=key, title=title, body=body, marker=marker,
                                 what="the open must-do items", find=lambda: followups.NO_MATCH)
@@ -886,6 +987,13 @@ def _file_items(ctx: Ctx, p: Doc, ids: List[str], timing: common.Timing, named: 
                             own_change=True, why="left open on this ticket's must-do list", finding_ids=ids, gate=True)
         return followups.Outcome(True, rec.get("issue"), words)
     return followups.file_and_queue(ctx, rec, finding, timing, lambda: _save(ctx, p))
+
+
+def _short(rows: Dict[str, Doc], ids: List[str]) -> str:
+    """The first item's text cut to title length, with a count of the others."""
+    text = common.sanitize_body(" ".join(str(rows[ids[0]].get("text") or "").split())) if ids and ids[0] in rows else ""
+    cut = text if len(text) <= 80 else text[:79].rstrip() + "\u2026"
+    return (cut or "the open items") + (" (and %d more)" % (len(ids) - 1) if len(ids) > 1 else "")
 
 
 def _apply_gate(ctx: Ctx, p: Doc, a: Any, ids: List[str]) -> Optional[StageResult]:
@@ -900,6 +1008,9 @@ def _apply_gate(ctx: Ctx, p: Doc, a: Any, ids: List[str]) -> Optional[StageResul
             return None
         mustdo.dispose(flow, ids, "left", words)
         record.journal(flow, "Must-do items left as-is by you: %s. Reason: %s" % (", ".join(ids), words))
+    elif a.option_id == common.DO_FIRST_OPTION:
+        hit = re.search(r"#(\d+)", words)
+        _do_first(ctx, p, a, ids, int(hit.group(1)) if hit else None)
     elif a.option_id in common.FILING_OPTIONS:
         # These items are this ticket's own, so an old or typed "start now" waits for this ticket too.
         timing = common.timing_of(common.safe_timing(a.option_id, True)) or "later"

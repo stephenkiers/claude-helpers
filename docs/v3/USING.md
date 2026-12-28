@@ -522,6 +522,23 @@ Every card that offers to file an issue asks when it should run (#1290):
 - **A crash or a resume never files twice.** The driver saves what it is about to do, looks for the issue by its marker
   when it comes back, and queues it once.
 
+The must-do card, which asks about items still open before a ticket ships, has one more choice:
+**Do this first, then rebase** (`do_first`). Use it when part of the work must merge in its own pull request before this
+ticket does, such as a migration.
+
+- flow3 files one issue for just those items and queues it in Tower to start now. Add a reason that names an issue
+  (`#N`) to use that one instead.
+- This ticket stops with class `dependency` until that issue is closed by a merge. Tower then resumes it. Without
+  Tower, resume it yourself.
+- Before it ships, flow3 merges the updated base into this ticket's branch. It is a merge and not a true rebase; with
+  a squash merge the pull request's diff is the same.
+- If the issue was closed with no merge to show for it, the card comes back. Pick the choice again and name the issue
+  to accept it.
+- flow3 refuses an issue that already waits on this ticket, because neither could ever finish.
+
+The card recommends this choice when an item, or a fixer that got stuck on it, says the work needs its own pull
+request.
+
 ### Issues waiting for your yes
 
 flow3 files, starts and queues nothing you have not said yes to (#1290). An issue it would have filed alone (a finding
