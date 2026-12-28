@@ -103,7 +103,7 @@ export function TicketHeader(props: {
           <TicketTitle variant="row" title={entry.title} />
         </span>
         <span className="block text-sm text-slate-500">
-          {tagText.join(" · ")} · {summary}
+          {[...tagText, summary].filter(Boolean).join(" · ")}
           {unsent ? ` · ${unsent} picked, not sent` : ""}
         </span>
       </button>
