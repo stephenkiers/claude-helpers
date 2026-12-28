@@ -1,0 +1,169 @@
+"""
+Judges whether the test files a flow added are run by the repo's full suite, through `check.collect`: one run per
+file, and exit 0 means the file is collected. Nothing calls this yet; the gate and fix wiring is a later slice of #648.
+"""
+
+import contextlib
+import os
+import signal
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from typing import List, Literal, Optional, Sequence, Set, Tuple
+
+from scripts.flow3.repoconfig import ConfigError, RepoConfig, fill_tests_command
+
+Verdict = Literal["collected", "uncollected", "unknown"]
+How = Literal["check.collect", "not configured", "no files"]
+
+_SHOWN = 5
+_LAST_LINE_MAX = 200
+
+
+@dataclass(frozen=True)
+class FileVerdict:
+    path: str
+    verdict: Verdict
+    detail: str
+
+
+@dataclass(frozen=True)
+class CollectResult:
+    how: How
+    command: Optional[str]
+    files: Tuple[FileVerdict, ...]
+    summary: str
+
+    @property
+    def uncollected(self) -> Tuple[str, ...]:
+        return tuple(sorted({f.path for f in self.files if f.verdict == "uncollected"}))
+
+    @property
+    def unknown(self) -> Tuple[str, ...]:
+        return tuple(sorted({f.path for f in self.files if f.verdict == "unknown"}))
+
+
+def _normalise(path: str) -> Optional[str]:
+    """A repo-relative POSIX path, or None when the path is empty, absolute or climbs out with '..'."""
+    text = path.replace("\\", "/")
+    if text.startswith("./"):
+        text = text[2:]
+    if not text:
+        return None
+    norm = PurePosixPath(text)
+    if text.startswith("/") or norm.is_absolute() or ".." in norm.parts or str(norm) == ".":
+        return None
+    return str(norm)
+
+
+def _judge_exit(code: int, last_line: str) -> Tuple[Verdict, str]:
+    """The verdict for one check.collect exit code, and why."""
+    if code == 0:
+        return "collected", "exited 0"
+    if code < 0:
+        return "unknown", "killed by signal %d" % (-code)
+    if code in (126, 127):
+        return "unknown", "program not found or not executable (exit %d)" % code
+    if code > 128:
+        # Comment: the command runs under a shell, which reports a child killed by signal N as exit 128+N, so a run
+        # that was killed (for example out of memory, 137) must not read as 'uncollected'.
+        n = code - 128
+        if n <= 64:
+            return "unknown", "killed by signal %d (exit %d)" % (n, code)
+        return "unknown", "exited %d, which is not a usable answer" % code
+    detail = "exited %d" % code
+    if last_line:
+        detail += ": " + last_line
+    return "uncollected", detail
+
+
+def _list(items: Sequence[str]) -> str:
+    shown = ", ".join(items[:_SHOWN])
+    if len(items) > _SHOWN:
+        shown += ", and %d more" % (len(items) - _SHOWN)
+    return shown
+
+
+def _summary(cmd: str, n: int, verdicts: Sequence[FileVerdict]) -> str:
+    uncollected = sorted({f.path for f in verdicts if f.verdict == "uncollected"})
+    unknown = [f for f in sorted(verdicts, key=lambda f: f.path) if f.verdict == "unknown"]
+    parts: List[str] = []
+    if uncollected:
+        parts.append("%d of %d test files this flow added are not run by the full suite (judged by the exit code of "
+                     "check.collect `%s`): %s. Rename them or fix the runner's include pattern."
+                     % (len(uncollected), n, cmd, _list(uncollected)))
+    elif not unknown:
+        parts.append("All %d test files this flow added are run by the full suite (judged by the exit code of "
+                     "check.collect `%s`)." % (n, cmd))
+    if unknown:
+        parts.append("Could not tell for %d of %d test files: %s."
+                     % (len(unknown), n, _list(["%s (%s)" % (f.path, f.detail) for f in unknown])))
+    return " ".join(parts)
+
+
+def _run_one(cmd: str, worktree: Path, limit: int) -> Tuple[Verdict, str]:
+    """Run one filled check.collect command in the worktree and judge its exit code."""
+    try:
+        proc = subprocess.Popen(cmd, shell=True, cwd=str(worktree), stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+    except OSError as e:
+        return "unknown", "could not start: %s" % e
+    try:
+        out, _ = proc.communicate(timeout=limit)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()  # reap the killed process
+        return "unknown", "timed out after %ds" % limit
+    text = (out or b"").decode("utf-8", errors="replace")
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    last_line = lines[-1][:_LAST_LINE_MAX] if lines else ""
+    return _judge_exit(proc.returncode, last_line)
+
+
+def run_collect(cfg: RepoConfig, worktree: Path, files: Sequence[str],
+                timeout_secs: Optional[int] = None) -> CollectResult:
+    """Judge each repo-relative test file by check.collect's exit code, one run per file, in the worktree."""
+    # Keep the original text of a path that cannot be normalised; it is reported as unknown below.
+    keyed: Set[Tuple[str, Optional[str]]] = set()
+    for f in files:
+        norm = _normalise(f)
+        keyed.add((norm if norm is not None else f, norm))
+    entries = sorted(keyed, key=lambda e: e[0])
+    n = len(entries)
+    if n == 0:
+        return CollectResult("no files", cfg.check_collect, (),
+                             "Nothing to check: this flow added no test files.")
+
+    if cfg.check_collect is None:
+        verdicts = tuple(FileVerdict(path, "unknown", "check.collect is not set") for path, _ in entries)
+        summary = ("Not checked: check.collect is not set, so the driver cannot tell whether the full suite runs "
+                   "the %d test files this flow added." % n)
+        return CollectResult("not configured", None, verdicts, summary)
+
+    cmd_template = cfg.check_collect
+    limit = timeout_secs if timeout_secs is not None else cfg.check_timeout_secs
+    results: List[FileVerdict] = []
+    for path, norm in entries:
+        if norm is None:
+            results.append(FileVerdict(path, "unknown", "not a path inside the worktree"))
+            continue
+        if not (worktree / norm).exists():
+            results.append(FileVerdict(path, "unknown", "not found in the worktree"))
+            continue
+        try:
+            cmd = fill_tests_command(cmd_template, worktree, [norm])
+        except ConfigError as e:
+            results.append(FileVerdict(path, "unknown", str(e)))
+            continue
+        verdict, detail = _run_one(cmd, worktree, limit)
+        results.append(FileVerdict(path, verdict, detail))
+
+    verdicts_t = tuple(results)
+    return CollectResult("check.collect", cmd_template, verdicts_t,
+                         _summary(cmd_template, n, verdicts_t))
+
+
+def uncollected_test_files(result: CollectResult) -> Tuple[str, ...]:
+    """The sorted, de-duplicated repo-relative paths judged uncollected. Unknown paths are never included."""
+    return result.uncollected
