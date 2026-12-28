@@ -134,7 +134,7 @@ card = card_of(b)
 h.test_result("typed 'yes, release it' on an edits card applies no edit and releases no file",
               res.kind == "needs_human" and b.read("tests/test_old.py") == OLD and work.released_paths(b.flow) == []
               and not b.flow.data("implement").get("test_edits")
-              and [x["role"] for x in b.launches()] == ["free_text_reader"], "%s %s" % (res, b.flow.data("implement")))
+              and [x["role"] for x in b.launches()] == ["reply_triage", "free_text_reader"], "%s %s" % (res, b.flow.data("implement")))
 h.test_result("the edits follow-up offers go_ahead plus the original options",
               card["id"] == cid + "-words-1" and [o["id"] for o in card["options"]] == ["go_ahead", "apply", "keep"],
               str(card)[:300])

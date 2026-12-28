@@ -351,8 +351,7 @@ test("any card takes an answer in the human's own words", async () => {
     screen.getByRole("textbox", { name: "Write my own answer" }),
     "neither, drop it",
   );
-  await userEvent.click(screen.getByRole("button", { name: "Use my answer" }));
-  expect(onDraft).toHaveBeenCalledWith({ text: "neither, drop it" });
+  expect(onDraft).toHaveBeenLastCalledWith({ text: "neither, drop it" });
 });
 
 test("a rejected option is hidden, listed at the end, and can be restored", async () => {

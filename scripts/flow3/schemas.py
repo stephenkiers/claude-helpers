@@ -355,7 +355,13 @@ JUDGE: Schema = _obj(
         "verdict": {"type": "string", "enum": ["code_wrong", "test_wrong", "spec_wrong", "tests_cannot_run"]},
         "reason": _TEXT,
         "edit_weakens": _BOOL,  # for test_wrong: would the correcting edit weaken or remove an assertion
-        "test_edit": _STR,  # for test_wrong: what to change in the test, in words
+        "test_edit": _STR,  # for test_wrong and spec_wrong: what to change in the test, in words
+        # The short card text, used only when the verdict goes to the human (spec_wrong, or a weakening test_wrong).
+        "question": _STR,  # one sentence: the behaviour the person is choosing
+        "summary": _STR,  # two or three plain sentences: why the person is being asked
+        "change_does": _STR,  # one or two sentences: what choosing "Change the test" leads to
+        "keep_does": _STR,  # one or two sentences: what choosing "Keep the test as it is" leads to
+        "recommend": {"type": "string", "enum": ["apply", "keep"]},
         "test_files": _arr(_STR),  # the spec test files the verdict is about; empty or absent means all of them
     },
     required=["verdict", "reason"],
@@ -630,6 +636,9 @@ REPOSE: Schema = _obj(
     required=["question", "what_changed"],
 )
 
+# Whether words typed on a card can be acted on (questions._can_act_on).
+REPLY_TRIAGE: Schema = _obj({"proceed": _BOOL}, required=["proceed"])
+
 # One typed answer read against its card (questions.read_free_text). `option_id` is one of the card's option ids, or ""
 # when the words name none. `clear` says the decision and the path are both plain from the words; `pivot` is set when
 # they change scope beyond the card. `directions` are instructions the words also give, beside the answer.
@@ -736,6 +745,7 @@ BY_ROLE: Dict[str, Schema] = {
     "voice": VOICE,
     "reposer": REPOSE,
     "free_text_reader": READ_FREE_TEXT,
+    "reply_triage": REPLY_TRIAGE,
     "pr_text": PR_TEXT,
     "finding_summary": FINDING_SUMMARY,
 }

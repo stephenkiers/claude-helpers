@@ -2851,6 +2851,18 @@ def _repose(ctx: Ctx, card: Dict[str, Any], feedback: str, rel: str) -> Tuple[Op
     return new, ""
 
 
+def _can_act_on(ctx: Ctx, card: Mapping[str, Any], words: str) -> bool:
+    """
+    Whether words typed on a card settle it (one model call, no tools). False when they ask something back, doubt the
+    question or leave it undecided. A failed call is a FlowStop: the reply is saved, and nothing has been answered.
+    """
+    prompt = prompts.render("reply_triage", card=json.dumps(_prompt_card(card), indent=2, sort_keys=True),
+                            answer=words)
+    out = _call(ctx, CallSpec(role="reply_triage", prompt=prompt, schema=schemas.REPLY_TRIAGE, cwd=ctx.repo_root,
+                              tools=(), label=str(card.get("id") or ""))).output or {}
+    return out.get("proceed") is True
+
+
 def _interpret_feedback(out: Mapping[str, Any], cards: Mapping[str, Any]) -> Dict[str, str]:
     """Feedback the voice call found in a plain-language reply, by open card id (an unknown id is dropped)."""
     found: Dict[str, str] = {}
@@ -2949,9 +2961,14 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     notes: List[str] = []
     grouped: Set[str] = set()
     group_approved: List[str] = []
-    # Words addressed to a card by id are that card's answer, or its feedback: no model call, and the rest of the
-    # reply (bare picks, `approve-panel`, loose words) is read as before (#1232, #1359).
+    # Words addressed to a card by id are that card's answer, or its feedback; the rest of the reply (bare picks,
+    # `approve-panel`, loose words) is read as before (#1232, #1359). Words with no option are checked first: ones
+    # that do not settle a card that can be put again are feedback, not an answer. A card that cannot be put again
+    # (_can_repose) takes them as its answer.
     addressed = _address(text, cards)
+    for cid, a in list(addressed.answers.items()):
+        if not a["option_id"] and not _can_repose(cards[cid]) and not _can_act_on(ctx, cards[cid], a["text"]):
+            addressed.feedback[cid] = addressed.answers.pop(cid)["text"]
     owned = set(addressed.answers) | set(addressed.feedback)
     unplaced.extend(addressed.unplaced)
     pick_text = addressed.rest if owned or addressed.unplaced else text

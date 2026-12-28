@@ -368,6 +368,9 @@ and reused answers that you did not overrule.
   ticket is not in that epic's group or the text is blank.
 - **Group by epic.** Needs you has a **Group by epic** toggle that puts its rows under their epic, and rows
   no epic requires under *No epic*.
+- **Ready epics.** An epic that is ready to close has a card among the rows, listing what it required, with a
+  **Close** button. It is placed by its effective priority alone: it gets no age points, and a row with an
+  equal score stays above it.
 - **Also needs you.** Needs you ends with a plain list of tickets that need a human but have no row above:
   a ticket with `needs_you` true and no entry in `needs.entries`, in a shown repo. Each line gives the repo,
   the issue link, the title and the reason. It has no buttons. The search filters it, but its words are not
@@ -520,7 +523,7 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   stops, then fewest open cards, then longest waiting. An answer is a reply, an answer, a merge, a send back or a
   resume you started; Tower's own automatic resumes (`resume --auto`) do not count. Nothing is sent until **Send reply**, which
   sends every pick and anything you typed or dictated as one reply. A card your words contradict stays open, and
-  you can send with some cards unanswered. **Write my own answer** closes the card with your words kept verbatim (`<id>: <words>`). **Ask again with this** (`<id>: feedback: <words>`) does not answer: the question is put again, with the same id, rewritten and re-judged in light of your words, and says what changed; it stays open (three rounds per card, then answer it). A reply shows its receipt when the orchestrator has run it: for
+  you can send with some cards unanswered. **Write my own answer** has no button: what you type goes with Send reply (`<id>: <words>`). Words that settle the question close the card and are kept verbatim. A question, a doubt or anything undecided does not answer it: the question is put again, with the same id, rewritten and re-judged in light of your words, and says what changed; it stays open (three rounds per card, then answer it). A reply shows its receipt when the orchestrator has run it: for
   each card, your own words or the option you picked, and how it was taken (option chosen, your words read as an
   option, passed on as written, not clear enough, a follow-up question, or asked again with your feedback). The
   receipt stays while the follow-up or check card is open in the same row; if the row leaves the list and returns, the

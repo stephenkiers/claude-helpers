@@ -9,8 +9,6 @@ export type Draft = {
   option?: string;
   text?: string;
   sent?: boolean;
-  /** The words are feedback: the question is put again with them, not answered. */
-  feedback?: boolean;
 };
 
 export type Drafts = Record<string, Draft>;
@@ -48,7 +46,6 @@ export function composeReply(
     const d = drafts[draftKey(c)];
     if (!d || !isPicked(d)) return [];
     const words = d.text ? oneLine(d.text) : "";
-    if (d.feedback) return words ? [`${c.id}: feedback: ${words}`] : [];
     const value = d.option
       ? words
         ? `${d.option} — ${words}`
