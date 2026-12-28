@@ -430,7 +430,9 @@ def _split_children(split: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
         if not isinstance(rec, dict) or not _is_int(rec.get("number")):
             continue
         deps = rec.get("depends_on")
-        depends_on = [d for d in deps if _is_int(d)] if isinstance(deps, list) else None
+        depends_on = deps if isinstance(deps, list) and all(_is_int(d) for d in deps) else None
+        if depends_on is not None:
+            depends_on = list(depends_on)
         out.append({"number": rec["number"], "title": str(rec.get("title") or ""), "depends_on": depends_on})
     return out
 
