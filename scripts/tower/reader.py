@@ -148,6 +148,8 @@ def snapshot(repo: str) -> Dict[str, Any]:
         row["steps_only"] = bool(view.get("steps_only") or row.get("steps_only"))
         if item is not None and item[0] == "stops":
             row["stop_cls"] = item[1].get("cls")  # the Board tells a parked (held) stop from one to act on
+            if item[1].get("cls") == "dependency":  # the issue it waits on: the orchestrator looks up its state
+                row["waiting_on"] = stop_copy.waiting_on(item[1].get("reason"))
             if item[1].get("cls") == "not_fit":  # the Board's card shows the same "not for flow3" tag
                 row["suitability"] = item[1].get("suitability") or None
         out["flows"].append(row)

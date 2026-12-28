@@ -28,6 +28,9 @@ FILE_BLOCKED_OPTION = "file_blocked"
 LEAVE_OPTION = "leave"
 # The review deferral card's own id for leaving a finding (its triage value is LEAVE_OPTION).
 LEAVE_IT_OPTION = "leave_it"
+# The must-do gate only: the items land in their own pull request first, and this ticket waits for it. Not a filing
+# option: it files the work this ticket waits on, not work left for later.
+DO_FIRST_OPTION = "do_first"
 # Every option id that files an issue (#1290).
 FILING_OPTIONS = (FILE_START_OPTION, FILE_BLOCKED_OPTION, FILE_OPTION)
 

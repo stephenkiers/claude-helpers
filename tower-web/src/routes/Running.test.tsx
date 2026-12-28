@@ -104,9 +104,7 @@ test("an unreadable flow is listed with its error", async () => {
 
 test("says when no flows are running", async () => {
   await show(snap());
-  expect(
-    await screen.findByText("No flows are running."),
-  ).toBeInTheDocument();
+  expect(await screen.findByText("No flows are running.")).toBeInTheDocument();
 });
 
 /** The largest block around one orchestrator link that holds no other repo's link. */

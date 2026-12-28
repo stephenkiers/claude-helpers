@@ -19,7 +19,7 @@ from typing import Any, Dict, Iterable, List, Optional
 KEY = "mustdo"
 SOURCES = ("answer", "sendback", "cap")
 STATUSES = ("open", "fixed", "dispositioned")
-DISPOSITIONS = ("followup", "left", "hand")
+DISPOSITIONS = ("followup", "left", "hand", "first")
 CAP_SEVERITIES = ("critical", "high")
 
 Doc = Dict[str, Any]
@@ -224,7 +224,8 @@ def redispose(flow: Any, ids: Iterable[str], disposition: str, reason: str, issu
 
 _SOURCE_WORDS = {"answer": "you asked for this fix", "sendback": "your send-back note",
                  "cap": "a serious finding left when the review rounds ran out"}
-_DISPOSITION_WORDS = {"followup": "filed as a follow-up", "left": "left as-is", "hand": "finished by hand"}
+_DISPOSITION_WORDS = {"followup": "filed as a follow-up", "left": "left as-is", "hand": "finished by hand",
+                      "first": "landed first in"}
 
 
 def plain(item: Doc) -> str:

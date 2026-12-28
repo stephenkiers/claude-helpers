@@ -51,9 +51,7 @@ export function claudePrompt(entry: NeedsEntry): string {
       failing.more > 0
         ? ` and ${failing.at_least ? "at least " : ""}${failing.more} more`
         : "";
-    facts.push(
-      `Failing tests: ${asData(failing.names.join("; "))}${count}`,
-    );
+    facts.push(`Failing tests: ${asData(failing.names.join("; "))}${count}`);
   }
   if (entry.card) {
     facts.push(
