@@ -1,4 +1,4 @@
-import type { RepoColor } from "./components/repoColors";
+import type { StoredColor } from "./components/repoColors";
 import type {
   AddPlan,
   CheckLimit,
@@ -179,12 +179,12 @@ export function setRepoShown(repo: string, shown: boolean): Promise<unknown> {
 
 /** A `POST /api/view` change: at least one of `shown` and `color`; `color: null` clears the colour. */
 export type ViewChange =
-  | { shown: boolean; color?: RepoColor | null }
-  | { shown?: boolean; color: RepoColor | null };
+  | { shown: boolean; color?: StoredColor | null }
+  | { shown?: boolean; color: StoredColor | null };
 
 /**
  * Post only the keys given. The `shown` branch is the plan's Step 3 contract; today's `shown` writer is
- * `setRepoShown`, and the only `setView` caller (the Orchestrators colour picker) sends `color`.
+ * `setRepoShown`, and the only `setView` caller (the shared RepoColorPicker) sends `color`.
  */
 export function setView(repo: string, change: ViewChange): Promise<unknown> {
   const body: Record<string, unknown> = { repo };

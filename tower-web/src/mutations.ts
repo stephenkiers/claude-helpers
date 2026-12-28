@@ -1,4 +1,4 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useMutationState } from "@tanstack/react-query";
 import {
   controlOrchestrator,
   postCommand,
@@ -9,7 +9,7 @@ import {
 import { useInvalidateSnapshot } from "./queries";
 import type { CommandRecord, Priority } from "./types";
 import { useCommand } from "./useCommand";
-import type { RepoColor } from "./components/repoColors";
+import type { StoredColor } from "./components/repoColors";
 
 /**
  * The per-repo controls on the orchestrator and top-bar UI. Every mutation carries its repo in the
@@ -36,7 +36,8 @@ export function useRepoControls() {
     onSuccess: () => invalidate(),
   });
   const color = useMutation({
-    mutationFn: (v: { repo: string; color: RepoColor | null }) =>
+    mutationKey: ["repo-color"],
+    mutationFn: (v: { repo: string; color: StoredColor | null }) =>
       setView(v.repo, { color: v.color }),
     onSuccess: () => invalidate(),
   });
@@ -45,6 +46,23 @@ export function useRepoControls() {
     onSuccess: () => invalidate(),
   });
   return { control, pause, shown, color, remove };
+}
+
+/**
+ * The colour save in flight for one repo, from any picker. The mutation stays pending until the snapshot
+ * refetch ends, so the pending value hands over to the server value without a flash.
+ */
+export function usePendingRepoColor(
+  repo: string,
+): { color: StoredColor | null } | undefined {
+  const matches = useMutationState({
+    filters: { mutationKey: ["repo-color"], status: "pending" },
+    select: (m) =>
+      m.state.variables as { repo: string; color: StoredColor | null },
+  });
+  const mine = matches.filter((v) => v.repo === repo);
+  const last = mine[mine.length - 1];
+  return last ? { color: last.color } : undefined;
 }
 
 /** Sends set_priority for one ticket; wraps useCommand so the caller keeps its send state. */
