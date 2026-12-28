@@ -22,7 +22,7 @@ A = "aaaaaaaaaaaaaaaaaaaa"
 B = "bbbbbbbbbbbbbbbbbbbb"
 FULL = "just check"
 NOT_RUN = ("  The full check (`just check`) has not run on this tree. It runs when you choose merge, and a red "
-           "stops the merge.")
+           "stops the merge; a failure leads to a repair and back to the gate.")
 NO_SPECS = "  This ticket has no spec tests of its own."
 NO_TESTS_CMD = ("  The ticket's own tests were not run on their own (no check.tests is set); they ran only if the "
                 "fast check runs them.")
