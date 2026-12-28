@@ -10,6 +10,8 @@ it), flow3/issues/<n>.closed when closed, flow3/prs/<n>.json, and flow3/issues/<
 owner; read oldest first by created).
 flow3/issues/<n>.blockedby.json (optional: a JSON list of issue numbers, the native blocked-by links).
 flow3/issues/<n>.subissues.json (optional: a JSON list of issue numbers, the issue's sub-issues).
+flow3/issues/<n>.closer.json (optional: the IssueClosure of a closed issue, written once; a stale record is moved
+aside to flow3/issues/<n>.closer.<stamp>.stale.json).
 """
 
 import argparse
@@ -21,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 
@@ -430,10 +433,104 @@ class LocalProvider(Provider):
                 atomic_write_text(path, json.dumps(rows + [int(child)]) + "\n")
 
     def close_issue(self, number: int) -> None:
-        """Write `<number>.closed`."""
+        """Write `<number>.closed`. A closer left from an earlier close is moved aside first, so this close reads
+        as an unknown closer and not as the earlier close's pull request."""
         if not (self.data / "issues" / ("%d.md" % number)).is_file():
             raise ProviderError("issue #%d not found" % number)
-        (self.data / "issues" / ("%d.closed" % number)).write_text("", encoding="utf-8")
+        with self._lock("closers"):
+            if not self._closed_file(number).exists():
+                try:
+                    self._archive_closer(number)
+                except OSError as exc:
+                    raise ProviderError("issue #%d: could not move its closer file aside: %s" % (number, exc)) from exc
+            self._closed_file(number).write_text("", encoding="utf-8")
+
+    # -- closers -----------------------------------------------------------------------------
+    def _closer_file(self, number: int) -> Path:
+        return self.data / "issues" / ("%d.closer.json" % number)
+
+    def _closed_file(self, number: int) -> Path:
+        return self.data / "issues" / ("%d.closed" % number)
+
+    def _read_closer(self, number: int) -> Optional[IssueClosure]:
+        path = self._closer_file(number)
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise ProviderError("issue #%d: its closer file %s is not readable: %s" % (number, path, exc)) from exc
+        try:
+            closure = IssueClosure.from_json(json.loads(text))
+        except ValueError as exc:
+            raise ProviderError("issue #%d: its closer file %s is not a valid closure: %s" % (number, path, exc)) from exc
+        if closure.issue != number:
+            raise ProviderError("issue #%d: its closer file %s records issue #%d" % (number, path, closure.issue))
+        return closure
+
+    def issue_closures(self, numbers: Sequence[int]) -> Dict[int, Optional[IssueClosure]]:
+        """None for an open issue; the recorded closure (or 'unknown') for a closed one; numbers with no issue file
+        are left out. A corrupt closer file on a closed issue raises ProviderError."""
+        out: Dict[int, Optional[IssueClosure]] = {}
+        for n in dict.fromkeys(int(x) for x in numbers):
+            if n <= 0 or not self._issue_file(n).is_file():
+                continue
+            if not self._closed_file(n).exists():
+                out[n] = None
+                continue
+            closure = self._read_closer(n)
+            out[n] = closure if closure is not None else IssueClosure(issue=n, kind="unknown")
+        return out
+
+    def _archive_closer(self, number: int) -> None:
+        """Move the closer file aside to `<n>.closer.<stamp>.stale.json`. The caller holds the 'closers' lock."""
+        path = self._closer_file(number)
+        if not path.exists():
+            return
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        os.rename(str(path), str(path.parent / ("%d.closer.%s.stale.json" % (number, stamp))))
+
+    def _write_closer(self, closure: IssueClosure) -> bool:
+        """Write the closer atomically (temp file, then os.link, which never overwrites). The caller holds the
+        'closers' lock; this method does not take it, because _Lock is not reentrant."""
+        number = closure.issue
+        path = self._closer_file(number)
+        try:
+            if path.exists():
+                if self._closed_file(number).exists():
+                    return False
+                try:
+                    existing: Optional[IssueClosure] = self._read_closer(number)
+                except ProviderError:
+                    existing = None  # a stale or corrupt record is moved aside below
+                if existing == closure:
+                    return False
+                self._archive_closer(number)
+            fd, tmp = tempfile.mkstemp(prefix=".closer-", suffix=".tmp", dir=str(path.parent))
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(json.dumps(closure.to_json(), indent=1) + "\n")
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                try:
+                    os.link(tmp, str(path))
+                except FileExistsError:
+                    return False
+            finally:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+        except OSError as exc:
+            raise ProviderError("issue #%d: could not write its closer file: %s" % (number, exc)) from exc
+        return True
+
+    def record_closure(self, closure: IssueClosure) -> bool:
+        """Record the closer of a closed issue; True when this call wrote it. Never overwrites a record."""
+        if not self._issue_file(closure.issue).is_file():
+            raise ProviderError("issue #%d not found" % closure.issue)
+        with self._lock("closers"):
+            return self._write_closer(closure)
 
     def list_followups(self, limit: int) -> List[Candidate]:
         """Open issue files whose body carries a follow-up marker, newest first, at most `limit`. An issue file
