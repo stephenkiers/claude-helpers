@@ -246,9 +246,7 @@ test("a failed repo is not reported as all gone when another repo has only gone 
   await waitFor(() => {
     expect(container.querySelector("p.text-red-700")).not.toBeNull();
   });
-  expect(
-    screen.queryByText(/every worktree here is gone/),
-  ).toBeNull();
+  expect(screen.queryByText(/every worktree here is gone/)).toBeNull();
 });
 
 test("a slow report shows a loading row", async () => {
