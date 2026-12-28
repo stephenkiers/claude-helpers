@@ -4,6 +4,7 @@ shell). Nothing here ever force-pushes: Flow v3 merges base into the branch rath
 """
 
 import fnmatch
+import re
 import hashlib
 import os
 import shutil
@@ -412,10 +413,23 @@ def revert_paths(cwd: Path, paths: List[str]) -> None:
         raise GitError("the revert left changes: %s" % ", ".join(left.splitlines()[:5]))
 
 
+# "**/" at the start of a pattern or after a "/": it stands for zero or more directories.
+_ANY_DIRS = re.compile(r"(?<![^/])\*\*/")
+
+
+def _glob_forms(pattern: str) -> List[str]:
+    """The pattern, plus each form with some of its "**/" removed, so fnmatch can match zero directories."""
+    head, *rest = _ANY_DIRS.split(pattern)
+    forms = [head]
+    for part in rest:
+        forms = [f + joint + part for f in forms for joint in ("**/", "")]
+    return forms
+
+
 def match_any(path: str, patterns: Sequence[str]) -> bool:
     """
     True when a pattern equals path, is a directory prefix of it (`docs/` or `docs` matches
-    `docs/a/b.md`), or matches by fnmatch (`*` and `**` may span directories).
+    `docs/a/b.md`), or matches by fnmatch (`*` and `**` may span directories; `**/` may also match none).
     """
     path = path[2:] if path.startswith("./") else path
     for pattern in patterns:
@@ -425,7 +439,7 @@ def match_any(path: str, patterns: Sequence[str]) -> bool:
         base = pattern.rstrip("/")
         if path == pattern or path == base or path.startswith(base + "/"):
             return True
-        if fnmatch.fnmatchcase(path, pattern):
+        if any(fnmatch.fnmatchcase(path, form) for form in _glob_forms(pattern)):
             return True
     return False
 

@@ -103,7 +103,9 @@ green in cargo, so a Rust spec test file that is not wired into the crate with a
 saved command is not run by `doctor` until you run `doctor --checks` (`tests-command` itself runs it once, as described above).
 
 `check.tests` lets the driver run the flow's own spec tests alone and know by exit code whether they are
-red; `doctor` notes when the key is missing. `doctor --checks` runs each distinct `check.tests` command once, with
+red; when the key is missing, `doctor` prints `WARN tests: check.tests is not set`. `doctor` also warns when
+check.tests is unset and check.fast does not look like it runs tests (`WARN tests: check.fast ... does not look like it
+runs tests`), since then a ticket's own tests may not run before the merge gate. `doctor --checks` runs each distinct `check.tests` command once, with
 `{files}` and `{names}` blank, in steps named `tests`, `tests-2`, and so on, but only under `doctor --checks`, the same flag as the other check runs; without it `doctor` prints
 a skip note (no warning) and the command is not run. When it runs, a red suite is a doctor failure, and a program
 that does not exist shows up as exit 127. The `{files}` placeholder is already substituted shell-quoted, so do not
@@ -121,6 +123,22 @@ taken. When a spec test turned out to be wrong and the judge corrected it, the j
 with the verdict and the edit; a correction that would weaken the test is a card instead. That judge edit is
 exempt from `questions.trust`: at `low` a non-weakening correction is still applied unattended, on the judge's
 self-report `edit_weakens: false`.
+
+`check.collect` is optional. It is a command with a `{files}` placeholder, which the collection check runs once per
+test file the flow added, from the worktree root. `{files}` becomes one absolute, shell-quoted path, so do not quote
+it. Exit 0 means the full suite runs that file. Exits 1 to 125, and 128, mean it does not. A timeout, a missing program (126 or
+127), or a command killed by a signal (any exit above 128, such as 137) means the check could not tell. A command that can fail for its own reasons should exit 126 in that case, so the result reads as could not tell. Without the
+key the result is `not checked`, never `collected`. For a runner that globs only top-level `tests/test_*.py`, use this
+YAML single-quoted value:
+
+```yaml
+check:
+  collect: 'for f in tests/test_*.py; do [ "$f" -ef {files} ] && exit 0; done; exit 1'
+```
+
+Do not use `pytest --collect-only {files}` as the check: a runner given a path explicitly usually collects it anyway,
+so the check would pass for files the suite never runs. Nothing calls `check.collect` yet; the driver does not run it
+until #648.
 
 The judge may name which spec test files its verdict is about; only files that are spec test files count, and a
 verdict naming none of them is about all of them. A judge round is spent once its action has committed, and at
@@ -682,7 +700,7 @@ EOF
 Each line is `<card id>: <option id>`; free text is also accepted and is saved as a direction. `answer <issue>`
 does the same for one flow, and is the safe way to answer one flow (`reply` is global across flows). Both detach by default; add `--wait` to run in the foreground. `say <issue> TEXT`
 gives a direction without answering a card. Directions are binding for the stages after them.
-A line `<card-id>: <words>` answers that card in your own words, kept verbatim, with no model call (a single word is read as an option pick, and a mistyped one is left unplaced, as before; `<option-id> — <words>` picks it with a note). A line `<card-id>: feedback: <words>` (or plain-language doubt the reader recognises as feedback) is not an answer: a `reposer` call rewrites that question in light of your words, with every expert speaking again and a `what_changed` line, and the card stays open under the same id. At most 3 rounds per card; merged, split and from-fact cards cannot be put again. If the call fails the words are kept as a direction and the card stays as it was.
+A line `<card-id>: <words>` answers that card in your own words, kept verbatim (a single word is read as an option pick, and a mistyped one is left unplaced, as before; `<option-id> — <words>` picks it with a note). Words with no option are first checked by one `reply_triage` call: if they ask something back, doubt the question or leave it undecided (or the call cannot tell), they are feedback, not an answer. A card that cannot be put again is not checked and takes them as its answer. A line `<card-id>: feedback: <words>` (or words that call turns back, or plain-language doubt the reader recognises as feedback) is not an answer: a `reposer` call rewrites that question in light of your words, with every expert speaking again and a `what_changed` line, and the card stays open under the same id. At most 3 rounds per card; merged, split and from-fact cards cannot be put again. If the call fails the words are kept as a direction and the card stays as it was.
 
 A picked option is followed as it stands. Typed words are the decision too, but they are read first, and what happens next depends on the card.
 
