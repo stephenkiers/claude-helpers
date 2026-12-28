@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { AddTicket } from "../components/AddTicket";
 import { AppLink } from "../components/AppLink";
-import { CheckLineup } from "../components/CheckLineup";
 import { FlowDetail } from "../components/FlowDetail";
 import { HoldControl } from "../components/HoldControl";
 import { PrioritySelect } from "../components/PrioritySelect";
+import { QueueLink } from "../components/QueueLink";
 import type { BoardItem } from "../components/TicketCard";
 import { TicketTitle } from "../components/TicketTitle";
 import { Timeline } from "../components/Timeline";
@@ -144,7 +144,7 @@ export function Board(props: {
         total={preSearchVisible.length}
       />
       <AddTicket repos={snap.repos} />
-      <CheckLineup hidden={hiddenRepo} repos={snap.repos} />
+      <QueueLink hidden={hiddenRepo} repos={snap.repos} />
       {epicGroups.length > 0 ? (
         <section
           data-testid="epic-groups"

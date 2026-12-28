@@ -323,3 +323,32 @@ test("the merge gate says when the choices are applied", () => {
   rerender(row(entry()));
   expect(screen.queryByText(/applied only when you merge/)).toBeNull();
 });
+
+test("a title match or a duplicate is named before a yes, and an exact match is not", () => {
+  render(
+    row(
+      entry({
+        followups: [
+          item("f1", { issue: 40, matched: "likely" }),
+          item("f2", { issue: 41, matched: true, duplicates: "r0-1" }),
+          item("f3", { issue: 42, matched: true }),
+        ],
+      }),
+    ),
+  );
+  expect(
+    within(screen.getByTestId("followup-f1")).getByText(
+      /^Likely already tracked as #40 \(title match\)\. Check that it is the same problem before choosing now or blocked\./,
+    ),
+  ).toBeVisible();
+  expect(
+    within(screen.getByTestId("followup-f2")).getByText(
+      /^Already tracked as #41 \(it duplicates r0-1\)\. Check that it is the same problem/,
+    ),
+  ).toBeVisible();
+  expect(
+    within(screen.getByTestId("followup-f3")).getByText(
+      "Already tracked as #42. A yes uses that issue, not a new one.",
+    ),
+  ).toBeVisible();
+});
