@@ -28,6 +28,9 @@ STOP_CLASSES: Tuple[str, ...] = (
     "not_fit",
 )
 
+# The most failing test names a stop stores (the names shown on the card and in the inbox are cut from these).
+MAX_FAILING_TESTS = 10
+
 # What a failure class becomes once its heal budget is spent. "check-flaky" and "cleanup" never stop.
 STOP_FOR: Dict[str, str] = {
     "limit": "limit",
@@ -96,7 +99,8 @@ class FlowStop(Exception):
     """
 
     def __init__(self, cls: str, reason: str, evidence: Optional[str] = None,
-                 tried: Optional[List[str]] = None, resumable: bool = False) -> None:
+                 tried: Optional[List[str]] = None, resumable: bool = False,
+                 failing_tests: Optional[List[str]] = None) -> None:
         if cls not in STOP_CLASSES:
             raise ValueError(f"unknown stop class: {cls!r}")
         if not isinstance(reason, str) or not reason.strip():
@@ -107,6 +111,8 @@ class FlowStop(Exception):
         self.evidence = evidence
         self.tried: List[str] = list(tried or [])
         self.resumable = bool(resumable)
+        # The failing test files a check named, at most MAX_FAILING_TESTS.
+        self.failing_tests: List[str] = list(failing_tests or [])[:MAX_FAILING_TESTS]
         # Set by heal.call: what the stopped call used before it stopped.
         self.turns = 0
         self.cost_usd = 0.0
@@ -265,6 +271,8 @@ class StopInfo:
     released: Tuple[str, ...] = ()
     # A `limit` stop: when the limit resets (epoch seconds), None when unknown. Tower resumes it after this.
     resets_at: Optional[float] = None
+    # The failing test files a check named, at most MAX_FAILING_TESTS (empty when none were named).
+    failing_tests: Tuple[str, ...] = ()
 
 
 def epoch_or_none(value: Any) -> Optional[float]:
@@ -278,7 +286,7 @@ def make_stop(cls: str, reason: str, stage: str, resume_command: str,
               evidence: Optional[str] = None, tried: Optional[List[str]] = None,
               blocked: Optional[Dict[str, Any]] = None, worktree: str = "", head: str = "",
               tree: str = "", released: Optional[List[str]] = None,
-              resets_at: Optional[float] = None) -> StopInfo:
+              resets_at: Optional[float] = None, failing_tests: Optional[List[str]] = None) -> StopInfo:
     """Build a StopInfo. Raises ValueError for an unknown class or an empty reason or resume command."""
     if cls not in STOP_CLASSES:
         raise ValueError(f"unknown stop class: {cls!r}")
@@ -289,7 +297,8 @@ def make_stop(cls: str, reason: str, stage: str, resume_command: str,
     return StopInfo(cls=cls, reason=reason.strip(), stage=stage, evidence=evidence,
                     tried=tuple(tried or ()), resume_command=resume_command,
                     blocked=blocked, worktree=worktree, head=head, tree=tree,
-                    released=tuple(released or ()), resets_at=resets_at)
+                    released=tuple(released or ()), resets_at=resets_at,
+                    failing_tests=tuple(failing_tests or ())[:MAX_FAILING_TESTS])
 
 
 @dataclass(frozen=True)
@@ -364,6 +373,8 @@ class Event:
     commit: bool = False  # resume: commit what is uncommitted in the worktree first
     release: bool = False
     release_paths: Tuple[str, ...] = ()
+    # stage_failed: the failing test files a check named, at most MAX_FAILING_TESTS (empty when none were named).
+    failing_tests: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
