@@ -62,9 +62,7 @@ async function show() {
 }
 
 async function saveHex(card: HTMLElement, repo: string, hex: string) {
-  await userEvent.click(
-    within(card).getByRole("button", { name: "Custom…" }),
-  );
+  await userEvent.click(within(card).getByRole("button", { name: "Custom…" }));
   const input = within(card).getByRole("textbox", {
     name: `Hex colour for ${repo}`,
   });

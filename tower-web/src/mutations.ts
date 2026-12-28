@@ -104,7 +104,8 @@ export function useRepoColorFailure(
   const err = last.error;
   return {
     id: last.id,
-    message: err instanceof Error ? err.message : "The colour could not be saved",
+    message:
+      err instanceof Error ? err.message : "The colour could not be saved",
   };
 }
 

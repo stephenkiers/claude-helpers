@@ -14,6 +14,9 @@ test.each(["#12345", "#gggggg", "123456", "chartreuse"])(
   "the invalid colour %s falls back to slate",
   (color) => {
     render(<RepoPill repo="widgets" color={color} />);
-    expect(screen.getByTestId("repo-pill-widgets")).toHaveAttribute("data-color", "slate");
+    expect(screen.getByTestId("repo-pill-widgets")).toHaveAttribute(
+      "data-color",
+      "slate",
+    );
   },
 );

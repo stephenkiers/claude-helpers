@@ -16,9 +16,7 @@ test("a dismissed save error does not come back when the picker remounts", async
     <QueryClientProvider client={client}>{ui}</QueryClientProvider>
   );
 
-  const first = render(
-    wrap(<RepoColorPicker repo="alpha" current={null} />),
-  );
+  const first = render(wrap(<RepoColorPicker repo="alpha" current={null} />));
   await userEvent.click(screen.getAllByRole("radio")[0] as HTMLElement);
   expect(await screen.findByRole("alert")).toHaveTextContent("save refused");
 

@@ -40,10 +40,10 @@ async function setup(
   );
 }
 
-const chipName = (repo: string) =>
-  screen.getByTestId(`repo-chip-name-${repo}`);
-const summary = (repo: string) => chipName(repo).closest("summary")!;
-const menu = (repo: string) => chipName(repo).closest("details")!;
+const chipName = (repo: string) => screen.getByTestId(`repo-chip-name-${repo}`);
+const summary = (repo: string) =>
+  chipName(repo).closest("summary") as HTMLElement;
+const menu = (repo: string) => chipName(repo).closest("details") as HTMLElement;
 const button = (name: string) => screen.getByRole("button", { name });
 const picker = (repo: string) =>
   screen.queryByTestId(`repo-colour-picker-${repo}`);
@@ -99,7 +99,12 @@ function heldPosts() {
     "fetch",
     vi.fn(async (_url: string, init?: RequestInit) => {
       if (init?.method !== "POST") {
-        return { ok: true, status: 200, statusText: "", json: async () => ({}) };
+        return {
+          ok: true,
+          status: 200,
+          statusText: "",
+          json: async () => ({}),
+        };
       }
       return new Promise((resolve) => releases.push(resolve));
     }),
@@ -146,9 +151,7 @@ test("T19: No colour leaves focus on the first swatch, and Escape returns it to 
   await setup({ alpha: meta("purple"), beta: meta(null) });
   await openMenu("alpha");
   await userEvent.click(button("No colour"));
-  await waitFor(() =>
-    expect(screen.getAllByRole("radio")[0]).toHaveFocus(),
-  );
+  await waitFor(() => expect(screen.getAllByRole("radio")[0]).toHaveFocus());
   await userEvent.keyboard("{Escape}");
   await waitFor(() => expect(summary("alpha")).toHaveFocus());
 });
