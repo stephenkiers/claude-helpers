@@ -84,6 +84,7 @@ function Layout() {
               paused={data.paused ?? {}}
               orchestrators={data.orchestrators}
               holds={data.holds}
+              repoMeta={data.repo_meta}
               onToggleShown={(repo, s) => shown.mutate({ repo, shown: s })}
               onTogglePause={(repo, p) => pause.mutate({ repo, paused: p })}
               onControl={(repo, action) => control.mutate({ repo, action })}
