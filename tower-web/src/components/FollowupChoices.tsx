@@ -88,9 +88,7 @@ function Row(props: {
       {row.why ? (
         <p className="text-sm whitespace-pre-wrap text-slate-700">{row.why}</p>
       ) : null}
-      {row.issue ? (
-        <p className="text-sm">{trackedText(row)}</p>
-      ) : null}
+      {row.issue ? <p className="text-sm">{trackedText(row)}</p> : null}
       {row.look_alikes.length > 0 ? (
         <p className="text-sm text-slate-600">
           Similar open issues:{" "}

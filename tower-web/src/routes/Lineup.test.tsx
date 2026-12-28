@@ -30,7 +30,8 @@ function running(repo: string, issue: number, title: string): LineupTicket {
 
 const fetchMock = vi.fn();
 const queueRequests = () =>
-  fetchMock.mock.calls.filter((c) => String(c[0]) === "/api/check-queue").length;
+  fetchMock.mock.calls.filter((c) => String(c[0]) === "/api/check-queue")
+    .length;
 
 async function advance(ms: number) {
   await act(async () => {

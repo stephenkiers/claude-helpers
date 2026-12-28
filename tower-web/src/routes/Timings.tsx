@@ -4,8 +4,7 @@ import { type ReadStatus, readStatus, slowRepos } from "../slowReads";
 import type { RepoTimings } from "../types";
 
 const NONE_SLOW = "No slow reads right now.";
-const ALL_STOPPED =
-  "No orchestrator is running, so nothing is being measured.";
+const ALL_STOPPED = "No orchestrator is running, so nothing is being measured.";
 const SOME_UNMEASURED = "Some repos have not been measured yet.";
 
 function statusLine(
@@ -42,16 +41,18 @@ export function Timings() {
 
   const slow = slowRepos(timings);
   const repos = Object.keys(timings.repos).sort();
-  const rows = repos.map((repo) => {
+  const rows = repos.flatMap((repo) => {
     const row = timings.repos[repo];
+    if (!row) return [];
     const alive = data.orchestrators?.[repo]?.alive === true;
-    return { repo, row, status: readStatus(row, alive) };
+    return [{ repo, row, status: readStatus(row, alive) }];
   });
 
   return (
     <div className="space-y-4">
       {slow.map((repo) => {
         const r = timings.repos[repo];
+        if (!r) return null;
         return (
           <section key={repo} className="space-y-2">
             <h3 className="font-bold">{`Slow reads: ${repo}`}</h3>
@@ -72,9 +73,7 @@ export function Timings() {
           </section>
         );
       })}
-      {slow.length === 0 && (
-        <p>{summarySentence(rows.map((r) => r.status))}</p>
-      )}
+      {slow.length === 0 && <p>{summarySentence(rows.map((r) => r.status))}</p>}
       <ul className="space-y-1 text-sm">
         {rows.map(({ repo, row, status }) => (
           <li key={repo}>{statusLine(repo, status, row)}</li>

@@ -4,14 +4,10 @@ import { registerRepo } from "../api";
 import { OrchestratorControl } from "../components/OrchestratorControl";
 import { RepoColorPicker } from "../components/RepoColorPicker";
 import { usePendingRepoColor, useRepoControls } from "../mutations";
-import { useInvalidateSnapshot, useLiveSnapshot } from "../queries";
 import { stateLabel } from "../orchestratorState";
+import { useInvalidateSnapshot, useLiveSnapshot } from "../queries";
 import { formatAgoFrom } from "../time";
-import {
-  type CommandRecord,
-  isReadable,
-  type Snapshot,
-} from "../types";
+import { type CommandRecord, isReadable, type Snapshot } from "../types";
 
 /** Live flows: readable flows still in progress (running, waiting on a human, or at the merge gate). */
 const LIVE_STATUSES = new Set(["running", "waiting_human", "merge_gate"]);
