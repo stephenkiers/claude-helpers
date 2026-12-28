@@ -119,27 +119,52 @@ def groups(repo: str) -> Dict[int, int]:
     return owner
 
 
+def _candidates(repo: str, owners: Dict[int, int]) -> List[int]:
+    """Every issue a group may hold: the grouped issues and every split descendant of them, at any depth."""
+    seen: set = set()
+    out: List[int] = []
+    stack = list(owners)
+    while stack:
+        n = stack.pop()
+        if n in seen:
+            continue
+        seen.add(n)
+        out.append(n)
+        rec = split_record.read(repo, n)
+        if rec is not None:
+            stack.extend(int(c["number"]) for c in rec["children"])
+    return out
+
+
 def group_doc(repo: str, epic: int) -> Optional[Dict[str, Any]]:
-    """The group one live epic ticket defines, as {repo, id, epic, tickets}; None if no such epic."""
+    """
+    The group one live epic ticket defines, as {repo, id, epic, tickets}; None if no such epic. Its tickets are
+    every not-finished issue whose `_owner` is the epic, split parts and nested parts included.
+    """
     if not any(int(r["issue"]) == epic for r in _live_epic_rows(repo)):
         return None
-    members = sorted(n for n, owner in groups(repo).items() if owner == epic)
+    owners = groups(repo)
+    try:
+        rows = tickets.load(repo)
+    except ValueError:
+        rows = []
+    finished = {int(r["issue"]) for r in rows if r.get("state") in ("done", "removed")}
+    members = sorted(n for n in _candidates(repo, owners)
+                     if n not in finished and _owner_with(repo, n, owners) == epic)
     return {"repo": repo, "id": "%s%d" % (GROUP_PREFIX, epic), "epic": epic,
             "tickets": [{"issue": n} for n in members]}
 
 
-def _owner(repo: str, issue: int) -> Optional[int]:
+def _nearest_owned(repo: str, issue: int, owners: Dict[int, int], seen: set) -> Optional[tuple]:
     """
-    The live epic whose group the issue is in, following split parents up. Starts from the issue's own owner in
-    `groups`, or, when it has none, from the nearest split ancestor that has one. Then it climbs while the owner is
-    a split part of a split parent that a live epic owns, so a split parent that is itself an epic passes that
-    epic's group on to its parts, at any depth. A cycle ends the walk. None when no live epic applies.
+    The nearest self-or-split-ancestor of `issue` that has a live owner, as (that issue, its owner); None when no
+    ancestor in the split chain is owned or the chain is a cycle. `seen` holds the issues visited and is extended.
     """
-    owners = groups(repo)
-    seen = {issue}
     cur = issue
-    owner = owners.get(cur)
-    while owner is None:
+    while True:
+        owner = owners.get(cur)
+        if owner is not None:
+            return cur, owner
         rec = split_record.parent_of(repo, cur)
         if rec is None:
             return None
@@ -147,16 +172,35 @@ def _owner(repo: str, issue: int) -> Optional[int]:
         if cur in seen:
             return None
         seen.add(cur)
-        owner = owners.get(cur)
+
+
+def _owner(repo: str, issue: int) -> Optional[int]:
+    """The live epic whose group the issue is in (see `_owner_with`)."""
+    return _owner_with(repo, issue, groups(repo))
+
+
+def _owner_with(repo: str, issue: int, owners: Dict[int, int]) -> Optional[int]:
+    """
+    The live epic whose group the issue is in, following split parents up. Starts from the nearest self-or-split-
+    ancestor the issue has that is owned. Then it climbs while the current issue is a split part of its owner and
+    that owner is itself (or through its split ancestors) owned by a live epic, so a split parent that is itself
+    an epic passes that epic's group on to its parts, at any depth. A cycle ends the walk. None when no live epic
+    applies.
+    """
+    seen = {issue}
+    found = _nearest_owned(repo, issue, owners, seen)
+    if found is None:
+        return None
+    cur, owner = found
     while True:
         rec = split_record.read(repo, owner)
-        up = owners.get(owner)
-        if rec is None or up is None or up in seen:
-            return owner
-        if cur not in [int(c["number"]) for c in rec["children"]]:
+        if rec is None or cur not in [int(c["number"]) for c in rec["children"]]:
             return owner
         seen.add(owner)
-        cur, owner = owner, up
+        found = _nearest_owned(repo, owner, owners, seen)
+        if found is None or found[1] in seen:
+            return owner
+        cur, owner = found
 
 
 def split_group_id(repo: str, issue: int) -> str:
@@ -432,23 +476,14 @@ def reusers(doc: Dict[str, Any], ruling_id: str) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     repo = str(doc["repo"])
     epic_number = int(doc.get("epic") or 0)
-    if doc.get("split"):
-        # A split group's members are its parent and children, listed in the doc (its parent has no epic row to require).
-        issues = [int(t["issue"]) for t in doc.get("tickets") or []]
-    else:
-        # Get all issues the epic requires, not just the open ones
+    # The group's members (its split parts and nested parts included, see `group_doc`), plus, for an epic, every
+    # issue the epic requires, finished ones too.
+    issues = [int(t["issue"]) for t in doc.get("tickets") or []]
+    if not doc.get("split"):
         rows = tickets.load(repo)
         epic_row = next((r for r in rows if r.get("issue") == epic_number), None)
-        if epic_row is None:
-            # Fallback to doc["tickets"] if epic row not found
-            issues = [int(t["issue"]) for t in doc.get("tickets") or []]
-        else:
-            issues = tickets.requires_of(epic_row)
-        # A split parent that a live epic owns: the children it was split into are in the epic's group too.
-        owned = {n for n, owner in groups(repo).items() if owner == epic_number}
-        for rec in split_record.all_records(repo):
-            if int(rec["parent"]) in owned:
-                issues = list(issues) + [int(c["number"]) for c in rec["children"]]
+        if epic_row is not None:
+            issues = list(tickets.requires_of(epic_row)) + issues
     issues = list(dict.fromkeys(int(n) for n in issues))
 
     for issue in issues:

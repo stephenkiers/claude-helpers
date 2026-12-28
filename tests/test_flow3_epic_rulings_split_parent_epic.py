@@ -20,7 +20,7 @@ os.environ["HOME"] = str(TMP / "userhome")
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import epic_rulings as er, split_record, tickets  # noqa: E402
+from scripts.flow3 import epic_matcher, epic_rulings as er, split_record, tickets  # noqa: E402
 
 h = Harness("Flow v3 epic groups for split parents that become epics")
 
@@ -80,5 +80,60 @@ grouped = {KID_A: OUTER, KID_B: UNRELATED}
 check("unrelated owner, before the parent is an epic", repo, grouped, {PARENT: OUTER})
 become_epic(repo, PARENT, [KID_A, KID_B])
 check("unrelated owner, parent is an epic", repo, grouped, {PARENT: OUTER})
+
+
+def members(repo, epic):
+    doc = er.group_doc(repo, epic) or {}
+    return sorted(int(t["issue"]) for t in doc.get("tickets") or [])
+
+
+# The outer epic's member list holds the split parent and every part at any depth, before and after each becomes
+# an epic, so Tower's sweep and the siblings see them.
+repo = "split-parent-members"
+tickets.add(repo, OUTER, "Outer", requires=[PARENT], kind="epic")
+record_split(repo, PARENT, [KID_A, KID_B])
+record_split(repo, KID_A, [SUB_A, SUB_B])
+everyone = [PARENT, KID_A, KID_B, SUB_A, SUB_B]
+h.test_result("outer members before the parent is an epic", members(repo, OUTER) == everyone,
+              str(members(repo, OUTER)))
+become_epic(repo, PARENT, [KID_A, KID_B])
+h.test_result("outer members, parent is an epic", members(repo, OUTER) == everyone, str(members(repo, OUTER)))
+become_epic(repo, KID_A, [SUB_A, SUB_B])
+h.test_result("outer members, parent and part are epics", members(repo, OUTER) == everyone,
+              str(members(repo, OUTER)))
+h.test_result("outer group_of lists the parts",
+              sorted(int(t["issue"]) for t in (er.group_of(repo, KID_A) or {}).get("tickets") or [])
+              == everyone, "")
+h.test_result("epic_matcher accepts the nested parts under the outer epic",
+              all(epic_matcher._member(repo, "epic-%d" % OUTER, n) for n in [KID_A, KID_B, SUB_A, SUB_B]), "")
+
+# A part that is done is left out of the member list.
+repo = "split-parent-done-part"
+tickets.add(repo, OUTER, "Outer", requires=[PARENT], kind="epic")
+record_split(repo, PARENT, [KID_A, KID_B])
+tickets.add(repo, KID_B, "Part %d" % KID_B, requires=[])
+tickets.set_state(repo, KID_B, "done")
+h.test_result("a done part is left out of the outer members", members(repo, OUTER) == [PARENT, KID_A],
+              str(members(repo, OUTER)))
+
+# Writer and reader agree when a split part is itself an epic under a split parent that no epic requires.
+repo = "split-parent-unowned-middle"
+tickets.add(repo, OUTER, "Outer", requires=[PARENT], kind="epic")
+record_split(repo, PARENT, [KID_A])
+record_split(repo, KID_A, [SUB_A])
+become_epic(repo, KID_A, [SUB_A])
+h.test_result("unowned middle: split_group_id of the part is the outer epic",
+              er.split_group_id(repo, KID_A) == "epic-%d" % OUTER, er.split_group_id(repo, KID_A))
+h.test_result("unowned middle: group_of of the child is the outer epic",
+              (er.group_of(repo, SUB_A) or {}).get("id") == "epic-%d" % OUTER, str(er.group_of(repo, SUB_A)))
+
+# A ticket the epic parent requires that is not one of its split parts stays in the parent's group.
+X = 30
+repo = "split-parent-extra-requirement"
+tickets.add(repo, OUTER, "Outer", requires=[PARENT], kind="epic")
+record_split(repo, PARENT, [KID_A, KID_B])
+become_epic(repo, PARENT, [KID_A, KID_B, X])
+h.test_result("a non-part requirement of a split epic parent stays in the parent's group",
+              (er.group_of(repo, X) or {}).get("id") == "epic-%d" % PARENT, str(er.group_of(repo, X)))
 
 h.summarize_and_exit()
