@@ -35,10 +35,21 @@ _MB = 1024 * 1024
 _TMP_LOCK = "owner.lock.tmp"
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _CLOEXEC = getattr(os, "O_CLOEXEC", 0)
-# The worktree basename each prefix's site creates. flow3-merge- uses a clone, so it has no worktree shape.
-_LEAF_FOR_PREFIX = {"flow3-main-check-": "tip", "flow3-doctor-": "base", "flow3-testscheck-": "base"}
+# The checkout folder the main-check sweep creates. The name looks like a ticket worktree and holds words tests
+# search for, so it is kept distinct. It uses only lowercase letters, digits and hyphens, and is kept short because
+# of the 104-byte socket path limit on macOS: only about 5 characters are left for a socket file.
+SWEEP_CHECKOUT = "0000-driver-merge-test"
+# The old main-check checkout name. It stays so folders left by older versions are still cleaned up.
+LEGACY_SWEEP_CHECKOUT = "tip"
+# The worktree basenames each prefix's site creates. flow3-merge- uses a clone, so it has no worktree shape.
+_LEAF_FOR_PREFIX = {
+    "flow3-main-check-": frozenset({SWEEP_CHECKOUT, LEGACY_SWEEP_CHECKOUT}),
+    "flow3-doctor-": frozenset({"base"}),
+    "flow3-testscheck-": frozenset({"base"}),
+}
 # Entries a flow3 folder may hold. Anything else in an unmarked folder outside the sweep root is not deleted.
-_KNOWN_ENTRIES = frozenset({"base", "tip", "clone", "logs", "agents", LOCK_NAME, _TMP_LOCK})
+_KNOWN_ENTRIES = frozenset({"base", SWEEP_CHECKOUT, LEGACY_SWEEP_CHECKOUT, "clone", "logs", "agents", LOCK_NAME,
+                            _TMP_LOCK})
 
 _GitRun = Callable[[List[str]], Optional[str]]
 
@@ -715,7 +726,7 @@ def _worktree_candidate(raw: str, repo_root: Path, common: Optional[str], result
     prefix = next((p for p in PREFIXES if parent.name.startswith(p)), None)
     if prefix is None:
         return None
-    shape = (_LEAF_FOR_PREFIX.get(prefix) == Path(raw).name
+    shape = (Path(raw).name in _LEAF_FOR_PREFIX.get(prefix, frozenset())
              and re.fullmatch(re.escape(prefix) + _SHAPE_TAIL, parent.name) is not None)
     if not shape:
         result.warnings.append("%s has a flow3 name but not the flow3 layout; not touched; %s"
