@@ -364,7 +364,7 @@ def test_plain_stop():
     data = inbox.collect("acme.widgets")
     item = next(s for s in data["stops"] if s["issue"] == flow.get("issue"))
     text = inbox.render(dict(data, stops=[item], questions=[], merge_gates=[]))
-    want = stop_copy.describe_stop(stop)
+    want = stop_copy.describe(*UNPLANNED)
     h.test_result("a stop with no card reads as it did before",
                   item["card"] is None and {k: item["copy"][k] for k in want} == want
                   and item["actions"] == stop_actions.actions_for(*UNPLANNED) and "Decide:" not in text, str(item))
