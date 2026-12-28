@@ -16,8 +16,8 @@ import re
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
-from scripts.flow3 import (config, entries, gitops, heal, human_steps, plan_interfaces, prompts, questions, record,
-                           repoconfig, schemas, spec_weaken, voice)
+from scripts.flow3 import (check_attempts, config, entries, gitops, heal, human_steps, plan_interfaces, prompts,
+                           questions, record, repoconfig, schemas, spec_weaken, voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import work
 from scripts.flow3.types import Answer, CallResult, CallSpec, CheckRun, FlowStop, StageResult
@@ -361,7 +361,8 @@ class _Stage:
         except FlowStop as stop:
             # split_edit_entries has no issue number, so its recovery command is completed here.
             ev = stop.evidence.replace("(flow3 abandon)", "(flow3 abandon %d)" % ctx.issue) if stop.evidence else None
-            raise FlowStop(stop.cls, stop.reason, evidence=ev, tried=stop.tried) from stop
+            raise FlowStop(stop.cls, stop.reason, evidence=ev, tried=stop.tried,
+                           failing_tests=stop.failing_tests) from stop
         for e in split:
             name = str(e.get("file"))
             if repoconfig.is_always_protected(name, ctx.cfg) or gitops.match_protected(name, guarded):
@@ -944,7 +945,8 @@ class _Stage:
                            "%s, because %s%s" % (d["rounds"], run.command, last["verdict"], last["reason"],
                                                  ". " + named if named else ""),
                            evidence=run.output_path or None,
-                           tried=["%d judge rounds" % d["rounds"], "the fixes the judge called for"])
+                           tried=[check_attempts.judge_rounds(d["rounds"]), check_attempts.JUDGE_FIXES],
+                           failing_tests=heal.failing_tests(run))
         failure = work.cap(run.trimmed or work.read_text(run.output_path), 8000)
         if not repoconfig.has_tests(ctx.cfg) and not self._names_spec(run):
             # The fast check stands in for the spec run and its red names no spec test file: it is a lint or
@@ -1091,7 +1093,8 @@ class _Stage:
             raise FlowStop("check", "%s\n\nNo file is left that an agent may change, so no fixer is started. Fix it by "
                            "hand in the worktree %s, commit it there, then run `%s resume %d`."
                            % (lead, self.wt, repoconfig.DRIVER, ctx.issue),
-                           evidence=failure or None, tried=["measured the spec tests; no fixer"])
+                           evidence=failure or None, tried=[check_attempts.SPEC_TESTS_NO_FIXER],
+                           failing_tests=heal._failing_tests(failure or ""))
         fspec =work.worker_spec(ctx, "fixer", work.fixer_prompt(ctx, task, allowed, protected),
                                  "fix-judged-%s-r%d" % (uid, self.d["rounds"] + 1), model=config.stronger(base))
         _, blocked = work.guard_blocked(heal.write_call, ctx, fspec, allowed, protected,
@@ -1134,7 +1137,7 @@ class _Stage:
         changed = self._changed(before, "HEAD", files)
         if not changed:
             raise FlowStop("check", "the judge directed an edit to %s, but the fixer made no change to it. The "
-                           "judge said: %s" % (", ".join(files), row["reason"]), tried=["the judge's test edit"])
+                           "judge said: %s" % (", ".join(files), row["reason"]), tried=[check_attempts.JUDGE_TEST_EDIT])
         verdict = "keeps_or_tightens" if (not row["edit_weakens"] and row["verdict"] == "test_wrong") else "weakens"
         for f in changed:
             self.d["test_edits"].append({"file": f, "verdict": verdict, "reason": row["reason"], "applied": True})
@@ -1196,7 +1199,8 @@ class _Stage:
             raise FlowStop("check", "no file is left that an agent may change, and the fast check is red, so no "
                            "fixer is started. Fix it by hand in the worktree %s, commit it there, then run `%s "
                            "resume %d`." % (self.wt, repoconfig.DRIVER, self.ctx.issue),
-                           tried=["the fast check, with no fixer"], evidence=output or run.output_path or None)
+                           tried=[check_attempts.FAST_CHECK_NO_FIXER], evidence=output or run.output_path or None,
+                           failing_tests=heal.failing_tests(run))
 
     # -- step 5: wrap up --------------------------------------------------------------------
 

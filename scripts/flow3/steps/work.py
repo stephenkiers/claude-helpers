@@ -15,7 +15,7 @@ import shlex
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, cast
 
-from scripts.flow3 import config, gitops, heal, human_steps, prompts, repoconfig, schemas, voice
+from scripts.flow3 import check_attempts, config, gitops, heal, human_steps, prompts, repoconfig, schemas, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3 import plan_interfaces
 from scripts.flow3.paths import is_test_path  # noqa: F401  (re-exported: implement.py and tests use work.is_test_path)
@@ -572,7 +572,9 @@ def check_spec_tests(ctx: Ctx, fixer_allowed: Sequence[str]) -> Optional[CheckRu
     if not again.ok:
         raise FlowStop("check", "the ticket's spec tests fail after the review fixes",
                        evidence=again.output_path or None,
-                       tried=["ran `%s` (red)" % run.command, "one fixer round", "ran the spec tests again (red)"])
+                       tried=[check_attempts.ran_red(run.command), check_attempts.ONE_FIXER_ROUND,
+                              check_attempts.SPEC_TESTS_AGAIN_RED],
+                       failing_tests=heal.failing_tests(again))
     return again
 
 
