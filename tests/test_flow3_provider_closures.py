@@ -21,7 +21,6 @@ os.environ["FLOW3_HOME"] = str(TMP / "home")
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import provider  # noqa: E402
 from scripts.flow3.provider import GithubProvider, IssueClosure, LocalProvider, ProviderError  # noqa: E402
 
 h = Harness("Flow v3 provider: issue closers")
