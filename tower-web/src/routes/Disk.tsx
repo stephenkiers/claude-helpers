@@ -78,7 +78,7 @@ export function Disk() {
               </td>
             </tr>
           )}
-          {!pending && rows.length > 0 && visible.length === 0 && (
+          {!pending && !error && rows.length > 0 && visible.length === 0 && (
             <tr>
               <td colSpan={6} className="px-2 py-1 text-slate-500">
                 No current worktrees: every worktree here is gone.
