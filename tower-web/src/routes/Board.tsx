@@ -14,6 +14,7 @@ import { matchesQuery } from "../search";
 import { useAgeSecs } from "../useNow";
 import { BoardColumn } from "./board/BoardColumn";
 import { BoardFilters } from "./board/BoardFilters";
+import type { BoardSearch } from "./board/boardSearch";
 import {
   boardFields,
   buildItems,
@@ -24,19 +25,25 @@ import {
   unreadableRows,
   waitsOnHuman,
 } from "./board/columns";
+import { useBoardSearch } from "./board/useBoardSearch";
 
 const DAY = 86400;
 
-export function Board() {
+export function Board(props: {
+  /** The filters from the URL. Without it the Board holds them itself. */
+  search?: BoardSearch;
+  onSearchChange?: (next: BoardSearch) => void;
+}) {
   const snapQ = useLiveSnapshot();
   const elapsed = useAgeSecs(snapQ.dataUpdatedAt);
 
-  const [query, setQuery] = useState("");
-  const [epic, setEpic] = useState("");
-  // A band label from BANDS, or "" for all.
-  const [priority, setPriority] = useState("");
-  const [needsMe, setNeedsMe] = useState(false);
-  const [order, setOrder] = useState("priority");
+  const {
+    search,
+    text: query,
+    setText: setQuery,
+    change,
+  } = useBoardSearch(props.search, props.onSearchChange);
+  const { epic, priority, needsMe, order } = search;
   const [selected, setSelected] = useState<string | null>(null);
   const [chosen, setChosen] = useState<Record<string, number>>({});
   const forget = (key: string | null) => {
@@ -124,14 +131,14 @@ export function Board() {
         query={query}
         onQueryChange={setQuery}
         epic={epic}
-        onEpicChange={setEpic}
+        onEpicChange={(v) => change({ epic: v })}
         epics={epics}
         priority={priority}
-        onPriorityChange={setPriority}
+        onPriorityChange={(v) => change({ priority: v })}
         needsMe={needsMe}
-        onNeedsMeChange={setNeedsMe}
+        onNeedsMeChange={(v) => change({ needsMe: v })}
         order={order}
-        onOrderChange={setOrder}
+        onOrderChange={(v) => change({ order: v })}
         shown={visible.length}
         total={preSearchVisible.length}
       />

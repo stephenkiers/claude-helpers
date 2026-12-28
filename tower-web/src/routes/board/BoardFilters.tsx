@@ -1,5 +1,6 @@
 import { SearchBox } from "../../components/SearchBox";
 import { BANDS } from "../../priority";
+import { ORDERS } from "./boardSearch";
 
 function Select({
   label,
@@ -78,7 +79,8 @@ export function BoardFilters({
         label="Epic"
         value={epic}
         onChange={onEpicChange}
-        options={epics}
+        // An epic from the URL may have left the board: list it, so the select shows what is filtering.
+        options={epic === "" || epics.includes(epic) ? epics : [...epics, epic]}
         all="All"
       />
       <Select
@@ -100,7 +102,7 @@ export function BoardFilters({
         label="Order"
         value={order}
         onChange={onOrderChange}
-        options={["priority", "arrival"]}
+        options={[...ORDERS]}
       />
     </div>
   );
