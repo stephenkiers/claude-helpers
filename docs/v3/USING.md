@@ -513,7 +513,11 @@ Every card that offers to file an issue asks when it should run (#1290):
   default branch yet. The must-do card does not offer it either.
 - **An issue that already exists is used, not filed twice.** The choice then applies to that issue. If it is already
   queued, "blocked" adds this ticket to what it already waits for. If that would make a loop, or the issue is already
-  running or done, it is not blocked and the result says "could not be blocked" and why.
+  running or done, it is not blocked and the result says "could not be blocked" and why. An exact match (the finding's
+  own key) is queued as chosen. When there is no exact match and the issue was found by its title only, or only because
+  the card says it duplicates another finding, nothing is filed or queued, and the result names the issue and says
+  "not queued". Check the issue and, if it is the same problem, queue it in Tower. An item on the "Issues waiting for
+  your yes" list that already showed the match is queued as chosen.
 - **Titles that look alike** but were not judged the same problem are named, so you can check.
 - **A crash or a resume never files twice.** The driver saves what it is about to do, looks for the issue by its marker
   when it comes back, and queues it once.

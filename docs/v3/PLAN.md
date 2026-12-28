@@ -635,7 +635,9 @@ relies on the judge's own `edit_weakens` self-report.
    - A finding beyond the ticket that is high, critical, of unknown severity or security-flagged gets no
      card and goes on the sign-off list (below) after a search: first an exact match against what this flow filed and
      the open follow-up issues, then a likely title match against every open issue, confirmed by a small model call. A
-     match files nothing, is noted on the matched issue and is recorded (`matched: "exact"` or `"likely"`). A high or critical
+     match files nothing, is noted on the matched issue and is recorded (`matched: "exact"` or `"likely"`). With no exact
+     match, an issue found by title only or through a duplicate card is recorded but not queued, because the card did not
+     show it. A high or critical
      finding raises an ALERT (`followup_alert`) at the top of status, the inbox and the merge gate. If filing
      fails, the draft is kept and listed as not filed.
    - A beyond-ticket finding that is medium or low goes on the repo's low tracker, with no alert (creating
@@ -711,7 +713,7 @@ goes on a list in flow data `signoff` (`scripts/flow3/signoff.py`). It is asked 
 early stop, never by a new stop in the middle. `merge --merge` and `abandon` are refused while an item has no choice. The
 human picks start now, blocked by this ticket, for later, or leave, for each. Every filing goes through one helper
 (`scripts/flow3/followups.py`), which saves its intent first, so a resume neither files twice nor queues twice. "Start
-now" puts the issue in Tower's queue; the driver launches no second flow. `questions.file_signoff: false` (outside file
+now" puts the issue in Tower's queue; the driver launches no second flow. A listed item that showed its match may queue it. `questions.file_signoff: false` (outside file
 only) restores filing without asking.
 
 **The must-do list (#1176).** Some items must not ship unseen. The driver keeps them in flow data `mustdo`
