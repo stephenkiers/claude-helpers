@@ -83,6 +83,7 @@ def each_part_has_its_state() -> None:
         30: ("done", row(30, "launched"), flow_row(30, "done"), "open"),
         31: ("done", None, None, "closed"),
         32: ("done", row(32, "launched"), flow_row(32, "stopped", **split), "closed"),
+        33: ("needs_you", row(33, "ready_to_close"), None, "open"),
     }
     flow = split_parent("states.repo", list(cases))
     rows = [c[1] for c in cases.values() if c[1]]
@@ -115,6 +116,8 @@ def can_start_and_closed() -> None:
         "epic with every part live": (both + [epic], open_all, False, False),
         "epic, closed part has no row": ([both[0], epic], dict(open_all) | {22: "closed"}, False, False),
         "epic, open part has no row": ([both[0], epic], open_all, True, False),
+        "epic, a part ready_to_close, the rest live": ([both[0], row(22, "ready_to_close"), epic], open_all,
+                                                      False, False),
         "epic, open part's row removed": ([both[0], row(22, "removed"), epic], open_all, True, False),
         "epic, part missing from requires": (both + [row(7, "queued", [21], kind="epic")], open_all, True, False),
         "epic row done": (both + [row(7, "done", [21, 22], kind="epic")], open_all, False, True),
@@ -145,7 +148,36 @@ def no_card_while_another_parent_flow_runs() -> None:
     assert card is None, card
 
 
+def several_parents_scan_the_flow_dirs_once() -> None:
+    repo = "scan.many"
+    flows = []
+    for issue in (7, 8, 9):
+        flow = FlowDir.create(repo, issue, "Issue %d" % issue, TMP / "root")
+        filed = [{"number": issue * 10 + 1, "title": "Part", "depends_on": []}]
+        flow.set_data("plan", {"split": {"choice": "split", "done": True, "filed": filed}})
+        stop = StopInfo(cls="split", reason="split", stage="plan", evidence=None, tried=(), resume_command="resume")
+        flow.set_flow_state(FlowState(stage="plan", status="stopped", stop=stop))
+        flows.append(flow_row(issue, "stopped", flow.path.name, split_into=[issue * 10 + 1], stop_cls="split"))
+    real = splitstart.reader._flow_dirs
+    scans: List[str] = []
+
+    def counting(r: str):
+        scans.append(r)
+        return real(r)
+
+    splitstart.reader._flow_dirs = counting
+    try:
+        found = splitstart.split_flow_map(repo)
+        cards = [splitstart.card_for_flow(repo, issue, found[issue], [], flows, {issue: "open"})
+                 for issue in (7, 8, 9)]
+    finally:
+        splitstart.reader._flow_dirs = real
+    assert len(scans) == 1, scans
+    assert all(c is not None and c["parent"] == i for c, i in zip(cards, (7, 8, 9))), cards
+
+
 check("card gives each part its state and lists a waiting part's unmet requirements", each_part_has_its_state)
+check("several split parents scan the flow dirs once", several_parents_scan_the_flow_dirs_once)
 check("card can_start and closed follow the parent's epic row and issue state", can_start_and_closed)
 check("card is None while another flow for the parent is running", no_card_while_another_parent_flow_runs)
 

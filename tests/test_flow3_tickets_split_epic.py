@@ -181,4 +181,51 @@ h.test_result(
     str(tickets.load("closed")),
 )
 
+# --- r0-3: an epic add on a finished split refuses a done flow3 or backfill row, and writes nothing ---
+for source in ("flow3", "backfill"):
+    repo = "done-" + source
+    tickets.ensure(repo, 10, "Parent", state="done", source=source, requires=[1])
+    split_flow(repo, 10)
+    before = raw(repo)
+    err = error_of(lambda: tickets.add(repo, 10, "Parent", requires=[3], kind="epic"))
+    h.test_result("epic add refused on a done %s row of a finished split" % source,
+                  err == "issue 10 is already done" and raw(repo) == before, "error=%s" % err)
+
+# --- r0-10: convert_split on a ready_to_close parent ---
+split_flow("rtc", 100)
+tickets.add("rtc", 100, "Parent", requires=[1, 2], kind="epic")
+tickets.set_state("rtc", 100, "ready_to_close")
+tickets.convert_split("rtc", 100, "Parent", [part(3)], children=[1, 2, 3])
+got = row("rtc", 100)
+h.test_result("convert_split with new unmet parts demotes a ready_to_close parent to queued",
+              got["state"] == "queued" and sorted(got["requires"]) == [1, 2, 3], str(got))
+
+split_flow("rtc-same", 100)
+tickets.add("rtc-same", 100, "Parent", requires=[1, 2], kind="epic")
+tickets.set_state("rtc-same", 100, "ready_to_close")
+tickets.convert_split("rtc-same", 100, "Parent", [], children=[1, 2])
+got = row("rtc-same", 100)
+h.test_result("convert_split with unchanged requires keeps a ready_to_close parent",
+              got["state"] == "ready_to_close" and sorted(got["requires"]) == [1, 2], str(got))
+
+# --- r0-14 / r0-22: a loop among unrelated tickets does not refuse Start on another parent ---
+split_flow("loop", 100)
+tickets.add("loop", 5, "Five")
+tickets.add("loop", 6, "Six", requires=[5])
+unrelated = tickets.load("loop")
+next(r for r in unrelated if r["issue"] == 5)["requires"] = [6]
+tickets._save("loop", unrelated)  # an existing loop 5 <-> 6, written past the add-time check
+err = error_of(lambda: tickets.convert_split("loop", 100, "Parent", [part(101)], children=[101]))
+h.test_result("an unrelated existing loop does not refuse convert_split",
+              err is None and row("loop", 100) is not None and row("loop", 100)["kind"] == "epic",
+              "error=%s" % err)
+
+# A loop through the parent is still refused, and nothing is written.
+split_flow("loop-parent", 100)
+tickets.add("loop-parent", 101, "Part", requires=[])
+before = raw("loop-parent")
+err = error_of(lambda: tickets.convert_split("loop-parent", 100, "Parent", [part(101, 100)], children=[101]))
+h.test_result("a loop through the parent is refused with nothing written",
+              err is not None and raw("loop-parent") == before, "error=%s" % err)
+
 h.summarize_and_exit()

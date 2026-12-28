@@ -48,4 +48,14 @@ for name, flows, state, want, launch, blocked in (
     h.test_result("next_to_launch: " + name,
                   [t["issue"] for t in pick["launch"]] == launch and pick["blocked"] == blocked, str(pick))
 
+# An older stopped flow and a finished split of the same issue: the stopped one wins in either list order.
+OLD_STOPPED = {"issue": 1, "status": "stopped", "split_into": []}
+for name, flows in (("stopped flow first", [OLD_STOPPED, SPLIT]), ("split flow first", [SPLIT, OLD_STOPPED])):
+    got = tickets.requirement_status([1], flows, {1: "open"})
+    h.test_result("requirement_status, stopped beats a finished split, " + name,
+                  got == [{"issue": 1, "met": False, "why": "stopped"}], str(got))
+    pick = tickets.next_to_launch([WAITING], flows, 5)
+    h.test_result("next_to_launch, stopped beats a finished split, " + name,
+                  pick["blocked"] == BLOCKED and pick["launch"] == [], str(pick))
+
 h.summarize_and_exit()
