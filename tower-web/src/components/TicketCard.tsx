@@ -7,6 +7,7 @@ import {
   type HumanStepsView,
   isNotFit,
   isPlacedHold,
+  type NeedsStatus,
   type NeedsYouKind,
   type Priority,
   type PriorityReason,
@@ -52,10 +53,19 @@ export interface BoardItem {
    * (see ticketStatus.ts).
    */
   needsYou: NeedsYouKind | null;
+  /** The status of the needs entry matching this card (repo, issue and flow), or null. */
+  need?: NeedsStatus | null;
+  /** The matching needs entry's reason (a launch failure's last error), or null. */
+  reason?: string | null;
   /** Set on a ticket flow3 should not run (a not_fit stop); shown neutrally, not as stopped. */
   suitability?: Suitability | null;
   /** The ticket's human steps, when it has any (from its needs entry). Done and dropped count as finished. */
   steps?: HumanStepsView | null;
+}
+
+/** Whether a hold covers this card's ticket (any scope). */
+export function isHeld(item: BoardItem): boolean {
+  return (item.held?.length ?? 0) > 0;
 }
 
 export function TicketCard({
@@ -74,7 +84,7 @@ export function TicketCard({
   const requires = item.requires ?? [];
   const blocked = requires.some((r) => !r.met);
   const heldBy = item.held ?? [];
-  const held = heldBy.length > 0;
+  const held = isHeld(item);
   const placed = heldBy.find(isPlacedHold);
   // An epic is held through its members, so its card's control is the epic hold.
   const holdScope = item.isEpic ? "epic" : "ticket";

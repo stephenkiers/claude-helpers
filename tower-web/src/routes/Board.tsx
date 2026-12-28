@@ -5,7 +5,11 @@ import { FlowDetail } from "../components/FlowDetail";
 import { HoldControl } from "../components/HoldControl";
 import { PrioritySelect } from "../components/PrioritySelect";
 import { SearchBox } from "../components/SearchBox";
-import { type BoardItem, TicketCard } from "../components/TicketCard";
+import {
+  type BoardItem,
+  isHeld,
+  TicketCard,
+} from "../components/TicketCard";
 import { TicketTitle } from "../components/TicketTitle";
 import { Timeline } from "../components/Timeline";
 import { flowUrl } from "../links";
@@ -45,7 +49,7 @@ const waitsOnHuman = (i: BoardItem) =>
   waitsOnHumanRule({
     needsYou: i.needsYou,
     steps: i.steps,
-    held: (i.held?.length ?? 0) > 0,
+    held: isHeld(i),
   });
 
 /** The pinned column: every ticket waiting on the human (question, merge gate, steps, stop or launch failure). */
@@ -119,6 +123,7 @@ function buildItems(snap: Snapshot): BoardItem[] {
         suitability: r.suitability ?? null,
         steps: stepsOfFlow(snap, rrepo, r.issue, r.name),
         needsYou: needs.get(entryKey(rrepo, r.issue, r.name))?.kind ?? null,
+        need: needs.get(entryKey(rrepo, r.issue, r.name))?.status ?? null,
         ...links(rrepo, r.issue),
       });
     }
@@ -160,6 +165,8 @@ function buildItems(snap: Snapshot): BoardItem[] {
         held: t.held_by ?? [],
         shutdownSkip: t.shutdown_skip,
         needsYou: entry?.kind ?? null,
+        need: entry?.status ?? null,
+        reason: entry?.reason ?? null,
       });
     }
   }
@@ -471,6 +478,16 @@ export function Board() {
               }
             }}
           />
+          {open.need === "launch_failed" && open.flow === null ? (
+            <section data-testid="launch-failed-detail" className="text-sm">
+              <p className="text-red-700">
+                {open.reason ?? "the launch failed"}
+              </p>
+              <p className="text-slate-600">
+                Tower will not launch it again until it is requeued.
+              </p>
+            </section>
+          ) : null}
           {open.flow ? (
             <>
               <a

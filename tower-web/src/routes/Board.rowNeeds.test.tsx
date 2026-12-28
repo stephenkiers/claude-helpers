@@ -76,6 +76,7 @@ const snapshot = {
         flow: null,
         kind: "problem",
         status: "launch_failed",
+        reason: "git push was rejected",
       },
       {
         repo: "alpha",
@@ -145,6 +146,19 @@ test("a failed launch with no flow is pinned with a launch failed badge", async 
   const card = column("needs_action").getByTestId("card-alpha-11");
   expect(within(card).getByTestId("need-alpha-11")).toHaveTextContent(
     "launch failed",
+  );
+});
+
+test("opening a failed-launch card shows why it failed and that it will not relaunch", async () => {
+  await show();
+  const card = column("needs_action").getByTestId("card-alpha-11");
+  fireEvent.click(within(card).getByText("Ticket 11"));
+  const detail = await screen.findByTestId("ticket-detail");
+  expect(
+    within(detail).getByTestId("launch-failed-detail"),
+  ).toHaveTextContent("git push was rejected");
+  expect(detail).toHaveTextContent(
+    "Tower will not launch it again until it is requeued.",
   );
 });
 
