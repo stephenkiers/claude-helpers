@@ -90,6 +90,7 @@ def test_card_carries_repair_red_main_and_added_files_only_when_there_are_any() 
     repaired = commit(work, "a.txt", "repaired-line\n", "fix it")
     repair_record.end_round(flow, n, repaired, "green")
     repair_record.mark_judged(flow, n)
+    repair_record.save(flow, phase="repaired")
 
     state = mainsweep.state_path(work)
     assert state is not None

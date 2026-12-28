@@ -77,6 +77,7 @@ def _view() -> None:
         gitops.commit_all(wt, "repair %d" % n)
         repair_record.end_round(flow, n, gitops.head_sha(wt), "green")
         repair_record.mark_judged(flow, n)
+        repair_record.save(flow, phase="repaired")
         found = repair_record.view(flow, wt, ctx.cfg)
         assert found is not None
         return repair_record.lines(found)
