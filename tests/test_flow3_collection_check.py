@@ -150,6 +150,23 @@ took = time.monotonic() - started
 h.test_result("T18 a background child holding the output does not make a clean exit unknown, and is not waited for",
               verdicts(r) == {A: "collected"} and took < 2, "%.1fs %s" % (took, show(r)))
 
+# ---- T18b: a background child left running after a clean exit is killed ----
+bg_pidfile = TMP / "bg-child.pid"
+r = collect("sleep 30 & echo $! > %s; true {files}" % shlex.quote(str(bg_pidfile)), [A])
+bg_child = int(bg_pidfile.read_text()) if bg_pidfile.exists() and bg_pidfile.read_text().strip() else 0
+gone = False
+for _ in range(20):
+    if not bg_child:
+        break
+    try:
+        os.kill(bg_child, 0)
+    except ProcessLookupError:
+        gone = True
+        break
+    time.sleep(0.1)
+h.test_result("T18b a background child left by a clean exit is killed",
+              verdicts(r) == {A: "collected"} and bool(bg_child) and gone, "child=%s %s" % (bg_child, show(r)))
+
 # ---- T19: an interrupt during the wait kills the command's process group and propagates ----
 irq_pidfile = TMP / "irq-child.pid"
 real_wait = subprocess.Popen.wait

@@ -127,6 +127,7 @@ def _run_one(cmd: str, worktree: Path, limit: int) -> Tuple[Verdict, str]:
     """
     Run one filled check.collect command in the worktree and judge its exit code. Output goes to a file, and only
     the shell's own exit is waited for, so a background child that keeps the output open cannot change the verdict.
+    Leftover background children are killed too, once the run is over.
     """
     with tempfile.TemporaryFile() as sink:
         try:
@@ -141,9 +142,9 @@ def _run_one(cmd: str, worktree: Path, limit: int) -> Tuple[Verdict, str]:
             except subprocess.TimeoutExpired:
                 timed_out = True
         finally:
-            # Kill only a child that is still running: after a normal exit its pid may have been reused.
-            if proc.poll() is None:
-                _kill_group(proc)
+            # Always kill the group, because a background child can outlive the shell. The group id stays reserved
+            # while it has members, so only an already empty group carries a very small pid-reuse race.
+            _kill_group(proc)
         if timed_out:
             return "unknown", "timed out after %ds" % limit
         last_line = _last_line(sink)
