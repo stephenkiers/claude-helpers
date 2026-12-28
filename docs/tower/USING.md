@@ -468,13 +468,13 @@ scrolls sideways). Each card shows whether the orchestrator is running, stopped 
 tick and last error, whether launches are paused, and how many live flows and open commands it has.
 From the card you start and stop it, pause and resume launches, show or hide the repo, edit its
 checkout path (`POST /api/repo`, which writes `repo_root` into `control.json` and starts nothing),
-and pick a colour from the 8-colour palette or clear it (writes through `POST /api/view`, not `POST /api/repo`).
+and set its colour: pick one of eight colours, enter a custom hex under **Custom…**, or clear it (writes through `POST /api/view`, not `POST /api/repo`).
 A path that no longer exists is flagged. The path can't be edited while the orchestrator runs, because
 the running orchestrator keeps the old path in memory: stop it first. **Add repo** registers a repo by
 name and path, even one flow3 has never run. When this Tower was started without start/stop support,
 the page shows the exact `up --live` command to restart it with. A repo chip's menu keeps only the fast
-actions (hide/show, pause/resume, start/stop once the path is known) and an **Open orchestrator** link
-to that repo's card.
+actions (hide/show, pause/resume, start/stop once the path is known), the colour picker, and an **Open orchestrator** link
+to that repo's card. The chip shows the repo's colour behind its name; a custom colour looks the same in light and dark mode, and its text is black or white, whichever reads better.
 
 **Remove** takes a repo off the board (`POST /api/repo/remove`). It needs a stopped orchestrator, no live
 or unreadable flows and no open commands, and asks you to confirm. Nothing is deleted: its folders move to

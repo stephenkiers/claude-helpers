@@ -552,7 +552,7 @@ for view_body in bad_colors:
     h.test_result("bad color %r -> 400" % (view_body,), s == 400 and is_err(hd, d))
     h.test_result("bad color error does not echo input", b"mauve" not in d and b'"3"' not in d)
     h.test_result("bad color error is the fixed palette message",
-                  (js(d) or {}).get("error") == "color must be one of the palette names or null", repr(d))
+                  (js(d) or {}).get("error") == "color must be a palette name, #rrggbb or null", repr(d))
     h.test_result("bad color -> view unchanged", (TOWER / "view.json").read_text() == view_before)
 
 # Test 4: Body without both keys returns 400

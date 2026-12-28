@@ -1,4 +1,4 @@
-import type { RepoColor } from "./components/repoColors";
+import type { StoredColor } from "./components/repoColors";
 
 export type CommandKind =
   | "reply"
@@ -666,8 +666,8 @@ export interface Timings {
 export interface Snapshot {
   repos: string[];
   view: {
-    /** The server strips a colour outside the palette (R6). Read colours from `repo_meta`. */
-    repos: Record<string, { shown?: boolean; color?: RepoColor }>;
+    /** The server strips invalid colours and lowercases hex. Read colours from `repo_meta`. */
+    repos: Record<string, { shown?: boolean; color?: StoredColor }>;
   };
   flows: Record<string, FlowRow[]>;
   needs: {
@@ -694,7 +694,7 @@ export interface Snapshot {
   commands?: Record<string, CommandRecord[]>;
   repo_meta?: Record<
     string,
-    { color: RepoColor | null; issue_url_base: string | null }
+    { color: StoredColor | null; issue_url_base: string | null }
   >;
   /** Optional: how long the last snapshot took and each repo's latest tick and read timings. */
   timings?: Timings;

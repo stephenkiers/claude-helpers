@@ -528,20 +528,21 @@ class TowerApp:
             except Exception as exc:
                 repo_errors.setdefault(repo, exc_line(exc))
                 recent[repo] = []
-        # R6: strip unknown colours from view copy, do not write
+        # R6: colours are normalised or stripped in the view copy, never written back
         view_copy: Dict[str, Any] = dict(view)
         view_copy["repos"] = {}
         for repo, entry in view.get("repos", {}).items():
-            if isinstance(entry, dict) and "color" in entry:
-                valid = colors.valid_color(entry.get("color"))
-                if valid is None:
-                    entry_copy = dict(entry)
-                    entry_copy.pop("color")
-                    view_copy["repos"][repo] = entry_copy
-                else:
-                    view_copy["repos"][repo] = dict(entry)
+            if isinstance(entry, dict):
+                entry_copy = dict(entry)
+                if "color" in entry_copy:
+                    valid = colors.valid_color(entry_copy.get("color"))
+                    if valid is None:
+                        entry_copy.pop("color")
+                    else:
+                        entry_copy["color"] = valid
+                view_copy["repos"][repo] = entry_copy
             else:
-                view_copy["repos"][repo] = dict(entry) if isinstance(entry, dict) else entry
+                view_copy["repos"][repo] = entry
         # Compute repo_meta
         try:
             cfg_home = config_home()
@@ -1020,18 +1021,18 @@ class TowerApp:
             raise ApiError(400, "shown or color is required")
         if has_shown and not isinstance(data["shown"], bool):
             raise ApiError(400, "shown must be a boolean")
+        color_value = None
         if has_color:
-            color_value = data["color"]
-            if color_value is not None and colors.valid_color(color_value) is None:
-                raise ApiError(400, "color must be one of the palette names or null")
+            color_value = colors.valid_color(data["color"])
+            if data["color"] is not None and color_value is None:
+                raise ApiError(400, "color must be a palette name, #rrggbb or null")
         with self._view_lock:
             doc = self._view_doc()
             entry = dict(doc["repos"].get(repo)) if isinstance(doc["repos"].get(repo), dict) else {}
             if has_shown:
                 entry["shown"] = data["shown"]
             if has_color:
-                color_value = data["color"]
-                if color_value is None:
+                if data["color"] is None:
                     entry.pop("color", None)
                 else:
                     entry["color"] = color_value
