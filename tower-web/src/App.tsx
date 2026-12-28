@@ -13,7 +13,6 @@ import { useEffect, useRef, useState } from "react";
 import { MonitorLink } from "./components/MonitorLink";
 import { RepoChips } from "./components/RepoChips";
 import { SlowNotice } from "./components/SlowNotice";
-import { TimingsFooter } from "./components/TimingsFooter";
 import {
   createNotifier,
   notificationPermission,
@@ -28,6 +27,7 @@ import { NeedsYou } from "./routes/NeedsYou";
 import { Orchestrators } from "./routes/Orchestrators";
 import { Precedents } from "./routes/Precedents";
 import { Running } from "./routes/Running";
+import { Timings } from "./routes/Timings";
 import { useLiveSnapshot, useSnapshot } from "./queries";
 import { useRepoControls } from "./mutations";
 
@@ -143,7 +143,6 @@ function Layout() {
         {snap.isError && <p className="text-red-700">{snap.error.message}</p>}
         <Outlet />
       </div>
-      <TimingsFooter timings={data?.timings} />
     </div>
   );
 }
@@ -217,6 +216,11 @@ monitorRoute.addChildren([
     getParentRoute: () => monitorRoute,
     path: "/lineup",
     component: Lineup,
+  }),
+  createRoute({
+    getParentRoute: () => monitorRoute,
+    path: "/timings",
+    component: Timings,
   }),
 ]);
 

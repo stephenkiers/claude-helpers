@@ -4,6 +4,7 @@ export const MONITOR_TABS = [
   { to: "/monitor/disk", label: "Disk" },
   { to: "/monitor/running", label: "Running" },
   { to: "/monitor/lineup", label: "Lineup" },
+  { to: "/monitor/timings", label: "Timings" },
 ] as const;
 
 export function Monitor() {
