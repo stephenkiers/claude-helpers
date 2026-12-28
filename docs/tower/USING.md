@@ -627,8 +627,8 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   A held flow still shows its questions, merge gate and other stops in Needs you, with a Release button. The
   `held` stop itself is hidden while a hold covers the flow; if the hold is gone and the flow is still stopped,
   it shows in Needs you and raises an alert. A whole-repo hold also covers queued tickets that have no flow yet.
-  A card under a placed hold stays in its stage column on the Board, although Needs you still lists its question,
-  gate or other stop.
+  A card under a placed hold that still waits on an answer is pinned in the Board's Needs action column, and
+  Needs you lists its question, gate or other stop.
   Pause and hold stay separate: resuming a paused repo does not lift a hold, and releasing a hold does not
   unpause a repo. Search a ticket by number or text; old done tickets appear while searching.
   A card with an unmet requirement has a red **B** in its corner; hover or focus it to list every

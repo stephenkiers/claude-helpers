@@ -144,7 +144,7 @@ test("only the flow named by a needs entry is pinned and counted as needing me",
   expect(screen.queryAllByTestId(/^card-/)).toHaveLength(2);
 });
 
-test("failed launches and ready epics with an entry are pinned, a held question is not", async () => {
+test("failed launches, ready epics with an entry and held questions are pinned", async () => {
   const noFlow = { flow: null, stage: null };
   await show(
     [
@@ -187,9 +187,13 @@ test("failed launches and ready epics with an entry are pinned, a held question 
     ],
   );
 
-  expect(cardsIn("needs_action")).toEqual(["card-alpha-40", "card-alpha-41"]);
+  expect(cardsIn("needs_action")).toEqual([
+    "card-alpha-40",
+    "card-alpha-41",
+    "card-alpha-42",
+  ]);
   expect(screen.getByTestId("need-alpha-40")).toHaveTextContent(
     "launch failed",
   );
-  expect(cardsIn("plan")).toEqual(["card-alpha-42"]);
+  expect(cardsIn("plan")).toEqual([]);
 });
