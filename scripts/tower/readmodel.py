@@ -5,8 +5,8 @@ that the ticket rows show. One repo at a time.
 dicts with ``issue`` and ``met``), ``flows`` its flow rows, and ``waiting`` the ``issue -> needs-you kind`` map from
 ``needs.waiting_issues``, the one definition of what waits on the human. This module decides nothing about
 needs-you itself: ``needs_you_kind`` is ``waiting.get(issue)`` and ``needs_you`` is whether that is not None.
-Needs-you kinds: decision, problem, merge, information (statuses are listed in ``needs``). The result is keyed by
-issue; rows without an int issue are skipped.
+Needs-you kinds: decision, problem, merge, information, your_steps (statuses are listed in ``needs``). The result
+is keyed by issue; rows without an int issue are skipped.
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from scripts.flow3.tickets import plain_requires, priority_origins, read_priorit
 
 
 TicketState = Literal["not_started", "running", "done", "ready_to_close"]
-NeedsYouKind = Literal["decision", "problem", "merge", "information"]
+NeedsYouKind = Literal["decision", "problem", "merge", "information", "your_steps"]
 
 
 class PriorityReason(TypedDict):
@@ -42,6 +42,7 @@ class TicketReadModel(TypedDict):
     blocking: bool
     priority_reason: PriorityReason
     epic_links: list[EpicLink]
+    waits_on_steps: list[int]  # unmet requirements that are parked on the human's steps
 
 
 _STARTED = ("running", "done", "ready_to_close")
@@ -176,5 +177,6 @@ def ticket_read_model(rows: list[dict[str, Any]], flows: list[dict[str, Any]],
             blocking=blocking(issue),
             priority_reason=PriorityReason(own=own, effective=int(effective), inherited_from=list(inherited)),
             epic_links=epic_links_of(issue),
+            waits_on_steps=sorted({dep for dep, met in _links(row) if not met and waiting.get(dep) == "your_steps"}),
         )
     return result

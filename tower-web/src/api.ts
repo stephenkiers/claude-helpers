@@ -1,4 +1,4 @@
-import type { RepoColor } from "./components/repoColors";
+import type { StoredColor } from "./components/repoColors";
 import type {
   AddPlan,
   CheckLimit,
@@ -14,6 +14,8 @@ import type {
   HoldScope,
   LineupTicket,
   MergeRecap,
+  NeedsEntry,
+  NeedsKind,
   Priority,
   Receipt,
   Snapshot,
@@ -31,13 +33,28 @@ export class ApiError extends Error {
   }
 }
 
+/** Save a token to localStorage; if that is refused (full), keep it for this tab in sessionStorage. */
+function saveToken(token: string): void {
+  try {
+    localStorage.setItem(TOKEN_KEY, token);
+  } catch {
+    // localStorage is shared with the drafts and may be full, and an old saved token must not win over the new one.
+    localStorage.removeItem(TOKEN_KEY);
+    sessionStorage.setItem(TOKEN_KEY, token);
+  }
+}
+
 export function captureToken(): void {
-  // `tower up` prints "/#<token>"; "#token=<token>" is accepted too.
+  // `tower up` prints "/#<token>", so the bare form is read only on "/".
+  // On other pages a bare fragment is an anchor, such as "/orchestrators#<repo>".
+  // "#token=<token>" is accepted on any path.
   const match =
     /(?:^#|&)token=([^&]+)/.exec(window.location.hash) ??
-    /^#([A-Za-z0-9_-]+)$/.exec(window.location.hash);
+    (window.location.pathname === "/"
+      ? /^#([A-Za-z0-9_-]+)$/.exec(window.location.hash)
+      : null);
   if (!match?.[1]) return;
-  sessionStorage.setItem(TOKEN_KEY, decodeURIComponent(match[1]));
+  saveToken(decodeURIComponent(match[1]));
   window.history.replaceState(
     null,
     "",
@@ -48,7 +65,12 @@ export function captureToken(): void {
 
 async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
-  headers.set("X-Tower-Token", sessionStorage.getItem(TOKEN_KEY) ?? "");
+  // The sessionStorage read serves tabs opened before the token moved, and the full-storage case.
+  // The sessionStorage value is not copied into localStorage.
+  headers.set(
+    "X-Tower-Token",
+    localStorage.getItem(TOKEN_KEY) ?? sessionStorage.getItem(TOKEN_KEY) ?? "",
+  );
   if (init.method === "POST") headers.set("Content-Type", "application/json");
   const res = await fetch(url, { ...init, headers });
   if (!res.ok) {
@@ -115,6 +137,23 @@ export function postCommand<K extends CommandKind>(
   return post<{ id: string }>("/api/command", { repo, kind, payload });
 }
 
+/** POST /api/card-feedback: keep a "This card isn't helping" note on this machine (never sent anywhere). */
+export function postCardFeedback(
+  repo: string,
+  issue: number,
+  kind: NeedsKind,
+  text: string,
+  entry: NeedsEntry,
+): Promise<{ ok: boolean }> {
+  return post<{ ok: boolean }>("/api/card-feedback", {
+    repo,
+    issue,
+    kind,
+    text,
+    entry,
+  });
+}
+
 /** GET /api/command?repo=&id=. Resolves null while the server does not know the id (404). */
 export async function getCommand(
   repo: string,
@@ -140,12 +179,12 @@ export function setRepoShown(repo: string, shown: boolean): Promise<unknown> {
 
 /** A `POST /api/view` change: at least one of `shown` and `color`; `color: null` clears the colour. */
 export type ViewChange =
-  | { shown: boolean; color?: RepoColor | null }
-  | { shown?: boolean; color: RepoColor | null };
+  | { shown: boolean; color?: StoredColor | null }
+  | { shown?: boolean; color: StoredColor | null };
 
 /**
  * Post only the keys given. The `shown` branch is the plan's Step 3 contract; today's `shown` writer is
- * `setRepoShown`, and the only `setView` caller (the Orchestrators colour picker) sends `color`.
+ * `setRepoShown`, and the only `setView` caller (the shared RepoColorPicker) sends `color`.
  */
 export function setView(repo: string, change: ViewChange): Promise<unknown> {
   const body: Record<string, unknown> = { repo };
@@ -253,6 +292,16 @@ export function setCheckLimit(body: {
   value: number;
 }): Promise<{ id: string }> {
   return post<{ id: string }>("/api/check-queue/limit", body);
+}
+
+/** GET /api/step-prompt: the prompt that copies a human step into Claude (no result is sent). */
+export function stepPrompt(
+  repo: string,
+  issue: number,
+  step: string,
+): Promise<{ prompt: string }> {
+  const q = new URLSearchParams({ repo, issue: String(issue), step });
+  return request<{ prompt: string }>(`/api/step-prompt?${q.toString()}`);
 }
 
 export function getDisk(repo: string): Promise<DiskRow[]> {

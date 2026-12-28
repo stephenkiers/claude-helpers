@@ -432,9 +432,10 @@ def _granted_event(record: score.QueueScore, arrival: float, slot: int, seen: Op
             "forced": forced}
 
 
-def _take_slot(flow: Optional[object] = None) -> IO[str]:
+def _take_slot(flow: Optional[object] = None, max_wait_secs: Optional[float] = None) -> Optional[IO[str]]:
     """
-    Block until one of the shared slots is free; return the open, locked file.
+    Block until one of the shared slots is free; return the open, locked file. With `max_wait_secs`, give up
+    after that long and return None; without it this never returns None.
 
     While waiting, this process is listed in slots/waiters/<pid>.json with its arrival time, FLOW3_SLOTS
     count, its ticket's score record (`queue_score.inputs_for(flow)`: the ticket's fresh effective priority
@@ -466,6 +467,7 @@ def _take_slot(flow: Optional[object] = None) -> IO[str]:
     record = queue_score.inputs_for(flow)
     arrival = time.time()
     pid = os.getpid()
+    deadline = None if max_wait_secs is None else time.monotonic() + max_wait_secs
     token = _register_waiter(record, arrival, count)
     free_since: Dict[int, float] = {}
     refreshed = time.monotonic()
@@ -517,7 +519,13 @@ def _take_slot(flow: Optional[object] = None) -> IO[str]:
                 _release_slot(fh)
                 if since is None:
                     free_since[i] = now
-            _sleep(_SLOT_POLL_SECS)
+            if deadline is None:
+                _sleep(_SLOT_POLL_SECS)
+                continue
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            _sleep(min(_SLOT_POLL_SECS, left))
     finally:
         if token is not None:
             _unregister_waiter(token)
@@ -631,14 +639,23 @@ def _to_float(value: Any) -> float:
 
 
 def run(spec: CallSpec, flow: Optional[CallSink] = None,
-        overrides: Optional[Mapping[str, str]] = None) -> CallResult:
-    """One launch of `claude`. Never retries; never raises for a failed call."""
+        overrides: Optional[Mapping[str, str]] = None, max_wait_secs: Optional[float] = None) -> CallResult:
+    """
+    One launch of `claude`. Never retries; never raises for a failed call.
+
+    Without `max_wait_secs` this sleeps out a usage limit and waits for a slot as long as it takes. With it, the
+    call gives up instead: during a usage-limit back-off, or when no slot is free in that time, it launches and
+    records nothing and returns `ok=False` with `subtype="no_slot"`. The value bounds the wait, not the call.
+    """
     model = spec.model or config.model_for(spec.role, overrides or {})
     default_turns, default_timeout = config.limits_for(spec.role)
     timeout = spec.timeout_secs if spec.timeout_secs is not None else default_timeout
     argv = build_argv(spec, model)
 
+    not_launched = CallResult(ok=False, role=spec.role, model=model, subtype="no_slot")
     wait = limit_wait_remaining()
+    if wait > 0 and max_wait_secs is not None:
+        return not_launched
     if wait > 0:
         # Recorded where the wait happens, so the time split counts it as idle, not active (ticket_metrics).
         # Metrics only: a failed write must never stop the call, so it is swallowed and the wait still happens.
@@ -651,7 +668,9 @@ def run(spec: CallSpec, flow: Optional[CallSink] = None,
     flow_path = getattr(flow, "path", None) if flow is not None else None
     agents_dir = Path(flow_path) / "agents" if flow_path is not None else None
     asked = time.time()
-    slot = _take_slot(flow)
+    slot = _take_slot(flow, max_wait_secs)
+    if slot is None:
+        return not_launched
     slot_wait_ms = int((time.time() - asked) * 1000)
     try:
         launched = _launch(argv, spec, timeout, agents_dir)

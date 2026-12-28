@@ -1,4 +1,4 @@
-"""Tower command line: ``up``, ``add``, ``status``, ``timings``, ``token``.
+"""Tower command line: ``up``, ``add``, ``status``, ``timings``, ``token``, ``feedback``.
 
 ``main`` returns the exit code and never raises for a user-facing failure. Every failure is exactly one
 stderr line. ``up`` is a dry run (no flow3 command is ever run) unless ``--live`` is given. ``-h``/``--help``
@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import IO, Any, Callable, Optional, Sequence
 
-from . import addplan, commands, tickets, timings
+from . import addplan, commands, feedback, tickets, timings
 from .flow3cli import Gateway
 from .orchestrator import Orchestrator
 from .paths import repo_dir, tower_home
@@ -48,7 +48,7 @@ class _Parser(argparse.ArgumentParser):
 def _build_parser() -> argparse.ArgumentParser:
     p = _Parser(prog="tower", description="Tower: a local control surface over flow3 orchestrators.")
     sub = p.add_subparsers(dest="cmd", parser_class=_Parser,
-                           metavar="{up,add,hold,release,status,timings,token}")
+                           metavar="{up,add,requires,hold,release,status,timings,token,feedback}")
     up = sub.add_parser("up", help="serve the web UI and run one orchestrator per repo (dry run unless --live)")
     up.add_argument("--port", type=int, default=DEFAULT_PORT, help="port on 127.0.0.1 (default %(default)s)")
     up.add_argument("--live", action="store_true", help="really run flow3 commands")
@@ -70,6 +70,11 @@ def _build_parser() -> argparse.ArgumentParser:
     add.add_argument("--title", default=None)
     add.add_argument("--yes", action="store_true",
                      help="queue the open requirements and apply the GitHub links without asking")
+    rq = sub.add_parser("requires", help="replace a queued ticket's requirements")
+    rq.add_argument("issue", type=int)
+    rq.add_argument("--repo", default=None, help="repo name (required)")
+    rq.add_argument("--on", default=None, help="comma-separated issue numbers this one waits for")
+    rq.add_argument("--none", action="store_true", help="clear its requirements")
     for verb, text in (("hold", "queue a hold: flows in scope park at their next stage boundary"),
                        ("release", "queue the release of a hold")):
         cmd = sub.add_parser(verb, help=text)
@@ -83,6 +88,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("status", help="list each repo's pending commands and tickets")
     sub.add_parser("timings", help="print the recent median and max duration per repo")
     sub.add_parser("token", help="print the API token")
+    sub.add_parser("feedback", help="list the \"This card isn't helping\" notes kept on this machine")
     return p
 
 
@@ -261,6 +267,48 @@ def _cmd_add(args: argparse.Namespace, out: IO[str]) -> int:
     return 0
 
 
+def _issues_text(nums: list[int]) -> str:
+    return "(none)" if not nums else ", ".join("#%d" % n for n in nums)
+
+
+def _cmd_requires(args: argparse.Namespace, out: IO[str]) -> int:
+    """Queue a replacement of a queued ticket's requirements, after checking it could be queued."""
+    if not args.repo:
+        raise _UsageError("requires needs --repo")
+    if sum([args.on is not None, bool(args.none)]) != 1:
+        raise _UsageError("give exactly one of --on A,B or --none")
+    if args.none:
+        new: list[int] = []
+    else:
+        new = list(dict.fromkeys(_issue_list(args.on, "--on")))
+        if not new:
+            raise _UsageError("--on needs at least one issue number; use --none to clear")
+    payload: dict[str, Any] = {"issue": args.issue, "requires": new}
+    commands.validate("set_requires", payload)  # refuse bad input before anything is queued
+    old = addplan.check_requires(args.repo, args.issue, new)
+    provider = addplan.provider_for(args.repo)
+    if provider is None:
+        if new:
+            out.write("warning: no issue provider for %s; issue numbers were not checked\n" % args.repo)
+    else:
+        for n in new:
+            if n in old:
+                continue
+            try:
+                found = provider.get_issue(n)
+            except Exception as exc:  # not-found and gh failures both refuse: nothing is queued
+                raise ValueError("#%d could not be looked up: %s; nothing was queued "
+                                 "(retry when the provider is reachable)" % (n, one_line(exc))) from None
+            if found is None:
+                raise ValueError("#%d could not be looked up: not found; nothing was queued "
+                                 "(retry when the provider is reachable)" % n)
+    out.write("#%d requires: %s -> %s\n" % (args.issue, _issues_text(old), _issues_text(new)))
+    out.write("queued; applied at the next orchestrator tick, which can still refuse it "
+              "(for example if the ticket launches first)\n")
+    out.write("%s\n" % commands.submit(args.repo, "set_requires", payload, ttl_secs=None))
+    return 0
+
+
 def _cmd_hold_release(args: argparse.Namespace, kind: str, out: IO[str]) -> int:
     """Queue a hold or release for one scope (a ticket, an epic group or the whole repo)."""
     if not args.repo:
@@ -290,6 +338,8 @@ def _planned(args: argparse.Namespace, payload: dict[str, Any], out: IO[str]) ->
     provider = addplan.provider_for(args.repo)
     if provider is None:
         if not args.epic:
+            out.write("warning: no issue provider for %s; requirements in the issue body were not read\n"
+                      % args.repo)
             return [payload]
         if not payload["requires"]:
             raise ValueError("--epic needs an issue provider to find sub-issues, or --requires")
@@ -302,7 +352,7 @@ def _planned(args: argparse.Namespace, payload: dict[str, Any], out: IO[str]) ->
     if plan.get("incomplete") and args.yes:
         raise ValueError("cannot queue with --yes: some requirements could not be looked up")
     if args.epic:
-        _show_epic(plan, out)
+        _show_epic(plan, args.repo, out)
         return plan["accept"] if args.yes or _confirmed("Queue the epic and everything listed?",
                                                         "Queuing the epic and everything listed.",
                                                         "Not queuing anything.", out) else []
@@ -348,7 +398,7 @@ def _confirmed(question: str, yes_outcome: str, no_outcome: str, out: IO[str]) -
         return False
 
 
-def _show_epic(plan: dict[str, Any], out: IO[str]) -> None:
+def _show_epic(plan: dict[str, Any], repo: str, out: IO[str]) -> None:
     """The whole epic plan: each requirement of the epic, then the links between the others."""
     root = plan["issue"]
 
@@ -371,6 +421,21 @@ def _show_epic(plan: dict[str, Any], out: IO[str]) -> None:
         out.write("Links between them:\n")
         for link in between:
             out.write("  #%d requires %s\n" % (link["from"], describe(link)))
+    hints = plan.get("hints") or []
+    if hints:
+        out.write("Possible links not read (lines starting Needs, After or Wait):\n")
+        for hint in hints:
+            n = hint["issue"]
+            mentions = ", ".join("#%d" % m for m in hint["mentions"])
+            lines = " | ".join(_strip_control_chars(one_line(line)) for line in hint["lines"])
+            out.write("  #%d mentions %s: %s\n" % (n, mentions, lines))
+            if hint["launched"]:
+                out.write("    #%d has already launched; hold it with: python3 -m scripts.tower hold %d --repo %s\n"
+                          % (n, n, repo))
+            else:
+                on = list(dict.fromkeys([*hint["requires"], *hint["mentions"]]))
+                out.write("    to make #%d wait for them: python3 -m scripts.tower requires %d --repo %s --on %s\n"
+                          % (n, n, repo, ",".join(str(m) for m in on)))
 
 
 def _cmd_status(out: IO[str]) -> int:
@@ -444,17 +509,21 @@ def main(argv: Optional[Sequence[str]] = None, *, make_server: Optional[Callable
                 return 0
             raise
         if args.cmd is None:
-            raise _UsageError("usage: tower up|add|hold|release|status|timings|token")
+            raise _UsageError("usage: tower up|add|requires|hold|release|status|timings|token|feedback")
         if args.cmd == "up":
             return _cmd_up(args, out, make_server, gateway_factory)
         if args.cmd == "add":
             return _cmd_add(args, out)
+        if args.cmd == "requires":
+            return _cmd_requires(args, out)
         if args.cmd in ("hold", "release"):
             return _cmd_hold_release(args, args.cmd, out)
         if args.cmd == "status":
             return _cmd_status(out)
         if args.cmd == "timings":
             return _cmd_timings(out)
+        if args.cmd == "feedback":
+            return feedback.write_list(out)
         out.write("%s\n" % ensure_token(Path(tower_home())))
         return 0
     except (_UsageError, ValueError, OSError) as exc:

@@ -19,8 +19,10 @@ __all__ = ["SPLIT_ID", "MAX_BODY", "DECIDED_HEADING", "oversize", "validate_spli
            "quote", "inherited_from_log", "ticket_bodies", "decided_section", "gap_ticket", "GAP_PREFIX",
            "INHERIT_EDIT_ID", "DEPENDENCY_LINE", "TASK_LINE"]
 
-# What counts as a dependency line in a ticket body. tower/addplan reads bodies with these; defuse quotes by them.
-DEPENDENCY_LINE = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:\[[ xX]\]\s+)?[*_]*(?:requires|blocked\s+by|depends\s+on)\b"
+# What counts as a dependency line in a ticket body: one of the phrases Requires, Blocked by, Depends on or Needs
+# at line start (after an optional bullet, checkbox or emphasis), with #N directly after the phrase. So prose such
+# as 'Needs a decision on #5' is not a dependency. tower/addplan reads bodies with these; defuse quotes by them.
+DEPENDENCY_LINE = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:\[[ xX]\]\s+)?[*_]*(?:requires|blocked\s+by|depends\s+on|needs)\b"
                              r"[*_]*\s*:?[*_]*\s*(#\d{1,10}.*)$", re.IGNORECASE)
 TASK_LINE = re.compile(r"^\s*[-*+]\s+\[[ xX]\]\s+#(\d{1,10})\b")
 
@@ -353,7 +355,7 @@ def ticket_bodies(issue: int, plan: Mapping[str, Any], split: Mapping[str, Any],
     then the directions quoted, or '(none)'); Work; Tests; Interfaces; the sibling tickets; Goal and non-goals; then
     'Split from #N.'. Every model- or human-written line goes through defuse, so the body declares no dependency
     except the 'Depends on:' lines the provider adds for `after` (which this text never includes)."""
-    from scripts.flow3.steps.common import sanitize_body  # lazy: the step runtime is not needed for the pure parts
+    from scripts.flow3.sanitize import sanitize_body  # a leaf module: the step runtime is not needed for the pure parts
 
     by_id = {str(u.get("id")): u for u in _units(plan)}
     titles = _unit_titles(plan)

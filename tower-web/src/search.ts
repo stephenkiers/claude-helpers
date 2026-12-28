@@ -24,6 +24,13 @@ export interface SearchFields {
   reason?: string | null;
   requires?: number[];
   required_by?: number[];
+  /** A not_fit stop: its status reads "not for flow3", not "stopped". */
+  not_fit?: boolean;
+}
+
+/** The status text a card or search sees: a not_fit ticket is "not for flow3", not "stopped". */
+export function statusText(fields: SearchFields): string | null | undefined {
+  return fields.not_fit ? "not for flow3" : fields.status;
 }
 
 const LINK_KEYS = {
@@ -119,7 +126,8 @@ export function matchesTokens(
         break;
       }
       case "field": {
-        const fieldValue = fields[token.key];
+        const fieldValue =
+          token.key === "status" ? statusText(fields) : fields[token.key];
         if (fieldValue === null || fieldValue === undefined) return false;
         const normalized = normalize(String(fieldValue));
         const normalizedToken = normalize(token.value);
@@ -136,7 +144,7 @@ export function matchesTokens(
         const textFields = [
           fields.title,
           fields.stage,
-          fields.status,
+          statusText(fields),
           fields.repo,
           fields.epic,
           fields.kind,

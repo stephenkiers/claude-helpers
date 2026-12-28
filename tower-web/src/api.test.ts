@@ -1,9 +1,9 @@
 // Assumed interface (the implementer writes api.ts and types.ts to match; this file cannot be edited):
 //
 //   // api.ts, the only module that calls fetch
-//   export const TOKEN_KEY: string;                 // the sessionStorage key holding the token
-//   export function captureToken(): void;           // reads "#token=<value>" from location.hash, stores it
-//                                                   // in sessionStorage under TOKEN_KEY, clears the fragment
+//   export const TOKEN_KEY: string;                 // the key holding the token in localStorage (and in sessionStorage, the old store)
+//   export function captureToken(): void;           // reads "#token=<value>" (or bare "#<value>" on "/") from location.hash,
+//                                                   // saves it in localStorage under TOKEN_KEY (replacing any saved token), clears the fragment
 //   export class ApiError extends Error { status: number }   // thrown for any non-2xx answer; message is the
 //                                                   // server's {"error": "..."} text when present
 //   export function getSnapshot(): Promise<Snapshot>                                 // GET  /api/snapshot
@@ -14,7 +14,7 @@
 //   export function setRepoShown(repo: string, shown: boolean): Promise<unknown>     // POST /api/view {repo, shown}
 //
 //   Every request is made with fetch(url, init), url a relative string ("/api/..."), carries the header
-//   X-Tower-Token read from sessionStorage at call time, and POSTs also send Content-Type: application/json.
+//   X-Tower-Token read at call time from localStorage, then sessionStorage, and POSTs also send Content-Type: application/json.
 //
 //   // types.ts (shapes mirror scripts/tower/server.py)
 //   type CommandKind = "reply" | "answer_option" | "merge" | "resume" | "add" | "set_priority" | "pause"
@@ -45,8 +45,9 @@ const fetchMock = vi.fn();
 beforeEach(() => {
   fetchMock.mockReset();
   vi.stubGlobal("fetch", fetchMock);
+  localStorage.clear();
   sessionStorage.clear();
-  sessionStorage.setItem(TOKEN_KEY, "tok-123");
+  localStorage.setItem(TOKEN_KEY, "tok-123");
 });
 
 afterEach(() => {
@@ -61,18 +62,18 @@ function lastCall(): { url: string; init: RequestInit; headers: Headers } {
   return { url: String(call[0]), init, headers: new Headers(init.headers) };
 }
 
-test("captureToken stores the fragment token in sessionStorage and clears the fragment", () => {
-  sessionStorage.clear();
+test("captureToken stores the fragment token in localStorage and clears the fragment", () => {
+  localStorage.clear();
   window.location.hash = "#token=abc-XYZ_9";
   captureToken();
-  expect(sessionStorage.getItem(TOKEN_KEY)).toBe("abc-XYZ_9");
+  expect(localStorage.getItem(TOKEN_KEY)).toBe("abc-XYZ_9");
   expect(window.location.hash).toBe("");
 });
 
 test("captureToken keeps an existing token when the fragment has none", () => {
   window.location.hash = "";
   captureToken();
-  expect(sessionStorage.getItem(TOKEN_KEY)).toBe("tok-123");
+  expect(localStorage.getItem(TOKEN_KEY)).toBe("tok-123");
 });
 
 test("getSnapshot sends GET /api/snapshot with the X-Tower-Token header", async () => {
@@ -92,9 +93,9 @@ test("getSnapshot sends GET /api/snapshot with the X-Tower-Token header", async 
   expect(got.repos).toEqual(["alpha"]);
 });
 
-test("the token is read from sessionStorage at call time, not cached at import", async () => {
+test("the token is read from localStorage at call time, not cached at import", async () => {
   fetchMock.mockResolvedValue(jsonResponse({}));
-  sessionStorage.setItem(TOKEN_KEY, "rotated");
+  localStorage.setItem(TOKEN_KEY, "rotated");
   await getSnapshot();
   expect(lastCall().headers.get("X-Tower-Token")).toBe("rotated");
 });

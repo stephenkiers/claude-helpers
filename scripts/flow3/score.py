@@ -31,9 +31,11 @@ from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, Tuple
 
 from scripts.flow3.types import HUMAN_ANSWER, STOP_CLASSES
 
-CardKind = Literal["merge_gate", "question", "stop"]
+CardKind = Literal["merge_gate", "question", "stop", "human_steps"]
 
-KIND_BONUS: Mapping[str, int] = {"merge_gate": 10, "question": 0, "stop": 0}
+# A human_steps card is neither a question card nor a stop: no kind bonus, no broken-merge bonus, and no open-card
+# count (order_key counts cards only for questions).
+KIND_BONUS: Mapping[str, int] = {"merge_gate": 10, "question": 0, "stop": 0, "human_steps": 0}
 BROKEN_MERGE_BONUS = 100
 QUICK_RETURN_MAX = 30
 QUICK_RETURN_WINDOW_MIN = 10.0
@@ -93,6 +95,8 @@ def is_broken_merge(kind: str, stage: object, cls: object) -> bool:
     that died during the merge itself is."""
     if kind != "stop":
         return False
+    if cls == "not_fit":
+        return False
     if cls == "driver-died":
         return stage == "merge"
     if stage not in BROKEN_MERGE_STAGES:
@@ -130,7 +134,10 @@ def score(priority: int, kind: str, arrived_at: Optional[datetime], answered_at:
 
 
 def score_item(item: Mapping[str, Any], kind: str, priority: int, now: datetime) -> ScoreParts:
-    """Score one card as `inbox.item_for` builds it: `since` is the arrival, `last_answer` the answer."""
+    """Score one card as `inbox.item_for` builds it: `since` is the arrival, `last_answer` the answer.
+    A not_fit stop ranks like a question."""
+    if kind == "stop" and item.get("cls") == "not_fit":
+        kind = "question"
     return score(priority, kind, parse_moment(item.get("since")), parse_moment(item.get("last_answer")), now,
                  broken_merge=is_broken_merge(kind, item.get("stage"), item.get("cls")))
 

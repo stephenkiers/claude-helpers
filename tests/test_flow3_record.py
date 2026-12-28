@@ -252,5 +252,32 @@ h.test_result("770 an unfinished merge says to finish or abort it, then gives th
               "Git:       a merge is in progress. Finish or abort it, then run: rc770c" in _merge770
               and "Resume:" not in _merge770, _merge770)
 
+# #1232: typed answers are kept in free_text_answers.jsonl, one row per key.
+_ft = FlowDir.create("projfree", 1, "Free text", Path(_TMP) / "projfree")
+h.test_result("free text: no file reads as no rows", record.read_free_text_rows(_ft) == [])
+_words = "Neither \u2014 split it.\nTwo lines, \"quoted\"."
+_row = {"stage": "plan", "batch": "plan:1", "question_id": "q1", "entry": "own", "text": _words, "human": "human/x-reply.md"}
+_key = record.note_free_text(_ft, _row)
+_reading = {"option_id": "b", "why": ["because", {"n": 1}]}
+_key2 = record.note_free_text(_ft, dict(_row, question_id="q2", entry="split", reading=_reading, confidence="high"))
+_rows = record.read_free_text_rows(_ft)
+h.test_result("free text: a row keeps the words, entry kind and reply file; reading and confidence are null until known",
+              len(_rows) == 2 and {k: _rows[0][k] for k in _row} == _row and _rows[0]["key"] == _key and _rows[0]["ts"]
+              and _rows[0]["reading"] is None and _rows[0]["confidence"] is None, _rows)
+h.test_result("free text: a dict reading round-trips as a dict", _key2 != _key and _rows[1]["reading"] == _reading
+              and _rows[1]["confidence"] == "high", _rows)
+record.note_free_text_outcome(_ft, _key, "read_as:b")
+_before = (_ft.path / record.FREE_TEXT_FILE).read_bytes()
+_again = record.note_free_text(_ft, dict(_row, human="human/later-reply.md"))
+record.note_free_text_outcome(_ft, _key, "read_as:b")
+h.test_result("free text: the same answer and outcome a second time add nothing",
+              _again == _key and (_ft.path / record.FREE_TEXT_FILE).read_bytes() == _before
+              and [(r["key"], r["outcome"]) for r in record.read_free_text_rows(_ft) if r["kind"] == "outcome"]
+              == [(_key, "read_as:b")])
+h.test_result("free text: an unknown outcome is refused",
+              all(rejects(lambda o=o: record.note_free_text_outcome(_ft, _key2, o)) for o in ("read_as:", "lost")))
+with open(_ft.path / record.FREE_TEXT_FILE, "a") as _torn:
+    _torn.write('{"kind": "ans')
+h.test_result("free text: a torn last line is skipped", len(record.read_free_text_rows(_ft)) == 3)
 
 h.summarize_and_exit()

@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { getMergeRecap } from "../api";
+import { mergeRecapQuery } from "../queries";
+import { formatWhen } from "../time";
 import type { MergeRecap, NeedsEntry } from "../types";
 import { UnfixedList } from "./UnfixedList";
 
@@ -20,12 +21,6 @@ const TONES: Record<MergeRecap["level"], { box: string; title: string }> = {
 
 const OPEN_BY_DEFAULT = ["What changed", "Check", "Must-do list"];
 
-function when(iso: string | null): string {
-  if (!iso) return "unknown";
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
-}
-
 function rows(recap: MergeRecap): [string, string][] {
   const f = recap.facts;
   const distance =
@@ -39,9 +34,9 @@ function rows(recap: MergeRecap): [string, string][] {
   const out: [string, string][] = [
     [`Against origin/${recap.base}`, distance],
     ["Conflicts", conflicts],
-    [`Has ${recap.base} up to`, when(f.branched_at)],
-    ["Last commit", when(f.head_at)],
-    [`${recap.base} last fetched`, when(f.fetched_at)],
+    [`Has ${recap.base} up to`, formatWhen(f.branched_at)],
+    ["Last commit", formatWhen(f.head_at)],
+    [`${recap.base} last fetched`, formatWhen(f.fetched_at)],
   ];
   if (recap.cost_usd !== null) {
     out.push(["Cost", `$${recap.cost_usd.toFixed(2)}`]);
@@ -53,12 +48,8 @@ function rows(recap: MergeRecap): [string, string][] {
 export function useMergeRecap(entry: NeedsEntry, enabled: boolean) {
   const flow = entry.flow;
   return useQuery({
-    queryKey: ["merge-recap", entry.repo, flow],
-    queryFn: () => {
-      // Only enabled with a flow; the fetch never runs without one.
-      if (flow === null) throw new Error("no flow to recap");
-      return getMergeRecap(entry.repo, flow);
-    },
+    // Only enabled with a flow; the fetch never runs without one.
+    ...mergeRecapQuery(entry.repo, flow ?? ""),
     refetchInterval: 30_000,
     retry: false,
     enabled: enabled && flow !== null,

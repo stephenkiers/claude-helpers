@@ -2,7 +2,8 @@
 
 ``StopAlerter.poll(entries)`` takes the needs entries (``needs.entries`` from the snapshot) and calls
 ``notify(title, body)`` for each needs-you item it has not announced yet. Every kind of needs-you item
-counts: a question, a merge gate, a stop, a failed launch and a ready-to-close epic. The first poll
+counts: a question, a merge gate, a stop, a failed launch, a ready-to-close epic and human steps (a not_fit
+stop is the one exception). The first poll
 announces one summary for every item already waiting (a restart must not fire a burst); later polls
 announce each new item once. An item that clears and returns (a new ``since``) is announced again. No
 re-alert while it waits. An item held on purpose by a hold is not announced.
@@ -42,6 +43,8 @@ def _item_title(e: dict[str, Any]) -> str:
         return "Tower: #%s failed to launch" % issue
     if status == "ready_to_close":
         return "Tower: #%s is ready to close" % issue
+    if status == "human_steps":
+        return "Tower: #%s has steps for you" % issue
     return "Tower: #%s needs you" % issue
 
 
@@ -66,7 +69,9 @@ class StopAlerter:
         failed_flows = set(unreadable)
         # A held flow is parked on purpose: it is not a failure and never alerts. A held item that no hold
         # covers any more (an empty `held_by`) is stranded, and alerts like any other item.
-        items = [e for e in entries if not (e.get("cls") == "held" and e.get("held_by") != [])]
+        # A not_fit stop waits for a person in Needs You; it is not a failure and never alerts.
+        items = [e for e in entries
+                 if e.get("cls") != "not_fit" and not (e.get("cls") == "held" and e.get("held_by") != [])]
         keys = {(e.get("repo"), e.get("issue"), e.get("flow"), e.get("since"), e.get("kind")): e
                 for e in items}
         fresh = [e for k, e in keys.items() if k not in self._seen]

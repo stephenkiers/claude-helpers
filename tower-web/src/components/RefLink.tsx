@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { createContext, type ReactNode, useContext } from "react";
-import { getRef } from "../api";
+import { refQuery } from "../queries";
 import { type Segment, segments } from "./refs";
 
 /** The Tower repo whose card is being shown. Without it, numbers stay plain text. */
@@ -30,8 +30,7 @@ function RefLink(props: {
   const { repo, segment } = props;
   const { target, number, bare, text } = segment;
   const { data } = useQuery({
-    queryKey: ["ref", repo, target, number],
-    queryFn: () => getRef(repo, target, number),
+    ...refQuery(repo, target, number),
     staleTime: STALE_MS,
     retry: false,
   });
