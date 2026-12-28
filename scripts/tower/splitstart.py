@@ -100,7 +100,7 @@ def plan(repo: str, parent: int, provider: Any) -> StartPlan:
     if pstate != "open":
         return _error_plan(parent, title, children, "#%d has an unknown state on GitHub, so it cannot be started." % parent)
 
-    opened: list[tuple[int, Any, Optional[list[int]]]] = []
+    opened: list[tuple[int, str, Any, Optional[list[int]]]] = []
     skipped: list[int] = []
     for part in parts:
         number = part["number"]
@@ -112,12 +112,13 @@ def plan(repo: str, parent: int, provider: Any) -> StartPlan:
         if state == "closed":
             skipped.append(number)
         elif state == "open":
-            opened.append((number, issue, part.get("depends_on")))
+            part_title = str(getattr(issue, "title", "") or "") or part["title"]
+            opened.append((number, part_title, issue, part.get("depends_on")))
         else:
             return _error_plan(parent, title, children, "Part #%d has an unknown state on GitHub, so #%d cannot be started." % (number, parent))
 
     out: list[SplitPartInput] = []
-    for number, issue, depends_on in opened:
+    for number, part_title, issue, depends_on in opened:
         requires: dict[int, None] = {}
         for dep in list(depends_on or []) + addplan.body_requirements(str(getattr(issue, "body", "") or "")):
             if dep != number:
@@ -129,7 +130,7 @@ def plan(repo: str, parent: int, provider: Any) -> StartPlan:
                         requires[int(dep)] = None
             except Exception:
                 return _error_plan(parent, title, children, "Could not read the blocked-by links of part #%d, so #%d cannot be started." % (number, parent))
-        out.append({"issue": number, "title": title, "requires": list(requires)})
+        out.append({"issue": number, "title": part_title, "requires": list(requires)})
     return {"parent": parent, "title": title, "parts": out, "children": children, "skipped": skipped, "error": None}
 
 
