@@ -208,18 +208,44 @@ def _marker_body(key: str) -> str:
     return render_marker(Marker(key=key, flow="", pr=None, severity="", files=()))
 
 
-def filed_candidates(rounds: Iterable[Doc], cur: Doc) -> List[Candidate]:
-    """Every issue this flow filed or matched in a finished round or this one. A record that stored its finding key
-    is matched by key; one without (a deferral the human chose to file) by its title."""
-    out: List[Candidate] = []
+def _filed_records(rounds: Iterable[Doc], cur: Doc) -> List[Doc]:
+    """Every filed record that holds an issue number, in round order (finished rounds, then this one)."""
+    out: List[Doc] = []
     for rnd in list(rounds) + [cur]:
         for rec in (rnd.get("filed") or {}).values():
-            number = rec.get("issue") if isinstance(rec, dict) else None
-            if type(number) is not int:
-                continue
-            key = str(rec.get("key") or "")
-            out.append(Candidate(number=number, title=str(rec.get("title") or ""),
-                                 body=_marker_body(key) if key else ""))
+            if isinstance(rec, dict) and type(rec.get("issue")) is int:
+                out.append(rec)
+    return out
+
+
+def _is_guessed(rec: Doc) -> bool:
+    """A record matched by title (`likely`) or one that says it duplicates another finding."""
+    return rec.get("matched") == "likely" or bool(rec.get("duplicates"))
+
+
+def _record_of(fid: str, rounds: Iterable[Doc], cur: Doc) -> Optional[Doc]:
+    """The filed record of finding `fid` that holds an issue, the last one in round order (as filed_numbers)."""
+    out: Optional[Doc] = None
+    for rnd in list(rounds) + [cur]:
+        rec = (rnd.get("filed") or {}).get(fid)
+        if isinstance(rec, dict) and type(rec.get("issue")) is int:
+            out = rec
+    return out
+
+
+def filed_candidates(rounds: Iterable[Doc], cur: Doc, guessed: Optional[bool] = None) -> List[Candidate]:
+    """Every issue this flow filed or matched in a finished round or this one. A record that stored its finding key
+    is matched by key; one without (a deferral the human chose to file) by its title. A record is guessed when it was
+    matched by title (`likely`) or says it duplicates another finding. `guessed` None keeps every record, False
+    leaves the guessed ones out, True keeps only them. A match made by title or through a duplicate keeps that kind
+    when it is found again."""
+    out: List[Candidate] = []
+    for rec in _filed_records(rounds, cur):
+        if guessed is not None and _is_guessed(rec) != guessed:
+            continue
+        key = str(rec.get("key") or "")
+        out.append(Candidate(number=rec["issue"], title=str(rec.get("title") or ""),
+                             body=_marker_body(key) if key else ""))
     return out
 
 
@@ -312,24 +338,39 @@ def likely_or_judged(ctx: Ctx, finding: Doc, issues: Iterable[OpenItem],
 def search(ctx: Ctx, finding: Doc, rounds: Iterable[Doc], cur: Doc, found: Optional[Iterable[Candidate]] = None,
            issues: Optional[Iterable[OpenItem]] = None, fid: str = "", refs: Iterable[str] = ()) -> "followups.Match":
     """
-    The issue that already tracks a finding (#1290): exactly, among this flow's filings; then the card it says it
-    duplicates (`refs`); then exactly among the open follow-ups; then an open issue with the same title or one the
-    judge calls the same problem. `found` and `issues` are read when None. An open follow-up whose marker names
-    another finding is never matched on its title alone.
+    The issue that already tracks a finding (#1290), in this order: exactly, among this flow's filings that were not
+    matched by title or through a duplicate, then exactly among the open follow-ups (`found`, read when None); both
+    keep an exact match ahead of everything else. Then exactly among the guessed filings (matched by title or
+    through a duplicate): a `likely` record gives a title match with its score, any other gives a duplicate. Then the
+    card it says it duplicates (`refs`, through dup_match): a `likely` record gives a title match, else a duplicate.
+    Last, an open issue with the same title or one the judge calls the same problem (`issues` read when None). An
+    open follow-up whose marker names another finding is never matched on its title alone. A match made by title or
+    through a duplicate keeps that kind when it is found again.
     """
     from scripts.flow3 import followups  # lazy: followups counts a recurrence through this module
     rounds = list(rounds)
     file, title = str(finding.get("file") or ""), str(finding.get("title") or "")
-    number = exact_match(file, title, filed_candidates(rounds, cur))
+    number = exact_match(file, title, filed_candidates(rounds, cur, guessed=False))
     if number is not None:
         return followups.Match(number, "exact")
-    dup = dup_match(fid, refs, rounds, cur) if fid else None
-    if dup is not None:
-        return followups.Match(int(dup["issue"]), "dup", duplicates=str(dup["card"]))
     found = open_followups(ctx) if found is None else list(found)
     number = exact_match(file, title, found)
     if number is not None:
         return followups.Match(number, "exact")
+    guess = exact_match(file, title, filed_candidates(rounds, cur, guessed=True))
+    if guess is not None:
+        rec = [r for r in _filed_records(rounds, cur) if _is_guessed(r) and r["issue"] == guess][-1]
+        if rec.get("matched") == "likely":
+            return followups.Match(guess, "likely", float(rec.get("score") or 0.0),
+                                   duplicates=str(rec.get("duplicates") or ""))
+        return followups.Match(guess, "dup", duplicates=str(rec.get("duplicates") or ""))
+    dup = dup_match(fid, refs, rounds, cur) if fid else None
+    if dup is not None:
+        named = _record_of(str(dup["card"]), rounds, cur) or {}
+        if named.get("matched") == "likely":
+            return followups.Match(int(dup["issue"]), "likely", float(named.get("score") or 0.0),
+                                   duplicates=str(dup["card"]))
+        return followups.Match(int(dup["issue"]), "dup", duplicates=str(dup["card"]))
     own = own_filings(rounds, cur)
     pool = [i for i in (open_issues(ctx) if issues is None else issues) if i.number not in own]
     hit = likely_or_judged(ctx, finding, pool, {c.number for c in found
@@ -539,7 +580,7 @@ def file_deferral(ctx: Ctx, cur: Doc, item: Doc, f: Doc, save: Save,
     out = followups.file_and_queue(ctx, got, finding, timing, lambda: save("filing"))
     if not human:
         return dataclasses.replace(out, line="settled without asking you: %s" % out.line)
-    signoff.close_as(ctx.flow, finding.key, out.issue, cur)
+    signoff.close_as(ctx.flow, finding.key, out.issue, cur, got)
     return dataclasses.replace(out, line="you chose to file it: %s" % out.line)
 
 
