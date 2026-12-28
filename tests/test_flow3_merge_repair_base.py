@@ -44,6 +44,7 @@ CHECK_PY = '''
 import os, sys
 from pathlib import Path
 d, mode, files = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
+files = [os.path.relpath(os.path.realpath(f), os.path.realpath(".")) for f in files]
 with open(d / "runs", "a") as log:
     log.write(mode + "\\n")
 if mode == "fixer":
@@ -125,7 +126,7 @@ class Box:
         return log.read_text().split()
 
     def merge(self) -> List[str]:
-        return self.event(Event("merge_decision", decision="merge"))
+        return self.event(Event("merge_decision", decision="merge", expect_head=gitops.head_sha(self.wt)))
 
     def advance_main(self, path: str, text: str) -> str:
         (self.clone / path).write_text(text)
