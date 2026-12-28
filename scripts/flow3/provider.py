@@ -765,8 +765,10 @@ class LocalProvider(Provider):
                     self._save_pr(cur)
                 rec.clear()
                 rec.update(cur)
-        except OSError as exc:
-            raise ProviderError("PR #%d: could not record its merge: %s" % (num, exc)) from exc
+        except (ProviderError, OSError) as exc:
+            raise ProviderError("PR #%d: its commits are already on %s, but recording the merge failed: %s. "
+                                "Do not merge again; fix the cause and re-run, and the merge is recorded."
+                                % (num, rec.get("base"), exc)) from exc
         if rec["state"] == "merged" and rec.get("closes_pending"):
             self._finish_closes(rec)
 
@@ -793,6 +795,12 @@ class LocalProvider(Provider):
                     if n in (cur.get("closes_done") or []):
                         continue
                     if self._closed_file(n).exists():
+                        # Closed before this merge: not this PR's closer, but recorded as done so a later
+                        # retry does not close it again after a reopen.
+                        with self._lock("prs"):
+                            cur = self._read_pr(num)
+                            cur["closes_done"] = list(dict.fromkeys(list(cur.get("closes_done") or []) + [n]))
+                            self._save_pr(cur)
                         continue
                     self._write_closer(IssueClosure(issue=n, kind="pr", pr=num))
                     try:
@@ -1055,7 +1063,8 @@ class GithubProvider(Provider):
             "... on ClosedEvent { closer { __typename ... on PullRequest { number repository { nameWithOwner } } "
             "... on Commit { oid repository { nameWithOwner } associatedPullRequests(first: 1) { nodes { number "
             "repository { nameWithOwner } } } } } } } } }" % (n, n) for n in nums)
-        query = "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { %s } }" % fields
+        query = ("query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { nameWithOwner %s } }"
+                 % fields)
         proc = self._gh_raw(["api", "graphql", "-f", "query=" + query, "-f", "owner=" + owner,
                              "-f", "name=" + name], _GH_STATES_TIMEOUT_SECS)  # -f: raw strings
         stderr = proc.stderr.decode("utf-8", "replace").strip()[:300]
@@ -1072,6 +1081,10 @@ class GithubProvider(Provider):
         if isinstance(errors, list) and any(
                 not (isinstance(e, dict) and e.get("type") == "NOT_FOUND") for e in errors):
             raise ProviderError("gh api graphql reported an error: %s" % stderr)
+        # The repository's current name: GitHub reports the new one after a rename or transfer, while the slug
+        # comes from the origin url and may still be the old one.
+        current = repo.get("nameWithOwner")
+        here = current if isinstance(current, str) and current else self.slug
         out: Dict[int, Optional[IssueClosure]] = {}
         for n in nums:
             node = repo.get("i%d" % n)
@@ -1081,22 +1094,24 @@ class GithubProvider(Provider):
             if state == "OPEN":
                 out[n] = None
             elif state == "CLOSED":
-                out[n] = self._closure_from_node(n, node)
+                out[n] = self._closure_from_node(n, node, here)
             else:
                 raise ProviderError("issue #%d: GitHub reported state %r, not OPEN or CLOSED" % (n, state))
         return out
 
-    def _foreign(self, obj: Dict[str, Any]) -> bool:
-        """True when a PR, commit or associated PR names another repository. Only a present, different
-        nameWithOwner counts; a node without one is treated as this repository."""
+    @staticmethod
+    def _foreign(obj: Dict[str, Any], here: str) -> bool:
+        """True when a PR, commit or associated PR names another repository than `here` (the queried repository's
+        current nameWithOwner, compared case-insensitively). Only a present, different nameWithOwner counts; a
+        node without one is treated as this repository."""
         repo = obj.get("repository")
         name = repo.get("nameWithOwner") if isinstance(repo, dict) else None
-        return isinstance(name, str) and name.lower() != self.slug.lower()
+        return isinstance(name, str) and name.lower() != here.lower()
 
-    def _closure_from_node(self, n: int, node: Dict[str, Any]) -> IssueClosure:
+    def _closure_from_node(self, n: int, node: Dict[str, Any], here: str) -> IssueClosure:
         """The closer of the last ClosedEvent in a graphql issue node; kind 'unknown' when it cannot be read,
-        or when the closer is a pull request or commit in another repository (its number would name an
-        unrelated item here)."""
+        or when the closer is a pull request or commit in another repository than `here` (its number would name
+        an unrelated item here)."""
         unknown = IssueClosure(issue=n, kind="unknown")
         timeline = node.get("timelineItems")
         nodes = timeline.get("nodes") if isinstance(timeline, dict) else None
@@ -1109,17 +1124,17 @@ class GithubProvider(Provider):
         kind = closer.get("__typename")
         try:
             if kind == "PullRequest" and type(closer.get("number")) is int:
-                if self._foreign(closer):
+                if self._foreign(closer, here):
                     return unknown
                 return IssueClosure(issue=n, kind="pr", pr=closer["number"])
             if kind == "Commit" and isinstance(closer.get("oid"), str):
-                if self._foreign(closer):
+                if self._foreign(closer, here):
                     return unknown
                 assoc = closer.get("associatedPullRequests")
                 pr_nodes = assoc.get("nodes") if isinstance(assoc, dict) else None
                 via: Optional[int] = None
                 if isinstance(pr_nodes, list) and pr_nodes and isinstance(pr_nodes[0], dict) \
-                        and type(pr_nodes[0].get("number")) is int and not self._foreign(pr_nodes[0]):
+                        and type(pr_nodes[0].get("number")) is int and not self._foreign(pr_nodes[0], here):
                     via = pr_nodes[0]["number"]
                 return IssueClosure(issue=n, kind="commit", sha=closer["oid"].lower(), via_pr=via)
         except ValueError:

@@ -604,4 +604,82 @@ except ProviderError as exc:
     null_state = exc
 h.test_result("a null issue state is a ProviderError, not a closure", null_state is not None, repr(null_state))
 
+
+def gh_renamed(repo_name_with_owner, closer):
+    """A fake graphql answer whose repository reports `repo_name_with_owner` (the name after a rename)."""
+    gh_count["n"] += 1
+    path = TMP / ("gh-answer-%d.json" % gh_count["n"])
+    path.write_text(json.dumps({"data": {"repository": {"nameWithOwner": repo_name_with_owner,
+                                                        "i1": closed_node(closer)}}}))
+    os.environ["FAKE_GH_JSON"] = str(path)
+    return provider.GithubProvider("owner/repo", gh_bin=str(fake_gh)).issue_closures([1]).get(1, "missing")
+
+
+renamed_pr = gh_renamed("new/repo", {"__typename": "PullRequest", "number": 5,
+                                     "repository": {"nameWithOwner": "New/Repo"}})
+h.test_result("after a rename, a PR closer under the new name is kind pr",
+              renamed_pr == provider.IssueClosure(issue=1, kind="pr", pr=5), repr(renamed_pr))
+renamed_other = gh_renamed("new/repo", {"__typename": "PullRequest", "number": 5,
+                                        "repository": {"nameWithOwner": "third/repo"}})
+h.test_result("after a rename, a closer from a third repository is still kind unknown",
+              renamed_other == provider.IssueClosure(issue=1, kind="unknown"), repr(renamed_other))
+
+# a retry skips an issue that was closed before the merge, so a reopened issue is not closed again
+clone_x, origin_x, prov_x = fresh_local("skip")
+ix_a = prov_x.create_issue("SA", "b")
+ix_b = prov_x.create_issue("SB", "b")
+prov_x.close_issue(ix_a)
+head_x = feature(clone_x, "flow/1-skip", "skip.txt", "skip\n")
+pr_x = prov_x.open_pr("flow/1-skip", "main", "Skip", "Closes #%d\nCloses #%d" % (ix_a, ix_b))
+real_write_x = prov_x._write_closer
+
+
+def fail_b(closure):
+    if closure.issue == ix_b:
+        raise ProviderError("disk full (test)")
+    return real_write_x(closure)
+
+
+prov_x._write_closer = fail_b
+try:
+    prov_x.merge_pr(pr_x.number, head_x, "Skip")
+except ProviderError:
+    pass
+del prov_x._write_closer
+issues_x = origin_x / "flow3" / "issues"
+os.remove(str(issues_x / ("%d.closed" % ix_a)))
+state_x = prov_x.pr_state(pr_x.number)
+a_stays_open = not (issues_x / ("%d.closed" % ix_a)).exists()
+no_pr_closer_a = not (issues_x / ("%d.closer.json" % ix_a)).exists()
+b_closed_by_pr = prov_x.issue_closures([ix_b])[ix_b] == provider.IssueClosure(issue=ix_b, kind="pr",
+                                                                              pr=pr_x.number)
+h.test_result("a reopened issue skipped before a failed merge stays open on retry; the other issue is closed",
+              state_x == "merged" and a_stays_open and no_pr_closer_a and b_closed_by_pr,
+              repr((state_x, a_stays_open, no_pr_closer_a, b_closed_by_pr)))
+
+# the record write that marks the PR merged fails: the error says the commits are on base, and a retry records it
+clone_w, origin_w, prov_w = fresh_local("mfail")
+head_w = feature(clone_w, "flow/1-mfail", "mf.txt", "mf\n")
+pr_w = prov_w.open_pr("flow/1-mfail", "main", "MF", "")
+real_save_w = prov_w._save_pr
+
+
+def save_fail_merged(rec):
+    if rec.get("state") == "merged":
+        raise ProviderError("disk full (test)")
+    return real_save_w(rec)
+
+
+prov_w._save_pr = save_fail_merged
+msg_w = None
+try:
+    prov_w.merge_pr(pr_w.number, head_w, "MF")
+except ProviderError as exc:
+    msg_w = str(exc)
+del prov_w._save_pr
+state_w = prov_w.pr_state(pr_w.number)
+h.test_result("a merge whose merged record cannot be written says do not merge again, and a retry records it",
+              msg_w is not None and "do not merge again" in msg_w.lower() and state_w == "merged",
+              repr((msg_w, state_w)))
+
 h.summarize_and_exit()
