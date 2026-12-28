@@ -930,3 +930,10 @@ turns it off; set in `flow.yaml`). The human decisions:
 `main-check --force` runs a sweep by hand. Tower does not yet show the red line; it would need to read
 `mainsweep.red_lines()` (or the inbox's `main_red`). Tower's Merge button passes no `--while-red`, so while red it
 shows flow3's refusal as the command's error; the override is the flow3 command line only.
+
+## Amendment (#1509): repair step, freeze and fix ticket on a red main
+
+**Status:** Proposed (#1509, see ADR-0034). A red sweep now also freezes main for flow3: only the marked fix ticket
+(`main-check --fix-ticket N`) and a `--while-red` merge may merge, and other flows pause as `base-red` when they fail on
+main's failure. A full check that fails at merge is handed to a separate `merge_repair` step instead of stopping the
+flow. The substance is in ADR-0034; the #792 decisions above stand.

@@ -915,6 +915,77 @@ it is. After a merge, the worktree and branch are removed only when they hold no
 otherwise both are kept and the warning names the commits (when the worktree is already gone, only the branch is
 kept).
 
+### When the full check fails at merge: the repair step
+
+When `merge --merge` runs the full check on the exact tree and it fails, the flow does not stop at the gate. It
+hands off to the `merge_repair` step (#1509), which owns all of the repair work. It starts when the full check
+fails at merge and the merge stage has recorded the approved head, what failed, and the output.
+
+What the step does, in order:
+
+1. **Compare with main.** It runs the failing tests on the base commit the branch merges from. A failure that
+   main already has is main's, not the ticket's. When a test file fails on both main and the branch, it also
+   compares the names of the failing tests: a test that fails only on the branch is the ticket's own. If names
+   cannot be read on either side, the file result is used.
+2. **Stop when main is the cause.** If the failure is main's, the flow stops as `base-red` and names the frozen
+   main (see "The freeze on main" below). Main's own failures are never repaired by this step.
+3. **Repair, at most two rounds.** When the failure is the ticket's, the step runs one fixer round at a time, two
+   rounds at most. Between rounds, holds and shutdowns apply as usual.
+4. **Check-file question.** If a repair round would change a file the ticket may not change (a spec-test file or
+   a protected path), flow3 asks you first. Without your yes the flow stops as `protected`. Nothing is merged on
+   that yes.
+5. **Back to the gate.** When the branch is green, or the rounds run out, the flow returns to the merge gate. You
+   must choose merge again: a repair never merges by itself, and the gate shows what the step changed.
+
+The gate screen shows the repair view: the failing files, the comparison with main, how many rounds are left, and
+what each round changed. `status` and the stop screen show the same.
+
+## The freeze on main
+
+A red default branch sweep freezes main (see "The default branch sweep"). Freezing is a rule for every flow in
+the repo, not only for the ticket whose check failed:
+
+- **Who may merge.** Nothing merges while main is red, except the marked fix ticket and a merge you choose with
+  `--while-red`. The fix ticket builds, repairs and merges as normal. Every other flow is paused, and its
+  merge is refused until a green check lifts the freeze.
+- **Marking the fix ticket.** Mark the one ticket you have started to fix main:
+
+  ```
+  python3 -m scripts.flow3 main-check --fix-ticket N     mark ticket N as fixing main's red
+  python3 -m scripts.flow3 main-check --fix-ticket 0     clear the mark
+  ```
+
+  The mark is refused when main is not recorded red. flow3 does not start the fix itself.
+- **`--while-red`.** `merge <issue> --merge --while-red` merges that one ticket anyway. It is journaled as your
+  decision. A merge approved before main turned red is held the same way until you choose it again.
+- **Lifting it.** A green check lifts the freeze: `main-check --force` once main is fixed, or the next sweep that
+  is green. Nothing else lifts it.
+- **Turning it off.** `check.sweep_every: 0` turns the sweep and the freeze off. Nothing is held, even if an old
+  red is still in the state file.
+
+`main-check --status` prints whether main is frozen and which ticket, if any, is marked as fixing it.
+
+### Paused and working worktrees
+
+While main is red, the flows keep their meaning:
+
+- A flow whose fast check fails on a failure main already has is **paused** as `base-red` before any fixer runs.
+  Its steps already running finish; it starts nothing new that would need main's fix.
+- A flow whose work does not hit main's failure keeps **working**, and is not paused.
+- The fix ticket keeps working.
+
+A paused worktree is not fixed or rebased by flow3 while main is red. When main is green, resume each paused flow
+once by hand (`resume <issue>`). Rebasing work that needs main's fix stays with issue #1525.
+
+### A PR merged or closed by hand during a repair
+
+If you merge the PR by hand while the flow is stopped in the repair step, the next resume goes to the merge stage
+and treats the PR as already merged: the worktree and branch are removed only when they hold no commit beyond the
+one merged. Uncommitted repair edits are kept, with a warning. Commits the gate never judged refuse the resume, as
+described under "The merge gate"; `merged-elsewhere` closes the flow as it is.
+
+If you close the PR without merging, the flow does not merge it. Resume shows the stop and its options.
+
 ## Merging alongside the merge queue
 
 flow3, the local merge queue and `/merge-and-cleanup`'s direct route share one merge line per repo. The line is
