@@ -37,7 +37,7 @@ from flow3_implement_common import (  # noqa: E402
 from scripts.flow3 import gitops, heal, questions, runner, spec_weaken  # noqa: E402
 from scripts.flow3.types import CheckRun  # noqa: E402
 from scripts.flow3.types import FlowStop  # noqa: E402
-from scripts.flow3.steps import implement  # noqa: E402
+from scripts.flow3.steps import implement, work  # noqa: E402
 
 
 NEWTIGHT = "def test_old():\n    assert 1 == 1\n    assert 2 == 2\n    assert 3 == 3\n"
@@ -115,6 +115,48 @@ res = implement.run(b.ctx)
 h.test_result("declining keeps the original test and the flow carries on",
               res.kind == "done" and b.read("tests/test_old.py") == OLD
               and b.flow.data("implement")["test_edits"][0]["applied"] is False)
+
+# #1232: typed words apply no edit, even "yes"; the follow-up card asks first.
+def read_words(plan: str, option: str = "", **extra: Any) -> Dict[str, Any]:
+    """The reader's scripted call for a typed answer."""
+    return {"role": "free_text_reader", "output": dict(
+        {"option_id": option, "instruction": plan, "clear": True, "heard": plan, "plan_instead": plan, "pivot": "",
+         "directions": []}, **extra)}
+
+
+b = edit_box("e-words", NEWWEAK, weak)
+implement.run(b.ctx)
+cid = card_of(b)["id"]
+b.script([read_words("Apply the weaker test.", "apply")])
+questions.apply_reply(b.ctx, "%s: yes, release it" % cid)
+res = implement.run(b.ctx)
+card = card_of(b)
+h.test_result("typed 'yes, release it' on an edits card applies no edit and releases no file",
+              res.kind == "needs_human" and b.read("tests/test_old.py") == OLD and work.released_paths(b.flow) == []
+              and not b.flow.data("implement").get("test_edits")
+              and [x["role"] for x in b.launches()] == ["free_text_reader"], "%s %s" % (res, b.flow.data("implement")))
+h.test_result("the edits follow-up offers go_ahead plus the original options",
+              card["id"] == cid + "-words-1" and [o["id"] for o in card["options"]] == ["go_ahead", "apply", "keep"],
+              str(card)[:300])
+b.script([w("unit-u1", "src/a.py")])
+questions.apply_reply(b.ctx, "%s: go_ahead" % card["id"])
+res = implement.run(b.ctx)
+h.test_result("go_ahead on words read as apply then applies the edit",
+              res.kind == "done" and b.read("tests/test_old.py") == NEWWEAK, "%s %s" % (res, labels(b)))
+
+b = edit_box("e-words-plan", NEWWEAK, weak)
+implement.run(b.ctx)
+cid = card_of(b)["id"]
+b.script([read_words("Leave the test and add an alias in the code.")])
+questions.apply_reply(b.ctx, "%s: add an alias instead" % cid)
+implement.run(b.ctx)
+b.script([w("unit-u1", "src/a.py")])
+questions.apply_reply(b.ctx, "%s-words-1: go_ahead" % cid)
+res = implement.run(b.ctx)
+unit = next((x["prompt"] for x in b.launches() if x["label"] == "unit-u1"), "")
+h.test_result("go_ahead on another plan applies no edit and gives the worker the exact words and the plan",
+              res.kind == "done" and b.read("tests/test_old.py") == OLD and "add an alias instead" in unit
+              and "Leave the test and add an alias in the code." in unit, "%s %s" % (res, labels(b)))
 
 # #812: after "keep", a later unit that makes the refused edit is blocked; the kept test ends unchanged.
 plan = mkplan(two=False, edits=EDITS)
@@ -639,6 +681,84 @@ except FlowStop:
     pass
 h.test_result("round 3: the implement repair resume is labelled with the stage name",
               "implement-unit-u1-repair" in labels(b) and "unit-u1-repair" not in labels(b), str(labels(b)))
+
+# -- #1397: the implementer's questions while editing existing tests are cards, not a stop ----------------
+EDIT_Q = dict(question("edit-q1"), question="Should the old assertion stay?",
+              context="tests/test_old.py checks the old return value.")
+b = mkbox("e-asks", mkplan(two=False, edits=EDITS), files={"tests/test_old.py": OLD})
+b.script([{"role": "implementer", "label": "test-edits", "write_files": {},
+           "output": {"status": "needs_answers", "summary": "asking", "questions": [EDIT_Q]}},
+          {"role": "implementer", "label": "edits-answers", "write_files": {"tests/test_old.py": NEWTIGHT},
+           "output": DONE},
+          {"role": "edit_judge", "output": {"edits": [{"file": "tests/test_old.py", "verdict": "keeps_or_tightens",
+                                                       "reason": "adds one"}]}},
+          w("unit-u1", "src/a.py")])
+res = implement.run(b.ctx)
+card = card_of(b) if res.kind == "needs_human" else {}
+h.test_result("#1397: a question while editing existing tests parks on an ordinary card with its options",
+              res.kind == "needs_human" and card.get("id") == "edit-q1"
+              and [o.get("id") for o in card.get("options") or []][:2] == ["a", "b"], "%s %s" % (res.kind, str(card)[:300]))
+h.test_result("#1397: no unit ran before the answer", labels(b) == ["test-edits"], str(labels(b)))
+questions.apply_reply(b.ctx, "edit-q1: b")
+res = implement.run(b.ctx)
+ls = b.launches()
+h.test_result("#1397: on resume the implementer is resumed with the answer, then the edit is judged and units run",
+              res.kind == "done" and labels(b) == ["test-edits", "edits-answers", "edit-judge", "unit-u1"]
+              and b.read("tests/test_old.py") == NEWTIGHT, "%s %s" % (res.kind, labels(b)))
+h.test_result("#1397: the answer itself reaches the resumed implementer",
+              "Name B" in ls[1]["prompt"], ls[1]["prompt"][-600:])
+
+b = mkbox("e-asks-forever", mkplan(two=False, edits=EDITS), files={"tests/test_old.py": OLD})
+asking = {"status": "needs_answers", "summary": "asking", "questions": [EDIT_Q]}
+b.script([{"role": "implementer", "label": "test-edits", "write_files": {}, "output": asking}]
+         + [{"role": "implementer", "label": "edits-answers", "write_files": {}, "output": asking}] * 3)
+rounds = 0
+stop = None
+while stop is None and rounds < 6:
+    try:
+        res = implement.run(b.ctx)
+    except FlowStop as e:
+        stop = e
+        break
+    rounds += 1
+    if res.kind != "needs_human":
+        break
+    questions.apply_reply(b.ctx, "edit-q1: a")
+h.test_result("#1397: an implementer that keeps asking stops after %d rounds and names the open question"
+              % implement.MAX_QUESTION_ROUNDS,
+              stop is not None and stop.cls == "implement" and stop.resumable
+              and "kept asking questions while editing existing tests" in stop.reason
+              and rounds == implement.MAX_QUESTION_ROUNDS, "%s rounds=%d" % (stop, rounds))
+made = len(b.launches())
+res = implement.run(b.ctx)
+card = card_of(b) if res.kind == "needs_human" else {}
+h.test_result("a resume after that stop asks the saved question as a card, with no new agent call",
+              res.kind == "needs_human" and str(card.get("id", "")).startswith("edit-q1")
+              and len(b.launches()) == made, "%s %s %s" % (res.kind, str(card)[:200], labels(b)))
+
+# A resume that stops before it returns keeps the answers: they were already taken from the card.
+b = mkbox("e-answers-kept", mkplan(two=False, edits=EDITS), files={"tests/test_old.py": OLD})
+b.script([{"role": "implementer", "label": "test-edits", "write_files": {},
+           "output": {"status": "needs_answers", "summary": "asking", "questions": [EDIT_Q]}},
+          {"role": "implementer", "label": "edits-answers", "write_files": {}, "mode": "api_error"}])
+implement.run(b.ctx)
+questions.apply_reply(b.ctx, "edit-q1: b")
+stop = None
+try:
+    implement.run(b.ctx)
+except FlowStop as e:
+    stop = e
+b.script([{"role": "implementer", "label": "edits-answers", "write_files": {"tests/test_old.py": NEWTIGHT},
+           "output": DONE},
+          {"role": "edit_judge", "output": {"edits": [{"file": "tests/test_old.py", "verdict": "keeps_or_tightens",
+                                                       "reason": "adds one"}]}},
+          w("unit-u1", "src/a.py")])
+res = implement.run(b.ctx)
+again = next((x["prompt"] for x in b.launches() if x.get("label") == "edits-answers"), "")
+h.test_result("answers to edit questions survive a stopped resume and reach the next one",
+              stop is not None and res.kind == "done" and "Name B" in again
+              and "answers" not in (b.flow.data("implement").get("edit_questions") or {}),
+              "%s %s %s" % (stop, res.kind, again[-300:]))
 
 if __name__ == "__main__":
     heal._sleep, runner._sleep = _REAL_SLEEPS

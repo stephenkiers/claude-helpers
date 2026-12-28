@@ -1,8 +1,16 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { OrchestratorNotice } from "../components/OrchestratorNotice";
+import { OtherNeedsYou } from "../components/OtherNeedsYou";
 import { SearchBox } from "../components/SearchBox";
+import { SetAsideList } from "../components/SetAsideList";
 import { TicketRow } from "../components/TicketRow";
-import { type Drafts, isPicked } from "../drafts";
 import { groupByEpic } from "../epicGroups";
 import {
   keyOf,
@@ -12,38 +20,81 @@ import {
   useJumpOnActiveChange,
   useSetAside,
 } from "../focus";
-import { insertAtRank, useInFlight } from "../inflight";
+import { useInFlight } from "../inflight";
+import { needKey } from "../needsRule";
 import { PRIORITY_URGENT } from "../priority";
 import { matchesQuery, type SearchFields } from "../search";
-import type { NeedsEntry, Snapshot } from "../types";
+import { ticketIndex, ticketKey } from "../ticketRef";
+import { ENTRY_STATUS, needsYouKind } from "../ticketStatus";
+import type {
+  NeedsEntry,
+  Receipt,
+  Snapshot,
+  TicketRow as TicketRowData,
+} from "../types";
 
 function visible(snapshot: Snapshot, e: NeedsEntry): boolean {
   // A hidden repo is never shown, stops and priority 100 included (#1130).
   return snapshot.view.repos[e.repo]?.shown !== false;
 }
 
-function hasDraft(key: string): boolean {
-  try {
-    const saved = localStorage.getItem(`tower:drafts:${key}`);
-    // Words already sent are kept on screen but are not unsent work.
-    const drafts: Drafts = JSON.parse(saved ?? "{}");
-    return Object.values(drafts).some(isPicked);
-  } catch {
-    return false;
+/** Live ticket rows that need a human, in shown repos, with no entry in needs.entries and not on screen. */
+function otherTickets(
+  snapshot: Snapshot,
+  taken: ReadonlySet<string>,
+): { repo: string; row: TicketRowData }[] {
+  if (snapshot.needs.entries === undefined) return [];
+  const out: { repo: string; row: TicketRowData }[] = [];
+  for (const [repo, rows] of Object.entries(snapshot.tickets ?? {})) {
+    if (snapshot.view.repos[repo]?.shown === false) continue;
+    for (const row of rows) {
+      if ((row.registry_state ?? row.state) === "removed") continue;
+      if (row.needs_you !== true) continue;
+      if (taken.has(keyOf({ repo, issue: row.issue }))) continue;
+      out.push({ repo, row });
+    }
   }
+  return out;
 }
+
+function otherFields(repo: string, row: TicketRowData): SearchFields {
+  // The same words the entry rows use (kind:question, status:stopped ...), so the search means one thing.
+  const needs = needsYouKind(row);
+  const kind = needs ? needKey(needs) : null;
+  return {
+    issue: row.issue,
+    title: row.title,
+    stage: row.stage ?? "",
+    repo,
+    epic: row.epic ?? null,
+    kind,
+    status: kind && kind !== "information" ? entryStatus(kind) : null,
+    reason: null,
+  };
+}
+
+/** The one ticket the reader is on: it keeps its place in the list while everything else re-sorts. */
+interface Selected {
+  key: string;
+  /** Its position in the list when it was selected. */
+  index: number;
+}
+
+/** Outlives the page's route, so Board and back keeps the selection; a browser refresh clears it. */
+const remembered = new WeakMap<
+  object,
+  { selected: Selected; entry: NeedsEntry }
+>();
 
 function worktreeOf(snapshot: Snapshot, e: NeedsEntry): string | null {
   const rows = snapshot.flows[e.repo] ?? [];
   return rows.find((r) => r.name === e.flow)?.worktree ?? null;
 }
 
-// The flow statuses the Board search uses, so `status:` means the same on both pages.
-const STATUS_OF: Record<NeedsEntry["kind"], string> = {
-  question: "waiting_human",
-  merge_gate: "merge_gate",
-  stop: "stopped",
-};
+/** The `status:` word of an entry kind; a ticket on its human steps is a waiting_human flow. */
+function entryStatus(kind: NeedsEntry["kind"]): string {
+  return kind === "human_steps" ? "waiting_human" : ENTRY_STATUS[kind];
+}
 
 function needsFields(e: NeedsEntry): SearchFields {
   return {
@@ -53,7 +104,7 @@ function needsFields(e: NeedsEntry): SearchFields {
     repo: e.repo,
     epic: e.epic ?? null,
     kind: e.kind,
-    status: STATUS_OF[e.kind],
+    status: entryStatus(e.kind),
     reason: e.reason,
   };
 }
@@ -65,7 +116,7 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   const [byEpic, setByEpic] = useState(false);
 
   // Every waiting ticket is a row: the full list when the server sends it, else the top tickets.
-  // "Left the snapshot" (read-only until Re-sort) is judged against this unfiltered list; the repo filter
+  // "Left the snapshot" (read-only) is judged against this unfiltered list; the repo filter
   // (visible) is applied only when building `listed`, so hiding a repo hides its rows instead of
   // turning them into false "No longer waiting here" rows.
   const serverList = snapshot.needs.entries ?? snapshot.needs.top;
@@ -74,25 +125,26 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   const serverShown = serverList.filter((e) => visible(snapshot, e));
   const serverShownKeys = serverShown.map(keyOf);
 
-  // Sticky order: rows on screen keep their place; new rows append in server order. Re-sort adopts the server order.
-  // A ticket you sent something for that left and came back is inserted at its server rank instead.
-  // New keys are added during render (adjust-state-while-rendering), not in an effect, so a refetch never
-  // paints a frame with the stale order.
-  const [storedOrder, setStoredOrder] = useState<string[]>(() => serverKeys);
-  const returning = useRef<Set<string>>(new Set());
-  const fresh = serverKeys.filter((k) => !storedOrder.includes(k));
-  let order = storedOrder;
-  for (const k of fresh) {
-    order = returning.current.has(k)
-      ? insertAtRank(order, k, serverKeys)
-      : [...order, k];
-  }
-  if (fresh.length > 0) setStoredOrder(order);
-  // The last entry seen per key, so a row that left the snapshot stays in place (read-only) until Re-sort.
-  // Written during render on purpose: each write stores the current props' entry under its own key, so it is
-  // idempotent and a StrictMode double render writes the same values. Keep any write added here idempotent.
+  // The list follows the server's ranking live. The only thing held still is the selected ticket.
+  const client = useQueryClient();
+  const [selected, setSelected] = useState<Selected | null>(
+    () => remembered.get(client)?.selected ?? null,
+  );
+  // The last entry seen per key, so the selected ticket (or one whose command is on its way) can still be drawn
+  // after it leaves the snapshot. Written during render on purpose: each write stores the current props' entry
+  // under its own key, so it is idempotent and a StrictMode double render writes the same values.
   const lastSeen = useRef<Map<string, NeedsEntry>>(new Map());
+  const kept = remembered.get(client);
+  if (kept && !lastSeen.current.has(kept.selected.key)) {
+    lastSeen.current.set(kept.selected.key, kept.entry);
+  }
   for (const entry of serverList) lastSeen.current.set(keyOf(entry), entry);
+  // Only the selected ticket is remembered once it leaves the snapshot.
+  for (const key of lastSeen.current.keys()) {
+    if (!serverSet.has(key) && key !== selected?.key) {
+      lastSeen.current.delete(key);
+    }
+  }
   // Rows the reader opened by hand. The active ticket is open too (see focus.ts); a row collapsed by hand is
   // set aside, so the next ticket becomes the active one.
   const [openByHand, setOpenByHand] = useState<ReadonlySet<string>>(new Set());
@@ -102,45 +154,25 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   // Tickets with a command on its way. Their rows stay mounted but hidden, so a failure brings back the
   // typed text and the error.
   const flights = useInFlight(snapshot, lastSeen.current);
-  // What the human has put into a row: a row they are using is kept, greyed, when it leaves the list.
-  const typed = useRef<Set<string>>(new Set());
-  const opened = useRef<Set<string>>(new Set());
-  const wasSent = useRef<Set<string>>(new Set());
+  const receipts = useRef<Map<string, Receipt>>(new Map());
+  const keepReceipt = useCallback((key: string, receipt?: Receipt) => {
+    if (receipt) receipts.current.set(key, receipt);
+    else receipts.current.delete(key);
+  }, []);
 
-  useLayoutEffect(() => {
-    const drop: string[] = [];
-    const rerank: string[] = [];
-    for (const key of order) {
-      const flight = flights.get(key);
-      const live = serverSet.has(key);
-      if (live) returning.current.delete(key);
-      if (flight) wasSent.current.add(key);
-      const sent = wasSent.current.has(key);
-      if (!live) {
-        const using =
-          typed.current.has(key) ||
-          (opened.current.has(key) && openByHand.has(key)) ||
-          hasDraft(key);
-        if (sent || !using) drop.push(key);
-      } else if (sent && !flight) {
-        wasSent.current.delete(key);
-        if (flights.changed(key)) {
-          typed.current.delete(key);
-          rerank.push(key);
-        }
-      }
-    }
-    if (drop.length === 0 && rerank.length === 0) return;
-    for (const key of drop) {
-      if (wasSent.current.delete(key)) returning.current.add(key);
-      lastSeen.current.delete(key);
-      typed.current.delete(key);
-      opened.current.delete(key);
-    }
-    let next = order.filter((k) => !drop.includes(k));
-    for (const key of rerank) next = insertAtRank(next, key, serverKeys);
-    setStoredOrder(next);
-  });
+  const selectedEntry = selected && lastSeen.current.get(selected.key);
+  const held =
+    selected &&
+    selectedEntry &&
+    !flights.has(selected.key) &&
+    visible(snapshot, selectedEntry)
+      ? selected
+      : null;
+  const order = serverShownKeys.filter(
+    (k) => k !== held?.key && !flights.has(k),
+  );
+  if (held) order.splice(held.index, 0, held.key);
+  order.push(...flights.keys());
 
   const listed = order.flatMap((key) => {
     const entry = lastSeen.current.get(key);
@@ -149,13 +181,49 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   });
   const waiting = listed.filter((d) => !flights.has(d.key));
 
-  const matching = listed.filter(({ entry }) =>
-    matchesQuery(needsFields(entry), query),
-  );
-  const shown = matching.filter((d) => !flights.has(d.key));
+  const chosen = useRef<string | undefined>(undefined);
+  // With nothing selected, the highest ticket not set aside takes the place. A sent ticket stays open, so a
+  // refused send still shows its error when the row comes back.
+  const next = held ? undefined : pickActive(waiting, aside.isAside);
+  const current =
+    held ?? (next && { key: next.key, index: order.indexOf(next.key) });
+  if (!held && (current?.key ?? null) !== (selected?.key ?? null)) {
+    if (selected && flights.has(selected.key)) {
+      setOpenByHand((prev) => new Set(prev).add(selected.key));
+    }
+    chosen.current = undefined;
+    setSelected(current ?? null);
+  }
+  const active = current?.key;
+  const activeRow = waiting.find((d) => d.key === active);
 
-  const activeRow = pickActive(waiting, aside.isAside);
-  const active = activeRow?.key;
+  useEffect(() => {
+    const entry = selected && lastSeen.current.get(selected.key);
+    if (selected && entry) remembered.set(client, { selected, entry });
+    else remembered.delete(client);
+  });
+
+  // Re-ordering rows can move the one holding the cursor, which blurs it; give the focus back.
+  const focused = document.activeElement;
+  useLayoutEffect(() => {
+    if (
+      focused instanceof HTMLElement &&
+      focused !== document.body &&
+      focused.isConnected &&
+      document.activeElement === document.body
+    ) {
+      focused.focus({ preventScroll: true });
+    }
+  });
+
+  // The reader chose this ticket: it stays where it is. The one they were on stays open, so nothing shifts.
+  const select = (key: string) => {
+    if (key === active || !serverSet.has(key)) return;
+    chosen.current = key;
+    if (active) setOpenByHand((prev) => new Set(prev).add(active));
+    setSelected({ key, index: order.indexOf(key) });
+  };
+
   const isExpanded = (key: string) => key === active || openByHand.has(key);
   useJumpOnActiveChange(
     activeRow
@@ -165,23 +233,23 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
         }
       : undefined,
     jump,
+    chosen.current,
   );
 
-  // Changed rows: every listed row that left the snapshot, plus every listed live row whose index differs
-  // from its index in the server's (filtered) order. The count is positional (the plan's "keys whose position
-  // differs"), so one new ticket the server ranks first, which appends at the bottom, shifts and counts every row.
-  // Rows hidden by the repo filter or in flight are not counted.
-  const present = waiting.filter((d) => !d.readOnly).map((d) => d.key);
-  const ranked = serverShownKeys.filter((k) => !flights.has(k));
-  const moved = present.filter((k, i) => ranked[i] !== k).length;
-  const vanished = waiting.length - present.length;
-  const changed = moved + vanished;
-  const hasChanges = changed > 0;
+  const matching = listed.filter(({ entry }) =>
+    matchesQuery(needsFields(entry), query),
+  );
+  const shown = matching.filter((d) => !flights.has(d.key));
 
   // Count urgent entries that are hidden by the search
+  // Urgent is the effective priority, as the row's badge and Urgent tag show it.
+  const index = ticketIndex(snapshot);
+  const effectiveOf = (entry: NeedsEntry) =>
+    index.get(ticketKey(entry.repo, entry.issue))?.priority_reason?.effective ??
+    entry.priority;
   const urgentHidden = waiting.filter(
     ({ entry }) =>
-      entry.priority >= PRIORITY_URGENT &&
+      effectiveOf(entry) >= PRIORITY_URGENT &&
       !matchesQuery(needsFields(entry), query),
   ).length;
 
@@ -193,11 +261,33 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
     (d) => flights.has(d.key) || matching.includes(d),
   );
 
+  // Tickets that need a human but have no entry: not in needs.entries, on screen, in flight, or set aside
+  // (finished, or waiting on another ticket).
+  const taken = new Set<string>([
+    ...serverKeys,
+    ...(snapshot.needs.finished ?? []).map(keyOf),
+    ...(snapshot.needs.waiting ?? []).map(keyOf),
+    ...listed.map((d) => d.key),
+    ...flights.keys(),
+  ]);
+  const others = otherTickets(snapshot, taken);
+  // Filtered by the search, but not counted in the search totals.
+  const othersShown = others.filter(({ repo, row }) =>
+    matchesQuery(otherFields(repo, row), query),
+  );
+
   const row = ({ key, entry, readOnly }: (typeof matching)[number]) => (
     <div
       key={key}
       hidden={flights.has(key)}
-      onInputCapture={() => typed.current.add(key)}
+      data-selected={key === active || undefined}
+      className={key === active ? "rounded-lg ring-2 ring-blue-500" : ""}
+      onInputCapture={() => select(key)}
+      onClickCapture={(e) => {
+        // Only the ticket's body selects. The header's button decides for itself (onToggle), and changing a
+        // priority or following a link up there is not working on the ticket.
+        if ((e.target as Element).closest("section")) select(key);
+      }}
     >
       <TicketRow
         entry={entry}
@@ -206,7 +296,6 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
         expanded={isExpanded(key)}
         setAside={aside.isAside(entry) && !isExpanded(key)}
         onToggle={() => {
-          opened.current.add(key);
           const opening = !isExpanded(key);
           setOpenByHand((prev) => {
             const next = new Set(prev);
@@ -215,15 +304,19 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
             return next;
           });
           if (opening) {
+            select(key);
             aside.release(key);
             jump(ticketDomId(entry.repo, entry.issue));
           } else {
             aside.setAside(entry);
+            if (key === active) setSelected(null);
           }
         }}
         color={snapshot.repo_meta?.[entry.repo]?.color ?? null}
         issueUrlBase={snapshot.repo_meta?.[entry.repo]?.issue_url_base ?? null}
         readOnly={readOnly}
+        keptReceipt={receipts.current.get(key)}
+        onReceipt={(receipt) => keepReceipt(key, receipt)}
       />
     </div>
   );
@@ -252,22 +345,8 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
         />
         Group by epic
       </label>
-      {waiting.length === 0 && !isSearching && (
+      {waiting.length === 0 && others.length === 0 && !isSearching && (
         <p className="text-slate-500">Nothing is waiting on you.</p>
-      )}
-      {hasChanges && (
-        <button
-          type="button"
-          className="rounded border border-slate-300 px-3 py-1 text-sm"
-          onClick={() => {
-            for (const k of order) {
-              if (!serverSet.has(k)) lastSeen.current.delete(k);
-            }
-            setStoredOrder(serverKeys);
-          }}
-        >
-          Re-sort ({changed} changed)
-        </button>
       )}
       {byEpic
         ? groupByEpic(matchingOrSent, (d) => d.entry.epic).flatMap(
@@ -284,6 +363,21 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
             ],
           )
         : matchingOrSent.map(row)}
+      <OtherNeedsYou tickets={othersShown} />
+      <SetAsideList
+        snapshot={snapshot}
+        entries={snapshot.needs.finished}
+        title="Finished"
+        testId="needs-finished"
+        putAway
+      />
+      <SetAsideList
+        snapshot={snapshot}
+        entries={snapshot.needs.waiting}
+        title="Waiting on another ticket"
+        testId="needs-waiting"
+        putAway
+      />
       {flights.size > 0 && (
         <section aria-label="In progress" className="text-sm text-slate-600">
           <h2 className="text-xs font-semibold uppercase text-slate-500">

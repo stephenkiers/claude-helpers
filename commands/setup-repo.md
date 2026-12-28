@@ -80,24 +80,21 @@ esac
    ```bash
    set -euo pipefail
 
-   # Read repos root from env, preferences.yaml, or default
-   REPOS_ROOT="${CLAUDE_REPOS_ROOT:-}"
-   if [ -z "$REPOS_ROOT" ] && [ -f "$HOME/.claude/preferences.yaml" ]; then
-     # First `repos_root:` line; strip an inline comment, surrounding quotes, and stray whitespace.
-     # `grep -m1 … || true` keeps a no-match from tripping `set -e`/`pipefail`.
-     line=$(grep -m1 '^repos_root:' "$HOME/.claude/preferences.yaml" 2>/dev/null || true)
-     REPOS_ROOT=$(printf '%s\n' "$line" | sed -e 's/^repos_root:[[:space:]]*//' \
-       -e 's/[[:space:]][[:space:]]*#.*$//' -e 's/[[:space:]]*$//' \
-       -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/")
-   fi
-   REPOS_ROOT="${REPOS_ROOT:-$HOME/Repositories}"
-   REPOS_ROOT="${REPOS_ROOT/#\~/$HOME}"   # expand a leading ~ (bare or ~/…) to $HOME
+   # The linked helper owns the repos-root rule (env, preferences.yaml, default), so this step and
+   # install.sh can never disagree about where repos live.
+   [ -f "$HOME/.claude/scripts/workflow/spotlight.py" ] || {
+     echo "error: spotlight.py is not linked into ~/.claude; run /setup-local (or ./install.sh) in claude-helpers, then re-run /setup-repo" >&2
+     exit 1
+   }
+   REPOS_ROOT=$(python3 "$HOME/.claude/scripts/workflow/spotlight.py" root)
 
    REPO_DIR="${REPOS_ROOT}/${REPO_NAME}"
    ```
 
    If `${REPO_DIR}/worktrees` already exists and is non-empty, this repo is likely already set up —
-   report the existing path and ask before touching it rather than cloning over it.
+   report the existing path and ask before touching it rather than cloning over it. A `worktrees/`
+   holding only `.metadata_never_index` (left by step 4 when an earlier clone failed) counts as empty:
+   carry on without asking.
 
    The `REPOS_ROOT` defaults to `~/Repositories` but is configurable via the `CLAUDE_REPOS_ROOT`
    environment variable or the `repos_root:` entry in `~/.claude/preferences.yaml`.
@@ -127,8 +124,13 @@ esac
 
    DEST="${REPO_DIR}/worktrees/${DEFAULT_BRANCH}"
    mkdir -p "${REPO_DIR}/worktrees"
+   # Before the clone, so Spotlight never indexes it. Step 2 already checked the helper is linked.
+   python3 "$HOME/.claude/scripts/workflow/spotlight.py" ensure --parent "${REPO_DIR}/worktrees"
    git clone -- "$REMOTE" "$DEST"
    ```
+
+   The empty `.metadata_never_index` file keeps Spotlight out of every worktree under this folder;
+   `./install.sh` backfills it for repos set up another way.
 
 4a. **Before creating `.claude/project.yaml` in the new project**, add it to `.gitignore` first so it doesn't accidentally get tracked. If it's already tracked, run `git rm --cached .claude/project.yaml` before ignoring it. See `~/.claude/reviewers/README.md` for the full context.
 
@@ -336,7 +338,8 @@ The template below is printed at column 0, so its `### direnv` line renders as a
 | Remote starts with `-` or is empty after parsing | Reject it as unsafe; ask for a valid remote. |
 | `REPO_NAME` contains unsafe chars (empty, `.`, `..`, `/`, or `..*`) | Reject it; ask for a valid remote. |
 | `git ls-remote` fails | Stop; surface the error (likely wrong remote or need `gh auth status`). Do not clone. |
-| `${REPO_DIR}/worktrees` already exists and non-empty | Report the existing path; ask before cloning again. |
+| `${REPO_DIR}/worktrees` already exists and non-empty (ignoring `.metadata_never_index`) | Report the existing path; ask before cloning again. |
+| `spotlight.py` not linked, or the Spotlight marker cannot be written | Stop before the clone; show the error. Not linked: run `/setup-local` in claude-helpers, then re-run. |
 | `git clone` fails | Surface git's error verbatim; leave any partial `worktrees/<branch>` for the user to inspect or remove. |
 | Unsafe `DEFAULT_BRANCH` in direnv step 5a (empty, outside `A-Za-z0-9._/-`, contains `..`, or starts with `-`) | Skip direnv visibly (`direnv: skipped (unsafe branch name ...)`); the clone stands; write nothing. |
 | direnv missing and `brew` missing | Print the install link (`https://direnv.net/docs/installation.html`); still write `.envrc`; hand-off says it is inactive until direnv is installed and hooked. |

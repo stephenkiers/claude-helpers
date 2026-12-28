@@ -4,12 +4,13 @@ output paths, and the stop screen. Everything here is written by the driver, nev
 """
 
 import dataclasses
+import hashlib
 import json
 import re
 import shlex
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from scripts.flow3 import consensus, gitops
 from scripts.flow3.state import FlowDir
@@ -44,7 +45,8 @@ def journal(flow: FlowDir, text: str) -> None:
 
 # -- human answers ---------------------------------------------------------------------------
 
-HUMAN_ANSWER_VIA = ("reply", "resume", "release", "commit_resume", "merge", "send_back")
+HUMAN_ANSWER_VIA = ("reply", "resume", "release", "commit_resume", "merge", "send_back", "run_anyway",
+                    "signoff")
 
 
 def human_answer(flow: FlowDir, via: str) -> None:
@@ -64,13 +66,18 @@ def human_answer(flow: FlowDir, via: str) -> None:
 # -- step records ----------------------------------------------------------------------------
 
 FOLLOWUP_ALERT = "followup_alert"
-_ALERT_HOW = {"filed": "filed", "matched": "already tracked", "likely": "likely already tracked", "failed": "NOT FILED"}
+_ALERT_HOW = {"filed": "filed", "matched": "already tracked", "likely": "likely already tracked", "failed": "NOT FILED",
+              "pending": "waiting for your yes, not filed yet", "declined": "you chose to leave it"}
 
 
 def followup_alerts(events: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The `followup_alert` events of one flow (#1117): a high or critical review finding filed as a follow-up issue,
-    matched to an open one, or that could not be filed."""
-    return [ev for ev in events if ev.get("kind") == FOLLOWUP_ALERT]
+    matched to an open one, waiting for a yes (#1290), or that could not be filed. Once a waiting one is settled only
+    its outcome is listed, and nothing when the finding was fixed after all."""
+    alerts = [ev for ev in events if ev.get("kind") == FOLLOWUP_ALERT]
+    last = {str(ev.get("finding")): n for n, ev in enumerate(alerts)}
+    return [ev for n, ev in enumerate(alerts) if ev.get("how") != "dropped"
+            and (ev.get("how") != "pending" or last[str(ev.get("finding"))] == n)]
 
 
 def alert_line(flow_issue: Any, flow_name: str, ev: Dict[str, Any]) -> str:
@@ -110,6 +117,116 @@ def save_interpretation(flow: FlowDir, human_rel: str, interpretation: Dict[str,
     src = flow.path / human_rel
     target = src.with_name(src.stem + ".interpretation.json")
     atomic_write_text(target, json.dumps(interpretation, indent=2, sort_keys=True) + "\n")
+
+
+def read_interpretation(flow: FlowDir, human_rel: str) -> Dict[str, Any]:
+    """The interpretation saved beside a reply; {} when there is none or it cannot be read."""
+    src = flow.path / human_rel
+    try:
+        doc = json.loads(src.with_name(src.stem + ".interpretation.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+# -- free-text telemetry ---------------------------------------------------------------------
+
+FREE_TEXT_FILE = "free_text_answers.jsonl"
+# The outcomes a free-text answer can have; `read_as:<option>` is the one that carries a value.
+FREE_TEXT_OUTCOMES = ("sent_back", "followup", "fact_provided", "context_only", "unplaced", "reposed")
+_READ_AS = "read_as:"
+
+
+def read_free_text_rows(flow: FlowDir) -> List[Dict[str, Any]]:
+    """
+    Every row of free_text_answers.jsonl, oldest first; [] when nothing was typed. A row's `kind` is `answer` or
+    `outcome`, and the two are joined by `key`. A line that is not a JSON object (a torn write) is skipped.
+    """
+    try:
+        text = (flow.path / FREE_TEXT_FILE).read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return []
+    rows: List[Dict[str, Any]] = []
+    for line in text.splitlines():
+        try:
+            doc = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(doc, dict):
+            rows.append(doc)
+    return rows
+
+
+def _append_free_text(flow: FlowDir, doc: Dict[str, Any]) -> None:
+    """Append `doc` unless a row of the same kind and key is on file. Checked and written under the flow lock."""
+    with flow._locked():
+        if any(r.get("kind") == doc["kind"] and r.get("key") == doc["key"] for r in read_free_text_rows(flow)):
+            return
+        _append(flow.path / FREE_TEXT_FILE, json.dumps(doc, sort_keys=True) + "\n")
+
+
+def note_free_text(flow: FlowDir, row: Dict[str, Any]) -> str:
+    """
+    Keep one typed or dictated answer for analysis. `row` carries stage, batch, question_id ('' when no card was
+    meant), entry (`own` for `<id>: words`, `split` for words the voice call took out of a reply), text, human (the
+    saved reply file), and optionally reading (structured data, stored as given), confidence, and note (why the
+    words could not be placed). Returns the row's key, a hash of batch, question_id and text; a second call for the
+    same key appends nothing.
+    """
+    batch, qid, text = (str(row.get(k) or "") for k in ("batch", "question_id", "text"))
+    key = hashlib.sha256(json.dumps([batch, qid, text]).encode("utf-8")).hexdigest()[:16]
+    _append_free_text(flow, {
+        "kind": "answer", "key": key, "ts": _now().isoformat(), "stage": str(row.get("stage") or ""),
+        "batch": batch, "question_id": qid, "entry": str(row.get("entry") or ""), "text": text,
+        "human": str(row.get("human") or ""), "reading": row.get("reading") or None,
+        "confidence": row.get("confidence") or None, "note": str(row.get("note") or "")})
+    return key
+
+
+def note_free_text_outcome(flow: FlowDir, key: str, outcome: str,
+                           reading: Optional[Mapping[str, Any]] = None) -> None:
+    """
+    Append what became of a kept answer: `read_as:<option>` or one of FREE_TEXT_OUTCOMES (ValueError otherwise).
+    `reading` is what a later model call made of the words; the answer's own row was written before it.
+    Only the first outcome for a key is written.
+    """
+    if outcome not in FREE_TEXT_OUTCOMES and not (outcome.startswith(_READ_AS) and outcome != _READ_AS):
+        raise ValueError("unknown free-text outcome %r" % outcome)
+    doc: Dict[str, Any] = {"kind": "outcome", "key": key, "ts": _now().isoformat(), "outcome": outcome}
+    if reading is not None:
+        doc["reading"] = dict(reading)
+    _append_free_text(flow, doc)
+
+
+# -- human steps ----------------------------------------------------------------------------
+
+def human_steps_section(flow: FlowDir) -> str:
+    """The human-steps part of the audit record: each step's text, status, time, drop reason and who finished it
+    (via). A pasted result is never written here; it stays in the flow's own store. '' when there are no steps."""
+    from scripts.flow3 import human_steps  # lazy: human_steps loads the flow store, which this module need not
+    try:
+        steps = human_steps.load(flow).steps
+    except human_steps.StepError:
+        return ""
+    if not steps:
+        return ""
+    lines = ["## Human steps", ""]
+    for step in steps:
+        bits: List[str] = [step.status]
+        if step.at:
+            bits.append(step.at)
+        if step.via:
+            bits.append("via %s" % step.via)
+        if step.status == "dropped" and step.reason:
+            bits.append("dropped: %s" % step.reason)
+        lines.append("- %s (%s)" % (step.text, ", ".join(bits)))
+    return "\n".join(lines) + "\n"
+
+
+def human_steps_sections(flow: FlowDir) -> List[Tuple[str, str]]:
+    """human_steps_section as write_step_record sections (it writes the heading itself); [] when no steps."""
+    text = human_steps_section(flow)
+    return [("Human steps", text.split("\n", 2)[2].rstrip("\n"))] if text else []
 
 
 # -- decisions -------------------------------------------------------------------------------
@@ -181,6 +298,19 @@ def write_stop(flow: FlowDir, stop: StopInfo) -> None:
     atomic_write_text(flow.path / "stop.json", json.dumps(dataclasses.asdict(stop), indent=2, sort_keys=True) + "\n")
 
 
+def attach_stop_card(flow: FlowDir, stop: StopInfo, card: Mapping[str, Any]) -> bool:
+    """Add a card's `headline`, `actions` and `card` to the stop on disk (see stop_card.py for the shape).
+
+    False, with nothing written, when the file is missing or holds another stop. `write_stop` replaces the whole
+    file, so the next stop drops the card."""
+    raw = read_stop(flow)
+    if raw is None or any(raw.get(k) != getattr(stop, k) for k in ("cls", "reason", "stage")):
+        return False
+    raw.update({k: card[k] for k in ("headline", "actions", "card")})
+    atomic_write_text(flow.path / "stop.json", json.dumps(raw, indent=2, sort_keys=True) + "\n")
+    return True
+
+
 def read_stop(flow: FlowDir) -> Optional[Dict[str, Any]]:
     return read_json_object(flow.path / "stop.json")
 
@@ -217,6 +347,32 @@ def head_moved_since(flow: FlowDir, since: Optional[datetime]) -> bool:
         return False
     committed = parse_ts(out)
     return committed is not None and committed > since
+
+
+_SHA_RE = re.compile(r"[0-9a-f]{7,64}")
+
+
+def commits_since_stop(flow: FlowDir, stop: Dict[str, Any], since: Optional[datetime]) -> Optional[int]:
+    """How many commits the flow's worktree HEAD has that the stop did not (#1395), or None when unknown.
+    Counts the commits after the HEAD recorded in stop.json (`head`); when that is missing or no longer
+    reachable, counts the commits made after `since` (the stop time) instead. Read-only: never fetches."""
+    wt = str(stop.get("worktree") or flow.get("worktree") or "")
+    if not wt or not Path(wt).is_dir():
+        return None
+    head = str(stop.get("head") or "")
+    if _SHA_RE.fullmatch(head):
+        try:
+            out = gitops.git(["rev-list", "--count", "%s..HEAD" % head], Path(wt), check=True)
+            return int(out)
+        except (gitops.GitError, OSError, ValueError):
+            pass  # an unknown or unreachable head: fall back to the stop time
+    if since is None:
+        return None
+    try:
+        out = gitops.git(["rev-list", "--count", "--since=%s" % since.isoformat(), "HEAD"], Path(wt), check=True)
+        return int(out)
+    except (gitops.GitError, OSError, ValueError):
+        return None
 
 
 def uncommitted(worktree: str) -> List[str]:
@@ -364,6 +520,55 @@ def protected_dirty(flow: FlowDir, files: Sequence[str]) -> List[str]:
     ]
 
 
+def not_fit_view(flow: FlowDir) -> Optional[Dict[str, Any]]:
+    """What a "not for flow3" stop or row shows: the stored check record, reduced to plain values. The copy prompt
+    is built in code from the repo and issue number only (suitability.copy_prompt), never from model or ticket
+    text. looks_like and suggestion are None when the ticket was declined. None when the flow was never checked."""
+    from scripts.flow3 import suitability  # lazy: suitability loads the model layer, which loads this module's peers
+    rec = suitability.read(flow)
+    if rec is None:
+        return None
+    state = str(rec.get("state") or "")
+    kind = rec.get("ticket_kind") if rec.get("ticket_kind") in suitability.NOT_FIT_KINDS else None
+    shown = kind if state != "declined" else None
+    return {
+        "state": state,
+        "verdict": rec.get("verdict"),
+        "ticket_kind": rec.get("ticket_kind"),
+        "looks_like": suitability.LOOKS_LIKE.get(shown) if shown else None,
+        "reason": suitability.clean_text(str(rec.get("reason") or ""), suitability.REASON_MAX),
+        "suggestion": suitability.SUGGESTION.get(shown) if shown else None,
+        "copy_prompt": suitability.copy_prompt(kind, str(flow.get("repo") or ""), int(flow.get("issue") or 0)),
+        "text_sha": str(rec.get("text_sha") or ""),
+    }
+
+
+def _issue_of(flow: FlowDir) -> int:
+    try:
+        return int(flow.get("issue") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def not_fit_lines(view: Optional[Mapping[str, Any]], issue: int, driver: str) -> List[str]:
+    """The lines a "not for flow3" stop shows in place of a resume command: what it looks like, why, what to try
+    instead, the run-anyway and remove commands, and how to check an edited ticket again. Plain text only."""
+    view = view or {}
+    lines: List[str] = []
+    if view.get("looks_like"):
+        lines.append("Looks like: %s" % view["looks_like"])
+    lines.append("Why: %s" % (view.get("reason") or "no reason recorded"))
+    if view.get("state") == "declined":
+        lines.append("You chose not to build this.")
+    elif view.get("suggestion"):
+        lines.append("Try instead: %s" % view["suggestion"])
+    lines.append("Run anyway: %s run-anyway %d" % (driver, issue))
+    lines.append("Remove from queue: %s remove %d" % (driver, issue))
+    lines.append("")
+    lines.append("Edited the ticket? Run `%s run %d` to check it again." % (driver, issue))
+    return lines
+
+
 def stop_screen(flow: FlowDir) -> str:
     """One screen for a stop: class, what failed, where, evidence, what was tried, how to resume."""
     stop = read_stop(flow)
@@ -381,6 +586,7 @@ def stop_screen(flow: FlowDir) -> str:
     # An unfinished merge, rebase or conflict refuses every resume, so the resume command goes in the Git line instead.
     busy = git_in_progress(flow)
     resume_cmd = str(stop.get("resume_command", "") or "")
+    not_fit = stop.get("cls") == "not_fit"
     blocked = stop.get("blocked")
     if isinstance(blocked, dict):
         needs = str(blocked.get("needs") or "")
@@ -431,6 +637,10 @@ def stop_screen(flow: FlowDir) -> str:
         extra += f"Note:      {STALE_NOTE}\n"
     # Under an unfinished git operation no resume is offered, so the Resume line is left out with the Git line.
     resume_line = "" if busy else f"Resume:    {resume_cmd}{' --commit' if dirty and not refused_protected else ''}\n"
+    if not_fit:
+        # A not-for-flow3 stop has no resume command: the human chooses run anyway, remove, or edits the ticket.
+        from scripts.flow3.inbox import DRIVER  # lazy: inbox imports this module
+        resume_line = "".join(f"{line}\n" for line in not_fit_lines(not_fit_view(flow), _issue_of(flow), DRIVER))
     return (
         f"STOPPED  {flow.name}\n"
         f"\n"

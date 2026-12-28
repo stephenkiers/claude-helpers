@@ -1,7 +1,8 @@
 # Flow v3: plan
 
-Status: plan, not yet built. Branch `feature/v3-flow`. v1 (`/expert-flow`) and v2 (`scripts/flow_driver/`)
-stay untouched and keep working while v3 is built and tried.
+Status: built on branch `feature/v3-flow`; experimental, not yet run on a real ticket (see REPORT.md). Later decisions are recorded in ADR-0027 to ADR-0031
+(the shared registry, hold, shutdown, the suitability check); the stop classes are listed in section 5. v1 (`/expert-flow`) and v2 (`scripts/flow_driver/`)
+stay untouched and keep working.
 
 ## 1. What this is for
 
@@ -125,10 +126,35 @@ State lives in `~/.claude/flow3/<repo>/<issue>-<slug>/`:
 
 ## 5. Stops and healing
 
-A flow stops for exactly four things: a question that needs the human, the merge gate, a failure
-that survived its heal budget, or a human hold that covers the flow (`held`, ADR-0029). Finishing a step
-is never a reason to stop. A `flow3 shutdown` parks flows with the same `held` class, and Tower resumes those
+A flow stops for a human decision, the merge gate, or a failure that survived its heal budget. Every stop
+carries exactly one class from `STOP_CLASSES` (`scripts/flow3/types.py`). Finishing a step
+is never a reason to stop. A stop offers actions from a closed table (`scripts/flow3/stop_actions.py`), and
+`flow3 recheck` runs the fast check again on a stopped flow and records the result without resuming it (#1398). A `flow3 shutdown` parks flows with the same `held` class, and Tower resumes those
 without a release (ADR-0030).
+
+The stop classes, all of them, as `STOP_CLASSES` lists them today:
+
+- `limit`, `runner`, `environment`, `conflict`, `check`, `implement`, `permission`, `protected`, `base-red`,
+  `budget`, `merge-contended`, `merge`, `dependency`, `config`, `human`: failures and gates, as the table below and section 7 describe.
+- `held`: a human hold, or a shutdown, covers the flow (ADR-0029, ADR-0030).
+- `split`: a plan too large for one ticket. The human chooses to split it, and the flow finishes on purpose;
+  its sub-tickets carry the work.
+- `not_fit`: the suitability check judged the ticket not something to run in flow3 (experiment,
+  investigation, or human action). A deliberate non-failure stop: never healed, a person's decision to
+  run it anyway or remove it (ADR-0031).
+
+Flow status `waiting_human` (`FLOW_STATUSES` in `scripts/flow3/types.py`) is not a stop class. It is set when a
+human step is open at the gate the flow has reached (ADR-0032), and Tower shows "your turn" for it. A person's
+errand, never a failure: nothing heals it, and only the person's action on the step (done, drop, or a confirmed
+Claude session's done) or confirming the panel moves it on. Only `before_build` steps block the build gate; a
+`before_merge` step blocks the merge gate; steps-only blocks the build gate on every open step.
+
+Driver results for human steps (`scripts/flow3/driver.py`): a `worktree` stage that finishes with
+`steps_only` set is done and ends the flow (`Action('finish')`); a `merge` stage that finishes with
+`human_steps` set is a `merge_gate` stage, so Merge stays off until every open step is done or dropped.
+Pasted results are kept out of events, journals, receipts and every external write (ADR-0032). The rules for
+when the panel is asked and who may complete a step are in ADR-0033: no model call, heal or resume completes a
+step; only the person, or a Claude session running `step done --confirmed` after the user's yes, does.
 
 Every failure is classified by `heal.py` before anything else happens:
 
@@ -343,12 +369,24 @@ several questions, argues with the framing, and adds instructions nobody asked a
 
 1. The reply is saved verbatim first (`human/<timestamp>.md`), before anything interprets it.
 2. One call (`voice.py`) reads the reply against the open cards and returns, per question: the answer,
-   the reason in the human's own words (quoted), and a confidence. It also returns **directions**:
+   the reason in the human's own words (quoted), and a confidence. A line `<card-id>: <option-id>` or
+   `<card-id>: <words>` names its card, so it needs no such call. It also returns **directions**:
    anything said that is not an answer to a card ("and stop adding wrappers around everything").
 3. The interpretation is shown back in a few lines. Confident items proceed immediately. Only
    an item the call could not place, or a contradiction, is asked again.
 4. Each answer becomes a decision record (section 8). Each direction is binding on every later step
    of that flow, is shown at the merge gate with how it was honoured, and is a candidate principle.
+
+A typed answer is the decision. It is never silently dropped, and it never silently grants anything:
+
+- At a gate, and wherever an issue would be filed, typed words grant nothing. A **follow-up card** quotes
+  them, says "This is what we're going to do instead: ...", and offers `go_ahead` beside the original options.
+- On review and fact cards a clear reading is followed. An unclear one changes nothing and raises a
+  **check card**, "Is this what you meant?".
+- Everywhere else the step receives the words as the decision. An agent that doubts them raises a new
+  question that quotes them; it does not override them.
+- In an epic, typed words with no option chosen appear on similar cards as context and are never applied.
+- `free_text_answers.jsonl` in the flow keeps each typed answer and what became of it.
 
 `flow3 say <flow> "<text>"` gives a direction at any time, not only when asked. It reaches the next
 step that starts; a running step is not interrupted.
@@ -594,13 +632,14 @@ relies on the judge's own `edit_weakens` self-report.
 4a. **No silent deferral; where findings go (#981, #1118, #1117).** Every confirmed finding is placed by scope
    and severity (`review_route`; USING.md "Where review findings go" has the full rules):
    - A finding in this ticket's own change, or one the ticket requires, is fixed here.
-   - A finding beyond the ticket that is high, critical, of unknown severity or security-flagged is filed at once,
-     with no card, after a search: first an exact match against what this flow filed and the open follow-up
-     issues, then a likely title match against every open issue. A match files nothing and is recorded (`matched: "exact"` or `"likely"`). A filed high or critical
+   - A finding beyond the ticket that is high, critical, of unknown severity or security-flagged gets no
+     card and goes on the sign-off list (below) after a search: first an exact match against what this flow filed and
+     the open follow-up issues, then a likely title match against every open issue, confirmed by a small model call. A
+     match files nothing, is noted on the matched issue and is recorded (`matched: "exact"` or `"likely"`). A high or critical
      finding raises an ALERT (`followup_alert`) at the top of status, the inbox and the merge gate. If filing
      fails, the draft is kept and listed as not filed.
-   - A beyond-ticket finding that is medium or low goes on the repo's low tracker, with no alert (when the
-     tracker cannot be updated it stays a card).
+   - A beyond-ticket finding that is medium or low goes on the repo's low tracker, with no alert (creating
+     a missing tracker needs a yes; when the tracker cannot be updated it stays a card).
    - A security finding of any severity on a repo that is not known to be private (public, visibility unknown,
      or no remote) is never filed: it becomes a `private_security` card only the human answers (fix it here,
      the recommendation; file it privately later; leave it), which blocks the merge until answered.
@@ -608,11 +647,11 @@ relies on the judge's own `edit_weakens` self-report.
      this ticket's change, otherwise `own_change`, marked `scope_inferred`. With no merge base it fails closed to `own_change`. The
      merge gate lists the inferred scopes ("Scope inferred by the driver").
    Every deferred finding still in the ticket's scope, and every finding the triage left out, becomes a card
-   only the human may answer: fix it here, file it, or leave it, with the cost of fixing and the risk of
+   only the human may answer: fix it here, file it (start now, blocked by this ticket, or for later), or leave it, with the cost of fixing and the risk of
    leaving. The one exception is a deferral of kind `non_goal`, which restates a non-goal the human already
    accepted in the plan. The triage must name that non-goal by its number, and the driver checks the number
-   against the plan: a deferral that names no real non-goal gets a card like the rest. On "file it" the driver
-   checks for an exact match and a card it says it duplicates, and files the issue itself only when neither
+   against the plan: a deferral that names no real non-goal gets a card like the rest. When the human chooses to file, the
+   driver runs the same search, checks for a card it says it duplicates, and files the issue itself only when neither
    exists, recording its number;
    if filing fails the draft is kept and the record says it was not filed. At most eight such cards per round,
    worst severity first; the rest stay deferred with a reason that says they were not asked, and are listed at
@@ -666,6 +705,15 @@ one review round after the first (#1117), or at the first round alone when that 
 (the light path, #945; the decision is recorded on round 0 and never recomputed). The last review round is followed by a fix round that is not reviewed
 again (the check gate still runs); anything still open is listed at the merge gate.
 
+**The sign-off list (#1290).** The driver files, starts and queues nothing the human did not say yes to. What it would
+have filed alone (a planner's or reviewer's recommendation with no card, an answer a model settled, a new low tracker)
+goes on a list in flow data `signoff` (`scripts/flow3/signoff.py`). It is asked once, at the merge decision or at an
+early stop, never by a new stop in the middle. `merge --merge` and `abandon` are refused while an item has no choice. The
+human picks start now, blocked by this ticket, for later, or leave, for each. Every filing goes through one helper
+(`scripts/flow3/followups.py`), which saves its intent first, so a resume neither files twice nor queues twice. "Start
+now" puts the issue in Tower's queue; the driver launches no second flow. `questions.file_signoff: false` (outside file
+only) restores filing without asking.
+
 **The must-do list (#1176).** Some items must not ship unseen. The driver keeps them in flow data `mustdo`
 (`scripts/flow3/mustdo.py`), one item per thing, each `open`, `fixed` or `dispositioned`:
 
@@ -679,7 +727,7 @@ finding. A send-back is handled only when every one of its points is closed, not
 
 Before ship, and after any fix round a send-back drove, the fix stage asks one card if any item is still open. It
 lists the open items and offers: try again (one more fix round on them; a note given with it becomes new send-back
-points), file a follow-up issue (the item records the issue), leave as-is (a reason is required; a choice without one
+points), file a follow-up issue, blocked by this ticket (recommended) or for later (the item records the issue), leave as-is (a reason is required; a choice without one
 is asked again), or take over by hand (the flow stops with the worktree and the `resume <issue> --commit` command).
 Every option except try again records a disposition on each open item; try again asks again if items stay open. A
 review round that is the last one routes to fix while any item is open, so the card is always reached.
@@ -738,7 +786,9 @@ with step, role, and model. `flow3 status` and the inbox show cost and elapsed t
 step, and a running total for the day. A repo sets a soft budget per ticket (default 15 USD): crossing
 it adds a line to the inbox and does not stop the flow. A hard ceiling (default 40 USD) is a stop
 (`budget`) between stages: a stage that started under the ceiling runs to its end, including after a
-park or a resume, and may go over it by up to 25%; past the ceiling plus 25% it stops before its next call. The next stage that needs a model call stops. On a subscription these are notional figures; they are still the honest measure of which
+park or a resume, and may go over it by up to 25%; past the ceiling plus 25% it stops before its next call. The next stage that needs a model call stops. A person can
+raise the ceiling for one ticket stopped on `budget` with `flow3 raise-budget` (#1398); it is kept in that flow's own
+data (`budget_raise`), the higher of it and `budget.hard_usd` applies to that flow only, and `flow.yaml` is not edited. On a subscription these are notional figures; they are still the honest measure of which
 steps are expensive. Per-call limits (turns, wall clock) are in the config table.
 
 **Speed.** Experts run in parallel, reviewers run in parallel, tickets run in parallel. Mid-flow
@@ -778,8 +828,13 @@ models: {}                   # overrides for the table in section 7
   scripts, lockfile type, an existing `.claude/project.yaml` or `repo-cache.json`, an existing
   merge script) and asking about the rest once.
 - `check.tests` lets the driver run a flow's own spec tests alone and know by exit code whether they
-  are red. `doctor` notes when the key is missing and, under `doctor --checks`, runs the command once with `{files}`
+  are red. `doctor` warns `WARN tests: check.tests is not set` when the key is missing. It warns a second
+  time, `WARN tests: check.fast ... does not look like it runs tests`, only when `check.tests` is unset and `check.fast` does not look like it runs tests.
+  Under `doctor --checks`, it runs the command once with `{files}`
   blank (a missing program shows as exit 127); without `--checks` it prints a skip note, not a warning.
+- `check.collect` is optional and takes `{files}`, which is filled with one absolute, shell-quoted path per
+  run (one run per file). Exit 0 means the file is collected; the driver does not call it until the
+  follow-up slice of #648.
 - `check.tests` is one command, or a mapping from a file pattern to a command for a repo with tests
   in more than one language. The first pattern that matches a spec test file gives its command.
   `{files}` becomes the file paths and `{names}` the files' names without the extension, for a
@@ -790,12 +845,13 @@ models: {}                   # overrides for the table in section 7
   keeps an existing doctor pass.
 - `questions.trust` is `low` or `normal` (default `low`); section 6 says what it changes.
 - Trust and budget keys are read only from the outside file. A committed `.claude/flow.yaml` cannot
-  widen trust or raise budgets: `questions.trust`, `epic_answers`, `confirm_plan`, `consensus`,
+  widen trust or raise budgets: `questions.trust`, `epic_answers`, `confirm_plan`, `file_signoff`, `consensus`,
   `comments.trust_org_members`, and `budget` soft/hard above the built-in defaults are clamped to the
-  safe values (`trust: low`, `epic_answers` no higher than `suggest`, `confirm_plan` on, `consensus`
+  safe values (`trust: low`, `epic_answers` no higher than `suggest`, `confirm_plan` and `file_signoff` on, `consensus`
   `show`, `trust_org_members` off, budgets capped at the defaults). `flow3 doctor`, `flow3 run` and
   Tower's ticket start warn loudly about each ignored key, and say where to put it to use it. Commands
-  and `protected_paths` are still read from the committed file, with a warning. `.claude/flow.yaml`
+  and `protected_paths` are still read from the committed file, with a warning. A ticket's own raise
+  (`flow3 raise-budget`, section 8) is a person's command recorded in the flow's data, not a config key. `.claude/flow.yaml`
   and the principles file are always protected from agents, whatever the config says.
 - `flow3 doctor` proves the file works before any ticket runs: installs, runs both checks on the
   untouched base, and dry-runs the merge procedure as far as it safely can. A repo that fails doctor

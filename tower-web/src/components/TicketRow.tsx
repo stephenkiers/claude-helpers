@@ -1,6 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { getReceipt } from "../api";
 import {
   composeReply,
   draftKey,
@@ -11,45 +9,60 @@ import {
   useRejected,
 } from "../drafts";
 import { sanitizeId, ticketDomId, useJump } from "../focus";
+import { flowUrl } from "../links";
+import { useInvalidateSnapshot, useReceipt } from "../queries";
 import {
   type Hold,
+  isNotFit,
   isPlacedHold,
-  type MergeAction,
   type NeedsEntry,
+  type QuestionCard,
   type Receipt as ReceiptData,
   type Similar,
+  type Suitability,
 } from "../types";
-import { COMMAND_POLL_MS, isTerminal, useCommand } from "../useCommand";
+import { isTerminal, useCommand } from "../useCommand";
 import { Card } from "./Card";
+import { CardFeedback, StaleNote } from "./CardFeedback";
+import { CardNote } from "./CardNote";
 import { CommandState } from "./CommandState";
+import { CopyFlowCommand } from "./CopyFlowCommand";
 import { HoldControl } from "./HoldControl";
-import { MergeRecapPanel, useMergeRecap } from "./MergeRecapPanel";
+import { HumanSteps } from "./HumanSteps";
+import { MergeGate } from "./MergeGate";
+import { MergeRecapPanel } from "./MergeRecapPanel";
 import { Receipt } from "./Receipt";
 import { RefRepo } from "./RefLink";
-import { flowHref, StopActions, StopSummary } from "./StopDetail";
+import { StopSummary } from "./StopDetail";
+import { StopWays } from "./StopWays";
 import { TicketHeader } from "./TicketHeader";
+import { refusedText } from "./useTicketRow";
 
-/** A receipt the server sent for a reply that did not go through (not ok, or a dry run). */
-function refusedText(r: ReceiptData): string {
-  if (r.error) return r.error;
-  return r.dry_run
-    ? "Recorded only (dry run), nothing was sent."
-    : "The reply was not sent.";
+/**
+ * The receipt is written before the step reads typed words. When a card that follows up on them has arrived
+ * since, say so instead of "passed on as written".
+ */
+function withFollowUps(r: ReceiptData, cards: QuestionCard[]): ReceiptData {
+  return {
+    ...r,
+    entries: r.entries?.map((e) => {
+      const next = cards.find((c) => c.followup_of === e.question_id);
+      if (e.how !== "own_words" || !next) return e;
+      return { ...e, how: next.open_reason ? "sent_back" : "followup" };
+    }),
+  };
 }
 
 function useReplyFlow(entry: NeedsEntry) {
-  const qc = useQueryClient();
+  const invalidateSnapshot = useInvalidateSnapshot();
   const cmd = useCommand(entry.repo, {
     initialId: loadSendId(entry.repo, entry.issue),
     onAccepted: (id) => saveSendId(entry.repo, entry.issue, id),
   });
   const receiptId = cmd.id === null ? null : (cmd.record?.receipt_id ?? cmd.id);
-  const receipt = useQuery({
-    queryKey: ["receipt", entry.repo, receiptId],
-    queryFn: () => getReceipt(entry.repo, receiptId ?? ""),
-    enabled: receiptId !== null && cmd.phase !== "failed",
-    retry: false,
-    refetchInterval: (q) => (q.state.data ? false : COMMAND_POLL_MS),
+  const receipt = useReceipt(entry.repo, receiptId, {
+    enabled: cmd.phase !== "failed",
+    pollUntilData: true,
   });
   const arrived: ReceiptData | undefined = receipt.data;
   // Success is a receipt that is not refused (ok not false) and not a dry run. The server always sends
@@ -88,7 +101,7 @@ function useReplyFlow(entry: NeedsEntry) {
       cmd.reset();
       saveSendId(entry.repo, entry.issue, null);
       // A command may have succeeded after the wait: refresh the snapshot so its picks are pruned.
-      void qc.invalidateQueries({ queryKey: ["snapshot"] });
+      void invalidateSnapshot();
     },
   };
 }
@@ -148,206 +161,11 @@ function ReplyBox(props: {
   );
 }
 
-const MOVED_TEXT = "The branch changed since you looked. Review it again.";
-
-function MergeGate(props: {
-  entry: NeedsEntry;
-  expanded: boolean;
-  disabled?: boolean;
-}) {
-  const { entry, disabled } = props;
-  const recap = useMergeRecap(entry, props.expanded).data;
-  // A known conflict takes Merge away; an unknown one does not.
-  const conflicted = (recap?.facts?.conflicts?.length ?? 0) > 0;
-  const [notes, setNotes] = useState("");
-  const [confirming, setConfirming] = useState(false);
-  // The head and flow the human saw when they opened the confirm step.
-  const [pinned, setPinned] = useState<{
-    head: string | null;
-    flow: string;
-  } | null>(null);
-  const [moved, setMoved] = useState(false);
-  // The head and flow the last submitted decision was sent for.
-  const sentFor = useRef<{ head: string | null; flow: string } | null>(null);
-  const cmd = useCommand(entry.repo);
-  const fieldId = `notes-${sanitizeId(entry.repo)}-${entry.issue}`;
-  const hintId = `notes-hint-${sanitizeId(entry.repo)}-${entry.issue}`;
-  const head =
-    typeof entry.head === "string" && entry.head !== "" ? entry.head : null;
-  // Once a decision is accepted it is not offered again; a failure offers it again.
-  const locked = disabled || cmd.busy || cmd.sent;
-  const resetCmd = cmd.reset;
-
-  // If the branch or flow changes while the confirm step is open, leave it without posting.
-  useEffect(() => {
-    if (!confirming || pinned === null) return;
-    if (head !== pinned.head || entry.flow !== pinned.flow) {
-      setConfirming(false);
-      setPinned(null);
-      setMoved(true);
-    }
-  }, [confirming, pinned, head, entry.flow]);
-
-  // Once the last decision has settled, a new merge gate (new head or flow) unlocks the card again.
-  useEffect(() => {
-    const sent = sentFor.current;
-    if (sent === null) return;
-    const settled =
-      cmd.phase === "ok" || cmd.phase === "dry_run" || cmd.phase === "failed";
-    if (!settled) return;
-    if (head === sent.head && entry.flow === sent.flow) return;
-    sentFor.current = null;
-    setMoved(false);
-    resetCmd();
-  }, [head, entry.flow, cmd.phase, resetCmd]);
-
-  const act = (action: MergeAction) => {
-    setConfirming(false);
-    const pinnedHead = action === "merge" ? (pinned?.head ?? null) : null;
-    setPinned(null);
-    const trimmed = notes.trim();
-    sentFor.current = { head, flow: entry.flow };
-    cmd.send({
-      kind: "merge",
-      payload: {
-        issue: entry.issue,
-        action,
-        flow: entry.flow,
-        ...(trimmed ? { notes: trimmed } : {}),
-        ...(pinnedHead ? { head: pinnedHead } : {}),
-      },
-    });
-  };
-  return (
-    <div className="space-y-2">
-      <label htmlFor={fieldId} className="block text-sm font-medium">
-        Notes
-      </label>
-      <textarea
-        id={fieldId}
-        className="w-full rounded border border-slate-300 p-2"
-        rows={2}
-        value={notes}
-        disabled={locked}
-        aria-describedby={hintId}
-        onChange={(ev) => setNotes(ev.target.value)}
-      />
-      <p id={hintId} className="text-xs text-slate-500">
-        Send back needs notes saying what to change.
-      </p>
-      {conflicted ? (
-        <p className="text-sm text-red-700">
-          Merge is off: this branch conflicts with {recap?.base}. Update from{" "}
-          {recap?.base} settles the conflicts, asks you a question card if the
-          two sides disagree, and comes back here. It does not merge the pull
-          request.
-        </p>
-      ) : head !== null ? (
-        <p className="text-sm">Merges {head.slice(0, 7)}</p>
-      ) : (
-        <p className="text-sm text-amber-700">Not checked: no recorded head</p>
-      )}
-      {moved && (
-        <p role="status" className="text-sm text-amber-700">
-          {MOVED_TEXT}
-        </p>
-      )}
-      <div className="flex flex-wrap gap-2">
-        {conflicted ? (
-          <button
-            type="button"
-            className="rounded bg-blue-600 px-3 py-1 text-white disabled:opacity-50"
-            disabled={locked}
-            onClick={() => act("update")}
-          >
-            Update from {recap?.base}
-          </button>
-        ) : confirming ? (
-          <>
-            <button
-              type="button"
-              className="rounded bg-green-700 px-3 py-1 text-white disabled:opacity-50"
-              disabled={locked}
-              onClick={() => act("merge")}
-            >
-              Confirm merge
-            </button>
-            <button
-              type="button"
-              className="rounded border border-slate-400 px-3 py-1"
-              onClick={() => setConfirming(false)}
-            >
-              Cancel
-            </button>
-          </>
-        ) : (
-          <button
-            type="button"
-            className="rounded bg-green-600 px-3 py-1 text-white disabled:opacity-50"
-            disabled={locked}
-            onClick={() => {
-              setMoved(false);
-              setPinned({ head, flow: entry.flow });
-              setConfirming(true);
-            }}
-          >
-            Merge
-          </button>
-        )}
-        <button
-          type="button"
-          className="rounded border border-slate-400 px-3 py-1 disabled:opacity-50"
-          disabled={locked || notes.trim() === ""}
-          onClick={() => act("send_back")}
-        >
-          Send back
-        </button>
-        <button
-          type="button"
-          className="rounded border border-slate-400 px-3 py-1 disabled:opacity-50"
-          disabled={locked}
-          title="One more fix round on Sonnet over every open fix item, then ship. Not reviewed again."
-          onClick={() => act("finish_sonnet")}
-        >
-          Finish with Sonnet
-        </button>
-        <button
-          type="button"
-          className="rounded border border-slate-400 px-3 py-1 disabled:opacity-50"
-          disabled={locked}
-          title="Finish the open fix items yourself in the ticket's worktree."
-          onClick={() => act("finish_hand")}
-        >
-          Finish by hand
-        </button>
-        <button
-          type="button"
-          className="rounded border border-red-500 px-3 py-1 text-red-700 disabled:opacity-50"
-          disabled={locked}
-          onClick={() => act("stop")}
-        >
-          Stop
-        </button>
-      </div>
-      <CommandState phase={cmd.phase} error={cmd.error} />
-      {cmd.phase === "failed" && repeatsMoved(cmd.error) && (
-        <p className="text-sm text-amber-700">
-          If this repeats, deciding again will not help: use Send back with
-          notes to re-ship.
-        </p>
-      )}
-    </div>
-  );
-}
-
-function repeatsMoved(error: string | null | undefined): boolean {
-  return !!error && error.includes("branch moved");
-}
-
 function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
   const { entry, disabled } = props;
   return (
     <div className="space-y-2">
+      <StaleNote stale={entry.stale} commitsSince={entry.commits_since} />
       <StopSummary
         stage={entry.stage}
         cls={entry.cls}
@@ -358,24 +176,125 @@ function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
         worktree={entry.worktree ?? null}
         blocked={entry.blocked ?? null}
         lastRefusal={entry.last_refusal ?? null}
+        copy={entry.copy ?? null}
+        card={entry.card ?? null}
+        actions={entry.actions ?? null}
       />
       {entry.flow ? (
         <a
           className="text-sm text-blue-700 underline"
-          href={flowHref(entry.repo, entry.flow)}
+          href={flowUrl(entry.repo, entry.flow)}
         >
           Open flow
         </a>
       ) : null}
-      <StopActions
-        repo={entry.repo}
-        issue={entry.issue}
-        stage={entry.stage}
-        blocked={entry.blocked ?? null}
-        dirty={entry.dirty}
-        dirtyProtected={entry.dirty_protected}
-        gitInProgress={entry.git_in_progress}
-        disabled={disabled}
+      <StopWays entry={entry} disabled={disabled} />
+    </div>
+  );
+}
+
+/** Plain text for a model's words: control characters and runs of spaces to one space, capped. */
+function plainLine(s: string, max: number): string {
+  const one = s
+    .replace(/\p{Cc}+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return one.length > max ? `${one.slice(0, max - 1)}…` : one;
+}
+
+const REASON_MAX = 200;
+
+/** The collapsed tag of a not_fit ticket: what it looks like, or that the human declined it. */
+export function NotFitTag({ suitability }: { suitability: Suitability }) {
+  return (
+    <p className="flex flex-wrap items-center gap-2 text-sm">
+      <span className="rounded bg-slate-200 px-1 text-xs text-slate-800">
+        not for flow3
+      </span>
+      <span>
+        {suitability.state === "judged"
+          ? `Looks like ${plainLine(suitability.looks_like, 80)}`
+          : "You chose not to build this"}
+      </span>
+    </p>
+  );
+}
+
+/**
+ * The expanded block of a not_fit ticket: why flow3 will not run it, a copyable prompt built in
+ * code, and the two ways on. No Resume: a not_fit stop is answered by Run anyway or Remove.
+ */
+export function NotFitBlock(props: {
+  repo: string;
+  issue: number;
+  suitability: Suitability;
+  disabled?: boolean;
+}) {
+  const { repo, issue, suitability, disabled } = props;
+  const runCmd = useCommand(repo);
+  const removeCmd = useCommand(repo);
+  const busy = runCmd.busy || removeCmd.busy;
+  return (
+    <div className="space-y-2 text-sm">
+      <h4 className="font-semibold">Not something to run in flow3</h4>
+      {suitability.state === "judged" ? (
+        <>
+          <p>Looks like: {plainLine(suitability.looks_like, 80)}</p>
+          <p>
+            <span className="font-medium">Why:</span>{" "}
+            {plainLine(suitability.reason, REASON_MAX)}
+          </p>
+          <p>
+            <span className="font-medium">Try instead:</span>{" "}
+            {plainLine(suitability.suggestion, 80)}
+          </p>
+        </>
+      ) : (
+        <>
+          <p>You chose not to build this</p>
+          <p>
+            <span className="font-medium">Why:</span>{" "}
+            {plainLine(suitability.reason, REASON_MAX)}
+          </p>
+        </>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <CopyFlowCommand
+          command={suitability.copy_prompt}
+          label="Copy prompt"
+          text="Copy prompt"
+          className="rounded border border-slate-400 px-3 py-1 disabled:opacity-50"
+        />
+        <button
+          type="button"
+          className="rounded bg-blue-600 px-3 py-1 text-white disabled:opacity-50"
+          disabled={disabled || busy}
+          onClick={() =>
+            runCmd.send({
+              kind: "run_anyway",
+              payload: { issue, text_sha: suitability.text_sha },
+            })
+          }
+        >
+          Run anyway
+        </button>
+        <button
+          type="button"
+          className="rounded border border-red-500 px-3 py-1 text-red-700 disabled:opacity-50"
+          disabled={disabled || busy}
+          onClick={() =>
+            removeCmd.send({ kind: "remove_not_fit", payload: { issue } })
+          }
+        >
+          Remove from queue
+        </button>
+      </div>
+      <p className="text-xs text-slate-500">
+        Edit the ticket, then run it again to re-check.
+      </p>
+      <CommandState
+        phase={runCmd.phase !== "idle" ? runCmd.phase : removeCmd.phase}
+        error={runCmd.error ?? removeCmd.error}
       />
     </div>
   );
@@ -393,6 +312,10 @@ export function TicketRow(props: {
   setAside?: boolean;
   /** Holds covering this row's ticket (any scope); empty or absent when none. */
   held?: Hold[];
+  /** The last successful receipt of an earlier mount of this ticket's row. */
+  keptReceipt?: ReceiptData;
+  /** Keep this ticket's receipt for a later mount; undefined forgets it. */
+  onReceipt?: (receipt: ReceiptData | undefined) => void;
 }) {
   const {
     entry,
@@ -404,6 +327,8 @@ export function TicketRow(props: {
     readOnly,
     setAside,
     held,
+    keptReceipt,
+    onReceipt,
   } = props;
   const reply = useReplyFlow(entry);
   const { drafts, setDraft, discardFor, markSent, keepOnly } = useDrafts(
@@ -423,11 +348,17 @@ export function TicketRow(props: {
   const covering = placed.find((h) => h.scope === "ticket") ?? placed[0];
   const stopping = held?.find((h) => h.scope === "shutdown");
 
-  // A card id never seen before means a new batch: forget the old receipt.
+  // A card id never seen before means a new batch: forget the old receipt, unless every new card follows up
+  // on a card that receipt covers. It then still says what became of the person's words.
   const ids = entry.cards.map((c) => c.id);
   const idsKey = ids.join("\n");
   const inFlight = reply.inFlight;
   const resetReply = reply.reset;
+  const answeredIds = new Set((reply.receipt?.cards ?? []).map((c) => c.card));
+  const followUps = entry.cards
+    .filter((c) => c.followup_of && answeredIds.has(c.followup_of))
+    .map((c) => c.id)
+    .join("\n");
   useEffect(() => {
     const fresh = idsKey
       .split("\n")
@@ -437,8 +368,12 @@ export function TicketRow(props: {
     for (const id of fresh) seen.current.add(id);
     if (firstBatch) return;
     // A reply still waiting for its receipt is not forgotten because new cards arrived.
-    if (!inFlight) resetReply();
-  }, [idsKey, resetReply, inFlight]);
+    const follows = new Set(followUps.split("\n"));
+    if (!inFlight && !fresh.every((id) => follows.has(id))) {
+      resetReply();
+      onReceipt?.(undefined);
+    }
+  }, [idsKey, followUps, resetReply, inFlight, onReceipt]);
 
   // Hide only the cards a successful receipt reports as settled; cards still open stay answerable.
   const okReceipt = reply.ok ? reply.receipt : undefined;
@@ -448,6 +383,19 @@ export function TicketRow(props: {
       .map((c) => c.card),
   );
   const cards = entry.cards.filter((c) => !settled.has(c.id));
+  // A kept receipt is only shown, never used to hide cards: a later batch may reuse a card id. It is shown
+  // while every card is one it left open or follows up on one it covers.
+  const kept = new Map(
+    (keptReceipt?.cards ?? []).map((c) => [c.card, c.after]),
+  );
+  const keptFits = entry.cards.every((c) =>
+    kept.has(c.id)
+      ? kept.get(c.id) === "open"
+      : c.followup_of !== undefined && kept.has(c.followup_of ?? ""),
+  );
+  const shownReceipt =
+    okReceipt ??
+    (!reply.receipt && !inFlight && keptFits ? keptReceipt : undefined);
   const picked = cards.filter((c) => isPicked(drafts[draftKey(c)])).length;
 
   const rowId = `${sanitizeId(entry.repo)}-${entry.issue}`;
@@ -476,6 +424,7 @@ export function TicketRow(props: {
     if (!receipt || applied.current === receipt) return;
     applied.current = receipt;
     if (!reply.ok) return;
+    onReceipt?.(receipt);
     const cardsReceipt = receipt.cards ?? [];
     discardFor(
       new Set(
@@ -542,6 +491,9 @@ export function TicketRow(props: {
           Not restarted after shutdown: {entry.shutdown_skip}
         </p>
       ) : null}
+      {isNotFit(entry) && !expanded ? (
+        <NotFitTag suitability={entry.suitability} />
+      ) : null}
       <section
         id={bodyId}
         aria-labelledby={titleId}
@@ -589,7 +541,9 @@ export function TicketRow(props: {
                 </div>
               );
             })}
-            {okReceipt && <Receipt receipt={okReceipt} />}
+            {shownReceipt && (
+              <Receipt receipt={withFollowUps(shownReceipt, entry.cards)} />
+            )}
             <div id={replyDomId} tabIndex={-1} className="scroll-mt-4">
               <ReplyBox
                 entry={entry}
@@ -622,13 +576,46 @@ export function TicketRow(props: {
             )}
           </RefRepo.Provider>
         )}
+        {entry.kind === "human_steps" &&
+          expanded &&
+          !readOnly &&
+          entry.steps && (
+            <HumanSteps
+              repo={entry.repo}
+              issue={entry.issue}
+              view={entry.steps}
+            />
+          )}
         {entry.kind === "merge_gate" && (
           <>
             {expanded && <MergeRecapPanel entry={entry} />}
             <MergeGate entry={entry} expanded={expanded} disabled={readOnly} />
+            <CardNote entry={entry} disabled={readOnly} />
           </>
         )}
-        {entry.kind === "stop" && <StopBox entry={entry} disabled={readOnly} />}
+        {entry.kind === "stop" &&
+          expanded &&
+          !readOnly &&
+          !isNotFit(entry) &&
+          entry.steps && (
+            <HumanSteps
+              repo={entry.repo}
+              issue={entry.issue}
+              view={entry.steps}
+            />
+          )}
+        {entry.kind === "stop" &&
+          (isNotFit(entry) ? (
+            <NotFitBlock
+              repo={entry.repo}
+              issue={entry.issue}
+              suitability={entry.suitability}
+              disabled={readOnly}
+            />
+          ) : (
+            <StopBox entry={entry} disabled={readOnly} />
+          ))}
+        {expanded && !readOnly ? <CardFeedback entry={entry} /> : null}
       </section>
     </article>
   );

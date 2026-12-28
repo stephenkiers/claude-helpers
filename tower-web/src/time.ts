@@ -26,3 +26,39 @@ export function formatExact(iso: string | null | undefined): string {
   const t = iso ? Date.parse(iso) : Number.NaN;
   return Number.isNaN(t) ? "" : new Date(t).toLocaleString();
 }
+
+/** A wait in seconds, in the coarsest unit that reads well: "45s", "12m", "1.5h". */
+export function formatWaited(secs: number): string {
+  if (secs < 90) return `${Math.round(secs)}s`;
+  if (secs < 5400) return `${Math.round(secs / 60)}m`;
+  return `${(secs / 3600).toFixed(1)}h`;
+}
+
+/** A duration, with a "~" prefix when it is an estimate. "" when there is no duration. */
+export function formatOptionalDuration(
+  secs: number | null | undefined,
+  estimated = false,
+): string {
+  if (secs === null || secs === undefined) return "";
+  return `${estimated ? "~" : ""}${formatDuration(secs)}`;
+}
+
+/** The date part (YYYY-MM-DD) of an ISO timestamp. */
+export function formatDay(ts: string): string {
+  return ts.slice(0, 10);
+}
+
+/** A local date and time for an ISO timestamp; "unknown" when missing, the input when unparseable. */
+export function formatWhen(iso: string | null): string {
+  if (!iso) return "unknown";
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
+}
+
+/** "3m 0s ago" style text for an ISO timestamp, relative to `now` (ms). "never" when missing, the input when unparseable. */
+export function formatAgoFrom(iso: string | null, now: number): string {
+  if (!iso) return "never";
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return iso;
+  return `${formatDuration((now - ms) / 1000)} ago`;
+}

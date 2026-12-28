@@ -1,7 +1,9 @@
 import { Link } from "@tanstack/react-router";
-import { useEffect, useRef } from "react";
-import type { Hold, OrchestratorState } from "../types";
+import { useEffect, useRef, useState } from "react";
+import type { Hold, OrchestratorState, Snapshot } from "../types";
 import { HoldControl } from "./HoldControl";
+import { RepoColorPicker } from "./RepoColorPicker";
+import { colorStyle } from "./repoColors";
 
 /** Orchestrator health for one repo as a short phrase, or null when it is healthy or unknown. */
 function orchestratorNote(state: OrchestratorState | undefined): string | null {
@@ -37,7 +39,7 @@ function Eye(props: { shown: boolean }) {
 /**
  * One compact row of repo chips. Each chip opens a small menu holding everything per repo:
  * whether it shows on Needs you and the Board, whether new launches are paused, and the
- * orchestrator's health. Many repos stay one wrapped line instead of one block of controls each.
+ * orchestrator's health, and the repo's colour. Many repos stay one wrapped line instead of one block of controls each.
  */
 export function RepoChips(props: {
   repos: string[];
@@ -50,6 +52,8 @@ export function RepoChips(props: {
   onControl?: (repo: string, action: "start" | "stop") => void;
   /** Holds in place, by repo; the chip reads the whole-repo hold from it. Omitted reads as none. */
   holds?: Record<string, Hold[]>;
+  /** Server-validated repo metadata; the chip reads each repo's colour from `color` here, never from the view. */
+  repoMeta?: Snapshot["repo_meta"];
 }) {
   const {
     repos,
@@ -60,8 +64,11 @@ export function RepoChips(props: {
     onTogglePause,
     onControl,
     holds,
+    repoMeta,
   } = props;
   const root = useRef<HTMLDivElement>(null);
+  // Which repo menus are open, keyed by repo. Set only from each menu's onToggle.
+  const [openMenus, setOpenMenus] = useState<Record<string, boolean>>({});
 
   // Clicking outside, or pressing Escape, folds any open repo menu.
   useEffect(() => {
@@ -74,7 +81,16 @@ export function RepoChips(props: {
     };
     const onClick = (e: MouseEvent) => close(e.target);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close(null);
+      if (e.key === "Escape") {
+        // Return focus to the chip of any menu that holds focus before folding it.
+        const active = document.activeElement;
+        root.current?.querySelectorAll("details[open]").forEach((d) => {
+          if (active && d.contains(active)) {
+            d.querySelector("summary")?.focus();
+          }
+        });
+        close(null);
+      }
     };
     document.addEventListener("click", onClick);
     document.addEventListener("keydown", onKey);
@@ -91,6 +107,7 @@ export function RepoChips(props: {
         const isPaused = paused[repo] === true;
         const orch = orchestrators?.[repo];
         const note = orchestratorNote(orch);
+        const colour = repoMeta?.[repo]?.color ?? null;
         return (
           <div
             key={repo}
@@ -108,7 +125,13 @@ export function RepoChips(props: {
             >
               <Eye shown={shown} />
             </button>
-            <details className="relative">
+            <details
+              className="relative"
+              onToggle={(e) => {
+                const isOpen = e.currentTarget.open;
+                setOpenMenus((m) => ({ ...m, [repo]: isOpen }));
+              }}
+            >
               <summary
                 className={`flex cursor-pointer list-none items-center gap-2 rounded-r-full py-1 pl-1 pr-3 text-sm ${
                   shown ? "" : "text-slate-500"
@@ -121,7 +144,17 @@ export function RepoChips(props: {
                     note ? "bg-amber-500" : "bg-green-500"
                   }`}
                 />
-                <span>{repo}</span>
+                <span
+                  data-testid={`repo-chip-name-${repo}`}
+                  className={
+                    colour
+                      ? `rounded px-1.5${shown ? "" : " opacity-50"}`
+                      : undefined
+                  }
+                  style={colour ? colorStyle(colour) : undefined}
+                >
+                  {repo}
+                </span>
                 {isPaused && (
                   <span className="text-xs text-slate-500">paused</span>
                 )}
@@ -159,6 +192,12 @@ export function RepoChips(props: {
                     held={holds?.[repo]?.find((h) => h.scope === "repo")}
                   />
                 </div>
+                {openMenus[repo] && (
+                  <div className="space-y-1 px-2 py-1">
+                    <span className="block font-medium">Colour</span>
+                    <RepoColorPicker repo={repo} current={colour} />
+                  </div>
+                )}
                 {onControl && orch?.repo_root && orch.controllable === true && (
                   <button
                     type="button"

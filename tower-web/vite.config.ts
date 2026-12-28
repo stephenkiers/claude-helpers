@@ -9,7 +9,7 @@ export default defineConfig({
   server: {
     host: "127.0.0.1",
     // The server only accepts its own Host and Origin, so dev rewrites both. The token check still
-    // applies: the page sends it in a header from sessionStorage, which another site cannot read.
+    // applies: the page sends it in a header from localStorage, which another origin cannot read.
     proxy: {
       "/api": {
         target: "http://127.0.0.1:8787",
@@ -18,7 +18,13 @@ export default defineConfig({
       },
     },
   },
-  build: { outDir: "dist", emptyOutDir: true },
+  // Tower is served on loopback only, so ship readable code: a browser stack trace names real functions.
+  build: {
+    outDir: "dist",
+    emptyOutDir: true,
+    minify: false,
+    sourcemap: true,
+  },
   test: {
     environment: "jsdom",
     globals: true,
