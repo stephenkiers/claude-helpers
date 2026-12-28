@@ -852,7 +852,7 @@ Review routing, low stakes and the open list (#981, #1117, #1118):
   the finding's own file is kept whole there, and an entry that splits to nothing is kept as written.
 - **`filed[<finding id>]`** on a review round: `{"issue": n, "title", "key", "matched": false | true | "likely",
   "score"?: float, "alerted"?: true}`, or `{"error": str, "draft": path, ...}` when filing failed (the draft is kept and listed as
-  not filed). `matched: true` is an exact match on the follow-up key; `"likely"` is a likely title match against an
+  not filed). `matched: true` is an exact match on the follow-up key, or a match through a duplicate when `duplicates` is set; `"likely"` is a likely title match against an
   open issue (`followup_match.likely_match`, with its `score`). A match files nothing; a note that the
   problem came up again is added to the matched issue. Also `look_alikes` (`[{"issue", "title"}]`: close titles that are
   not the same problem), `timing` (`now`, `blocked` or `later`), `queue` and `queue_error` (what `queue_followup` said),

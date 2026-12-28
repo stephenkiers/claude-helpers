@@ -635,7 +635,7 @@ relies on the judge's own `edit_weakens` self-report.
    - A finding beyond the ticket that is high, critical, of unknown severity or security-flagged gets no
      card and goes on the sign-off list (below) after a search: first an exact match against what this flow filed and
      the open follow-up issues, then a likely title match against every open issue, confirmed by a small model call. A
-     match files nothing, is noted on the matched issue and is recorded (`matched: "exact"` or `"likely"`). With no exact
+     match files nothing, is noted on the matched issue and is recorded (`matched: true` or `"likely"`). With no exact
      match, an issue found by title only or through a duplicate card is recorded but not queued, because the card did not
      show it. A high or critical
      finding raises an ALERT (`followup_alert`) at the top of status, the inbox and the merge gate. If filing
