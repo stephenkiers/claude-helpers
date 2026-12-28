@@ -9,7 +9,7 @@ beforeEach(() => {
   );
 });
 
-test("renders the four tabs and no Tower heading", async () => {
+test("renders the three tabs and no Tower heading", async () => {
   render(<App />);
   const nav = await screen.findByRole("navigation");
   for (const name of ["Needs you", "Board", "Precedents"]) {

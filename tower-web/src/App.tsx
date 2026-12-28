@@ -35,7 +35,6 @@ const tabs = [
   { to: "/", label: "Needs you" },
   { to: "/board", label: "Board" },
   { to: "/precedents", label: "Precedents" },
-  { to: "/disk", label: "Disk" },
 ] as const;
 
 function Layout() {
@@ -185,11 +184,6 @@ const routeTree = rootRoute.addChildren([
     getParentRoute: () => rootRoute,
     path: "/precedents",
     component: Precedents,
-  }),
-  createRoute({
-    getParentRoute: () => rootRoute,
-    path: "/disk",
-    component: Disk,
   }),
   createRoute({
     getParentRoute: () => rootRoute,

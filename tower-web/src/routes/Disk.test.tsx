@@ -21,7 +21,7 @@
 //   - There is NO delete control: no button or link whose name matches /delete|remove|clean|rm\b/i. The view is
 //     a report; the "remove" suggestion is plain text.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, expect, test, vi } from "vitest";
 import { Disk } from "./Disk";
 
@@ -105,14 +105,6 @@ async function bodyRows(): Promise<HTMLElement[]> {
   return within(table).getAllByRole("row").slice(1);
 }
 
-// Gone rows are collapsed by default; open the toggle so they are shown.
-async function openGone(): Promise<void> {
-  const toggle = await screen.findByRole("button", { name: /gone worktree/i });
-  if (toggle.getAttribute("aria-expanded") !== "true") {
-    toggle.click();
-  }
-}
-
 test("table has the report columns", async () => {
   render(ui());
   const table = await screen.findByRole("table");
@@ -133,7 +125,8 @@ test("table has the report columns", async () => {
 test("rows are sorted by size, largest first, unknown size last", async () => {
   render(ui());
   await bodyRows();
-  await openGone();
+  expect(screen.queryByText(/15-vanished-eeee/)).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: /gone worktree/ }));
   const rows = await bodyRows();
   const order = [
     "12-huge",
@@ -152,7 +145,8 @@ test("rows are sorted by size, largest first, unknown size last", async () => {
 test("each row shows its suggestion", async () => {
   render(ui());
   await bodyRows();
-  await openGone();
+  expect(screen.queryByText(/15-vanished-eeee/)).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: /gone worktree/ }));
   const rows = await bodyRows();
   expect(rows[0]).toHaveTextContent("remove");
   expect(rows[1]).toHaveTextContent("drop build output");
