@@ -1440,6 +1440,25 @@ h.test_result("#1359 feedback re-poses the card: same id, still open, what chang
               and card["recommended"] == "b" and "breaks CI" in card["what_changed"]
               and len(card["feedback_rounds"]) == 1 and "Put again" in res["summary"], "%r / %r" % (res, card))
 
+# Words with no option are checked first: ones that do not settle the card put it again instead of answering it.
+ctx = fresh_batch()
+script([{"role": "reply_triage", "output": {"proceed": False}},
+        {"role": "reposer", "output": {"question": q("t1", "architecture", rec="b"), "what_changed": "Now B."}}])
+res = questions.apply_reply(ctx, "t1: would the first one break CI?")
+h.test_result("typed words that ask something back re-pose the card and answer nothing",
+              res["answered"] == [] and res.get("reposed") == ["t1"] and "t1" in res["still_open"]
+              and len(invocations("reply_triage")) == 1, "%r" % (res,))
+
+ctx = fresh_batch()
+script([{"role": "reply_triage", "mode": "api_error", "status": 404}])
+try:
+    questions.apply_reply(ctx, "t1: use the first way")
+    stopped = False
+except FlowStop:
+    stopped = True
+h.test_result("a failed reply check stops the flow and answers nothing",
+              stopped and all(c["status"] == "open" for c in questions.open_batch(ctx.flow)["cards"]), "")
+
 # #1359: a failed re-pose keeps the card unchanged and keeps the words.
 ctx = fresh_batch()
 script([{"role": "reposer", "mode": "api_error", "status": 404}])
@@ -1603,7 +1622,7 @@ ctx = fresh_batch()
 script([])
 questions.apply_reply(ctx, "t1: two steps\nt2: b")
 h.test_result("put back: a card that is not a gate is left as answered, with no model call",
-              questions.put_back_typed(ctx, "plan", lambda qid: False) is False and invocations() == [])
+              questions.put_back_typed(ctx, "plan", lambda qid: False) is False and invocations("free_text_reader") == [])
 script([{"role": "free_text_reader", "mode": "api_error", "status": 404}])
 try:
     questions.put_back_typed(ctx, "plan", lambda qid: qid == "t1")

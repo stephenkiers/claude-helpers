@@ -54,6 +54,8 @@ MODELS: Dict[str, str] = {
     "voice": "sonnet",
     "reposer": "sonnet",
     "free_text_reader": "sonnet",
+    # Says whether words typed on a card can be acted on, or the question goes back (questions._can_act_on).
+    "reply_triage": "sonnet",
     "pr_text": "haiku",
     "finding_summary": "sonnet",
 }
@@ -105,6 +107,7 @@ LIMITS: Dict[str, Tuple[int, int]] = {
     "voice": (6, 300),
     "reposer": (20, 600),
     "free_text_reader": (20, 600),
+    "reply_triage": (6, 200),
     "pr_text": (6, 180),
     "finding_summary": (6, 180),
 }
