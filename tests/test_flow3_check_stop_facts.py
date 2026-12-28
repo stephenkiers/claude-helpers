@@ -19,9 +19,29 @@ from _template_repo import fresh_repo  # noqa: E402
 
 from scripts.flow3 import check_attempts, context, heal  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
-from scripts.flow3.types import FlowStop  # noqa: E402
+from scripts.flow3.types import CheckRun, FlowStop  # noqa: E402
 
 h = Harness("flow3 check stop facts")
+
+
+def log_run(name, text):
+    """A red CheckRun whose whole log is `text`, on disk at output_path."""
+    path = TMP / (name + ".log")
+    path.write_text(text)
+    return CheckRun(ok=False, command="cmd", exit_code=1, timed_out=False, output_path=str(path), trimmed="")
+
+
+LATE = "noise line\n" * 900 + "FAILED tests/test_z.py::test_late\n"
+h.test_result("failing tests: a FAILED line past the first 8000 characters of the log is still named",
+              heal.failing_tests(log_run("late", LATE)) == ["tests/test_z.py::test_late"],
+              repr(heal.failing_tests(log_run("late", LATE))))
+
+MIXED = "\n".join(["FAILED (failures=1)", "FAIL: test_x (m.T)", "ERROR: Could not open /path/to/file",
+                   "ERROR tests/test_a.py::test_one - boom", "ERROR tests/test_a.py", "ERROR: test_y (m.T)"]) + "\n"
+h.test_result("failing tests: unittest's summary and a non-test ERROR line are dropped; test lines are kept",
+              heal.failing_tests(log_run("mixed", MIXED)) == ["test_x (m.T)", "tests/test_a.py::test_one - boom",
+                                                              "tests/test_a.py", "test_y (m.T)"],
+              repr(heal.failing_tests(log_run("mixed", MIXED))))
 
 NAMES = ["tests/test_a.py::test_one", "tests/test_b.py::test_two"]
 

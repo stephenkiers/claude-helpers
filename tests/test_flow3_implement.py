@@ -175,6 +175,8 @@ except FlowStop as stop:
     h.test_result("the exhausted-rounds stop names the judge's last verdict and reason and what failed",
                   "code_wrong" in stop.reason and "f still returns 1" in stop.reason and "test_one" in stop.reason
                   and stop.cls == "check", stop.reason)
+    h.test_result("the judge-cap stop carries the failing test names",
+                  any("test_one" in n for n in stop.failing_tests), str(stop.failing_tests))
 
 b, kind = scenario("s-paths", "pytest", ["fail", "pass"], [], SCENARIOS["code wrong, spec test right"][2])
 runs = b.spec_runs()

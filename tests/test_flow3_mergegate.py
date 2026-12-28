@@ -433,9 +433,11 @@ except Exception:  # noqa: BLE001
 h.test_result("the lock can be taken again", again)
 
 # -- 9. pre_merge failure stops and nothing merges
-b = Box("g9", ["pre_merge: [\"echo checking-deploy-gate; exit 3\"]"])
+b = Box("g9", ["pre_merge: [\"echo checking-deploy-gate; echo FAILED tests/test_a.py::test_one; exit 3\"]"])
 stop = stops(lambda: mergegate.run(b.ctx))
 h.test_result("pre_merge failure stops with class check", stop is not None and stop.cls == "check", str(stop))
+h.test_result("pre_merge failure stop names the failing test",
+              stop is not None and stop.failing_tests == ["tests/test_a.py::test_one"], str(stop and stop.failing_tests))
 h.test_result("nothing merged after a failed pre_merge", "x.txt" not in b.main_files()
               and b.ctx.provider.pr_state(1) == "open")
 

@@ -158,7 +158,22 @@ def _read_tail(run: CheckRun) -> str:
 _SUMMARY_MARKER = "AGGREGATE SUMMARY"
 
 
-def _failing_tests(output: str) -> List[str]:
+# strict (names shown to people): unittest's closing "FAILED (failures=1)" line is not a test, and a line
+# starting ERROR is kept only when it looks like a test (a pytest id, a test file path or a unittest name).
+_UNITTEST_SUMMARY = re.compile(r"\((?:failures|errors|skipped|expected failures|unexpected successes)=\d+.*\)")
+_TEST_FILE = re.compile(r"(?:.*/)?(?:test_[^/]*\.py|[^/]*_test\.[^/]*|[^/]*\.test\.[^/]*|[^/]*\.spec\.[^/]*)")
+_UNITTEST_NAME = re.compile(r"\S.* \([A-Za-z_]\w*(?:\.\w+)+\)")
+
+
+def _looks_like_test(name: str) -> bool:
+    if "::" in name:
+        return True
+    if _TEST_FILE.fullmatch(name.split(None, 1)[0]):
+        return True
+    return bool(_UNITTEST_NAME.fullmatch(name))
+
+
+def _failing_tests(output: str, strict: bool = False) -> List[str]:
     names: List[str] = []
     head, marker, tail = output.rpartition(_SUMMARY_MARKER)
     if marker and "Suites failed:" in tail:
@@ -168,6 +183,9 @@ def _failing_tests(output: str) -> List[str]:
             match = pattern.match(line)
             if match:
                 name = _TIMING.sub("", match.group(1))[:200]
+                if strict and (_UNITTEST_SUMMARY.fullmatch(name) or (
+                        line.lstrip().startswith("ERROR") and not _looks_like_test(name))):
+                    break
                 if name not in names:
                     names.append(name)
                 break
@@ -192,7 +210,7 @@ def failure_text(run: CheckRun) -> str:
 
 def failing_tests(run: CheckRun) -> List[str]:
     """Names of the failed tests in the whole check log, or [] when the log names none."""
-    return _failing_tests(_read_output(run))
+    return _failing_tests(_read_output(run), strict=True)
 
 
 def classify_check(first: CheckRun, rerun: Optional[CheckRun]) -> Failure:
@@ -1425,7 +1443,7 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
         # stale branch outright). Bring the base in once before spending re-runs or fixer calls on it.
         synced = bool(_is_clean(wt) and _behind_base(ctx) and sync_base(ctx, red_before=True))
         if synced:
-            tried.append("merged the base into the branch")
+            tried.append(check_attempts.MERGED_BASE)
         if synced or checks.confirm_red(ctx.flow, ctx.cfg.check_confirm_red, current, mode):
             rerun = _run_check(ctx, mode, command, priority)
             if rerun.ok:

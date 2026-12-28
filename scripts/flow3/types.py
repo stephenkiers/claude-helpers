@@ -111,7 +111,7 @@ class FlowStop(Exception):
         self.evidence = evidence
         self.tried: List[str] = list(tried or [])
         self.resumable = bool(resumable)
-        # The failing test files a check named, at most MAX_FAILING_TESTS.
+        # The failing test names (as the check output printed them; not necessarily file paths), at most MAX_FAILING_TESTS.
         self.failing_tests: List[str] = list(failing_tests or [])[:MAX_FAILING_TESTS]
         # Set by heal.call: what the stopped call used before it stopped.
         self.turns = 0
@@ -271,7 +271,7 @@ class StopInfo:
     released: Tuple[str, ...] = ()
     # A `limit` stop: when the limit resets (epoch seconds), None when unknown. Tower resumes it after this.
     resets_at: Optional[float] = None
-    # The failing test files a check named, at most MAX_FAILING_TESTS (empty when none were named).
+    # The failing test names (as the check output printed them; not necessarily file paths), at most MAX_FAILING_TESTS (empty when none were named).
     failing_tests: Tuple[str, ...] = ()
 
 
@@ -373,7 +373,7 @@ class Event:
     commit: bool = False  # resume: commit what is uncommitted in the worktree first
     release: bool = False
     release_paths: Tuple[str, ...] = ()
-    # stage_failed: the failing test files a check named, at most MAX_FAILING_TESTS (empty when none were named).
+    # stage_failed: the failing test names (as the check output printed them; not necessarily file paths), at most MAX_FAILING_TESTS (empty when none were named).
     failing_tests: Tuple[str, ...] = ()
 
 
