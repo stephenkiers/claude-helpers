@@ -11,7 +11,13 @@ import { type BoardItem, isHeld, TicketCard } from "../components/TicketCard";
 import { Timeline } from "../components/Timeline";
 import { BANDS, band, toPriority } from "../priority";
 import { matchesQuery, type SearchFields } from "../search";
-import { isReadable, type Snapshot, type UnreadableFlowRow } from "../types";
+import {
+  isReadable,
+  type NeedsStatus,
+  needsEntries,
+  type Snapshot,
+  type UnreadableFlowRow,
+} from "../types";
 
 const COLUMNS = [
   "needs_action",
@@ -29,20 +35,18 @@ const COLUMNS = [
 ] as const;
 const COLUMN_LABEL: Record<string, string> = { needs_action: "Needs action" };
 const DAY = 86400;
-/** Statuses that wait on the human ("Needs me only"); ready_to_close is an epic's ticket state. */
-const NEEDS_ME = new Set([
-  "waiting_human",
-  "merge_gate",
-  "stopped",
-  "ready_to_close",
-]);
+/**
+ * A card waits on the human when the server has a needs entry for it and no placed hold covers it.
+ * A held ticket waits on the hold, so it is not pinned or counted.
+ */
+const waitsOnHuman = (i: BoardItem) => i.need != null && !isHeld(i);
 
-/** A held ticket is not waiting on the human: it waits on the hold, so it is not pinned or counted. */
-const waitsOnHuman = (i: BoardItem) =>
-  i.status !== null && NEEDS_ME.has(i.status) && !isHeld(i);
-
-/** The pinned column: every ticket waiting on the human (question, merge gate or stop). */
+/** The pinned column: every card waiting on the human (question, merge gate, stop or launch failure). */
 const columnOf = (i: BoardItem) => (waitsOnHuman(i) ? "needs_action" : i.stage);
+
+/** Key for a needs entry: repo, issue and flow ("" for a ticket with no flow). */
+const needKey = (repo: string, issue: number, flow: string | null) =>
+  `${repo}\n${issue}\n${flow ?? ""}`;
 
 /** The epic issue an epic label names ("#100 Walls"), or null when it names none. */
 function epicNumber(label: string): number | null {
@@ -53,6 +57,11 @@ function epicNumber(label: string): number | null {
 function buildItems(snap: Snapshot): BoardItem[] {
   const items: BoardItem[] = [];
   const running = new Set<string>();
+  // The server's needs entries decide what waits on the human; a card takes its entry's status.
+  const needs = new Map<string, NeedsStatus>();
+  for (const e of needsEntries(snap)) {
+    needs.set(needKey(e.repo, e.issue, e.flow), e.status);
+  }
   // Links come from the ticket rows; a flow card borrows its ticket's.
   const links = (repo: string, issue: number) => {
     const rows = snap.tickets?.[repo] ?? [];
@@ -93,7 +102,7 @@ function buildItems(snap: Snapshot): BoardItem[] {
         baseSecs: r.in_state_secs ?? 0,
         held: r.held_by ?? [],
         shutdownSkip: r.shutdown_skip,
-        stopCls: (r as { stop_cls?: string }).stop_cls,
+        need: needs.get(needKey(rrepo, r.issue, r.name)) ?? null,
         ...links(rrepo, r.issue),
       });
     }
@@ -101,7 +110,14 @@ function buildItems(snap: Snapshot): BoardItem[] {
   for (const [repo, rows] of Object.entries(snap.tickets ?? {})) {
     for (const t of rows) {
       const ready = t.kind === "epic" && t.state === "ready_to_close";
-      if (!ready && (t.state !== "queued" || running.has(`${repo}-${t.issue}`)))
+      // A ticket row with no flow: its entry (if any) is the one with flow null.
+      const need = needs.get(needKey(repo, t.issue, null)) ?? null;
+      const failed = need === "launch_failed";
+      if (
+        !ready &&
+        !failed &&
+        (t.state !== "queued" || running.has(`${repo}-${t.issue}`))
+      )
         continue;
       items.push({
         key: `${repo}-queued-${t.issue}`,
@@ -111,7 +127,7 @@ function buildItems(snap: Snapshot): BoardItem[] {
         epic: t.epic,
         priority: toPriority(t.priority),
         created: t.added,
-        status: ready ? "ready_to_close" : null,
+        status: ready ? "ready_to_close" : failed ? "launch_failed" : null,
         isEpic: t.kind === "epic",
         stage: "queued",
         flow: null,
@@ -121,6 +137,7 @@ function buildItems(snap: Snapshot): BoardItem[] {
         requiredBy: t.required_by ?? [],
         held: t.held_by ?? [],
         shutdownSkip: t.shutdown_skip,
+        need,
       });
     }
   }

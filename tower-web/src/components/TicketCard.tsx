@@ -3,6 +3,7 @@ import { formatDuration } from "../time";
 import {
   type Hold,
   isPlacedHold,
+  type NeedsStatus,
   type Priority,
   type RequirementLink,
 } from "../types";
@@ -33,23 +34,26 @@ export interface BoardItem {
   held?: Hold[];
   /** Why this card's flow was not restarted after a shutdown. */
   shutdownSkip?: string;
-  /** A stopped flow's stop class; "held" means it parked on a hold. */
-  stopCls?: string;
+  /** The status of the needs entry for this card (repo, issue and flow; null for a ticket with no flow). */
+  need?: NeedsStatus | null;
 }
 
+/** The badge label for each status it can show. */
+const NEED_LABEL: Record<string, string> = {
+  stopped: "stopped",
+  merge_gate: "merge gate",
+  waiting_human: "question",
+  launch_failed: "launch failed",
+};
+
 /**
- * Whether a hold keeps this card from waiting on the human. A shutdown's hold does not take a
- * question, merge gate or real stop away from them; only a placed hold does.
+ * Whether a hold keeps this card from waiting on the human. A placed hold always does. A shutdown's
+ * hold does not, while the server has a needs entry for the card; then the card waits on the human.
  */
 export function isHeld(item: BoardItem): boolean {
   const heldBy = item.held ?? [];
   if (heldBy.some(isPlacedHold)) return true;
-  const onHuman =
-    item.status === "merge_gate" ||
-    item.status === "waiting_human" ||
-    item.status === "ready_to_close" ||
-    (item.status === "stopped" && item.stopCls !== "held");
-  return heldBy.length > 0 && !onHuman;
+  return heldBy.length > 0 && item.need == null;
 }
 
 export function TicketCard({
@@ -76,6 +80,15 @@ export function TicketCard({
     (h) => h.scope === holdScope && h.target === item.issue,
   );
   const done = item.stage === "done" || item.status === "done";
+  const needShown = item.need ?? item.status ?? "";
+  const showNeed =
+    !isHeld(item) &&
+    ((item.need != null && item.need !== "ready_to_close") ||
+      item.status === "stopped" ||
+      item.status === "merge_gate" ||
+      item.status === "waiting_human");
+  const needAmber =
+    needShown === "stopped" || needShown === "launch_failed";
   const card = (
     <button
       type="button"
@@ -127,20 +140,15 @@ export function TicketCard({
             Not restarted: {item.shutdownSkip}
           </span>
         ) : null}
-        {!isHeld(item) &&
-        (item.status === "stopped" ||
-          item.status === "merge_gate" ||
-          item.status === "waiting_human") ? (
+        {showNeed ? (
           <span
             data-testid={`need-${id}`}
-            className={`rounded px-1 ${item.status === "stopped" ? "bg-amber-100 text-amber-800" : "bg-blue-100 text-blue-800"}`}
+            className={`rounded px-1 ${needAmber ? "bg-amber-100 text-amber-800" : "bg-blue-100 text-blue-800"}`}
           >
-            {item.status === "stopped"
-              ? "stopped"
-              : item.status === "merge_gate"
-                ? "merge gate"
-                : "question"}{" "}
-            · {item.stage.replace("_", " ")}
+            {NEED_LABEL[needShown] ?? "question"}
+            {needShown === "launch_failed"
+              ? ""
+              : ` · ${item.stage.replace("_", " ")}`}
           </span>
         ) : null}
         {item.stale ? (
@@ -252,7 +260,7 @@ function BlockedBadge({
   );
 }
 
-function CloseEpic({ repo, issue }: { repo: string; issue: number }) {
+export function CloseEpic({ repo, issue }: { repo: string; issue: number }) {
   const cmd = useCommand(repo);
   return (
     <div className="text-sm">
