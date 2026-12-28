@@ -13,16 +13,14 @@ from scripts.tower.stop_alert import StopAlerter  # noqa: E402
 h = Harness("Tower stop alert")
 
 
-def stop(issue, since="t1", kind="problem"):
+def stop(issue, since="t1", kind="stop"):
     return {"kind": kind, "repo": "alpha", "issue": issue, "flow": "f%d" % issue, "since": since,
             "stage": "implement", "reason": "check failed"}
 
 
 sent = []
 a = StopAlerter(lambda t, b: sent.append((t, b)))
-h.test_result("no stops sends nothing", a.poll([]) == 0 and sent == [], str(sent))
-h.test_result("a question alerts too", a.poll([stop(1, kind="decision")]) == 1 and len(sent) == 1, str(sent))
-sent.clear()
+h.test_result("no stops sends nothing", a.poll([stop(1, kind="question")]) == 0 and sent == [], str(sent))
 a = StopAlerter(lambda t, b: sent.append((t, b)))
 n = a.poll([stop(1), stop(2)])
 h.test_result("the first poll sends one summary for existing stops", n == 2 and len(sent) == 1, str(sent))
