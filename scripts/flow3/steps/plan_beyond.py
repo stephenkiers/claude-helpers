@@ -78,20 +78,64 @@ def plan_files(d: Doc) -> List[str]:
     return [str(f) for u in plan.get("units") or [] if isinstance(u, dict) for f in u.get("files") or []]
 
 
-def overlapping(where: str, files: Iterable[str]) -> Optional[List[str]]:
-    """The planned files that are the finding's file, or a directory on either side that holds the other; None when
-    the finding names no usable file, so the overlap cannot be checked."""
-    mine = _path(where)
-    if not mine:
-        return None
+def _same(mine: str, theirs: str) -> bool:
+    """A planned path overlaps the finding's path when they are the same file, one is a directory holding the other,
+    or the finding is a bare file name (a dot, no "/") equal to the planned file's last part."""
+    if theirs == mine or mine.startswith(theirs + "/") or theirs.startswith(mine + "/"):
+        return True
+    return "/" not in mine and "." in mine and posixpath.basename(theirs) == mine
+
+
+def _pieces(where: str) -> List[str]:
+    """The path-like pieces of a location text of several words: split on whitespace, commas, semicolons and round
+    brackets; strip backticks, quotes, brackets and trailing punctuation, then a line or function suffix. Only
+    pieces with a "/" or a dot are kept."""
     out: List[str] = []
+    for raw in re.split(r"[\s,;()]+", where):
+        piece = raw.strip("`'\"[]{}<>")
+        piece = re.sub(r"(:\d+(-\d+)?|::?[A-Za-z_]\w*)$", "", piece).rstrip(".,:;!?")
+        if "/" in piece or "." in piece:
+            out.append(piece)
+    return out
+
+
+def overlapping(where: str, files: Iterable[str]) -> Optional[List[str]]:
+    """The planned files that overlap the finding's location `where`. The planned files are the usable paths in
+    `files` (see _path); None when there are none, or when `where` names no usable file, so the overlap cannot be
+    checked.
+
+    A location of one word is one path: a planned file that is that path, sits in that directory, or holds it. A bare
+    file name (a dot and no "/") also matches a planned file whose last part equals it. The result is [] when the path
+    overlaps none. A location of several words is split (whitespace, commas, semicolons, round brackets), and each
+    piece with a "/" or a dot is compared the same way. The result is the planned files that matched, each once, or
+    None when none matched: the text may name a file the split did not recognise, so an empty list is never returned
+    for several words."""
+    planned: List[str] = []
     for f in files:
-        theirs = _path(f)
-        if theirs and (theirs == mine or mine.startswith(theirs + "/") or theirs.startswith(mine + "/")):
-            if theirs not in out:
+        p = _path(f)
+        if p and p not in planned:
+            planned.append(p)
+    if not planned:
+        return None
+    if len(where.split()) <= 1:
+        mine = _path(where)
+        if not mine:
+            return None
+        out: List[str] = []
+        for theirs in planned:
+            if _same(mine, theirs) and theirs not in out:
                 out.append(theirs)
-    # One bare word that matches nothing planned may be a name and not a path.
-    return out if out or "/" in mine or "." in mine else None
+        # One bare word that matches nothing planned may be a name and not a path.
+        return out if out or "/" in mine or "." in mine else None
+    found: List[str] = []
+    for piece in _pieces(where):
+        mine = _path(piece)
+        if not mine:
+            continue
+        for theirs in planned:
+            if _same(mine, theirs) and theirs not in found:
+                found.append(theirs)
+    return found or None
 
 
 def _question(bid: str, b: Doc) -> Doc:
