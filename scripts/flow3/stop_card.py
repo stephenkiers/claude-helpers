@@ -178,23 +178,23 @@ _CARDS: Dict[str, _Text] = {
         {"resume": "This ticket goes back to the merge gate as it is.",
          "resume_note": "Say what should change before the merge."}),
     "test-edit-questions": _Text(
-        "claude_prompt", "The implementer has questions about changing tests",
+        "resume", "The implementer has questions about changing tests",
         "While changing existing tests, the agent asked questions instead of finishing. Changing tests needs a "
         "person's say.",
         "{ticket} cannot get past {stage} until the test change is decided. A wrong change could hide a real fault.",
         "Should the existing tests change, and how?",
-        "Read the questions in Details. If you agree with the test change, make it by hand with the prompt's help, "
-        "commit it, then resume.",
-        {"resume": "With nothing changed, the agent is likely to ask the same questions again.",
+        "A resume runs the test changes again and puts any questions to you as cards. Nothing has to be changed by "
+        "hand.",
+        {"resume": "flow3 runs the test changes again and asks you any questions as cards.",
          "resume_note": "Say how the tests should change, or that they must stay as they are."}),
     "kept-asking": _Text(
-        "resume_note", "The implementer kept asking questions",
-        "One part of the plan kept raising questions instead of being finished.",
-        "{ticket} cannot get past {stage} while that part is unclear.",
-        "What should the agent do in the part it keeps asking about?",
-        "The questions are in Details. A note that answers them clears up the plan for every later step.",
-        {"resume": "With nothing changed, the agent is likely to ask again.",
-         "resume_note": "Answer the questions shown in Details."}),
+        "resume", "The agent kept asking questions",
+        "One part of the work reached its limit of question rounds with questions still open.",
+        "{ticket} cannot get past {stage} until those questions are answered.",
+        "Will you answer the open questions, or is this ticket no longer wanted?",
+        "A resume asks you the open questions before anything else runs. Nothing has to be finished by hand.",
+        {"resume": "flow3 asks you the open questions, then goes on.",
+         "resume_note": "What you write binds every later step."}),
     "hand-edit-uncommitted": _Text(
         "claude_prompt", "A hand edit is not committed",
         "A part of this ticket was handed to a person, and no commit for it is in the worktree yet.",

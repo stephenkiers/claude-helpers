@@ -92,7 +92,7 @@ SERIAL_ONLY = frozenset({"test_run_all_worktree_isolation.py"})
 SUITE_TIMEOUT_SECS = 900
 
 
-AMBIENT_DROP = ("CLAUDE_CODE_SESSION_ID", "FLOW3_HOME", "TOWER_HOME")
+AMBIENT_DROP = ("CLAUDE_CODE_SESSION_ID", "FLOW3_HOME", "TOWER_HOME", "CLAUDE_REPOS_ROOT")
 
 SUITE_TMP_NAME = "t"
 
@@ -112,7 +112,9 @@ def suite_env(tmp_home):
     CLAUDE_CODE_SESSION_ID dropped (a suite must not depend on, or write state for, the session
     that happens to be running it). FLOW3_HOME and TOWER_HOME are dropped too: they override the
     HOME-based default state roots (~/.claude/flow3 and ~/.claude/tower), so an ambient value would
-    bypass the temp HOME, and flow3 and Tower state resolve under the temp HOME instead. The ambient
+    bypass the temp HOME, and flow3 and Tower state resolve under the temp HOME instead. CLAUDE_REPOS_ROOT
+    is dropped so install.sh runs in suites never write Spotlight markers into, or report drift from, the
+    real repos root. The ambient
     check-queue variables (CLAUDE_CHECK_*, including
     CLAUDE_CHECK_QUEUE_HELD) are dropped too: a machine-wide CLAUDE_CHECK_MAX_CONCURRENT, or the turn
     a merge gate holds while it runs this suite, would otherwise queue the suites' own checks and break

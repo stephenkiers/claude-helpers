@@ -425,6 +425,9 @@ class Answer:
     # #1232): their words verbatim, and the plan they agreed to.
     words: str = ""
     plan_instead: str = ""
+    # Files the chosen option adds to the asking worker's allowed list (the option's `adds_files`). The step that
+    # asked grants them; empty for every option that adds none.
+    adds_files: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         """Validate the answer. Each rule below raises ValueError when broken:
@@ -452,6 +455,8 @@ class Answer:
             object.__setattr__(self, "basis", tuple(str(x) for x in self.basis))
         if self.settled not in SETTLED_HOW:
             raise ValueError(f"unknown settled: {self.settled!r}")
+        if not isinstance(self.adds_files, tuple):  # a list when read back from the stored batch
+            object.__setattr__(self, "adds_files", tuple(str(x) for x in self.adds_files))
         if self.settled and (self.source != "driver" or not self.basis):
             raise ValueError("a low-stakes answer must be the driver's and name its basis")
         if self.source not in ANSWER_SOURCES:

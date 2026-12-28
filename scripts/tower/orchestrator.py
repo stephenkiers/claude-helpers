@@ -84,7 +84,7 @@ LAUNCH_GRACE_SECS = 300
 # 5 s poll). A flow started while the registry lock was held gets no row at creation; this recovers it.
 BACKFILL_EVERY_TICKS = 12
 GATEWAY_KINDS = ("resume", "release_resume", "commit_resume", "commit_release_resume", "reply", "answer_option", "merge",
-                 "abandon", "recheck", "resume_note", "raise_budget", "read_note", "say_note")
+                 "abandon", "signoff", "recheck", "resume_note", "raise_budget", "read_note", "say_note")
 # Flow statuses that may wait on the human; their issues' states are looked up each tick (#1394).
 WAITING_STATUSES = ("stopped", "waiting_human", "merge_gate")
 log = logging.getLogger("tower")
@@ -138,7 +138,7 @@ def _gateway_error(res: Any) -> Optional[str]:
         return ("timeout: flow3 did not finish in time; it may still be working, so check the flow "
                 "before sending this again")
     msg = "flow3 exited %s" % (code,)
-    return "%s: %s" % (msg, detail[:300]) if detail else msg
+    return "%s: %s" % (msg, detail[:2000]) if detail else msg
 
 
 def _answer_text(answer: Any) -> str:
@@ -779,6 +779,8 @@ class Orchestrator:
                     out = self._gw(self.gateway.resume, repo, issue, priority=prio)
                 elif kind == "abandon":  # Put away (#1394): flow3 refuses any flow that is not stopped
                     out = self._gw(self.gateway.abandon, repo, issue)
+                elif kind == "signoff":  # #1290: answers the issues flow3 wants to file; the flow is not resumed
+                    out = self._gw(self.gateway.signoff, repo, issue, p["followups"])
                 elif kind == "recheck":  # #1398: flow3 refuses a held or unstopped flow, as resume does
                     out = self._gw(self.gateway.recheck, repo, issue)
                 elif kind == "resume_note":
@@ -799,6 +801,8 @@ class Orchestrator:
                     self._check_merge(p)
                     # flow3 checks the approved head again under the merge lock; the check above can go stale.
                     expect = {"expect_head": p["head"]} if p["action"] == "merge" and p.get("head") else {}
+                    if p.get("followups"):
+                        expect["followups"] = p["followups"]
                     out = self._gw(self.gateway.merge, repo, issue, p["action"], p.get("notes") or "",
                                    priority=prio, **expect)
             except Exception as exc:

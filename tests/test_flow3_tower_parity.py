@@ -99,7 +99,7 @@ make_flow(REPO, "7-done", 7, "merge", "done", [])
 
 
 def row(name, issue, stage, status, cost, elapsed, last, alive=False, over=False, soft=None, rr=0, sb=0):
-    return {"split_into": [], "name": name, "repo": REPO, "issue": issue, "title": "Ticket %d" % issue, "stage": stage,
+    return {"unsigned": 0, "split_into": [], "name": name, "repo": REPO, "issue": issue, "title": "Ticket %d" % issue, "stage": stage,
             "status": status, "review_round": rr, "sendbacks": sb, "cost_usd": cost, "elapsed_secs": elapsed,
             "created": CREATED, "last_activity": last, "alive": alive, "over_soft_budget": over,
             "soft_usd": soft, "held_by": []}
@@ -147,7 +147,8 @@ EXPECTED_QUESTIONS = [
                 markdown=questions.render_md(open_batch), note="", last_answer="", answered_at=""), 489),
 ]
 EXPECTED_GATES = [scored(item("5-merge-gate", 5, "merge", ts(4), see="python3 -m scripts.flow3 gate 5",
-                              created=CREATED, head=None, steps=None, last_answer=""), 489, kind=10)]
+                              created=CREATED, head=None, steps=None, last_answer="",
+                              followups=[], waited_on_by=[]), 489, kind=10)]
 EXPECTED_STOPS = [scored(item("6-stopped", 6, "implement", ts(5), cls="runner", reason="the call failed",
                               evidence="exit 1", resume_command="python3 -m scripts.flow3 resume proj 6",
                               stale=False, blocked=None, worktree=None, dirty=[], dirty_protected=[],
@@ -157,7 +158,7 @@ EXPECTED_STOPS = [scored(item("6-stopped", 6, "implement", ts(5), cls="runner", 
                               commits_since=None, copy=stop_copy.describe("runner", "the call failed"),
                               actions=stop_actions.actions_for("runner", "the call failed"), card=None, made_at="",
                               recheck=None, flow_dir=str(TMP / "home" / REPO / "6-stopped"),
-                              steps=None), 242)]  # #1292 a stopped card carries its human steps (none here)
+                              steps=None, followups=[], waited_on_by=[]), 242)]  # #1292 a stopped card carries its human steps (none here)
 
 h = Harness("Flow v3 and Tower parity")
 

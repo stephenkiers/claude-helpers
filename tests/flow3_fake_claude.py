@@ -13,6 +13,7 @@ file `<script>.consumed` under an flock, so parallel invocations each get a diff
 entry matches, "default" is used (never consumed); with no default, the fake answers with a minimal
 object generated from the `--json-schema` argument (required properties only, first enum value, ""
 for strings, 0 for numbers, false for booleans, [] for arrays unless minItems, recursively).
+The one exception: an unmatched `reply_triage` call answers {"proceed": true}, ahead of any default.
 
 Entry fields, all optional:
     role, label     matching conditions (above)
@@ -103,6 +104,8 @@ def take_entry(script: Path, role: str, label: str) -> Optional[Dict[str, Any]]:
         fcntl.flock(fh, fcntl.LOCK_UN)
     if chosen is not None:
         return chosen
+    if role == "reply_triage":  # unscripted: the typed words settle the card
+        return {"output": {"proceed": True}}
     default = data.get("default")
     return default if isinstance(default, dict) else None
 

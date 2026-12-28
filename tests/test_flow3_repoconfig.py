@@ -420,7 +420,7 @@ h.test_result("doctor --checks fails on a timed-out check", not rep.ok and any("
 nt, _ = make_repo("notests", {"ok.txt": "yes\n"})
 write_cfg(nt, "true")
 rep = repoconfig.doctor(nt)
-h.test_result("doctor notes that check.tests is missing", rep.ok and any(x.startswith("note check.tests is not set") for x in rep.lines),
+h.test_result("doctor warns that check.tests is missing", rep.ok and any(x.startswith("WARN tests: check.tests is not set") for x in rep.lines),
               "\n".join(rep.lines))
 
 
@@ -482,6 +482,18 @@ h.test_result("template round trip keeps questions.confirm_plan false",
               repoconfig.parse(repoconfig.render({"check": {"full": "x"}, "questions": {"confirm_plan": False}})).questions_confirm_plan is False)
 h.test_result("template writes confirm_plan true by default",
               repoconfig.parse(repoconfig.render({"check": {"full": "x"}})).questions_confirm_plan is True)
+
+# questions.file_signoff (#1290)
+h.test_result("questions.file_signoff defaults to True",
+              repoconfig.parse("check: {full: x}\n").questions_file_signoff is True)
+h.test_result("questions.file_signoff parses false",
+              repoconfig.parse("check: {full: x}\nquestions:\n  file_signoff: false\n").questions_file_signoff is False)
+h.test_result("questions.file_signoff must be a boolean",
+              raises(BASE_YAML + "questions:\n  file_signoff: maybe\n", "questions.file_signoff"))
+h.test_result("template round trip keeps questions.file_signoff false",
+              repoconfig.parse(repoconfig.render({"check": {"full": "x"}, "questions": {"file_signoff": False}})).questions_file_signoff is False)
+h.test_result("template writes file_signoff true by default",
+              repoconfig.parse(repoconfig.render({"check": {"full": "x"}})).questions_file_signoff is True)
 
 # questions.stakes: YAML 1.1 reads an unquoted `off` as false (#1117 F10)
 h.test_result("F10: questions.stakes: off (unquoted) parses as off",
@@ -989,6 +1001,9 @@ h.test_result("render refuses questions.panel_stances given as a string with its
 msg = render_error({"check": {"full": "x"}, "questions": {"confirm_plan": "false"}})
 h.test_result("render refuses questions.confirm_plan given as a string, naming the key",
               msg == "questions.confirm_plan: expected true or false", msg)
+msg = render_error({"check": {"full": "x"}, "questions": {"file_signoff": "false"}})
+h.test_result("render refuses questions.file_signoff given as a string, naming the key",
+              msg == "questions.file_signoff: expected true or false", msg)
 h.test_result("render still accepts real booleans for these keys",
               repoconfig.parse(repoconfig.render({"check": {"full": "x"}, "comments": {"trust_org_members": True},
                                                   "questions": {"panel_stances": True, "confirm_plan": False}})

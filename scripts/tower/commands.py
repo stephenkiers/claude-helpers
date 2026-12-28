@@ -38,7 +38,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Optional, TypeGuard
 
-from scripts.flow3 import human_steps, stop_actions
+from scripts.flow3 import human_steps, signoff, stop_actions
 
 from . import tickets
 from .paths import repo_dir
@@ -63,6 +63,7 @@ KINDS: dict[str, tuple[str, ...]] = {
     "commit_resume": ("issue",),
     "commit_release_resume": ("issue",),
     "abandon": ("issue",),
+    "signoff": ("issue", "followups"),
     "recheck": ("issue",),
     "resume_note": ("issue", "text"),
     "raise_budget": ("issue", "usd", "confirmed"),
@@ -113,6 +114,8 @@ _HOLD_SCOPES = ("ticket", "epic", "repo")
 _STEP_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")  # step text keeps tab, newline and CR, as the CLI does
 _HOLD_CONTROL_RE = re.compile(r"[\x00-\x09\x0b-\x1f\x7f]")  # a hold reason or say line may span lines
 HOLD_TEXT_MAX = 2000
+FOLLOWUPS_MAX = 500
+_FOLLOWUP_RE = re.compile(r"^f\d{1,6}$")  # a sign-off item's id
 _HEAD_RE = re.compile(r"^[0-9a-f]{7,64}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")  # a suitability text hash: sha256 hex, lowercase
 _last_ts = [0]
@@ -167,6 +170,12 @@ def validate(kind: Any, payload: Any) -> None:
         head = payload.get("head")
         if head is not None and (not isinstance(head, str) or not _HEAD_RE.fullmatch(head)):
             raise ValueError("merge: head must be a hex commit sha")
+        if payload.get("followups") is not None:
+            if action != "merge":
+                raise ValueError("merge: followups go only with the action merge")
+            _validate_followups(kind, payload["followups"])
+    if kind == "signoff":
+        _validate_followups(kind, payload["followups"])
     if kind == "add":
         if not isinstance(payload["title"], str) or not payload["title"]:
             raise ValueError("add: title must be a non-empty string")
@@ -309,6 +318,17 @@ def _validate_step(kind: str, payload: dict[str, Any]) -> None:
             raise ValueError("step_confirm: keep must be a list of step ids")
         if payload["build"] not in STEP_BUILDS:
             raise ValueError("step_confirm: build must be one of %s" % ", ".join(STEP_BUILDS))
+
+
+def _validate_followups(kind: str, value: Any) -> None:
+    """followups: a non-empty map of sign-off item id (f1) to now, blocked, later or leave."""
+    if not isinstance(value, dict) or not value or len(value) > FOLLOWUPS_MAX:
+        raise ValueError("%s: followups must map 1 to %d ids to a choice" % (kind, FOLLOWUPS_MAX))
+    for key, choice in value.items():
+        if not isinstance(key, str) or not _FOLLOWUP_RE.fullmatch(key):
+            raise ValueError("%s: a followups id must be f and digits, like f1" % kind)
+        if not isinstance(choice, str) or choice not in signoff.CHOICES:
+            raise ValueError("%s: the choice for %s must be one of %s" % (kind, key, ", ".join(signoff.CHOICES)))
 
 
 def _validate_scope(kind: str, payload: dict[str, Any]) -> None:

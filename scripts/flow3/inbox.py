@@ -23,7 +23,8 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 from scripts.flow3 import (agents, budget_raise, dead_driver, hold, human_steps, mainsweep, paths, questions, recheck,
-                           record, reply_state, score, shutdown, state, stop_actions, stop_card, stop_copy, tickets)
+                           record, reply_state, score, shutdown, signoff, state, stop_actions, stop_card, stop_copy,
+                           tickets)
 from scripts.flow3.types import HUMAN_ANSWER
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
@@ -159,6 +160,7 @@ def build_row(flow: FlowDir, events: List[Dict[str, Any]],
         if row.get("kind") == "budget_soft":
             soft = row
     out: Dict[str, Any] = {
+        "unsigned": len(signoff.open_in(doc)),
         "split_into": split_into(doc, st),
         "name": flow.name, "repo": str(doc.get("repo") or ""), "issue": int(doc.get("issue") or 0),
         "title": str(doc.get("title") or ""), "stage": st.stage, "status": st.status,
@@ -238,11 +240,14 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
                     created=row["created"],
                     see="%s gate %d" % (DRIVER, row["issue"]),
                     head=head if isinstance(head, str) and _HEAD_RE.fullmatch(head) else None,
-                    steps=steps_view(flow))
+                    steps=steps_view(flow), followups=signoff.public_rows(flow), waited_on_by=waited_on_by(row))
         return ("merge_gates", item)
     if row["status"] == "stopped":
         stop = record.read_stop(flow) or {}
-        if stop.get("cls") == "split":  # finished on purpose: its sub-tickets carry the work, nothing to show
+        followups = signoff.public_rows(flow)
+        if stop.get("cls") == "split" and not followups:
+            # Finished on purpose: its sub-tickets carry the work. It has no merge gate, so it shows only while issues
+            # it found wait for a yes (#1290).
             return None
         item = dict(base)
         stop_event_at = last_ts(events, "stop")
@@ -274,6 +279,11 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
         item["actions"] = stop_actions.actions_for(item["cls"], item["reason"], stop,
                                                    raised_usd=budget_raise.raised_usd(flow))
         item["card"] = stop_card.view(stop)  # the stop's own card, None for the fixed wording (#1420)
+        item["followups"], item["waited_on_by"] = followups, waited_on_by(row)
+        if item["cls"] == "split":
+            item["copy"] = stop_copy.split_unsigned(len(followups))
+            # Its sub-tickets carry the work, so there is nothing to resume: the way forward is answering the list.
+            item["actions"] = [dict(x, recommended=False) for x in item["actions"] if x["kind"] != "resume"]
         item["made_at"] = str(stop.get("head") or "")  # the commit the stop, and any action it proposes, was made at
         item["recheck"] = recheck_view(recheck.current(flow, stop_event_at))  # #1398
         item["flow_dir"] = str(flow.path)
@@ -285,6 +295,32 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
     if row["status"] == "running":
         return _dead_driver_item(flow, row, events, base, now or datetime.now(timezone.utc))
     return None
+
+
+def waited_on_by(row: Mapping[str, Any]) -> Optional[List[int]]:
+    """The queued tickets that wait on this one (tickets.waiting_on); None when the registry could not be read."""
+    try:
+        return list(tickets.waiting_on(str(row["repo"]), int(row["issue"])))
+    except Exception:
+        return None
+
+
+def _unsigned_lines(item: Mapping[str, Any]) -> List[str]:
+    """The issues waiting for a yes on one inbox item, and the command that answers them."""
+    rows = item.get("followups") or []
+    if not rows:
+        return []
+    out = ["    issues waiting for your yes (%d):" % len(rows)]
+    out += ["      %s %s (recommended: %s)" % (r["id"], r["title"], r["recommended"]) for r in rows]
+    return out + ["    see and answer them: %s signoff %s" % (DRIVER, item["issue"])]
+
+
+def _waiting_lines(item: Mapping[str, Any]) -> List[str]:
+    """The warning for a stop that other tickets wait on."""
+    waiting = item.get("waited_on_by")
+    text = ("Could not check which tickets wait on this one." if waiting is None
+            else tickets.waiting_text(int(item["issue"]), waiting))
+    return ["    " + text] if text else []
 
 
 def recheck_view(rec: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -338,6 +374,7 @@ def _dead_driver_item(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str,
     item["card"] = None  # no stop was recorded, so nothing wrote one
     item["made_at"] = ""  # no stop was recorded, so there is no commit to compare with
     item["recheck"] = None
+    item["followups"], item["waited_on_by"] = signoff.public_rows(flow), waited_on_by(row)
     item["flow_dir"] = str(flow.path)
     return ("stops", item)
 
@@ -578,6 +615,8 @@ def _flow_line(row: Dict[str, Any]) -> str:
         line += "\n    not restarted: %s" % row["shutdown_skip"]
     elif status != "running" and _parked_while_draining(row):
         line += "\n    parked for the restart: waiting for Tower once the shutdown ends"
+    if row.get("unsigned"):
+        line += "\n    %d issue(s) wait for your yes: %s signoff %s" % (row["unsigned"], DRIVER, row["issue"])
     if row["over_soft_budget"]:
         soft = row.get("soft_usd")
         line += "\n    over its soft budget%s (the flow keeps going)" % (" of $%.2f" % float(soft) if soft else "")
@@ -664,6 +703,7 @@ def render(data: Dict[str, Any]) -> str:
                                                               g.get("score", 0)))
         out.append("    see the gate screen: %s" % g["see"])
         out.append("    then: %s merge %d --merge | --send-back NOTES | --stop" % (DRIVER, g["issue"]))
+        out += _unsigned_lines(g)
     if not gates:
         out.append("  (none)")
     out += ["", "STOPS (%d)" % len(stops)]
@@ -688,7 +728,8 @@ def render(data: Dict[str, Any]) -> str:
             out += ["      %s" % line for line in tail[-8:]]
         if s.get("stale"):
             out.append("    note: %s" % record.STALE_NOTE)
-        if s["cls"] != "not_fit":
+        out += _unsigned_lines(s) + _waiting_lines(s)
+        if s["cls"] not in ("not_fit", "split"):
             out.append("    resume: %s" % s["resume_command"])
     if not stops:
         out.append("  (none)")

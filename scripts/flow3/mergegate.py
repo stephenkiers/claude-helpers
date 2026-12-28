@@ -14,8 +14,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-from scripts.flow3 import (checks, config, finding_dedupe, finding_summary, gate_checks, gitops, heal, human_steps,
-                           mainsweep, mustdo, north_star, panel_decided, record, repoconfig, ticket_metrics)
+from scripts.flow3 import (
+    checks, config, finding_dedupe, finding_summary, gate_checks, gitops, heal, human_steps, mainsweep, mustdo,
+    north_star, panel_decided, record, repoconfig, signoff, ticket_metrics,
+)
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import BaseMoved, ProviderError
 from scripts.flow3.steps import common
@@ -158,7 +160,8 @@ def _deferred(ctx: Ctx) -> List[str]:
     for rnd in ctx.flow.data("review").get("rounds") or []:
         for d in _d(_d(rnd).get("triage")).get("deferred") or []:
             if isinstance(d, dict):
-                lines.append("  - %s: %s" % (_named([d.get("finding_id")], titles), d.get("reason")))
+                lines.append("  - %s: %s" % (_named([d.get("finding_id")], titles),
+                                           signoff.refresh(ctx.flow, str(d.get("reason")))))
     return lines
 
 
@@ -219,7 +222,7 @@ def _scope_inferred(ctx: Ctx) -> List[str]:
                 elif isinstance(_d(filed.get(fid)).get("issue"), int):
                     what = "filed as #%d" % _d(filed.get(fid))["issue"]
                 else:
-                    what = "deferred: %s" % item.get("reason")
+                    what = "deferred: %s" % signoff.refresh(ctx.flow, str(item.get("reason")))
                 named = [str(x) for x in item.get("files") or [] if x] or [files_of.get(fid) or "no file"]
                 lines.append("  - %s: inferred %s from the files it names (%s); %s"
                              % (_named([fid], titles), item.get("scope"), ", ".join(named), what))
@@ -243,9 +246,11 @@ def _test_edits(ctx: Ctx) -> List[str]:
 
 
 def _widened(ctx: Ctx) -> List[str]:
-    """Files a worker was given outside its list for one attempt without asking (#923)."""
+    """Files a worker was given outside its list for one attempt without asking (#923), and files an option the human did not
+    pick added to a fixer's list (#1473)."""
+    rows = list(ctx.flow.data("implement").get("widened") or []) + list(ctx.flow.data("fix_widened").get("rows") or [])
     return ["  - %s (%s): %s" % (", ".join(str(f) for f in w.get("files") or []), w.get("role"), w.get("reason") or "")
-            for w in ctx.flow.data("implement").get("widened") or [] if isinstance(w, dict)]
+            for w in rows if isinstance(w, dict)]
 
 
 def _panel_decided(ctx: Ctx) -> Tuple[List[panel_decided.PanelDecision], List[str]]:
@@ -332,6 +337,13 @@ def screen(ctx: Ctx) -> str:
     hold = _sweep_hold(ctx)
     if hold:
         out += _section("Default branch", ["  " + hold, "  Merges are held until a sweep is green, or use --while-red."])
+    waiting = signoff.open_items(ctx.flow)
+    if waiting:  # #1290: nothing on this list is filed until the merge decision says what happens to it
+        lines = ["  " + ln for ln in signoff.summary_lines(ctx.flow)]
+        if signoff.unanswered(ctx.flow):
+            lines.append("  Answer with the merge, for example: " + signoff.command_hint(
+                ctx.flow, "merge %s --merge" % ctx.flow.get("issue")))
+        out += _section("Issues waiting for your yes (%d)" % len(waiting), lines)
     out += _section("What changed", _plan_units(ctx) + _diff_stat(ctx))
     out += _section("Check", _last_check(ctx))
     conflicts = _base_conflicts(ctx)

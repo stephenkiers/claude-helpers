@@ -530,3 +530,11 @@ test("a stop with no suggestion offers none", () => {
   render(ui([entry({ card: { ...card, suggestion: undefined } })]));
   expect(screen.queryByTestId("stop-suggestion")).not.toBeInTheDocument();
 });
+
+test("only a card a model wrote says so", () => {
+  const { unmount } = render(ui([entry({ card })]));
+  expect(screen.getByTestId("stop-written-by")).toBeInTheDocument();
+  unmount();
+  render(ui([entry({ card: { ...card, source: "code" } })]));
+  expect(screen.queryByTestId("stop-written-by")).not.toBeInTheDocument();
+});

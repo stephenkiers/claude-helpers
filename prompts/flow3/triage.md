@@ -49,11 +49,17 @@ and you must respect them).
     the plan is put to the human like any other, so use this kind only for a real match.
   - `beyond_ticket`: it is real, and wider than what the ticket asks for.
   - `not_worth_it`: it is real, and you judge the fix costs more than it gives.
-  For `beyond_ticket` and `not_worth_it` also give `recommended` (`fix`, `file_start` or `file_it`),
+  For `beyond_ticket` and `not_worth_it` also give `recommended` (one of the five choices below),
   `recommended_why`, `fix_cost` (what fixing it here adds: files, size, risk), `leave_risk` (what stays
   broken or exposed, and who would notice), and `issue_title` and `issue_body` written so the issue
-  stands alone. Do not write "should be filed as a follow-up" in a reason: recommend `file_it` and the
-  driver files it when the human agrees.
+  stands alone. Do not write "should be filed as a follow-up" in a reason: recommend a filing
+  choice and the driver files it when the human agrees. The five choices:
+  - `fix`: fix it in this ticket.
+  - `file_start`: file it and start it now, beside this ticket. Never for an `own_change` finding: that code
+    is not on the default branch yet, so recommend `file_blocked` instead.
+  - `file_blocked`: file it, to start once this ticket is done. For work that builds on this change.
+  - `file_it`: file it for later. Nothing starts it until someone does.
+  - `leave`: leave it, and file nothing.
 
 A finding whose only fix is "add a test" or "more coverage" goes to deferred, kind `not_worth_it`,
 recommended `file_it`, reason `names no fault the current tests miss`, unless it names an untested

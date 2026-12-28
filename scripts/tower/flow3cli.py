@@ -14,7 +14,7 @@ drives a flow passes the ticket's priority as ``FLOW3_PRIORITY``. Option values 
 import os
 import subprocess
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 PREFIX = ["python3", "-m", "scripts.flow3"]
 # A step command is a person's click in Tower, even when Tower was started from a Claude session: flow3 must
@@ -94,6 +94,16 @@ class Gateway:
     def abandon(self, repo: str, issue: int) -> Dict[str, Any]:
         """`flow3 abandon`: put a stopped flow away (Tower's confirmed Put away, #1394). flow3 refuses any other."""
         return self._go(["abandon", str(issue), "--repo", repo])
+
+    @staticmethod
+    def _followup_args(followups: Mapping[str, str]) -> List[str]:
+        return ["--followup=%s=%s" % (key, choice) for key, choice in followups.items()]
+
+    def signoff(self, repo: str, issue: int, followups: Mapping[str, str]) -> Dict[str, Any]:
+        """`flow3 signoff`: answer the issues flow3 wants to file (#1290). It never resumes the flow. Filing calls
+        GitHub, so it gets the long limit."""
+        return self._go(["signoff", str(issue), "--repo", repo] + self._followup_args(followups),
+                        timeout=self.answer_timeout)
 
     def recheck(self, repo: str, issue: int) -> Dict[str, Any]:
         """A detached `flow3 recheck`: run a stopped flow's fast check again, no model call, no resume (#1398).
@@ -188,11 +198,15 @@ class Gateway:
         return self._go(["remove", str(issue)])
 
     def merge(self, repo: str, issue: int, action: str, notes: str,
-              priority: Optional[int] = None, expect_head: Optional[str] = None) -> Dict[str, Any]:
+              priority: Optional[int] = None, expect_head: Optional[str] = None,
+              followups: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
+        if followups and action != "merge":
+            raise ValueError("followups go only with the action merge")
         if action == "merge":
             decision = ["--merge"]
             if expect_head:
                 decision.append("--expect-head=%s" % expect_head)
+            decision += self._followup_args(followups or {})
         elif action == "send_back":
             if not notes.strip():
                 raise ValueError("send_back needs notes")
@@ -207,7 +221,10 @@ class Gateway:
             decision = ["--stop=%s" % notes] if notes else ["--stop"]
         else:
             raise ValueError("unknown merge action: %r" % (action,))
-        return self._go(["merge", str(issue), "--repo", repo] + decision, env_extra=self._prio(priority))
+        # Filing the answered follow-ups calls GitHub before the merge starts, so a merge with them gets the long limit.
+        return self._go(["merge", str(issue), "--repo", repo] + decision, env_extra=self._prio(priority),
+                        timeout=self.answer_timeout if followups else None)
+
 
     # ---- human steps: the result is only ever sent on stdin --------------------------------------
     def _step(self, args: List[str], stdin_bytes: Optional[bytes] = None,

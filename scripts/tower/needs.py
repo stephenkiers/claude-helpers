@@ -203,6 +203,10 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
                 # Ways forward (#1398): the last recheck of this stop, and the flow's folder for its logs.
                 "recheck": item.get("recheck") if kind == "stop" else None,
                 "flow_dir": item.get("flow_dir") if kind == "stop" else None,
+                # Issues flow3 wants to file that wait for a yes, and the queued tickets that wait on this one (None:
+                # the registry could not be read) (#1290). `waiting_on` below is the other direction.
+                "followups": item.get("followups") or [],
+                "waited_on_by": item.get("waited_on_by") if kind != "question" else [],
                 "recheck_running": kind == "stop" and bool(item.get("recheck_running")),
             }
             if kind == "merge_gate":

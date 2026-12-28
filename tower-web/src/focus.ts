@@ -1,7 +1,8 @@
 // Where the reader is on the Needs you page: one place for "what is active" and "scroll to it".
 //
 // Rules, all of them in this file:
-//  - The active ticket is the first waiting ticket the reader has not set aside (collapsed by hand).
+//  - The active ticket is the one selected (NeedsYou.tsx); with none, the first waiting ticket the reader has
+//    not set aside (collapsed by hand) takes its place.
 //  - A set-aside ticket stays in its ranked place as a collapsed line and is remembered for this browser
 //    tab only (sessionStorage). It is un-set-aside by expanding it, and by new work arriving on it (a new
 //    question, merge gate or stop), so a ticket that needs the reader again can never stay hidden.
@@ -123,18 +124,22 @@ export function pickActive<T extends { entry: NeedsEntry; readOnly: boolean }>(
   return rows.find((r) => !r.readOnly && !isAside(r.entry));
 }
 
-/** Calls `jump(id)` when the active ticket changes from one ticket to another (never on first paint). */
+/**
+ * Calls `jump(id)` when the active ticket changes from one ticket to another (never on first paint, and never
+ * to `chosen`, the ticket the reader selected themselves: it is already under their cursor).
+ */
 export function useJumpOnActiveChange(
   active: { key: string; id: string } | undefined,
   jump: (id: string) => void,
+  chosen?: string,
 ): void {
   const previous = useRef<string | undefined>(undefined);
   const key = active?.key;
   const id = active?.id;
   useEffect(() => {
     if (previous.current !== undefined && key !== undefined && id) {
-      if (key !== previous.current) jump(id);
+      if (key !== previous.current && key !== chosen) jump(id);
     }
     previous.current = key;
-  }, [key, id, jump]);
+  }, [key, id, jump, chosen]);
 }

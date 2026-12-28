@@ -25,8 +25,9 @@ more verify). A finding still unaddressed is left out of `fixed`, which is what 
 to list it at the merge gate.
 
 The must-do list (mustdo.py, #1176): after a round that fixed the last review round, a round a send-back drove,
-or a retry, the pre-ship gate asks one card while any must-do item is open (try again, file a follow-up, leave
-as-is with a reason, take over by hand). Every answer but try again records a disposition on each open item.
+or a retry, the pre-ship gate asks one card while any must-do item is open (try again, file a follow-up blocked by
+this ticket or for later, leave as-is with a reason, take over by hand). Every answer but try again records a
+disposition on each open item. A filing that fails records none: the gate asks again and names the draft (#1290).
 
 Done carries {"after_last_review": bool}: true when the review round it fixed was the last one (its
 `last_round`) and no send-back drove this fix, so the driver ships instead of reviewing again (#945).
@@ -44,14 +45,15 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple, cast
 
-from scripts.flow3 import (config, entries, gitops, heal, human_steps, mustdo, plan_interfaces, prompts, questions, record,
-                           schemas, spec_weaken, voice)
+from scripts.flow3 import (config, entries, followups, gitops, heal, human_steps, mustdo, plan_interfaces, prompts, questions,
+                           record, schemas, signoff, spec_weaken, voice)
 from scripts.flow3.context import Ctx
+from scripts.flow3.followup_match import Marker, finding_key, render_marker
 from scripts.flow3.steps import common
 from scripts.flow3.steps import implement as implement_stage
 from scripts.flow3.steps import review as review_stage
 from scripts.flow3.steps import work
-from scripts.flow3.types import CallResult, CallSpec, FlowStop, StageResult
+from scripts.flow3.types import Answer, CallResult, CallSpec, FlowStop, StageResult
 
 STAGE = "fix"
 PROGRESS = "fix_progress"
@@ -311,12 +313,78 @@ class _Stage:
         for g in groups:
             ids = [i for i in g["ids"] if i in todo]
             if ids:
-                out.append(dict(g, ids=ids))
+                files = list(g["files"])
+                if files:  # an empty list means no file limit, which a grant must not turn into one
+                    files += [f for f in self._granted(ids) if f not in files]
+                out.append(dict(g, ids=ids, files=files))
         notes = [i for i in p["todo"] if p["items"][i].get("sendback")]
         if notes:
             # A send-back note's points are one unit with no file limit: a human's note rarely names files reliably.
             out.append({"id": SENDBACK_UNIT if p["attempt"] == 1 else "%s-a%d" % (SENDBACK_UNIT, p["attempt"]),
                         "files": [], "ids": notes})
+        return out
+
+    # -- files an answered option adds to a unit ----------------------------------------------
+
+    def _granted(self, ids: List[str]) -> List[str]:
+        """The files already added for these items. Kept by item, so a park, a stop and a second attempt keep them."""
+        granted = self.p.get("granted") or {}
+        return list(dict.fromkeys(str(f) for i in ids for f in granted.get(i) or []))
+
+    def cannot_add(self, path: str) -> str:
+        """Why the driver cannot add this file to a unit's list, or "" when it can. The file need not exist yet."""
+        parts = path.split("/")
+        if not path or path != _norm_path(path) or path.startswith(("/", "~")) or ".." in parts or path == ".":
+            return "not a plain path inside the repository"
+        why = entries.shape_error(path, [])
+        if why:
+            return why
+        if entries.has_glob(path):  # the path guard reads a listed entry as a pattern, so this could cover more files
+            return "has characters the file list reads as a pattern"
+        if ".git" in (part.lower() for part in parts):
+            return "is inside .git"
+        if gitops.match_protected(path, work.protected_paths(self.ctx, role="fixer")):
+            return "is a protected path, which needs a release"
+        target = self.wt / path
+        if target.is_dir():
+            return "is a directory: name one file"
+        if self.wt.resolve() not in target.resolve().parents:
+            return "is outside the repository"
+        if gitops.git(["check-ignore", "--", path], self.wt, check=False):
+            return "is ignored by git, so it would never be committed"
+        return ""
+
+    def grant(self, unit: Doc, answers: Dict[str, Answer]) -> Dict[str, Answer]:
+        """
+        Add the files the chosen options promise to the unit's list, and return the answers as the worker should
+        read them. Each file is checked again: one that became protected since the card was shown is not added, and
+        the answer says so. Nothing is added to a unit with no file limit.
+        """
+        out: Dict[str, Answer] = {}
+        for qid, a in answers.items():
+            if not a.adds_files:
+                out[qid] = a
+                continue
+            refused = {f: why for f, why in ((f, self.cannot_add(f)) for f in a.adds_files) if why}
+            good = [f for f in a.adds_files if f not in refused]
+            new = [f for f in good if unit["files"] and not gitops.match_any(f, unit["files"])]
+            if new:
+                unit["files"] = list(unit["files"]) + new
+                for i in unit["ids"]:
+                    rows = self.p.setdefault("granted", {}).setdefault(i, [])
+                    rows += [f for f in new if f not in rows]
+                self.log("Fix %s may also change %s: option %s of question %s (answered by: %s)." % (
+                    unit["id"], ", ".join(new), a.option_id, qid, a.source))
+                if a.source != "human":  # the merge gate lists what was added without asking
+                    listed = list(self.ctx.flow.data("fix_widened").get("rows") or [])
+                    listed.append({"role": "fixer", "files": new, "reason": "%s: %s" % (qid, a.text)})
+                    self.ctx.flow.set_data("fix_widened", {"rows": listed})
+                self.save()
+                self.ctx.flow.event("release", paths=new, stage=STAGE, via="answer", unit=str(unit["id"]), question=qid)
+            note = "".join(" The driver could not add %s: %s. Do not change it." % r for r in refused.items())
+            if note:
+                self.log("Fix %s:%s" % (unit["id"], note))
+            out[qid] = dataclasses.replace(a, adds_files=tuple(good), reason=(a.reason + note).strip())
         return out
 
     def prompt(self, unit: Doc) -> str:
@@ -434,8 +502,11 @@ class _Stage:
             u["asked"] = 0
             result = work.held_result("fixer", pend.get("session"), pend["questions"])
         elif pend.get("unit") == uid:
-            implement_stage.check_revisit(STAGE, questions.peek_answers(ctx, STAGE))
-            answers = questions.take_answers(ctx, STAGE)
+            peeked = questions.peek_answers(ctx, STAGE)
+            implement_stage.check_revisit(STAGE, peeked)
+            granted = self.grant(unit, peeked)  # saved before the batch is consumed, so a crash cannot lose it
+            prompt = self.prompt(unit)
+            answers = {**questions.take_answers(ctx, STAGE), **granted}
             answered, blocked = work.guard_blocked(
                 work.resume_worker, ctx, "fixer", pend.get("session"), prompt,
                 questions.answers_for_prompt(answers), unit["files"], message, "unit-%s-answers" % uid,
@@ -457,7 +528,8 @@ class _Stage:
                 raise work.question_cap_stop("implement", "the fix for %s kept asking questions instead of finishing"
                                              % uid, qs, u["asked"] - 1)
             auto, cards = questions.resolve(ctx, STAGE, qs, owner={
-                "unit": uid, "files": [str(f) for f in unit["files"]], "unit_ids": [uid]}, propose=True,
+                "unit": uid, "files": [str(f) for f in unit["files"]], "unit_ids": [uid],
+                "cannot_add": self.cannot_add}, propose=True,
                 repair=implement_stage.worker_repair(ctx, "fixer", result.session_id, prompt,
                                                      [str(f) for f in unit["files"]], message, "fix-unit-%s-repair" % uid))
             if cards:
@@ -466,6 +538,8 @@ class _Stage:
                 self.save()
                 return None
             p["pending"] = {}
+            auto = self.grant(unit, auto)
+            prompt = self.prompt(unit)
             result_new, blocked = work.guard_blocked(
                 work.resume_worker, ctx, "fixer", result.session_id, prompt,
                 questions.answers_for_prompt(auto), unit["files"], message, "unit-%s-answers" % uid,
@@ -634,6 +708,7 @@ def publish(ctx: Ctx, p: Doc) -> StageResult:
             after_last = bool(p["after_last"])
         p["after_last"] = after_last
         mustdo.mark_fixed(flow, mustdo.fixed_finding_ids(flow) + list(entry.get("sendback_fixed") or []))
+        signoff.drop_fixed(flow, mustdo.fixed_finding_ids(flow))
         if after_last:
             added = mustdo.add_cap(flow)
             if added:
@@ -690,16 +765,19 @@ def gate_question(card_id: str, rows: List[Doc], retried: bool, note: str = "", 
         {"id": GATE_RETRY, "label": "Try again",
          "consequence": "One more fix round on just these items, with any note you add; then this question "
                         "comes back for whatever is still open."},
-        {"id": common.FILE_OPTION, "label": "File a follow-up issue",
-         "consequence": "One issue listing these items is filed (or name an existing one as #N), and this goes on "
-                        "without them."},
+        {"id": common.FILE_BLOCKED_OPTION, "label": "File it, blocked by this ticket",
+         "consequence": "One issue listing these items is filed (or name an existing one as #N) and queued in Tower "
+                        "to start once this ticket is done; this goes on without them."},
+        {"id": common.FILE_OPTION, "label": "File it for later",
+         "consequence": "One issue listing these items is filed (or name an existing one as #N) and not queued; "
+                        "this goes on without them."},
         {"id": common.LEAVE_OPTION, "label": "Leave as-is (say why)",
          "consequence": "This goes on without them; your reason is shown at the merge gate. A reason is required."},
         {"id": GATE_HAND, "label": "Take over by hand",
          "consequence": "The flow stops; you finish them in the worktree, commit, and resume the flow."},
     ]
     # A bare retry does not help an item whose entry cannot resolve, so the card does not recommend one for it.
-    rec = common.FILE_OPTION if (retried or lines) else GATE_RETRY
+    rec = common.FILE_BLOCKED_OPTION if (retried or lines) else GATE_RETRY
     return {"id": card_id,
             "question": "%d item%s this ticket must not ship without %s still open. What should happen?"
                         % (len(rows), "" if len(rows) == 1 else "s", "is" if len(rows) == 1 else "are"),
@@ -718,8 +796,9 @@ def _human_words(a: Any) -> str:
     if reason:
         return reason
     text = str(a.text or "").strip()
-    labels = {"try again", "file a follow-up issue", "leave as-is (say why)", "take over by hand", "leave", "retry",
-              "hand", "file_it"}
+    labels = {"try again", "file a follow-up issue", "file it for later", "file it, blocked by this ticket",
+              "leave as-is (say why)", "take over by hand", "leave", "retry", "hand", common.FILE_OPTION,
+              common.FILE_BLOCKED_OPTION, common.FILE_START_OPTION}
     return "" if text.lower() in labels else text
 
 
@@ -727,17 +806,24 @@ def _gate(ctx: Ctx, p: Doc) -> Optional[StageResult]:
     """The pre-ship gate: None when nothing on the must-do list is open, else the stage parks (or stops)."""
     flow = ctx.flow
     g = p.setdefault("gate", {"card": "", "asks": 0, "note": ""})
-    if g.get("card"):
+    if g.get("applying"):  # an earlier run stopped while acting on this answer
+        done = _act_on(ctx, p)
+        if done is not None:
+            return done
+    elif g.get("card"):
         if not questions.peek_answers(ctx, STAGE):
             return StageResult("needs_human", {})
         if questions.put_back_typed(ctx, STAGE, lambda qid: qid == g["card"]):
             return StageResult("needs_human", {})  # typed words decide nothing here; the follow-up card does (#1232)
-        a = questions.take_answers(ctx, STAGE).get(g["card"])
-        ids = list(g.get("ids") or [])
-        g["card"] = ""
-        _save(ctx, p)
-        if a is not None:
-            done = _apply_gate(ctx, p, a, ids)
+        a = questions.peek_answers(ctx, STAGE).get(g["card"])
+        if a is None:
+            questions.take_answers(ctx, STAGE)
+            g["card"] = ""
+            _save(ctx, p)
+        else:
+            g["applying"] = {"card": g["card"], "ids": list(g.get("ids") or []), "answer": dataclasses.asdict(a)}
+            _save(ctx, p)
+            done = _act_on(ctx, p)
             if done is not None:
                 return done
     rows = mustdo.open_items(flow)
@@ -759,6 +845,49 @@ def _gate(ctx: Ctx, p: Doc) -> Optional[StageResult]:
     return StageResult("needs_human", {})
 
 
+def _act_on(ctx: Ctx, p: Doc) -> Optional[StageResult]:
+    """Consume and act on the answer saved in g["applying"], and clear it once acted on, so a run that stops halfway
+    finishes it on resume."""
+    g = p["gate"]
+    now = g["applying"]
+    if now["card"] in questions.peek_answers(ctx, STAGE):
+        questions.take_answers(ctx, STAGE)
+    done = _apply_gate(ctx, p, review_stage._saved_answer(now["answer"]), list(now["ids"]))
+    if done is None:
+        g.pop("applying", None)
+        g["card"] = ""
+        _save(ctx, p)
+    return done
+
+
+def _file_items(ctx: Ctx, p: Doc, ids: List[str], timing: common.Timing, named: Optional[int],
+                human: bool = True) -> followups.Outcome:
+    """File one issue for the must-do items `ids`, or link the issue the human named, and queue it by `timing`.
+    A filing that failed on an earlier card for the same items is picked up again under its own key. An answer that is
+    not the human's own (`human` off) goes on the sign-off list instead: ok, with no issue yet."""
+    g = p["gate"]
+    card = str((g.get("applying") or {}).get("card") or g.get("card") or "mustdo")
+    filed: Dict[str, Doc] = g.setdefault("filed", {})
+    if card not in filed:
+        filed[card] = next((x for x in filed.values() if x.get("ids") == ids and not x.get("issue")), {"ids": ids})
+    rec = filed[card]
+    if named is not None and not rec.get("issue"):
+        rec.update(issue=named, named=True)
+    rows = {str(x["id"]): x for x in mustdo.items(ctx.flow)}
+    title = "Follow-up to #%d: items left open" % ctx.issue
+    key = str(rec.get("key") or finding_key("", "%s %s %s" % (ctx.flow.path.name, card, " ".join(ids))))
+    body = "Left open when #%d shipped:\n\n%s" % (
+        ctx.issue, "\n".join("- %s" % common.sanitize_body(mustdo.plain(rows[i])) for i in ids if i in rows))
+    marker = render_marker(Marker(key=key, flow=ctx.flow.path.name, pr=None, severity="", files=()))
+    finding = followups.Finding(fid="mustdo-%s" % "-".join(ids)[:60], key=key, title=title, body=body, marker=marker,
+                                what="the open must-do items", find=lambda: followups.NO_MATCH)
+    if not human and not rec.get("issue") and signoff.enabled(ctx.cfg):
+        words = signoff.add(ctx, rec, finding, lambda: _save(ctx, p), source="settled", recommended=timing,
+                            own_change=True, why="left open on this ticket's must-do list", finding_ids=ids, gate=True)
+        return followups.Outcome(True, rec.get("issue"), words)
+    return followups.file_and_queue(ctx, rec, finding, timing, lambda: _save(ctx, p))
+
+
 def _apply_gate(ctx: Ctx, p: Doc, a: Any, ids: List[str]) -> Optional[StageResult]:
     """Act on the gate answer. Every option records a disposition, or (retry) a new fix round."""
     flow = ctx.flow
@@ -771,23 +900,27 @@ def _apply_gate(ctx: Ctx, p: Doc, a: Any, ids: List[str]) -> Optional[StageResul
             return None
         mustdo.dispose(flow, ids, "left", words)
         record.journal(flow, "Must-do items left as-is by you: %s. Reason: %s" % (", ".join(ids), words))
-    elif a.option_id == common.FILE_OPTION:
-        named = re.search(r"#(\d+)", words)
-        if named:
-            issue: Optional[int] = int(named.group(1))
-            why = "tracked in #%s, which you named" % issue
-        else:
-            rows = {str(r["id"]): r for r in mustdo.items(flow)}
-            body = "Left open when #%d shipped:\n\n%s" % (
-                ctx.issue, "\n".join("- %s" % mustdo.plain(rows[i]) for i in ids if i in rows))
-            filed = common.file_issue(ctx, "mustdo-%s" % "-".join(ids)[:60],
-                                      "Follow-up to #%d: items left open" % ctx.issue, body, "the open must-do items")
-            issue = filed.get("issue")
-            why = ("filed as #%s" % issue) if issue else "could not be filed (%s); the draft is at %s" % (
-                filed.get("error"), filed.get("draft"))
-        mustdo.dispose(flow, ids, "followup", (words + "; " if words and not named else "") + why, issue)
+    elif a.option_id in common.FILING_OPTIONS:
+        # These items are this ticket's own, so an old or typed "start now" waits for this ticket too.
+        timing = common.timing_of(common.safe_timing(a.option_id, True)) or "later"
+        found = re.search(r"#(\d+)", words)
+        named = int(found.group(1)) if found else None
+        try:
+            got = _file_items(ctx, p, ids, timing, named, a.source == "human")
+        except FlowStop as exc:  # its text is refused: ask again, or the saved answer is replayed forever
+            got = followups.Outcome(False, None, exc.reason)
+        if got.issue is None and not got.ok:
+            g["note"] = "The follow-up was not filed: %s. Nothing was recorded; pick again to retry." % got.line
+            record.journal(flow, "The must-do follow-up was not filed; asking again.")
+            return None
+        why = got.line if named is None else got.line.replace(
+            "filed as #%d" % named, "tracked in #%d, which you named" % named, 1)
+        mustdo.dispose(flow, ids, "followup", (words + "; " if words and named is None else "") + why, got.issue,
+                       unfiled=got.issue is None)
     elif a.option_id == GATE_HAND:
         mustdo.dispose(flow, ids, "hand", words or "you took these over by hand")
+        g.pop("applying", None)
+        g["card"] = ""
         _save(ctx, p)
         raise FlowStop("human", "you chose to finish the open must-do items by hand: %s. Finish them in %s, commit "
                        "there, then resume this flow (`flow3 resume %d --commit`); it goes on without driving them."
@@ -795,8 +928,10 @@ def _apply_gate(ctx: Ctx, p: Doc, a: Any, ids: List[str]) -> Optional[StageResul
     elif a.option_id in (GATE_RETRY, questions.GO_AHEAD):
         if a.option_id == questions.GO_AHEAD:  # the plan the person agreed to after answering in their own words
             words = "%s (agreed plan: %s)" % (words, a.plan_instead)
-        if words:
+        if words and not g.get("noted"):
             added = mustdo.record_sendback(flow, words)
+            g["noted"] = True
+            _save(ctx, p)
             record.journal(flow, "Your note at the must-do gate became send-back points: %s." % ", ".join(added))
         record.journal(flow, "Trying the open must-do items once more, as you asked.")
         fresh = _fresh(ctx, retry=True)

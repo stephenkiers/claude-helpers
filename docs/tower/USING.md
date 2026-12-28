@@ -468,13 +468,13 @@ scrolls sideways). Each card shows whether the orchestrator is running, stopped 
 tick and last error, whether launches are paused, and how many live flows and open commands it has.
 From the card you start and stop it, pause and resume launches, show or hide the repo, edit its
 checkout path (`POST /api/repo`, which writes `repo_root` into `control.json` and starts nothing),
-and pick a colour from the 8-colour palette or clear it (writes through `POST /api/view`, not `POST /api/repo`).
+and set its colour: pick one of eight colours, enter a custom hex under **Custom…**, or clear it (writes through `POST /api/view`, not `POST /api/repo`).
 A path that no longer exists is flagged. The path can't be edited while the orchestrator runs, because
 the running orchestrator keeps the old path in memory: stop it first. **Add repo** registers a repo by
 name and path, even one flow3 has never run. When this Tower was started without start/stop support,
 the page shows the exact `up --live` command to restart it with. A repo chip's menu keeps only the fast
-actions (hide/show, pause/resume, start/stop once the path is known) and an **Open orchestrator** link
-to that repo's card.
+actions (hide/show, pause/resume, start/stop once the path is known), the colour picker, and an **Open orchestrator** link
+to that repo's card. The chip shows the repo's colour behind its name; a custom colour looks the same in light and dark mode, and its text is black or white, whichever reads better.
 
 **Remove** takes a repo off the board (`POST /api/repo/remove`). It needs a stopped orchestrator, no live
 or unreadable flows and no open commands, and asks you to confirm. Nothing is deleted: its folders move to
@@ -501,7 +501,7 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   agent was stopped by the commit), **Commit and resume** refuses protected files and lists them; commit or
   revert them by hand in the worktree, then resume. Tower's Commit and resume shows that refusal in the
   receipt; it does not hide the button.
-- **Needs you.** One collapsible row per ticket. The first ticket you have not set aside is the active one: it is expanded and scrolled to the top. Collapsing a ticket sets it aside for this browser tab (it keeps its place as a one-line row tagged "set aside"), and the next ticket becomes active and scrolls into view; expand a set-aside row to bring it back. A set-aside ticket re-expands by itself when new work arrives on it (a new question, merge gate or stop). Sending a reply, or a ticket leaving the list, moves you to the next ticket the same way, and committing a pick scrolls the next open question (or the reply box) to the top. The tag row shows repo pill, stage,
+- **Needs you.** One collapsible row per ticket. One ticket is **selected**, outlined in blue and open. It keeps its place in the list while every other row follows the server's order live. Clicking or typing in another ticket's body, or opening it, selects that one instead; it stays where it is, and the one you were on stays open. With nothing selected, the first ticket you have not set aside is selected and scrolled to the top. Sending a reply, a merge decision or a resume frees the selection, as does collapsing the selected ticket, which sets it aside for this browser tab (it takes its ranked place as a one-line row tagged "set aside"). A set-aside ticket re-expands when new work arrives on it, but does not take the selection from another ticket. If the selected ticket leaves the list without you doing anything, it stays, greyed, until you collapse it. The selection survives moving between Tower's pages and is cleared by a browser refresh. Committing a pick scrolls the next open question (or the reply box) to the top. The tag row shows repo pill, stage,
   epic, tags, and a summary like "2 questions · waiting 5m". Each row expands to show option mini-cards
   (label, Recommended badge, consequence, a red **Risk** box when the option has one (never cut), option impact, affects chips, a vote tally such as "2 for, 1 against,
   1 prefer another, 1 no view" (the last two are omitted when zero) that opens the reasons, Select this option) and similar
@@ -510,11 +510,9 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   folded card shows the question, your pick and "Hard to undo" where it applies. It opens again to change it. The last box on every
   card is **Write my own answer**. **Reject** hides an option from the card; it is listed at the end with
   **Restore**. Rejecting is only a view filter in this browser and is never sent. A row you send something from (reply, merge decision or resume) moves at once to an **In progress**
-  list at the bottom. It comes back where it was if the command fails, or if the ticket is still waiting 30
-  seconds after the command finished; a new question or gate brings it back at its ranked place. A ticket
-  that comes back with a card about words you typed (a follow-up or check card) goes to the top instead. A row that
-  leaves for another reason is removed, unless you opened it, typed in it or picked an answer: then it stays,
-  greyed, until Re-sort. A Re-sort button appears when the order changes. Re-sort orders by score, highest first
+  list at the bottom. It comes back if the command fails, or if the ticket is still waiting 30
+  seconds after the command finished, at its ranked place. A row that leaves the list is removed, unless it is
+  the selected one. The server orders the list by score, highest first
   (`scripts/flow3/score.py`): the ticket's effective priority (inherited from tickets that require it), plus an
   age bonus `5*(2^days-1)` for days waiting, plus up to 30 for a card that arrived within 10 minutes of your last
   answer to that ticket, plus 10 for a merge gate, plus 100 for a broken merge (a stop at the merge or merge
@@ -522,7 +520,7 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   stops, then fewest open cards, then longest waiting. An answer is a reply, an answer, a merge, a send back or a
   resume you started; Tower's own automatic resumes (`resume --auto`) do not count. Nothing is sent until **Send reply**, which
   sends every pick and anything you typed or dictated as one reply. A card your words contradict stays open, and
-  you can send with some cards unanswered. **Write my own answer** closes the card with your words kept verbatim (`<id>: <words>`). **Ask again with this** (`<id>: feedback: <words>`) does not answer: the question is put again, with the same id, rewritten and re-judged in light of your words, and says what changed; it stays open (three rounds per card, then answer it). A reply shows its receipt when the orchestrator has run it: for
+  you can send with some cards unanswered. **Write my own answer** has no button: what you type goes with Send reply (`<id>: <words>`). Words that settle the question close the card and are kept verbatim. A question, a doubt or anything undecided does not answer it: the question is put again, with the same id, rewritten and re-judged in light of your words, and says what changed; it stays open (three rounds per card, then answer it). A reply shows its receipt when the orchestrator has run it: for
   each card, your own words or the option you picked, and how it was taken (option chosen, your words read as an
   option, passed on as written, not clear enough, a follow-up question, or asked again with your feedback). The
   receipt stays while the follow-up or check card is open in the same row; if the row leaves the list and returns, the
@@ -536,7 +534,8 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   `merge` whose reason says the pull request is already merged, is finished work: it is not a row in Needs
   you and is not counted, but is listed in a collapsed **Finished** group under the list with the reason. An
   issue whose state is unknown stays in the list. A finished stop has a **Put away** button that asks for
-  confirmation and then runs `flow3 abandon` through the orchestrator. Nothing is put away by itself. A
+  confirmation and then runs `flow3 abandon` through the orchestrator. Nothing is put away by itself. It asks first what
+  happens to any issue waiting for your yes, and says which queued tickets wait on this one. A
   finished question, merge gate or dead driver cannot be abandoned; the group says why and shows a
   `merged-elsewhere` command to copy. `GET /api/snapshot` carries these entries in `needs.finished` and their
   count in `counts.needs_finished`.
@@ -776,6 +775,21 @@ Expanding a merge-gate card shows a recap above the buttons:
   it only if it lists every finding exactly once. Without one (an older flow, or a failed call) each finding is
   its own bullet.
 - What changed, the check results, fixed findings, anything deferred or decided, and the files changed.
+
+**Issues waiting for your yes.** flow3 files nothing you did not ask for (#1290). Issues it wants to file are listed
+above the buttons, each with its reason, any open issues with a close title, and the choices: start now, blocked by this
+ticket, for later, or leave. The recommended choice is tagged and nothing is preselected; **Use the recommended choice
+for all** fills the rest. **Confirm merge** stays off until every one has a choice. If filing one fails, the merge does
+not go ahead, and the item shows the error so you can retry or leave it. A flow that stopped early shows the same list
+on its stop card with **Save these choices**, and **Put away** stays off until they are saved.
+
+"Start now" puts the issue in this queue and Tower starts it when a slot is free. "Blocked by this ticket" queues it with
+this ticket in its `requires`, so it waits until this ticket is done or closed. An issue that is already queued keeps
+what it waits for and gains this ticket.
+
+**Stopping a ticket others wait on.** A ticket is released only when what it requires is done or closed on GitHub, so
+stopping or putting away a ticket leaves the ones that require it waiting. **Stop** and **Put away** name them before
+the confirming click.
 
 **Conflicts.** A card whose branch conflicts with its base has no Merge button; Send back and Stop stay, and
 **Update from main** (the button names the base) takes Merge's place. It merges the base into the branch, runs the

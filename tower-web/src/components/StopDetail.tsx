@@ -128,6 +128,11 @@ function CardText(props: { card: StopCard; actions?: StopAction[] | null }) {
   const pick = actions?.find((a) => a.recommended)?.label;
   return (
     <div className="space-y-2" data-testid="stop-card">
+      {card.source === "model" ? (
+        <p className="text-xs text-slate-600" data-testid="stop-written-by">
+          Written by a model: the headline, this text and what each action does.
+        </p>
+      ) : null}
       <CardLine title="Why it stopped" testId="stop-why-blocked">
         {card.why_blocked}
       </CardLine>
@@ -257,7 +262,7 @@ export function StopSummary(props: {
 }
 
 /** Refresh the flow queries of one repo and the snapshot after a recovery command settles. */
-function useRefreshAfter(repo: string) {
+export function useRefreshAfter(repo: string) {
   const qc = useQueryClient();
   const invalidateSnapshot = useInvalidateSnapshot();
   return () => {

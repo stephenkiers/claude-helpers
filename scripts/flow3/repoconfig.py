@@ -37,8 +37,8 @@ _PROVIDERS = ("github", "local")
 _TOP_KEYS = ("base", "provider", "install", "format", "commit_hooks", "check", "merge", "protected_paths", "principles",
              "budget", "models", "questions", "comments", "plan", "tests")
 _CHECK_KEYS = ("fast", "full", "tests", "timeout_secs", "base", "per_unit", "confirm_red", "max_concurrent",
-               "max_concurrent_short", "sweep_every")
-_QUESTION_KEYS = ("trust", "epic_answers", "confirm_plan", "panel_stances", "consensus", "stakes")
+               "max_concurrent_short", "sweep_every", "collect")
+_QUESTION_KEYS = ("trust", "epic_answers", "confirm_plan", "panel_stances", "consensus", "stakes", "file_signoff")
 _STAKES = ("off", "low")
 _EPIC_ANSWERS = ("apply", "suggest", "off")
 _CONSENSUS = ("show", "apply")
@@ -50,6 +50,7 @@ TRUST_WIDENING: Dict[str, str] = {
     "questions_trust": "questions.trust",
     "questions_epic_answers": "questions.epic_answers",
     "questions_confirm_plan": "questions.confirm_plan",
+    "questions_file_signoff": "questions.file_signoff",
     "questions_consensus": "questions.consensus",
     "comments_trust_org_members": "comments.trust_org_members",
     "soft_usd": "budget.soft_usd",
@@ -62,7 +63,7 @@ NOT_WIDENING: Tuple[str, ...] = (
     "merge_method", "merge_command", "pre_merge", "post_merge", "protected_paths", "principles", "models",
     "format_cmd", "commit_hooks", "check_per_unit", "check_confirm_red", "check_max_concurrent",
     "check_max_concurrent_short", "check_tests", "check_sweep_every",
-    "check_tests_by_pattern", "questions_panel_stances", "plan_split_over_units", "tests_guard",
+    "check_tests_by_pattern", "check_collect", "questions_panel_stances", "plan_split_over_units", "tests_guard",
     # low is the default, so a file can only keep it or turn it off: it never widens trust past the default.
     "questions_stakes",
 )
@@ -78,6 +79,7 @@ NAMES_PLACEHOLDER = "{names}"
 _TESTS_PLACEHOLDERS = (TESTS_PLACEHOLDER, NAMES_PLACEHOLDER)
 # The driver quotes the substituted paths itself, so a template that quotes the placeholder breaks them.
 _QUOTED_PLACEHOLDER = re.compile(r"""['"]\{(?:files|names)\}['"]""")
+_FILL_PLACEHOLDER = re.compile(r"\{files\}|\{names\}")
 
 
 def _placeholder_in_quotes(template: str) -> str:
@@ -158,6 +160,9 @@ class RepoConfig:
     # {names} (the files' names without the extension) where the runner selects tests by name. A spec
     # test file that no pattern matches stops the flow before any test is written.
     check_tests_by_pattern: Tuple[Tuple[str, str], ...] = ()
+    # The command that says whether the full suite runs one test file: {files} is that one file's absolute,
+    # shell-quoted path; exit 0 means it is run. Used by scripts/flow3/collection.py, which nothing calls yet (#648).
+    check_collect: Optional[str] = None
     # low (default): a principle or a step's recommendation never answers a judgment question; it is
     # shown on the card as the recommendation. normal: PLAN.md section 6 as written.
     questions_trust: Trust = "low"
@@ -166,6 +171,9 @@ class RepoConfig:
     # A plan that needed no answer from the human still stops once and asks whether to continue, with the
     # decisions the plan made on its own shown beside it. False: such a plan goes straight on.
     questions_confirm_plan: bool = True
+    # flow3 files, starts and queues no issue without the human's yes: what it would have filed alone goes on one
+    # list, asked at the merge gate or after an early stop (signoff.py). False: it files as it goes, for later.
+    questions_file_signoff: bool = True
     # Every seated expert and Carl give a stance on every open question (plan and review). Costs one call per
     # expert per batch.
     questions_panel_stances: bool = False
@@ -205,6 +213,15 @@ def has_tests(cfg: RepoConfig) -> bool:
     return bool(cfg.check_tests or cfg.check_tests_by_pattern)
 
 
+def fast_runs_tests(cfg: RepoConfig) -> bool:
+    """
+    True when the fast check runs tests: it is the full check, or names a test runner. False means 'not sure',
+    since check_shape.runs_test_suite only reports what it is sure of; callers must word warnings as
+    'does not look like'.
+    """
+    return cfg.check_fast == cfg.check_full or check_shape.runs_test_suite(cfg.check_fast)
+
+
 def tests_command_for(cfg: RepoConfig, path: str) -> Optional[str]:
     """
     The `check.tests` command that runs the test file at `path` (relative to the repo root), or None
@@ -226,14 +243,18 @@ def fill_tests_command(template: str, worktree: Path, files: List[str]) -> str:
                                   "read as an option in place of {names}; rename the file" % f)
     paths = " ".join(shlex.quote(str(worktree / f)) for f in files)
     names = " ".join(shlex.quote(Path(f).stem) for f in files)
-    return template.replace(TESTS_PLACEHOLDER, paths).replace(NAMES_PLACEHOLDER, names)
+    values = {TESTS_PLACEHOLDER: paths, NAMES_PLACEHOLDER: names}
+    # One pass: text inserted for one placeholder (a file name may contain "{names}") is never scanned again.
+    return _FILL_PLACEHOLDER.sub(lambda m: values[m.group(0)], template)
 
 
-def _tests_template(value: Any, where: str) -> str:
+def _tests_template(value: Any, where: str, allowed: Tuple[str, ...] = _TESTS_PLACEHOLDERS) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ConfigError("%s: expected a non-empty command" % where)
     command = value.strip()
-    if not any(ph in command for ph in _TESTS_PLACEHOLDERS):
+    if not any(ph in command for ph in allowed):
+        if allowed == (TESTS_PLACEHOLDER,):
+            raise ConfigError("%s: must contain %s where the test file path goes" % (where, TESTS_PLACEHOLDER))
         raise ConfigError("%s: must contain %s where the test file paths go (or %s for their names without "
                           "the extension)" % (where, TESTS_PLACEHOLDER, NAMES_PLACEHOLDER))
     m = _QUOTED_PLACEHOLDER.search(command)
@@ -241,6 +262,17 @@ def _tests_template(value: Any, where: str) -> str:
     if quoted:
         raise ConfigError("%s: remove the quotes around %s; the driver quotes the paths itself" % (where, quoted))
     return command
+
+
+def _collect_template(value: Any) -> str:
+    """
+    check.collect: a command with {files}, filled with one absolute path. {names} is refused, because a file's
+    stem cannot tell apart two test files that share a name in different directories.
+    """
+    if isinstance(value, str) and NAMES_PLACEHOLDER in value:
+        raise ConfigError("check.collect: must not contain %s; the command gets one absolute path in %s, and a "
+                          "file's name alone cannot tell two files apart" % (NAMES_PLACEHOLDER, TESTS_PLACEHOLDER))
+    return _tests_template(value, "check.collect", allowed=(TESTS_PLACEHOLDER,))
 
 
 def _tests_rules(value: Any) -> Tuple[Optional[str], Tuple[Tuple[str, str], ...]]:
@@ -395,6 +427,7 @@ def parse(text: str) -> RepoConfig:
         raise ConfigError("check.sweep_every: expected a non-negative integer (0 turns the sweep off)")
 
     tests, tests_by_pattern = _tests_rules(chk.get("tests"))
+    collect = _collect_template(chk["collect"]) if chk.get("collect") is not None else None
 
     qst = _mapping(raw.get("questions"), "questions")
     _no_unknown(qst, _QUESTION_KEYS, "questions.")
@@ -403,6 +436,7 @@ def parse(text: str) -> RepoConfig:
         raise ConfigError("questions.trust: must be low or normal, got %r" % (trust,))
     epic_answers = check_epic_answers(qst.get("epic_answers", "suggest"))
     confirm_plan = _bool(qst, "confirm_plan", "questions.confirm_plan", True)
+    file_signoff = _bool(qst, "file_signoff", "questions.file_signoff", True)
     panel_stances = _bool(qst, "panel_stances", "questions.panel_stances", False)
     consensus = check_consensus(qst.get("consensus", "show"), panel_stances)
     stakes = qst.get("stakes", "low")
@@ -464,10 +498,10 @@ def parse(text: str) -> RepoConfig:
                       format_cmd=format_cmd, commit_hooks=commit_hooks,
                       check_per_unit=per_unit, check_confirm_red=confirm_red, check_max_concurrent=max_concurrent,
                       check_max_concurrent_short=max_short, check_sweep_every=sweep_every,
-                      check_tests=tests, check_tests_by_pattern=tests_by_pattern,
+                      check_tests=tests, check_tests_by_pattern=tests_by_pattern, check_collect=collect,
                       questions_trust="normal" if trust == "normal" else "low",
                       questions_epic_answers=cast(EpicAnswers, epic_answers),
-                      questions_confirm_plan=confirm_plan,
+                      questions_confirm_plan=confirm_plan, questions_file_signoff=file_signoff,
                       questions_panel_stances=panel_stances,
                       questions_consensus=cast(Consensus, consensus),
                       questions_stakes=cast(Stakes, stakes),
@@ -536,6 +570,7 @@ def clamp_in_repo(cfg: RepoConfig) -> RepoConfig:
         "questions_trust": "low" if cfg.questions_trust == "normal" else cfg.questions_trust,
         "questions_epic_answers": "suggest" if cfg.questions_epic_answers == "apply" else cfg.questions_epic_answers,
         "questions_confirm_plan": True if not cfg.questions_confirm_plan else cfg.questions_confirm_plan,
+        "questions_file_signoff": True,
         "questions_consensus": "show" if cfg.questions_consensus == "apply" else cfg.questions_consensus,
         "comments_trust_org_members": False if cfg.comments_trust_org_members else cfg.comments_trust_org_members,
         "soft_usd": soft,
@@ -711,6 +746,7 @@ def render(values: Dict[str, Any]) -> str:
     qvals = values.get("questions") or {}
     cvals = values.get("comments") or {}
     confirm_plan_value = _bool(qvals, "confirm_plan", "questions.confirm_plan", True)
+    file_signoff_value = _bool(qvals, "file_signoff", "questions.file_signoff", True)
     stances_value = _bool(qvals, "panel_stances", "questions.panel_stances", False)
     consensus_value = check_consensus(qvals.get("consensus", "show"), stances_value)
     comments_trust_value = _bool(cvals, "trust_org_members", "comments.trust_org_members", False)
@@ -776,6 +812,11 @@ def render(values: Dict[str, Any]) -> str:
         else:
             lines += ["  # tests: <the command that runs named test files; {files} is replaced by their paths;",
                       "  #         lets the driver measure a flow's own spec tests by exit code>"]
+        if chk.get("collect") is not None:
+            lines += ["  # collect: exits 0 when the full suite runs the one test file in {files} (not yet used by the driver)",
+                      "  collect: %s" % _q(str(chk["collect"]))]
+        else:
+            lines += ["  # collect: <command that exits 0 when the full suite runs the test file in {files}>"]
     else:
         lines += ["  # full: <command that exits 0 only when the repo is green>   (required)"]
     lines += ["  timeout_secs: %d" % int(chk.get("timeout_secs") or DEFAULT_TIMEOUT_SECS), "", "merge:",
@@ -801,10 +842,13 @@ def render(values: Dict[str, Any]) -> str:
               "  epic_answers: %s" % _q(epic_value),
               "  # confirm_plan: a plan that needed no answer from you still stops once and asks whether to go on.",
               "  confirm_plan: %s" % ("true" if confirm_plan_value else "false"),
+              "  # file_signoff: true asks you before any issue is filed that you did not choose on a card (one list, at the",
+              "  # merge gate or after a stop); false files them without asking, for later.",
+              "  file_signoff: %s" % ("true" if file_signoff_value else "false"),
               "  # panel_stances: every seated expert and Carl give a stance on every open question (plan and review); costs one call per expert per batch. Also feeds the plan rebuttal round (which runs either way) and turns on the review rebuttal round (one `review_rebuttal` call per seat that holds a live view on any split question, covering all of that seat's split questions, per review round).",
               "  panel_stances: %s" % ("true" if stances_value else "false"),
               "  # consensus: show (default) | apply: see USING. Trust-widening keys (questions.trust, epic_answers,",
-              "  # confirm_plan, consensus, comments.trust_org_members, and budget above the defaults) work only from the",
+              "  # confirm_plan, file_signoff, consensus, comments.trust_org_members, and budget above the defaults) work only from the",
               "  # outside file (<config home>/<owner>.<name>.flow.yaml); in an in-repo .claude/flow.yaml they are capped,",
               "  # and doctor or run warns.",
               "  consensus: %s" % consensus_value,
@@ -1127,8 +1171,13 @@ def _doctor_body(repo_root: Path, run_checks: bool) -> DoctorReport:
                 lines.append("note the pattern %r in check.tests matches every file, so the fit check never stops "
                              "a spec test of another kind. Replace it with real patterns such as `*.ts`." % pattern)
     if ok and not has_tests(cfg):
-        lines.append("note check.tests is not set, so the driver cannot measure a flow's spec tests on their "
-                     "own. It falls back to the fast check plus a judge call.")
+        lines.append("WARN tests: check.tests is not set, so the driver cannot run a ticket's own tests on their "
+                     "own; it falls back to the fast check plus a judge call. Add check.tests: <command that runs "
+                     "named test files, with {files} where the paths go>.")
+        if not fast_runs_tests(cfg):
+            lines.append("WARN tests: check.fast `%s` does not look like it runs tests, and check.tests is not set, "
+                         "so a ticket's own tests may not run at all before the merge gate. Set check.tests."
+                         % cfg.check_fast)
     if ok and cfg.merge_method == "command":
         # Dry run of the merge procedure as far as is safe: the command's program must exist.
         try:

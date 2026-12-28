@@ -1,9 +1,9 @@
 import { useMutation } from "@tanstack/react-query";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { registerRepo } from "../api";
 import { OrchestratorControl } from "../components/OrchestratorControl";
-import { REPO_COLORS, type RepoColor } from "../components/repoColors";
-import { useRepoControls } from "../mutations";
+import { RepoColorPicker } from "../components/RepoColorPicker";
+import { usePendingRepoColor, useRepoControls } from "../mutations";
 import { useInvalidateSnapshot, useLiveSnapshot } from "../queries";
 import { formatAgoFrom } from "../time";
 import {
@@ -49,35 +49,12 @@ function Card(props: {
   const serverRoot = state?.repo_root ?? state?.suggested_root ?? "";
   const [path, setPath] = useState(serverRoot);
   const current = snap.repo_meta?.[repo]?.color ?? null;
-  const [picked, setPicked] = useState<RepoColor | null | undefined>(undefined);
-  const colorRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
-  const {
-    control,
-    pause,
-    shown: view,
-    color: colour,
-    remove,
-  } = useRepoControls();
+  const { control, pause, shown: view, remove } = useRepoControls();
   const save = useMutation({
     mutationFn: () => registerRepo(repo, path.trim()),
     onSuccess: refresh,
   });
-  // One colour POST at a time: overlapping POSTs could commit out of order on the threaded server,
-  // and an older request's error would clear a newer pick. A pick made while one is in flight is ignored.
-  function pickColour(c: RepoColor | null) {
-    if (colour.isPending) return;
-    setPicked(c);
-    colour.mutate({ repo, color: c }, { onError: () => setPicked(undefined) });
-  }
-
-  useEffect(() => {
-    if (current === picked) {
-      setPicked(undefined);
-    }
-  }, [current, picked]);
-
-  const shownValue = picked !== undefined ? picked : current;
 
   const [confirming, setConfirming] = useState(false);
   // An unreadable flow counts: it might be live, and the server refuses it too.
@@ -89,14 +66,16 @@ function Card(props: {
   const records = (snap.flows[repo] ?? []).length;
   const queued = (snap.tickets?.[repo] ?? []).length;
 
-  const busy =
+  const othersBusy =
     remove.isPending ||
     control.isPending ||
     save.isPending ||
     pause.isPending ||
-    view.isPending ||
-    colour.isPending;
-  const errors = [control, save, pause, view, colour, remove]
+    view.isPending;
+  // A colour save for this repo, from any picker, also holds the card's other actions.
+  const colourPending = usePendingRepoColor(repo) !== undefined;
+  const busy = othersBusy || colourPending;
+  const errors = [control, save, pause, view, remove]
     .filter((m) => m.isError)
     .map((m) => (m.error as Error).message);
   const btn = "rounded border border-slate-300 px-2 py-1 disabled:opacity-50";
@@ -185,64 +164,7 @@ function Card(props: {
           {shown ? "Hide" : "Show"} {repo}
         </button>
       </div>
-      <div
-        role="radiogroup"
-        aria-label={`Colour for ${repo}`}
-        className="flex items-center gap-1"
-      >
-        {REPO_COLORS.map((name, i) => (
-          // biome-ignore lint/a11y/useSemanticElements: button with radio role for custom styling
-          <button
-            key={name}
-            ref={(el) => {
-              colorRefs.current[i] = el;
-            }}
-            type="button"
-            role="radio"
-            aria-checked={shownValue === name}
-            aria-label={name}
-            tabIndex={
-              shownValue === name || (shownValue === null && i === 0) ? 0 : -1
-            }
-            style={{
-              backgroundColor: `var(--repo-${name}-bg)`,
-              border: `1px solid var(--repo-${name}-fg)`,
-              color: `var(--repo-${name}-fg)`,
-            }}
-            className="h-6 w-6 rounded"
-            onClick={() => pickColour(name)}
-            onKeyDown={(e) => {
-              let nextIndex = i;
-              if (e.key === "ArrowRight" || e.key === "ArrowDown") {
-                e.preventDefault();
-                nextIndex = (i + 1) % REPO_COLORS.length;
-              } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
-                e.preventDefault();
-                nextIndex = (i - 1 + REPO_COLORS.length) % REPO_COLORS.length;
-              }
-              const nextColor = REPO_COLORS[nextIndex];
-              if (nextIndex !== i && nextColor !== undefined) {
-                if (colour.isPending) return;
-                pickColour(nextColor);
-                setTimeout(() => {
-                  colorRefs.current[nextIndex]?.focus();
-                });
-              }
-            }}
-          >
-            {/* R6: the check mark reads the server's validated repo_meta colour. */}
-            {current === name ? "✓" : ""}
-          </button>
-        ))}
-      </div>
-      <button
-        type="button"
-        className={btn}
-        disabled={busy || shownValue === null}
-        onClick={() => pickColour(null)}
-      >
-        No colour
-      </button>
+      <RepoColorPicker repo={repo} current={current} disabled={othersBusy} />
       <div className="space-y-1 border-t border-slate-200 pt-2 text-sm">
         {confirming && idle ? (
           <>

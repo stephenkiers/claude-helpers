@@ -41,7 +41,10 @@ Never edit these, even if a test in them fails:
 Set `status` to `done` when every item is fixed, `partial` if you ran out of room (list what is left in
 `remaining`; your edits so far are kept), or `needs_answers` if you cannot fix an item without a
 decision (put each question in `questions`, with options, a recommendation, and `impact`:
-one sentence, in business terms, on what the human gains or risks depending on the answer, not what the code does). Put a short
+one sentence, in business terms, on what the human gains or risks depending on the answer, not what the code does). If an option means changing or creating a file outside your list, put each such path in that
+option's `adds_files`: one plain path from the repository root per file, no directory and no pattern. If that option is
+chosen, the driver adds those files to your list. An option that promises a file only in its words cannot be
+offered, and neither can one that names a protected path. Put a short
 plain-words account of what you changed in `summary`. Do not run the project's check; the driver runs it.
 
 An answer in the person's own words is the decision. Follow it. If you disagree, doubt it, or cannot tell what it means for your work, do not override or ignore it: return a question (status needs_answers, in `questions`) that quotes their words and says what you would do instead.

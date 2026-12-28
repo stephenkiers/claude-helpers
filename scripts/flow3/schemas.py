@@ -75,6 +75,9 @@ QUESTION: Schema = _obj(
                     "risk": _STR,
                     # affects: other tickets this option changes, {issue, how}; optional; the driver keeps only issues in the flow's sibling set (questions.filter_affects)
                     "affects": _arr(_obj({"issue": _INT, "how": _TEXT})),
+                    # adds_files: files this option adds to the asking worker's allowed list; optional. Only the fix
+                    # stage grants them; the driver drops an option whose files it cannot add (questions.check_adds)
+                    "adds_files": _arr(_TEXT),
                 },
                 required=["id", "label", "consequence"],
             ),
@@ -403,7 +406,7 @@ REVIEW_CARL: Schema = _obj(
 )
 
 DEFER_KINDS = ("beyond_ticket", "non_goal", "not_worth_it")
-DEFER_OPTIONS = ("fix", "file_start", "file_it")
+DEFER_OPTIONS = ("fix", "file_start", "file_blocked", "file_it", "leave")
 
 VERIFIER: Schema = _obj(
     {
@@ -627,6 +630,9 @@ REPOSE: Schema = _obj(
     required=["question", "what_changed"],
 )
 
+# Whether words typed on a card can be acted on (questions._can_act_on).
+REPLY_TRIAGE: Schema = _obj({"proceed": _BOOL}, required=["proceed"])
+
 # One typed answer read against its card (questions.read_free_text). `option_id` is one of the card's option ids, or ""
 # when the words name none. `clear` says the decision and the path are both plain from the words; `pivot` is set when
 # they change scope beyond the card. `directions` are instructions the words also give, beside the answer.
@@ -733,6 +739,7 @@ BY_ROLE: Dict[str, Schema] = {
     "voice": VOICE,
     "reposer": REPOSE,
     "free_text_reader": READ_FREE_TEXT,
+    "reply_triage": REPLY_TRIAGE,
     "pr_text": PR_TEXT,
     "finding_summary": FINDING_SUMMARY,
 }

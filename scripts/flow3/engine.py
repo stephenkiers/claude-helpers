@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, List, Mapping, NoReturn, Optional, Sequence, Tuple
 
 from scripts.flow3 import (agents, checks, codepin, dead_driver, driver, gitops, heal, hold, human_steps, questions,
-                           record, shutdown, stop_card)
+                           record, shutdown, signoff, stop_card)
 from scripts.flow3.gitops import GitError
 from scripts.flow3.stages import StageFn
 from scripts.flow3.state import FlowDir
@@ -184,6 +184,14 @@ def _merge_steps_refusal(flow: FlowDir) -> Optional[str]:
             % (flow.name, len(open_steps), _steps_names(open_steps), step_list))
 
 
+def _unsigned_text(flow: FlowDir) -> str:
+    """Why the merge must wait for the sign-off list, with the command that answers it; "" when nothing waits."""
+    n = len(signoff.open_items(flow))
+    issue = int(flow.get("issue") or 0)
+    return ("%d issue(s) flow3 found still wait for your yes. See and answer them with "
+            "`python3 -m scripts.flow3 signoff %d`." % (n, issue)) if n else ""
+
+
 def resume_refusal(flow: FlowDir, event: Event, build_ctx: Callable[[FlowDir], Any]) -> Tuple[Optional[str], Optional[str]]:
     """
     Decide, read-only, whether a resume is refused and whether it carries a notice. Returns (refusal, notice).
@@ -191,6 +199,10 @@ def resume_refusal(flow: FlowDir, event: Event, build_ctx: Callable[[FlowDir], A
     """
     state = flow.flow_state()
     stopped = state.status == "stopped"
+    if stopped and state.stage == "merge":  # resuming here would merge (#1290)
+        unsigned = _unsigned_text(flow)
+        if unsigned:
+            return "resume refused: %s" % unsigned, None
     if event.commit and state.status in ("done", "waiting_human"):
         # done has nothing left to ship. A parked flow at any stage would commit and then only park again. Decided
         # before any git read, so a finished flow whose worktree was removed gets this message, not a git error.
@@ -966,6 +978,10 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
         merge_refusal = _merge_steps_refusal(flow)
         if merge_refusal is not None:
             raise ValueError(merge_refusal)
+        # `flow3 merge` settles the sign-off list first; this covers any other way to a merge decision (#1290).
+        unsigned = _unsigned_text(flow)
+        if unsigned:
+            raise ValueError("not merged: %s" % unsigned)
         # With no head from the caller, the approved head is the one the gate showed (#915): a hand commit made at the
         # gate, or while the merge stage runs, is then shipped again and asked about instead of merged unseen.
         expect = event.expect_head or record.merge_reference(flow)

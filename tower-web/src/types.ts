@@ -1,4 +1,4 @@
-import type { RepoColor } from "./components/repoColors";
+import type { StoredColor } from "./components/repoColors";
 
 export type CommandKind =
   | "reply"
@@ -9,6 +9,7 @@ export type CommandKind =
   | "commit_resume"
   | "commit_release_resume"
   | "abandon"
+  | "signoff"
   | "recheck"
   | "resume_note"
   | "raise_budget"
@@ -263,6 +264,31 @@ export interface StopBlocked {
   released?: boolean;
 }
 
+export type FollowupChoice = "now" | "blocked" | "later" | "leave";
+
+/** An issue flow3 wants to file and has no yes for (scripts/flow3/signoff.py `public_rows`, #1290). */
+export interface Followup {
+  id: string;
+  title: string;
+  why: string;
+  severity: string;
+  /** pending, failed, or filing: a filing cut short, which already has its `choice`. */
+  status: "pending" | "failed" | "filing";
+  recommended: FollowupChoice | null;
+  /** The choices this item allows, each with what it does. */
+  choices: { id: FollowupChoice; text: string }[];
+  choice: FollowupChoice | null;
+  /** The existing issue about the same problem, when there is one. */
+  issue: number | null;
+  /** Issues with a close title that are not known to be the same problem. */
+  look_alikes: { issue: number; title: string }[];
+  /** How many low-severity lines a tracker item holds; 0 for any other item. */
+  lines: number;
+  error: string | null;
+  /** Where a failed filing's text is kept. */
+  draft: string | null;
+}
+
 export interface NeedsEntry {
   repo: string;
   issue: number;
@@ -342,6 +368,11 @@ export interface NeedsEntry {
   flow_dir?: string | null;
   /** Whether Put away (flow3 abandon) can stop this flow; if not, why and the command to copy instead. */
   put_away?: PutAway;
+  /** Issues flow3 wants to file and has no yes for, on a merge gate or a stop (#1290). */
+  followups?: Followup[] | null;
+  /** The tickets that wait on this one; null when the ticket registry could not be read. Not `waiting_on`,
+   * which is the ticket this one waits for. */
+  waited_on_by?: number[] | null;
 }
 
 /** One action of a stop, from flow3's closed table. The server refuses any kind outside it. */
@@ -418,6 +449,8 @@ export interface MergeRecap {
   };
   sections: { title: string; lines: string[] }[];
   unfixed?: UnfixedFindings;
+  followups?: Followup[] | null;
+  waited_on_by?: number[] | null;
   cost_usd: number | null;
   pr_url: string | null;
 }
@@ -521,7 +554,11 @@ export interface CommandPayloads {
     flow?: string;
     /** Recorded ship head; sent with 'merge' only, when known. */
     head?: string;
+    /** What to do with each issue on the sign-off list; with 'merge' only. */
+    followups?: Record<string, FollowupChoice>;
   };
+  /** Answer a flow's sign-off list; never resumes the flow (#1290). */
+  signoff: { issue: number; followups: Record<string, FollowupChoice> };
   resume: { issue: number };
   release_resume: { issue: number };
   commit_resume: { issue: number };
@@ -629,8 +666,8 @@ export interface Timings {
 export interface Snapshot {
   repos: string[];
   view: {
-    /** The server strips a colour outside the palette (R6). Read colours from `repo_meta`. */
-    repos: Record<string, { shown?: boolean; color?: RepoColor }>;
+    /** The server strips invalid colours and lowercases hex. Read colours from `repo_meta`. */
+    repos: Record<string, { shown?: boolean; color?: StoredColor }>;
   };
   flows: Record<string, FlowRow[]>;
   needs: {
@@ -657,7 +694,7 @@ export interface Snapshot {
   commands?: Record<string, CommandRecord[]>;
   repo_meta?: Record<
     string,
-    { color: RepoColor | null; issue_url_base: string | null }
+    { color: StoredColor | null; issue_url_base: string | null }
   >;
   /** Optional: how long the last snapshot took and each repo's latest tick and read timings. */
   timings?: Timings;
@@ -1105,6 +1142,8 @@ export interface FlowDetail {
     card?: StopCard | null;
     actions?: StopAction[] | null;
     copy?: StopCopy | null;
+    followups?: Followup[] | null;
+    waited_on_by?: number[] | null;
   } | null;
   open_questions: {
     id: string;

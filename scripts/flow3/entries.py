@@ -43,7 +43,8 @@ def tracked_files(wt: Path, rev: str = "HEAD") -> List[str]:
     return [item for item in out.split("\0") if item]
 
 
-def _has_glob(s: str) -> bool:
+def has_glob(s: str) -> bool:
+    """True when the path guard would read this entry as a pattern."""
     return any(ch in s for ch in _GLOB_CHARS)
 
 
@@ -96,7 +97,7 @@ def _tracked_form(c: str, tracked: Sequence[str]) -> bool:
     d = c.rstrip("/")
     if d and any(t.startswith(d + "/") for t in tracked):
         return True
-    return _has_glob(c) and any(gitops.match_any(t, [c]) for t in tracked)
+    return has_glob(c) and any(gitops.match_any(t, [c]) for t in tracked)
 
 
 def _literal(s: str, tracked: Sequence[str]) -> Optional[str]:
@@ -109,7 +110,7 @@ def _literal(s: str, tracked: Sequence[str]) -> Optional[str]:
     d = c.rstrip("/")
     if d and any(t.startswith(d + "/") for t in tracked):
         return d + "/"
-    if _has_glob(c) and any(gitops.match_any(t, [c]) for t in tracked):
+    if has_glob(c) and any(gitops.match_any(t, [c]) for t in tracked):
         return c
     return None
 
@@ -194,7 +195,7 @@ def _piece(p: str, tracked: Sequence[str], existing: bool) -> Union[List[Tuple[s
     hit = _literal(c, tracked)
     if hit:
         return [(hit, hit)]
-    if _has_glob(c):
+    if has_glob(c):
         return [(c, c)] if not existing else Unresolved(p, p, "matches no file")
     if "/" not in c and not anchored:
         hits = [t for t in tracked if t.endswith("/" + c)]

@@ -7,19 +7,20 @@ A finding recommended "file it" (or with no recommendation the driver knows, whi
 without a card, and one recommended "leave it" is recorded as left. A same-bug sibling is fixed in the plan and
 never reaches this module's decisions.
 
-Before a filing, the finding is matched exactly (scripts/flow3/followup_match.py) against what this plan already
-filed and the open follow-up issues; a match files nothing and records the issue that already tracks it. A filed
-issue carries the follow-up marker, so the review step's auto-filing and later flows recognise it.
+A card offers fix here, file it and start it now, file it blocked by this ticket, file it for later, and leave it
+(#1290). Every filing goes through scripts/flow3/followups.py, which looks for an issue that already tracks the
+finding first and never files twice.
 
-Every outcome goes into `d["beyond_out"]` and `d["filed"]`, the intent is saved before an issue is filed, and the
-data is saved after each change, so a resume never files twice.
+Every outcome goes into `d["beyond_out"]` and `d["filed"]`, and the data is saved after each change.
 """
 
-from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
+import posixpath
+import re
+from typing import Any, Callable, Dict, Iterable, List, Literal, Optional, Tuple
 
-from scripts.flow3 import record
+from scripts.flow3 import followups, signoff
 from scripts.flow3.context import Ctx
-from scripts.flow3.followup_match import Candidate, Marker, exact_match, finding_key, render_marker
+from scripts.flow3.followup_match import Candidate, Marker, finding_key, render_marker
 from scripts.flow3.steps import common, review_route
 from scripts.flow3.types import Answer
 
@@ -32,6 +33,8 @@ _PRIORITY = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 # The synthesis's schema values (schemas.BEYOND_OPTIONS) and the card's option ids both name an option.
 _OPTIONS = {"fix_here": common.FIX_OPTION, common.FIX_OPTION: common.FIX_OPTION,
             common.FILE_OPTION: common.FILE_OPTION,
+            common.FILE_START_OPTION: common.FILE_START_OPTION,
+            common.FILE_BLOCKED_OPTION: common.FILE_BLOCKED_OPTION,
             "leave_it": common.LEAVE_OPTION, common.LEAVE_OPTION: common.LEAVE_OPTION}
 
 Doc = Dict[str, Any]
@@ -60,33 +63,78 @@ def _title(b: Doc) -> str:
     return str(b.get("issue_title") or "").strip() or str(b.get("finding") or "").strip()[:80]
 
 
+def _path(text: str) -> str:
+    """The repository path in `text`, without a line number, or "" when it is not one word inside the repository."""
+    words = text.strip().strip("`").split()
+    if len(words) != 1:
+        return ""
+    path = posixpath.normpath(re.sub(r":\d+(-\d+)?$", "", words[0].replace("\\", "/")))
+    return path if path != "." and not path.startswith(("/", "../")) else ""
+
+
+def plan_files(d: Doc) -> List[str]:
+    """Every file the plan's units say they change."""
+    plan = (d.get("syn") or {}).get("plan") or {}
+    return [str(f) for u in plan.get("units") or [] if isinstance(u, dict) for f in u.get("files") or []]
+
+
+def overlapping(where: str, files: Iterable[str]) -> Optional[List[str]]:
+    """The planned files that are the finding's file, or a directory on either side that holds the other; None when
+    the finding names no usable file, so the overlap cannot be checked."""
+    mine = _path(where)
+    if not mine:
+        return None
+    out: List[str] = []
+    for f in files:
+        theirs = _path(f)
+        if theirs and (theirs == mine or mine.startswith(theirs + "/") or theirs.startswith(mine + "/")):
+            if theirs not in out:
+                out.append(theirs)
+    # One bare word that matches nothing planned may be a name and not a path.
+    return out if out or "/" in mine or "." in mine else None
+
+
 def _question(bid: str, b: Doc) -> Doc:
-    """The card for one finding beyond the ticket. The options are the driver's; the words are the synthesis's."""
-    rec = recommended_option(b)
+    """The card for one finding beyond the ticket. The options are the driver's; the words are the synthesis's.
+    `b["shown"]` (pending) holds what the card depends on besides the finding, so it can be built again as shown."""
+    shown = b.get("shown") or {}
     where = str(b.get("where") or "").strip()
     finding = str(b.get("finding") or "").strip()
     raised = _names(b.get("raised_by")) or "the panel"
     title = _title(b)
     risk = str(b.get("leave_risk") or "").strip()
-    leave = risk or "The finding stays as it is."
-    cost = str(b.get("fix_cost") or "").strip() or "This ticket grows to include the fix, and the change is larger to review."
-    options = [
-        {"id": common.FIX_OPTION, "label": "Fix it in this ticket", "consequence": cost},
-        {"id": common.FILE_OPTION, "label": "File it as its own issue",
-         "consequence": "This ticket stays as scoped. The driver will try to file a new issue titled \"%s\"; if "
-                        "filing fails, the draft is kept and you can file it by hand." % title,
-         **({"risk": "Until that issue is done: %s" % risk} if risk else {})},
-        {"id": common.LEAVE_OPTION, "label": "Leave it",
-         "consequence": "Nothing is changed and nothing is filed.%s" % ("" if risk else " " + leave),
-         **({"risk": risk} if risk else {})},
-    ]
+    both = overlapping(where, shown.get("files") or [])
+    overlap = "Could not check for file overlap." if both is None else (
+        "Warning: this plan also changes %s, so the two may conflict." % ", ".join(both) if both else "")
+    rec = recommended_option(b)
+    if both and rec == common.FILE_START_OPTION:
+        rec = common.FILE_BLOCKED_OPTION
+    options: List[Doc] = [dict(o) for o in common.filing_options(
+        int(shown.get("issue") or 0), tower_live=bool(shown.get("live", True)), overlap=overlap)]
+    for o in options:
+        if o["id"] == common.FIX_OPTION:
+            o["consequence"] = str(b.get("fix_cost") or "").strip() or (
+                "This ticket grows to include the fix, and the change is larger to review.")
+        elif o["id"] == common.LEAVE_OPTION:
+            if risk:
+                o["risk"] = risk
+            else:
+                o["consequence"] += " The finding stays as it is."
+        else:
+            o["consequence"] += (" The issue is titled \"%s\"; if filing fails, the draft is kept and you can file it "
+                                 "by hand." % title)
+            if risk:
+                o["risk"] = "Until that issue is done: %s" % risk
+    tracked = "This ticket ships as scoped and a new issue tracks the finding"
     return common.decision_card(
         "beyond-%s" % bid,
         "Something was found%s that this ticket does not ask for. What should happen to it?" % (" in %s" % where if where else ""),
         "%s Raised by %s. The ticket does not ask for this, and the panel does not decide scope, so it comes to you." % (finding, raised),
         rec, options,
         {common.FIX_OPTION: "The finding is fixed in this change.",
-         common.FILE_OPTION: "This ticket ships as scoped and a new issue tracks the finding.",
+         common.FILE_START_OPTION: tracked + ", started beside this ticket.",
+         common.FILE_BLOCKED_OPTION: tracked + ", which starts after this ticket.",
+         common.FILE_OPTION: tracked + ".",
          common.LEAVE_OPTION: "This ticket ships as scoped and the finding is left alone."},
         [{"expert": "Plan synthesis", "favours": rec,
           "why": str(b.get("reason") or "").strip() or "Recommended without a stated reason."}],
@@ -103,9 +151,9 @@ def _open(d: Doc) -> List[Tuple[int, str, Doc]]:
     return sorted(rows, key=lambda r: (r[0], r[1]))
 
 
-def pending(d: Doc) -> List[Doc]:
+def pending(d: Doc, issue: int = 0, live: bool = True) -> List[Doc]:
     """Cards for the fix-here findings not yet put to the human, up to MAX_CARDS over the whole plan, worst first.
-    Findings over the cap are listed under "Worth a look"."""
+    Findings over the cap are listed under "Worth a look". `issue` is this ticket and `live` whether Tower runs."""
     asked = list(d.get("beyond_asked") or [])
     out: List[Doc] = []
     for _, bid, b in _open(d):
@@ -113,43 +161,54 @@ def pending(d: Doc) -> List[Doc]:
             continue
         if len(asked) + len(out) >= MAX_CARDS:
             break
+        b["shown"] = {"issue": issue, "live": live, "files": plan_files(d)}
         out.append(_question(bid, b))
     return out
 
 
-def file_followup(ctx: Ctx, d: Doc, bid: str, b: Doc, save: Save, why: str,
-                  open_followups: Optional[List[Candidate]] = None) -> None:
-    """File (or match) the follow-up issue for one finding. Records the intent before filing and saves after each
-    change; a finding already in `d["filed"]` is never filed again. `open_followups` is read when None."""
-    filed: Doc = d.setdefault("filed", {})
-    if bid in filed:
-        return
+def make_finding(ctx: Ctx, d: Doc, bid: str, b: Doc, why: str,
+                 open_followups: Optional[List[Candidate]] = None) -> followups.Finding:
+    """A finding beyond the ticket, ready for followups.file_and_queue. `open_followups` is read when None."""
     where = str(b.get("where") or "").strip()
     title = _title(b)
     key = finding_key(where, title)
-    if open_followups is None:
-        open_followups = review_route.open_followups(ctx)
-    match = exact_match(where, title, review_route.filed_candidates([], d) + list(open_followups))
-    if match is not None:
-        filed[bid] = {"issue": match, "title": title, "key": key, "matched": True}
-        record.journal(ctx.flow, "Plan finding %s is already tracked as #%d; not filed again." % (bid, match))
-        save(d)
-        return
-    filed[bid] = {"intent": "file", "title": title, "key": key}
-    save(d)
     marker = render_marker(Marker(key=key, flow=ctx.flow.path.name, pr=None, severity=str(b.get("severity") or ""),
                                   files=(where,) if where else ()))
-    body = "%s\n\nFound while planning #%s%s. Raised by %s. %s\n\n%s" % (
+    body = "%s\n\nFound while planning #%s%s. Raised by %s. %s" % (
         common.sanitize_body(str(b.get("issue_body") or "").strip() or str(b.get("finding") or "").strip()),
-        ctx.issue, " (%s)" % where if where else "", _names(b.get("raised_by")) or "the planning panel", why, marker)
-    result = dict(common.file_issue(ctx, bid, title, body, "a finding beyond the ticket"))
-    result["key"] = key
-    filed[bid] = result
-    save(d)
+        ctx.issue, " (%s)" % where if where else "", _names(b.get("raised_by")) or "the planning panel", why)
+    seen = {"id": bid, "file": where, "title": title, "detail": str(b.get("finding") or "")}
+    return followups.Finding(
+        fid=bid, key=key, title=title, body=body, marker=marker, what="plan finding %s" % bid,
+        own=frozenset(review_route.own_filings([], d)),
+        find=lambda: review_route.search(ctx, seen, [], d, open_followups))
+
+
+def file_followup(ctx: Ctx, d: Doc, bid: str, b: Doc, save: Save, why: str,
+                  open_followups: Optional[List[Candidate]] = None, timing: common.Timing = "later") -> None:
+    """File (or match) the issue for one finding and queue it by `timing`; the record is `d["filed"][bid]`. An issue
+    already filed is never filed again."""
+    rec: Doc = d.setdefault("filed", {}).setdefault(bid, {})
+    finding = make_finding(ctx, d, bid, b, why, open_followups)
+    out = followups.file_and_queue(ctx, rec, finding, timing, lambda: save(d))
+    signoff.close_as(ctx.flow, finding.key, out.issue, d)
+
+
+def list_followup(ctx: Ctx, d: Doc, bid: str, b: Doc, save: Save, source: str, why: str,
+                  open_followups: Optional[List[Candidate]] = None, timing: Optional[common.Timing] = None) -> None:
+    """Put one finding on the sign-off list instead of filing it (#1290); its record keeps the item's id."""
+    rec: Doc = d.setdefault("filed", {}).setdefault(bid, {})
+    if rec.get("issue") or "error" in rec:
+        return
+    finding = make_finding(ctx, d, bid, b, "Filed with the human's yes.", open_followups)
+    where = str(b.get("where") or "").strip()
+    signoff.add(ctx, rec, finding, lambda: save(d), source=source, recommended=timing,
+                severity=str(b.get("severity") or ""), files=[where] if where else [], why=why)
 
 
 def auto_decide(ctx: Ctx, d: Doc, save: Save) -> None:
-    """File or leave, without a card, every open finding not recommended "fix here". Safe to re-enter."""
+    """File or leave, without a card, every open finding not recommended "fix here". Safe to re-enter. While
+    `questions.file_signoff` is on, one to file goes on the sign-off list instead (#1290)."""
     outcomes: Doc = d.setdefault("beyond_out", {})
     found: Optional[List[Candidate]] = None
     for _, bid, b in _open(d):
@@ -160,15 +219,18 @@ def auto_decide(ctx: Ctx, d: Doc, save: Save) -> None:
         if choice == "file":
             if found is None and bid not in (d.get("filed") or {}):
                 found = review_route.open_followups(ctx)
-            file_followup(ctx, d, bid, b, save, "Filed without asking: the plan recommended filing it%s."
-                          % (" (%s)" % reason if reason else ""), found or [])
+            if signoff.enabled(ctx.cfg):
+                list_followup(ctx, d, bid, b, save, "plan", reason or "the plan recommended filing it", found or [])
+            else:
+                file_followup(ctx, d, bid, b, save, "Filed without asking: the plan recommended filing it%s."
+                              % (" (%s)" % reason if reason else ""), found or [])
         outcomes[bid] = {"choice": recommended_option(b), "auto": True, "reason": reason}
         save(d)
 
 
 def apply_answers(ctx: Ctx, d: Doc, answers: Dict[str, Answer], save: Save) -> None:
     """
-    Record what the human chose for each carded finding, and file the issues they asked for. Only the file option
+    Record what the human chose for each carded finding, and file the issues they asked for. Only a filing option
     files: the plan stage puts typed words back as a follow-up card first, and a plan agreed to there is recorded
     for the synthesis to carry out.
     """
@@ -177,8 +239,12 @@ def apply_answers(ctx: Ctx, d: Doc, answers: Dict[str, Answer], save: Save) -> N
         a = answers.get("beyond-%s" % bid)
         if a is None or bid in outcomes:
             continue
-        if a.option_id == common.FILE_OPTION:
-            file_followup(ctx, d, bid, b, save, "Filed because the human chose to track it separately.")
+        timing = common.timing_of(a.option_id)
+        if timing is not None and a.source != "human" and signoff.enabled(ctx.cfg):
+            list_followup(ctx, d, bid, b, save, "settled", str(b.get("reason") or "").strip(), timing=timing)
+        elif timing is not None:
+            file_followup(ctx, d, bid, b, save, "Filed because the human chose to track it separately.",
+                          timing=timing)
         outcomes[bid] = {"choice": a.option_id, "text": a.text, "reason": a.reason}
         if a.plan_instead:
             outcomes[bid]["plan_instead"] = a.plan_instead
@@ -213,10 +279,19 @@ def outcome_text(d: Doc, bid: str) -> str:
     auto = bool(out.get("auto"))
     if out.get("choice") == common.LEAVE_OPTION and auto:
         return "left (recommended, not asked)"
+    if filed.get("pending") and not filed.get("issue"):
+        who = "filing was recommended" if auto else "settled without asking you"
+        return "%s; %s" % (who, {"declined": "you chose to leave it", "dropped": "fixed here, so not filed"}.get(
+            str(filed.get("signoff")), "%s (%s)" % (signoff.PENDING_TEXT, filed["pending"])))
     if filed.get("issue"):
+        queue = str((filed.get("queue") or {}).get("message") or "")
+        if filed.get("queue_error"):
+            queue = "but not queued: %s" % filed["queue_error"]
+        tail = "; %s" % queue if queue else ""
         if filed.get("matched"):
-            return "already tracked as #%s" % filed["issue"]
-        return ("filed as #%s (recommended, not asked)" if auto else "you chose to file it: filed as #%s") % filed["issue"]
+            return "already tracked as #%s%s" % (filed["issue"], tail)
+        return ("filed as #%s with your yes" if filed.get("pending") else "filed as #%s (recommended, not asked)" if auto
+                else "you chose to file it: filed as #%s") % filed["issue"] + tail
     who = "filing was recommended" if auto else "you chose to file it"
     if filed and "error" in filed:
         return "%s, but it could NOT be filed (%s); the draft is at %s" % (who, filed.get("error"), filed.get("draft"))

@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { getSnapshot } from "./api";
-import type { RepoColor } from "./components/repoColors";
+import type { StoredColor } from "./components/repoColors";
 import { qk } from "./queries";
 import type { Snapshot, TicketRow } from "./types";
 
@@ -63,7 +63,7 @@ export function useTicketRef(
  */
 export function useRepoMeta(
   repo: string,
-): { color: RepoColor | null; issue_url_base: string | null } | undefined {
+): { color: StoredColor | null; issue_url_base: string | null } | undefined {
   const select = useCallback((s: Snapshot) => s.repo_meta?.[repo], [repo]);
   return useQuery({
     queryKey: qk.snapshot,

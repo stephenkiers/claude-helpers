@@ -85,6 +85,8 @@ def known_classes() -> List[str]:
 def _kinds(cls: str, reason: str) -> Tuple[str, ...]:
     if cls == "merge" and stop_copy.already_merged(reason):
         return _ALREADY_MERGED
+    if stop_copy.special_id(cls, reason) in ("kept-asking", "test-edit-questions"):
+        return _AGAIN  # a plain resume asks the questions: saved ones, or those of a fresh test-edit call
     return _DEFAULTS.get(cls, _GENERIC)
 
 

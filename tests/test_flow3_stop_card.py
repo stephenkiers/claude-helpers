@@ -160,6 +160,19 @@ _REASONS = {"dirty-worktree": ("human", "uncommitted changes in a.py"), "stopped
             "blocked-other-file": ("implement", "x"), "blocked-environment": ("environment", "x")}
 
 
+def test_question_cap():
+    wrong = []
+    for cls, reason in (("implement", "unit 2 kept asking questions"), ("implement", "the test author kept asking "
+                        "questions"), ("conflict", "the conflicts in a.py kept raising questions"),
+                        ("implement", "the implementer kept asking questions while editing existing tests")):
+        kinds = stop_actions.kinds_for(cls, reason)
+        if stop_copy.special_id(cls, reason) != "kept-asking" or kinds[0] != "resume":
+            wrong.append((cls, reason, kinds))
+    h.test_result("a question-round cap recommends a plain resume, conflicts included", not wrong, str(wrong))
+    old = stop_actions.kinds_for("implement", _REASONS["test-edit-questions"][1])
+    h.test_result("an older test-question stop recommends a plain resume too", old[0] == "resume", str(old))
+
+
 def test_composed():
     wrong, refused = [], []
     for card_id in stop_card.composed_ids():
@@ -363,6 +376,7 @@ if __name__ == "__main__":
     git("commit", "-q", "--allow-empty", "-m", "i")
     test_registry()
     test_advice()
+    test_question_cap()
     test_composed()
     test_model_checks()
     test_model_call()

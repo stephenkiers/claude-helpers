@@ -49,7 +49,7 @@ MAX_PARALLEL = 4
 NEVER_BY_PRINCIPLE = stakes.NEVER_LOW  # one list (#1117 F29): never settled by a principle or on stakes
 # Keys only the driver sets on a question (never taken from model output); see strip_driver_fields.
 DRIVER_OWNED_FIELDS = ("must_ask", "human_only", "panel", "low_stakes", "basis_verified", "no_low_stakes", "no_merge",
-                       "private_security", "open_reason", "followup_of")
+                       "private_security", "open_reason", "followup_of", "refused_options")
 # The review step adds this option to a merged card (one covering several findings). Choosing it re-asks the
 # covered findings one by one; it is not a decision and is never written to the principles ledger.
 SPLIT_OPTION = "split"
@@ -60,7 +60,8 @@ FACT_TOOLS = ("Read", "Grep", "Glob")
 
 Repair = Callable[[List[Dict[str, Any]]], List[Dict[str, Any]]]
 
-# Who asked: {"unit", "files", "other_files", "unit_ids"} for a question from a worker on one unit.
+# Who asked: {"unit", "files", "other_files", "unit_ids"} for a question from a worker on one unit. A step that
+# can add a file to that unit's list also sets "cannot_add": a function from a path to why it cannot be added, or "".
 Owner = Dict[str, Any]
 
 # What the driver does for each kind of bookkeeping question. The text is what the worker is told.
@@ -76,7 +77,7 @@ DRIVER_RULES: Dict[str, str] = {
 
 # An option that asks the driver to change how the work is organised. It has no way to do that
 # mid-flow: a unit's file list and the order of units are fixed when the plan is accepted.
-_UNIT_WORD = r"(?:units?|file lists?|allowed files|ownership|scope of (?:this|the) unit)"
+_UNIT_WORD = r"(?:units?|file lists?|allowed (?:files|list)|allow-?list|ownership|scope of (?:this|the) unit)"
 # Any character that does not end a sentence. A dot inside a file name (src/a.py) does not end one.
 _IN = r"(?:[^.;]|\.(?=\S))"
 _REORGANISE = re.compile(
@@ -689,6 +690,7 @@ def build_card(ctx: Ctx, stage: str, question: Dict[str, Any],
         "proposal": dict(proposal) if proposal else None,
         "no_proposal": str(no_proposal or ""),
         **({"must_ask": True} if question.get("must_ask") is True else {}),
+        **({"refused_options": _dicts(question["refused_options"])} if question.get("refused_options") else {}),
         "status": "open",
         "answer": None,
     }
@@ -811,16 +813,70 @@ def _card_option(o: Dict[str, Any], allowed: AbstractSet[int], self_issue: int) 
     kept, _ = filter_affects(o.get("affects"), allowed, self_issue)
     if kept:
         opt["affects"] = [dict(a) for a in kept]
+    if _adds(o):
+        opt["adds_files"] = _adds(o)
     return opt
 
 
+def _adds(option: Mapping[str, Any]) -> List[str]:
+    """The files an option adds to the asking worker's list."""
+    raw = option.get("adds_files")
+    return [str(f).strip() for f in raw] if isinstance(raw, list) else []
+
+
+def check_adds(q: Dict[str, Any], owner: Optional[Owner]) -> Dict[str, Any]:
+    """
+    The question with only options the driver can honour where they add files (`adds_files`). An option with a
+    file the asking step cannot add is left out and named in `refused_options` ({id, label, why}). A question no
+    worker asked has no file list, so there the field is dropped and the option stays.
+    """
+    if "refused_options" not in q and not any(_adds(o) for o in _options(q)):
+        return q
+    out = {k: v for k, v in q.items() if k != "refused_options"}
+    if owner is None:
+        out["options"] = [{k: v for k, v in o.items() if k != "adds_files"} for o in _options(q)]
+        return out
+    cannot_add = owner.get("cannot_add")
+    options: List[Dict[str, Any]] = []
+    refused: List[Dict[str, str]] = []
+    for o in _options(q):
+        whys = []
+        for path in _adds(o):
+            why = cannot_add(path) if cannot_add is not None else "this step cannot add a file to the list"
+            if why:
+                whys.append("%s: %s" % (path or "(empty path)", why))
+        if whys:
+            refused.append({"id": str(o.get("id") or ""), "label": str(o.get("label") or ""), "why": "; ".join(whys)})
+        else:
+            options.append(o)
+    out["options"] = options
+    if refused:
+        out["refused_options"] = refused
+    return out
+
+
+def _refused_text(refused: Any) -> str:
+    return "; ".join("%s (%s)" % (r.get("id"), r.get("why")) for r in _dicts(refused))
+
+
+def _with_adds(answer: Answer, options: List[Dict[str, Any]]) -> Answer:
+    """The answer with the files its chosen option adds."""
+    for o in options:
+        if answer.option_id and str(o.get("id") or "") == answer.option_id and _adds(o):
+            return dataclasses.replace(answer, adds_files=tuple(_adds(o)))
+    return answer
+
+
 def unhonourable(card: Dict[str, Any], owner: Optional[Owner] = None) -> List[str]:
-    """Ids of the options that ask for something the driver cannot carry out. Only checked for worker questions (owner is not None)."""
+    """
+    Ids of the options that ask for something the driver cannot carry out. Only checked for worker questions (owner
+    is not None). An option that names its files in `adds_files` can be carried out: check_adds kept it.
+    """
     if owner is None:
         return []
     out: List[str] = []
     for opt in card.get("options") or []:
-        if isinstance(opt, dict) and _REORGANISE.search("%s. %s" % (opt.get("label") or "", opt.get("consequence") or "")):
+        if isinstance(opt, dict) and not _adds(opt) and _REORGANISE.search("%s. %s" % (opt.get("label") or "", opt.get("consequence") or "")):
             out.append(str(opt.get("id") or ""))
     return out
 
@@ -955,6 +1011,8 @@ def card_missing(card: Dict[str, Any], owner: Optional[Owner] = None) -> List[st
     bad = unhonourable(card, owner)
     if bad:
         missing.append("an option the driver cannot carry out (%s)" % ", ".join(bad))
+    if card.get("refused_options") and ("options" in missing or "recommended" in missing):
+        missing.append("options the driver can carry out; it removed %s" % _refused_text(card["refused_options"]))
     return missing
 
 
@@ -1758,6 +1816,11 @@ def _decide_alone(ctx: Ctx, q: Dict[str, Any], text: str, by_id: Dict[str, Princ
             out.answer = _settle(ctx, q, "ownership", "Option %s asks to change how the work is split, "
                                  "which cannot be done mid-flow." % ", ".join(bad))
             return out
+        if q.get("refused_options") and (len(_options(q)) < 2 or _option(q, str(q.get("recommended") or "")) is None):
+            # What is left after the options the driver cannot honour is no longer a choice.
+            out.answer = _settle(ctx, q, "ownership", "The driver cannot add the file(s) of option %s."
+                                 % _refused_text(q["refused_options"]))
+            return out
     # The resolver is asked when a principle might decide it, or when a worker on a unit asked
     # something that would otherwise become a card (its question may be bookkeeping).
     if kind not in NEVER_BY_PRINCIPLE and (by_id or (owner is not None and kind != "detail")):
@@ -1935,6 +1998,7 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
     """
     if not questions:
         return {}, []
+    questions = [check_adds(q, owner) for q in questions]
     goal, plist = principles.load_for(ctx)
     text = principles.as_text(goal, plist)
     by_id = {p.id: p for p in plist}
@@ -1970,7 +2034,7 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
                 # A repair reply restates the gaps; an impact the original already had is kept, not dropped.
                 if not _filled(replacement.get("impact")) and _filled(o.question.get("impact")):
                     replacement["impact"] = o.question["impact"]
-                o.question = replacement
+                o.question = check_adds(replacement, owner)
                 o.earlier = None
                 o.epic_checked = 0
                 cards[cid] = card_of(o)
@@ -2055,6 +2119,7 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
     for o in outcomes:
         if o.answer is None:
             continue
+        o.answer = _with_adds(o.answer, _options(o.question))
         # For consensus answers, use the saved card with consensus_eval and consensus keys
         qid = str(o.answer.question_id)
         if o.answer.source == "consensus":
@@ -2221,6 +2286,10 @@ def _render_card(card: Dict[str, Any], shared_risks: Optional[Set[str]] = None) 
         for a in opt.get("affects") or []:
             if isinstance(a, dict):
                 lines.append("  - Affects #%s: %s" % (a.get("issue"), a.get("how")))
+        if _adds(opt):
+            lines.append("  - Adds to the files the worker may change: %s" % ", ".join(_adds(opt)))
+    for r in _dicts(card.get("refused_options")):
+        lines.append("- Not offered: %s. The driver cannot add its file (%s)." % (r.get("label"), r.get("why")))
     lines.append("- Reversible later: %s" % ("yes" if card.get("reversible") else "no"))
     lines += ["", "**What the experts think:**"]
     experts = [e for e in card.get("experts") or [] if isinstance(e, dict)]
@@ -2713,7 +2782,7 @@ def _prompt_card(card: Mapping[str, Any]) -> Dict[str, Any]:
     """The card as the reposer reads it: what the human saw, without the driver's bookkeeping."""
     return {
         "id": card.get("id"), "question": card.get("decision"), "context": card.get("why"), "kind": card.get("kind"),
-        "options": [{k: o.get(k) for k in ("id", "label", "consequence", "impact", "risk") if o.get(k)}
+        "options": [{k: o.get(k) for k in ("id", "label", "consequence", "impact", "risk", "adds_files") if o.get(k)}
                     for o in card.get("options") or []],
         "recommended": card.get("recommended"), "risk": card.get("risk"), "impact": card.get("impact"),
         "expert_views": [{"expert": e.get("who"), "favours": e.get("favours"), "why": e.get("why")}
@@ -2759,9 +2828,16 @@ def _repose(ctx: Ctx, card: Dict[str, Any], feedback: str, rel: str) -> Tuple[Op
         question["reversible"] = False
     if card.get("must_ask"):
         question["must_ask"] = True
+    # The new version may offer only the files the step already checked for the old one.
+    checked = {f for o in _options(card) for f in _adds(o)}
+    owner: Optional[Owner] = {"unit": card["unit"], "cannot_add": lambda path: "" if path in checked else
+                              "the step that asked has not checked this file"} if card.get("unit") else None
+    question = check_adds(question, owner)
+    if question.get("refused_options"):
+        return None, "the new version offers a file the driver cannot add: %s" % _refused_text(question["refused_options"])
     new = build_card(ctx, stage, question, bearing=list((card.get("before") or {}).get("principles") or []),
                      revisit=card.get("revisit"), purpose=str((card.get("ticket") or {}).get("purpose") or ""))
-    for key in ("glossary", "unit", "earlier", "epic_checked", "covers"):
+    for key in ("glossary", "unit", "earlier", "epic_checked", "covers", "refused_options"):
         if key in card:
             new[key] = card[key]
     new["what_changed"] = changed
@@ -2769,10 +2845,22 @@ def _repose(ctx: Ctx, card: Dict[str, Any], feedback: str, rel: str) -> Tuple[Op
         "ts": _now(), "text": feedback, "verbatim": rel, "what_changed": changed,
         "was": {"decision": card.get("decision"), "why": card.get("why"), "recommended": card.get("recommended"),
                 "options": [{"id": o.get("id"), "label": o.get("label")} for o in card.get("options") or []]}}]
-    missing = card_missing(new)
+    missing = card_missing(new, owner)
     if missing:
         return None, "the new version lacks: %s" % ", ".join(missing)
     return new, ""
+
+
+def _can_act_on(ctx: Ctx, card: Mapping[str, Any], words: str) -> bool:
+    """
+    Whether words typed on a card settle it (one model call, no tools). False when they ask something back, doubt the
+    question or leave it undecided. A failed call is a FlowStop: the reply is saved, and nothing has been answered.
+    """
+    prompt = prompts.render("reply_triage", card=json.dumps(_prompt_card(card), indent=2, sort_keys=True),
+                            answer=words)
+    out = _call(ctx, CallSpec(role="reply_triage", prompt=prompt, schema=schemas.REPLY_TRIAGE, cwd=ctx.repo_root,
+                              tools=(), label=str(card.get("id") or ""))).output or {}
+    return out.get("proceed") is True
 
 
 def _interpret_feedback(out: Mapping[str, Any], cards: Mapping[str, Any]) -> Dict[str, str]:
@@ -2873,9 +2961,14 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     notes: List[str] = []
     grouped: Set[str] = set()
     group_approved: List[str] = []
-    # Words addressed to a card by id are that card's answer, or its feedback: no model call, and the rest of the
-    # reply (bare picks, `approve-panel`, loose words) is read as before (#1232, #1359).
+    # Words addressed to a card by id are that card's answer, or its feedback; the rest of the reply (bare picks,
+    # `approve-panel`, loose words) is read as before (#1232, #1359). Words with no option are checked first: ones
+    # that do not settle a card that can be put again are feedback, not an answer. A card that cannot be put again
+    # (_can_repose) takes them as its answer.
     addressed = _address(text, cards)
+    for cid, a in list(addressed.answers.items()):
+        if not a["option_id"] and not _can_repose(cards[cid]) and not _can_act_on(ctx, cards[cid], a["text"]):
+            addressed.feedback[cid] = addressed.answers.pop(cid)["text"]
     owned = set(addressed.answers) | set(addressed.feedback)
     unplaced.extend(addressed.unplaced)
     pick_text = addressed.rest if owned or addressed.unplaced else text
@@ -3178,6 +3271,7 @@ def _answers_of(batch: Dict[str, Any]) -> Dict[str, Answer]:
         answer = make(card["answer"])
         if card.get("followup"):
             answer = _followup_answer(card, answer)
+        answer = _with_adds(answer, _original_options(card))
         answers[answer.question_id if card.get("followup") else str(card["id"])] = answer
     return answers
 
@@ -3213,6 +3307,7 @@ def answers_for_prompt(answers: Dict[str, Answer]) -> str:
     """Plain text for resuming a step: one block per question."""
     blocks: List[str] = []
     for qid, a in answers.items():
+        added = ["  Added to your allowed files: %s" % ", ".join(a.adds_files)] if a.adds_files else []
         if is_free_text(a):
             lines = ["Question %s" % qid,
                      '  The person answered in their own words (this is the decision): "%s"' % a.text]
@@ -3226,7 +3321,7 @@ def answers_for_prompt(answers: Dict[str, Answer]) -> str:
                      "  They then agreed to this plan: %s" % a.plan_instead]
             if a.option_id != GO_AHEAD:
                 lines.append("  Chosen option: %s" % a.option_id)
-            blocks.append("\n".join(lines + ["  Decided by: %s" % _by_who(a)]))
+            blocks.append("\n".join(lines + added + ["  Decided by: %s" % _by_who(a)]))
             continue
         blocks.append("\n".join([
             "Question %s" % qid,
@@ -3234,7 +3329,7 @@ def answers_for_prompt(answers: Dict[str, Answer]) -> str:
             "  Answer: %s" % a.text,
             "  Decided by: %s" % _by_who(a),
             "  Reason: %s" % (a.reason or "(none given)"),
-        ]))
+        ] + added))
     return "\n\n".join(blocks)
 
 

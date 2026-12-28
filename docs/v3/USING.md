@@ -68,6 +68,7 @@ check:
 questions:
   trust: low                # low (default) | normal
   epic_answers: suggest     # suggest (default) | apply | off: see Linked tickets
+  file_signoff: true        # true (default) | false: see Issues waiting for your yes
   confirm_plan: true        # true (default) | false
   panel_stances: false      # false (default) | true: see Questions
   consensus: show           # show (default) | apply: see Questions
@@ -102,7 +103,9 @@ green in cargo, so a Rust spec test file that is not wired into the crate with a
 saved command is not run by `doctor` until you run `doctor --checks` (`tests-command` itself runs it once, as described above).
 
 `check.tests` lets the driver run the flow's own spec tests alone and know by exit code whether they are
-red; `doctor` notes when the key is missing. `doctor --checks` runs each distinct `check.tests` command once, with
+red; when the key is missing, `doctor` prints `WARN tests: check.tests is not set`. `doctor` also warns when
+check.tests is unset and check.fast does not look like it runs tests (`WARN tests: check.fast ... does not look like it
+runs tests`), since then a ticket's own tests may not run before the merge gate. `doctor --checks` runs each distinct `check.tests` command once, with
 `{files}` and `{names}` blank, in steps named `tests`, `tests-2`, and so on, but only under `doctor --checks`, the same flag as the other check runs; without it `doctor` prints
 a skip note (no warning) and the command is not run. When it runs, a red suite is a doctor failure, and a program
 that does not exist shows up as exit 127. The `{files}` placeholder is already substituted shell-quoted, so do not
@@ -120,6 +123,22 @@ taken. When a spec test turned out to be wrong and the judge corrected it, the j
 with the verdict and the edit; a correction that would weaken the test is a card instead. That judge edit is
 exempt from `questions.trust`: at `low` a non-weakening correction is still applied unattended, on the judge's
 self-report `edit_weakens: false`.
+
+`check.collect` is optional. It is a command with a `{files}` placeholder, which the collection check runs once per
+test file the flow added, from the worktree root. `{files}` becomes one absolute, shell-quoted path, so do not quote
+it. Exit 0 means the full suite runs that file. Exits 1 to 125, and 128, mean it does not. A timeout, a missing program (126 or
+127), or a command killed by a signal (any exit above 128, such as 137) means the check could not tell. A command that can fail for its own reasons should exit 126 in that case, so the result reads as could not tell. Without the
+key the result is `not checked`, never `collected`. For a runner that globs only top-level `tests/test_*.py`, use this
+YAML single-quoted value:
+
+```yaml
+check:
+  collect: 'for f in tests/test_*.py; do [ "$f" -ef {files} ] && exit 0; done; exit 1'
+```
+
+Do not use `pytest --collect-only {files}` as the check: a runner given a path explicitly usually collects it anyway,
+so the check would pass for files the suite never runs. Nothing calls `check.collect` yet; the driver does not run it
+until #648.
 
 The judge may name which spec test files its verdict is about; only files that are spec test files count, and a
 verdict naming none of them is about all of them. A judge round is spent once its action has committed, and at
@@ -225,11 +244,11 @@ board; the answer source is `consensus` and can be overruled with the same comma
 overrule is keyed on the flow and question id, so the panel never answers that question again in the flow; an
 overruled answer drops off the gate and the board. If the decision log cannot be read, the gate and the board say so,
 and the panel's agreements are shown, not applied. Trust-widening keys take effect only from the outside file
-`<config home>/<owner>.<name>.flow.yaml`. These keys are `questions.trust`, `questions.epic_answers`,
+`<config home>/<owner>.<name>.flow.yaml`. These keys are `questions.trust`, `questions.epic_answers`, `questions.file_signoff`,
 `questions.confirm_plan`, `questions.consensus`, `comments.trust_org_members`, `budget.soft_usd` and
 `budget.hard_usd`. An in-repo `.claude/flow.yaml` (on a branch you check out, or one a ticket merged) is
 reset to the safe value for each of them: trust goes to `low`, `epic_answers` `apply` becomes `suggest`
-(`off` stays), `confirm_plan` is forced on, `consensus` goes to `show`, `trust_org_members` to `false`, and
+(`off` stays), `confirm_plan` and `file_signoff` are forced on, `consensus` goes to `show`, `trust_org_members` to `false`, and
 the budgets are capped at the defaults. `doctor`, `run` and `resume` print a `WARN` naming each key
 that was ignored. To move a key, copy `.claude/flow.yaml` to the outside path, then delete every key you do not want to grant: everything in the outside file takes effect, including the ignored keys listed here and the command keys. The outside file replaces the in-repo one entirely, and `init` writes a fresh file from detection (with or without `--force`), so copying keeps your edits and `init` does not. Agents can never
 edit `.claude/flow.yaml` or the principles file in a ticket. Command keys from an in-repo file still run as
@@ -253,12 +272,12 @@ such question to you. The key does not widen trust (an in-repo file can only mak
 from either file.
 
 Above the cards of a plan you always see who advised and why, what was decided without you, and what is worth a
-look. A finding wider than the ticket comes as its own card (fix it here, file it, leave it) only when the plan
-recommends fixing it here; if you choose to file it, the driver files the issue and the plan record carries its
-number. A finding the plan recommends filing is filed without a card (with the follow-up marker, and not at all when
-it exactly matches an open follow-up issue), and one it recommends leaving is left; the plan record's "Found beyond
-the ticket" section says "filed as #N (recommended, not asked)", "already tracked as #N" or "left (recommended, not
-asked)" for each. The starter principles no longer
+look. A finding wider than the ticket comes as its own card only when the plan recommends fixing it here. The card has
+the five choices in "When a filed issue runs"; if you choose to file it, the driver files the issue and the plan record
+carries its number. Choosing to start it now warns when the issue is about files this plan also changes. A finding the
+plan recommends filing raises no card and is not filed yet: it goes on the list in "Issues waiting for your yes" (or,
+when an open issue already tracks it, is noted there). One it recommends leaving is left. The plan record's "Found
+beyond the ticket" section says which happened to each. The starter principles no longer
 include "smallest change that meets the ticket". A repository whose principles file was written before
 2026-12-03 still has `P-smallest-change` in it: replace it by hand with `P-sibling-fix` ("Fix the same bug in a
 sibling in the same change. Anything wider is a question for the human. Experts never decide scope themselves.").
@@ -328,14 +347,15 @@ ticket), and says whether fixing it would widen the pull request. The driver the
 - Own-change and required findings are fixed in this pull request, and so is a high or critical finding that is
   not beyond the ticket, and a low-severity fix inside files the pull request already changes that does not widen
   it. A finding beyond the ticket is never fixed for its severity alone.
-- A high or critical finding beyond the ticket (or one of unknown severity) is filed as a follow-up issue at once,
-  with no card. Before filing, the driver searches every open issue: first for an exact match (an issue this flow
+- A high or critical finding beyond the ticket (or one of unknown severity) gets no card and is not filed yet: it goes
+  on the list in "Issues waiting for your yes". Before listing it, the driver searches every open issue: first for an exact match (an issue this flow
   already filed in any round, or an open issue whose follow-up marker has the same key, made from the finding's
-  file and title), then for a likely match (the open issue whose title shares enough words with the finding's title, with a bonus
-  when it names the finding's file). On
-  either match nothing new is filed and nothing is written to the matched issue; the record says `matched` or
-  `likely`. A filed issue ends with a follow-up marker (the flow, the pull request, the severity, the files and
-  the key). Each high or critical finding filed, matched or not filed raises an ALERT: it is listed at the top of
+  file and title), then for a likely match (an open issue whose title shares enough words with the finding's title, with a bonus
+  when it names the finding's file, and which a small model call then says is the same problem; an unsure answer counts
+  as not the same). On either match nothing new is filed; a note that the problem came up again is added to the matched
+  issue, which needs no yes. The record says `matched` or `likely`. Titles that looked close but were not the same
+  problem are shown beside the finding. A filed issue ends with a follow-up marker (the flow, the pull request, the severity, the files and
+  the key). Each high or critical finding waiting for your yes, filed, matched or not filed raises an ALERT: it is listed at the top of
   `status`, of the inbox and of the merge gate ("ALERTS: high/critical findings filed as follow-up issues"), with
   the issue it went to. A filing that fails keeps a draft in the flow's `followups/` folder and is alerted as
   NOT FILED; the flow does not stop.
@@ -343,7 +363,8 @@ ticket), and says whether fixing it would widen the pull request. The driver the
   low-severity tracker issue ("Low-severity review follow-ups"), with no card and no alert. The tracker is one
   standing issue per repo: a checklist, one line per finding (its title, file, flow and pull request), each line
   keyed by the finding's file and title, so the same finding raised again by any flow adds nothing, even after
-  its line is ticked. The first use creates the tracker; its number is kept in
+  its line is ticked. Creating the tracker needs your yes, as one item
+  on the sign-off list that holds the lines; adding lines to a tracker that exists does not. Its number is kept in
   `<config home>/<owner>.<name>.low-tracker.json`, and adds are serialised by a lock beside it. Tick or delete
   lines on a low-hanging-fruit day. A finding already tracked exactly as an open follow-up issue is not added,
   and its reason names that issue. The merge gate's deferred list shows "added to the low-severity tracker #N"
@@ -363,17 +384,17 @@ ticket), and says whether fixing it would widen the pull request. The driver the
   so you can check the guesses. A deferred finding that names no file becomes a card as before. A plan non-goal
   stays deferred as before.
 
-When you answer "file it" on a deferral card, the same exact match runs first, and a card that says it
+When you choose to file on a deferral card, the same search runs first, and a card that says it
 duplicates another ("Duplicate of r0-1", "File it together with r0-5") is recorded against that card's issue
 when it is filed, so no second issue is filed. A filed body has each finding id replaced by its issue number
 (`#N`), or marked "(not filed)", and carries the same follow-up marker. The merge gate's deferred list shows
 "filed as #N" or "already tracked as #N".
 
-Filing beyond-ticket high and critical findings at once reverses one part of #981's "no card: fix it or file it"
-shape: such findings are filed, not fixed, and the alert is how you hear about them (#1117).
+Beyond-ticket high and critical findings are not fixed here, and the alert is how you hear about them (#1117). Since
+#1290 they are not filed without you either.
 
-Each such card has three options: fix it here, file it, or leave it. If you choose "file it" the driver
-files the issue and the record carries its number. A round asks at most eight of these, worst first; any
+Each such card has the five choices in "When a filed issue runs". A card that covers several findings files each one
+and says how many issues that is. A round asks at most eight of these, worst first; any
 beyond that are listed at the merge gate as deferred and not asked. The pull request body ends with a list,
 written by the driver from its records, of every review finding the change does not fix. A pull request that
 already exists keeps its old body when the flow ships again.
@@ -473,6 +494,57 @@ stderr (`check queue: waiting, position N (limit M)`). When another check is ahe
 If the repo has a commit hook that checks formatting, set `format: <command>` in `flow.yaml`: the driver
 runs it before each commit it makes. If the hook also validates code (typecheck, tests), set `commit_hooks: false`: spec
 tests are written before the implementation and cannot pass such a hook. Only the driver's commits skip it.
+
+### When a filed issue runs
+
+Every card that offers to file an issue asks when it should run (#1290):
+
+| Choice | Option id | What happens |
+|---|---|---|
+| Fix it here | `fix` | It is fixed in this ticket; nothing is filed. |
+| File it and start now | `file_start` | The issue is filed and queued in Tower. |
+| File it, blocked by this ticket | `file_blocked` | The issue is filed and queued in Tower, and waits until this ticket is done or closed. |
+| File it for later | `file_it` | The issue is filed. Nothing is queued. |
+| Leave it | `leave` or `leave_it` | Nothing is filed; the record keeps the finding. |
+
+- **Start now only queues.** flow3 never launches a second flow itself. Tower starts the ticket when a slot is free. If
+  Tower is not running, the result says so, and the ticket starts when you start Tower.
+- **A finding in this ticket's own change is never offered "start now"**, because the code it is about is not on the
+  default branch yet. The must-do card does not offer it either.
+- **An issue that already exists is used, not filed twice.** The choice then applies to that issue. If it is already
+  queued, "blocked" adds this ticket to what it already waits for. If that would make a loop, or the issue is already
+  running or done, it is not blocked and the result says "could not be blocked" and why.
+- **Titles that look alike** but were not judged the same problem are named, so you can check.
+- **A crash or a resume never files twice.** The driver saves what it is about to do, looks for the issue by its marker
+  when it comes back, and queues it once.
+
+### Issues waiting for your yes
+
+flow3 files, starts and queues nothing you have not said yes to (#1290). An issue it would have filed alone (a finding
+the plan or a review recommends filing with no card, an answer settled without you, or a new low-severity tracker) goes
+on one list for the flow. It never stops the flow in the middle. You are asked once, at the merge decision, or when the
+flow stops early.
+
+Each item has an id (`f1`), a title, the reason, any look-alike titles, and up to four choices: `now`, `blocked`,
+`later` and `leave`. One is marked as recommended; none is chosen for you.
+
+```
+signoff <issue>                              show the list
+signoff <issue> --followup f1=later          answer one (repeatable; the rest keep waiting)
+signoff <issue> --followups recommended      take the recommended choice for every one not named
+signoff <issue> --followups leave            file none of the ones not named
+```
+
+`merge --merge` takes the same two flags. `signoff` never resumes the flow. The merge gate, `status`, the inbox and
+Tower show the list, and `merge --merge` and `abandon` are refused while an item has no choice. A choice is saved before
+anything is filed. If filing fails, the merge does not go ahead, the item shows the error, and you can try again or
+leave it. If a listed finding is fixed after all, it drops off the list.
+
+Notes on issues that already exist, and lines added to an existing low-severity tracker, need no yes.
+
+`questions.file_signoff: false` turns the list off: flow3 then files those findings by itself, as before, for later, and
+says so in the record. Items already on a list are still asked. The setting counts only in the outside file
+(`init --set questions.file_signoff=false`); an in-repo `.claude/flow.yaml` cannot turn it off.
 
 ## One ticket
 
@@ -628,7 +700,7 @@ EOF
 Each line is `<card id>: <option id>`; free text is also accepted and is saved as a direction. `answer <issue>`
 does the same for one flow, and is the safe way to answer one flow (`reply` is global across flows). Both detach by default; add `--wait` to run in the foreground. `say <issue> TEXT`
 gives a direction without answering a card. Directions are binding for the stages after them.
-A line `<card-id>: <words>` answers that card in your own words, kept verbatim, with no model call (a single word is read as an option pick, and a mistyped one is left unplaced, as before; `<option-id> — <words>` picks it with a note). A line `<card-id>: feedback: <words>` (or plain-language doubt the reader recognises as feedback) is not an answer: a `reposer` call rewrites that question in light of your words, with every expert speaking again and a `what_changed` line, and the card stays open under the same id. At most 3 rounds per card; merged, split and from-fact cards cannot be put again. If the call fails the words are kept as a direction and the card stays as it was.
+A line `<card-id>: <words>` answers that card in your own words, kept verbatim (a single word is read as an option pick, and a mistyped one is left unplaced, as before; `<option-id> — <words>` picks it with a note). Words with no option are first checked by one `reply_triage` call: if they ask something back, doubt the question or leave it undecided (or the call cannot tell), they are feedback, not an answer. A card that cannot be put again is not checked and takes them as its answer. A line `<card-id>: feedback: <words>` (or words that call turns back, or plain-language doubt the reader recognises as feedback) is not an answer: a `reposer` call rewrites that question in light of your words, with every expert speaking again and a `what_changed` line, and the card stays open under the same id. At most 3 rounds per card; merged, split and from-fact cards cannot be put again. If the call fails the words are kept as a direction and the card stays as it was.
 
 A picked option is followed as it stands. Typed words are the decision too, but they are read first, and what happens next depends on the card.
 
@@ -642,7 +714,7 @@ steps; when your words were read as one of the options, it picks that option, an
 option picked there counts as the answer to the first card, and more words make the next follow-up.
 
 **On a review or fact card, clear words are followed.** The same call reads them. Words that clearly choose one of a
-review card's options (fix it, or defer it) are followed as that option, and your words go with it. Words that would
+review card's options that file nothing are followed as that option, and your words go with it. Words that would
 file an issue file nothing: they get a follow-up card first. On a fact card, clear words are taken as the fact, or as
 leaving it untested or going back to the plan. When the reading is not clear, nothing changes: a check card
 `<card-id>-words-1` takes the card's place, asks "Is this what you meant? I read: ...", and offers `yes` beside the
@@ -730,8 +802,8 @@ next one, as `held`. Nothing is killed. In a terminal it keeps reporting what is
 `Safe to restart.`; it never times out, and Ctrl-C only stops watching. Without a terminal it reports once and
 exits 1 while anything runs. `--dry-run` lists what is running and changes nothing. `--cancel` lifts the
 shutdown, and a live Tower resumes the parked flows. Epic sweeps and main checks are not tracked, so check for
-them yourself. A review follow-up ticket that was to start now is queued in Tower instead, and starts after the
-shutdown. One launched moments before the shutdown may be missing from the list.
+them yourself. A follow-up issue you chose to start now is only ever queued in Tower, so it starts after the
+shutdown.
 
 Nothing starts until you run `startup` or `shutdown --cancel`. Starting Tower live does not end a shutdown by
 itself. `just tower --live` asks first (`flow3 startup --ask`), and on a yes runs `startup --recover`.
@@ -791,13 +863,19 @@ merge <issue> --finish sonnet     one more fix round on Sonnet over every open f
 merge <issue> --finish hand       print the worktree to finish in; then `resume <issue> --commit`
 merge <issue> --update            merge the base branch in, ask a card if the sides disagree, return to the gate
 merge <issue> --stop [NOTES]      stop the flow
+merge <issue> --merge --followup f1=later    merge, and say what happens to an issue waiting for your yes
+merge <issue> --merge --followups recommended   the same, taking the recommended choice for every one not named
 ```
+
+When issues are waiting for your yes, the screen lists them and `--merge` is refused until each has a choice (see
+"Issues waiting for your yes"). `--stop` says which queued tickets wait on this one.
 
 A send-back note is split into points (one per bullet or numbered line, else per line, else per sentence), and
 each point goes on the ticket's must-do list with the findings you answered `fix` on and any critical or high finding
 still open when the review rounds ran out. The fix verifier rules on each point. If any item is still open before
 ship, or after a round your send-back drove, you get one card listing them: try again (one more fix round; a note
-becomes new points), file a follow-up issue, leave as-is (say why; a choice with no reason is asked again), or take
+becomes new points), file it blocked by this ticket (recommended when filing), file it for later, leave as-is (say why;
+a choice with no reason is asked again), or take
 over by hand (the flow stops and prints the worktree and `resume <issue> --commit`). The screen's `Must-do list`
 section, and Tower's merge card, show one line per item: `OPEN`, `FIXED`, or what you decided with your reason. Tower
 warns while one is open.
@@ -944,6 +1022,13 @@ with the worker's reason. A second block in that attempt is a stop. A block nami
 source files parks one card `blocked-other-files` with the same three options. A protected file, a test that
 is not a spec test, or a file that does not exist still stops as before.
 
+A fixer's question can offer to add a file, new or existing, to its list (#1473). The option carries the paths as
+data (`adds_files`), the card shows them, and choosing the option adds them to that unit for the rest of the fix
+step. The driver leaves out an option whose file it cannot add (a protected path, a directory or pattern, a path
+outside the repository or ignored by git) and the card says so under "Not offered". When fewer than two options
+are left, or the recommended one is gone, the fixer keeps to its list, or restates the question if it is a risk or
+purpose question. A file added by an answer that was not yours is listed at the merge gate, as above.
+
 When the implementer asks questions while it edits existing tests (the plan's `existing_test_edits`), the driver
 does not stop (#1397): each question is an ordinary card with the implementer's own options, recommendation and
 consequences, and on resume the implementer continues with your answers, then the edits are judged as usual.
@@ -1031,7 +1116,8 @@ started as the card's suggestion: when no action fits, those are not saved, and 
 `flow3 inbox` lists each stop with its `actions` (from the closed table in `scripts/flow3/stop_actions.py`) and
 `made_at`, the commit it stopped at.
 
-`abandon <issue>` puts a stopped flow away when you will not resume it. Its record is moved, whole, to
+`abandon <issue>` puts a stopped flow away when you will not resume it. It is refused while issues wait for your yes
+(answer them with `signoff <issue>`), and it says which queued tickets wait on this one. Its record is moved, whole, to
 `_abandoned/` under the flow home, so it leaves `status` and the inbox. Nothing is deleted. The ticket's worktree
 and branch are left in place (the ticket's registry row is marked removed, so Tower does not start it again), and a new `run` for the issue reuses them, so it starts on the abandoned work.
 For a fresh start from the base, first remove them: `git worktree remove <path>` and `git branch -D <branch>`

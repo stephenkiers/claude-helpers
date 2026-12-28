@@ -162,6 +162,15 @@ _ALREADY_MERGED_RE = re.compile(r"\balready merged\b", re.I)
 # own words, which the reason quotes at its end, can never pick the wording.
 _BLOCKED = r"^the \S+ cannot finish from here: it needs "
 
+# A stage's question-round cap (`work.question_cap_stop`): a plain resume asks the open questions.
+_KEPT_ASKING_RE = re.compile(r"kept (?:asking|raising) questions", re.I)
+_KEPT_ASKING = {
+    "headline": "The agent kept asking questions",
+    "what_happened": "One part of the work reached its limit of question rounds with questions still open.",
+    "recommended": "Resume; flow3 asks you the open questions before it goes on.",
+    "choices": ["Resume and answer them", PUT_AWAY],
+}
+
 # (class, pattern over the reason, wording, id). The first match wins; `special_id` gives the id to `stop_card`.
 _SPECIAL = (
     ("implement", re.compile(_BLOCKED + r"a command run, which it cannot do"), {
@@ -190,14 +199,11 @@ _SPECIAL = (
         "headline": "The implementer has questions about changing tests",
         "what_happened": "While changing existing tests, the agent asked questions instead of finishing. Changing "
                          "tests needs a person's say.",
-        "recommended": "Read the questions in Details and decide; make the test change by hand if you agree, "
-                       "then resume.",
+        "recommended": "Resume; flow3 runs the test changes again and asks you any questions as cards.",
+        "choices": ["Resume", PUT_AWAY],
     }, "test-edit-questions"),
-    ("implement", re.compile(r"kept asking questions", re.I), {
-        "headline": "The implementer kept asking questions",
-        "what_happened": "One part of the plan kept raising questions instead of being finished.",
-        "recommended": "Read the questions in Details, finish that part by hand or clarify the plan, then resume.",
-    }, "kept-asking"),
+    ("implement", _KEPT_ASKING_RE, _KEPT_ASKING, "kept-asking"),
+    ("conflict", _KEPT_ASKING_RE, _KEPT_ASKING, "kept-asking"),
     ("implement", re.compile(r"is not committed|no commit in the worktree changes", re.I), {
         "headline": "A hand edit is not committed",
         "what_happened": "A part handed to a person is waiting for its change to be committed in the worktree.",
@@ -233,6 +239,18 @@ def special_id(cls: Optional[str], reason: Optional[str] = "") -> Optional[str]:
     """The id of the known shape this reason has within its class (``dirty-worktree``, ``kept-asking``); else None."""
     special = _special(str(cls or ""), str(reason or ""))
     return special[1] if special is not None else None
+
+
+def split_unsigned(count: int) -> Dict[str, Any]:
+    """The card for a split ticket that is shown only because ``count`` issues it found still wait for a yes."""
+    many = "%d issues wait" % count if count != 1 else "1 issue waits"
+    return {
+        "headline": "%s for your yes" % many,
+        "what_happened": "This ticket was split into smaller ones, which carry its work. flow3 also found %s outside "
+                         "it and has filed nothing yet." % ("problems" if count != 1 else "a problem"),
+        "recommended": "Say what happens to each one. Nothing else is left to do on this ticket.",
+        "choices": ["File it, now or for later", "Leave it"],
+    }
 
 
 def describe(cls: Optional[str], reason: Optional[str] = "") -> Dict[str, Any]:

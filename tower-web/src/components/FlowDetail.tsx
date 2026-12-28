@@ -11,6 +11,7 @@ import type {
 } from "../types";
 import { flowTestsLine } from "./CheckLineup";
 import { isReused, MakeRuleButton, ReusedAnswers } from "./EpicRules";
+import { SaveFollowups } from "./FollowupChoices";
 import { PriorityBadge } from "./PriorityBadge";
 import { CheckLogView, StopActions, StopSummary } from "./StopDetail";
 import { NotFitBlock } from "./TicketRow";
@@ -398,6 +399,12 @@ export function FlowDetail({
               suitability={stop.suitability}
             />
           ) : null}
+          <SaveFollowups
+            repo={d.repo || repo}
+            issue={d.issue}
+            flow={flow}
+            rows={stop?.followups}
+          />
           {stop && stop.cls !== "split" && !stop.suitability ? (
             <StopActions
               repo={d.repo || repo}
