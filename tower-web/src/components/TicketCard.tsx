@@ -81,9 +81,12 @@ export function TicketCard({
   const holdScope = item.isEpic ? "epic" : "ticket";
   // A split parent's card can carry a hold placed before Start (ticket scope) or after (epic scope), so the
   // hold is found by this card's scope first, then by the other scope on the same issue.
+  // Only placed holds are candidates: a shutdown hold cannot be released, so it is never passed on.
+  const placedHere = heldBy
+    .filter(isPlacedHold)
+    .filter((h) => h.target === item.issue);
   const holdOnCard =
-    heldBy.find((h) => h.scope === holdScope && h.target === item.issue) ??
-    heldBy.find((h) => h.scope !== holdScope && h.target === item.issue);
+    placedHere.find((h) => h.scope === holdScope) ?? placedHere[0];
   const done = item.stage === "done" || item.status === "done";
   const needs = item.needsYou;
   const waiting = needs !== null && needs !== "information";
