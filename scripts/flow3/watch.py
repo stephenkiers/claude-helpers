@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from scripts.flow3 import inbox, questions, record
+from scripts.flow3 import human_steps, inbox, questions, record
 from scripts.flow3.paths import flow_home, watch_file
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, atomic_write_text, nonblocking_flock, read_json_object
@@ -154,6 +154,21 @@ def _open_cards(flow: FlowDir) -> List[Dict[str, Any]]:
     return [c for c in (batch or {}).get("cards") or [] if isinstance(c, dict) and c.get("status") == "open"]
 
 
+def _steps_wait_line(flow: FlowDir) -> Optional[str]:
+    """'waiting on you: ...' for a flow parked on its human steps, or whose steps panel waits for an answer;
+    None otherwise. A corrupt steps record gives None (the flow reads as not waiting)."""
+    try:
+        book = human_steps.load(flow)
+        if book.proposal is not None:
+            return "waiting on you: confirm the steps"
+        if book.parked is not None:
+            left = human_steps.blocking(book.steps, book.parked, steps_only=book.steps_only)  # type: ignore[arg-type]
+            return "waiting on you: %d steps left" % len(left)
+    except human_steps.StepError:
+        return None
+    return None
+
+
 def _repo_name(flow: FlowDir) -> str:
     return str(flow.get("repo") or "")
 
@@ -217,7 +232,7 @@ def verdict(flow: FlowDir) -> str:
     if status == "done":
         return "done"
     if status == "waiting_human":
-        return "waiting" if _open_cards(flow) else "died"
+        return "waiting" if (_open_cards(flow) or _steps_wait_line(flow) is not None) else "died"
     return "died"
 
 
@@ -275,6 +290,9 @@ def render(flow: FlowDir, what: str) -> str:
         return record.stop_screen(flow)
     repo, issue = _repo_name(flow), flow.get("issue")
     if what == "waiting":
+        steps_line = _steps_wait_line(flow)
+        if steps_line is not None:
+            return "%s\nSee the steps: %s step list %s --repo %s\n" % (steps_line, inbox.DRIVER, issue, repo)
         batch = questions.open_batch(flow)
         body = questions.render_md(batch) if batch else ""
         return "%s\nAnswer with: %s answer %s --repo %s   (your words on stdin)\n" % (

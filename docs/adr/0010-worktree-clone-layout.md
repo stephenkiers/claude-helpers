@@ -22,7 +22,7 @@ The on-disk layout produced by `/setup-repo` and consumed by the worktree workfl
 <repos-root>/<repo>/worktrees/<issue-or-slug>/    ← sibling worktrees created later by /track-and-start
 ```
 
-Where `<repos-root>` defaults to `~/Repositories` and is user-overridable (via the `CLAUDE_REPOS_ROOT` env var or a `repos_root:` entry in `~/.claude/preferences.yaml`, as `/setup-repo` resolves it).
+Where `<repos-root>` defaults to `~/Repositories` and is user-overridable (via the `CLAUDE_REPOS_ROOT` env var or a `repos_root:` entry in `~/.claude/preferences.yaml`, as `scripts/workflow/spotlight.py` resolves it; `/setup-repo` asks it with the `root` subcommand).
 
 **Key invariant:** the default-branch checkout is not at the repository root. Instead, it lives under a directory named exactly `worktrees` — the siblings created by `git worktree add` live alongside it, all under the same `worktrees/` parent. **Detection logic keys off this parent directory name: when the parent of the main worktree is named `worktrees`, that parent is the worktree parent; otherwise, the worktree parent is sibling-adjacent to the main worktree (detected from existing siblings).**
 
@@ -79,3 +79,35 @@ would point into a feature branch that lags main and is deleted at `/cleanup`, s
 would sit unlinked behind that branch's copy and never go live. The main worktree is the one
 checkout whose files outlive any single PR, so it is the default link target. Bare-repo layouts
 are not guarded, since their first worktree entry has no working tree to point at.
+
+## Amendment (2026-12-26): the worktrees/ parent carries .metadata_never_index
+
+The `worktrees/` parent holds an empty `.metadata_never_index` file, so Spotlight is expected to skip every
+worktree beneath it instead of indexing thousands of short-lived files. That the marker is honoured in an
+ordinary folder (not a volume root) has not been measured yet; see Limits.
+
+- **Who writes it:** `/setup-repo` writes it before the clone, and `install.sh` (so `/setup-local` too)
+  backfills it in every `<repos-root>/*/worktrees` folder. `install.sh --check` reports a folder without it
+  as `missing-marker:` drift and exits 1. `/setup-repo` calls the helper through `~/.claude`, so
+  `/setup-local` must be re-run once after this change.
+- **Where the logic lives:** `scripts/workflow/spotlight.py` is the one owner of the marker name, the
+  repos-root rule and the list of folders. `/setup-repo` asks it for the root (`spotlight.py root`) instead
+  of keeping a shell copy of the rule. It looks one level deep and never follows a symlink. A marker that already
+  exists, whatever its content, is left untouched.
+- **Single-tree repos count too:** a `worktrees/` inside a repo folder that is itself a checkout is marked
+  like any other.
+- **Other worktree creators are deliberately not wired** (`/track-and-start`, the flow worktree steps,
+  `scripts/setup-pr-worktree.sh`): in the usual layout they add children to a parent that already has the
+  marker. The exception is a single-repo checkout whose first worktree creates `worktrees/` itself: until
+  `./install.sh` runs, that folder has no marker. This departs from the Wanted list in #1212, which asked for
+  every creator to write it; the choice was to start with `/setup-repo` plus the backfill and add creators
+  only if the gap proves to matter.
+- **A failed write fails the command.** `/setup-repo` stops before cloning; `install.sh` finishes the rest
+  and exits 1.
+- **Limits:** only the marker's presence is checked. Network or synced volumes may ignore it. Not yet
+  measured: whether Spotlight honours the marker in an ordinary folder; a probe (a marked and an unmarked
+  folder, then `mdfind -onlyin`) is queued and the macOS version will be recorded here. Files indexed before
+  the marker stay searchable until the index is rebuilt; `sudo mdutil -E <volume>` rebuilds the whole
+  volume's index, so it is a deliberate step, not a routine fix.
+- **Cost:** Spotlight, Alfred and Finder search no longer find files under `worktrees/`. The macOS
+  file-event service is not affected and still sees every change there.

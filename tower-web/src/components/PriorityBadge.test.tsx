@@ -39,9 +39,14 @@ test.each([
   [65, "high"],
   [99, "high"],
   [100, "urgent"],
-])("with no reason, stored priority %i is shown in band %s", (priority, band) => {
-  render(<PriorityBadge priority={priority} testId="badge" />);
-  expect(screen.getByTestId("badge").textContent?.trim()).toBe(String(priority));
-  expect(screen.getByTestId("priority-band")).toHaveTextContent(band);
-  expect(screen.queryByTestId("priority-reason")).not.toBeInTheDocument();
-});
+])(
+  "with no reason, stored priority %i is shown in band %s",
+  (priority, band) => {
+    render(<PriorityBadge priority={priority} testId="badge" />);
+    expect(screen.getByTestId("badge").textContent?.trim()).toBe(
+      String(priority),
+    );
+    expect(screen.getByTestId("priority-band")).toHaveTextContent(band);
+    expect(screen.queryByTestId("priority-reason")).not.toBeInTheDocument();
+  },
+);

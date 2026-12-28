@@ -355,7 +355,7 @@ def ticket_bodies(issue: int, plan: Mapping[str, Any], split: Mapping[str, Any],
     then the directions quoted, or '(none)'); Work; Tests; Interfaces; the sibling tickets; Goal and non-goals; then
     'Split from #N.'. Every model- or human-written line goes through defuse, so the body declares no dependency
     except the 'Depends on:' lines the provider adds for `after` (which this text never includes)."""
-    from scripts.flow3.steps.common import sanitize_body  # lazy: the step runtime is not needed for the pure parts
+    from scripts.flow3.sanitize import sanitize_body  # a leaf module: the step runtime is not needed for the pure parts
 
     by_id = {str(u.get("id")): u for u in _units(plan)}
     titles = _unit_titles(plan)

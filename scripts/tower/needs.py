@@ -36,7 +36,10 @@ from .tickets import PRIORITY_DEFAULT, effective_priorities, epic_labels, read_p
 from .util import parse_iso
 
 # Within one ticket the most actionable item wins.
-_KIND_SOURCE = (("merge_gates", "merge_gate"), ("questions", "question"), ("stops", "stop"))
+_KIND_SOURCE = (("merge_gates", "merge_gate"), ("questions", "question"), ("stops", "stop"),
+                ("human_steps", "human_steps"))
+# Kinds whose entry carries the steps view (the merge gate and a stop too, when their flow has steps).
+_STEPS_KINDS = ("merge_gate", "human_steps", "stop")
 
 
 _parse = parse_iso
@@ -82,6 +85,9 @@ def put_away(kind: str, item: dict[str, Any], repo: str) -> dict[str, Any]:
         why = "Its driver died while running, so the flow is not marked stopped and cannot be put away from here."
     elif kind == "merge_gate":
         why = "It is at the merge gate, so it still has a decision open and cannot be put away from here."
+    elif kind == "human_steps":
+        why = ("It is waiting on steps for you to do, so it cannot be put away from here. "
+               "Finish or drop those steps first.")
     else:
         why = "It has a question open, so it cannot be put away from here."
     return {"can": False, "why": why + " If its pull request was merged, this closes it:",
@@ -181,8 +187,8 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
                 "held_by": held_by,
                 "score": parts.total, "score_parts": parts.as_dict(),
                 "last_answer": item.get("last_answer") or "",
-                # The check's view on a "not for flow3" stop; {} for any other item (see record.not_fit_view).
-                "suitability": item.get("suitability") or {},
+                # The check's view on a "not for flow3" stop; None for any other item (see record.not_fit_view).
+                "suitability": item.get("suitability") or None,
                 # A stop whose branch moved since it stopped (#1395); not the board's age-based `stale`.
                 "stale": kind == "stop" and bool(item.get("stale")),
                 "commits_since": item.get("commits_since")
@@ -191,14 +197,22 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
                 "copy": item.get("copy") if kind == "stop" else None,
                 # The actions this stop offers, from flow3's closed table, and the commit they were proposed at (#1398).
                 "actions": (item.get("actions") or []) if kind == "stop" else None,
+                # The stop's own card, checked by flow3 on every read; None shows the fixed wording (#1420).
+                "card": item.get("card") if kind == "stop" else None,
                 "made_at": (item.get("made_at") or "") if kind == "stop" else None,
                 # Ways forward (#1398): the last recheck of this stop, and the flow's folder for its logs.
                 "recheck": item.get("recheck") if kind == "stop" else None,
                 "flow_dir": item.get("flow_dir") if kind == "stop" else None,
+                # Issues flow3 wants to file that wait for a yes, and the queued tickets that wait on this one (None:
+                # the registry could not be read) (#1290). `waiting_on` below is the other direction.
+                "followups": item.get("followups") or [],
+                "waited_on_by": item.get("waited_on_by") if kind != "question" else [],
                 "recheck_running": kind == "stop" and bool(item.get("recheck_running")),
             }
             if kind == "merge_gate":
                 best[issue]["head"] = item.get("head")
+            if kind in _STEPS_KINDS:
+                best[issue]["steps"] = item.get("steps")  # the steps view; its since is the park time
             if skipped is not None:
                 best[issue]["shutdown_skip"] = skipped
             if group != "needs":

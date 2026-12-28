@@ -290,12 +290,13 @@ class FlowDir:
         """The whole state.json document."""
         return self._read()
 
-    def update(self, fn: Callable[[Dict[str, Any]], None]) -> Dict[str, Any]:
-        """Under the flow lock: load state.json, apply fn to it in place, save atomically. Returns it."""
+    def update(self, fn: Callable[[Dict[str, Any]], None], *, mode: Optional[int] = None) -> Dict[str, Any]:
+        """Under the flow lock: load state.json, apply fn to it in place, save atomically. Returns it.
+        With mode, the file is written with exactly those permission bits (0o600 keeps a result private)."""
         with self._locked():
             doc = self._read()
             fn(doc)
-            atomic_write_text(self.path / "state.json", json.dumps(doc, indent=2, sort_keys=True) + "\n")
+            atomic_write_text(self.path / "state.json", json.dumps(doc, indent=2, sort_keys=True) + "\n", mode=mode)
             return doc
 
     def get(self, key: str, default: Any = None) -> Any:

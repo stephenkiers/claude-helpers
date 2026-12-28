@@ -15,7 +15,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from scripts.flow3 import budget_raise, check_errors, checks, config, entries, gitops, record, runner, schemas
+from scripts.flow3 import (budget_raise, check_errors, checks, config, entries, gitops, human_steps, record, runner,
+                           schemas)
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps.common import API_ERROR_MARKER, OUT_OF_TURNS_MARKER
 from scripts.flow3.types import (STOP_FOR, CallResult, CallSpec, CheckRun, Failure,
@@ -545,6 +546,11 @@ def commit(ctx: Ctx, message: str, paths: Optional[List[str]] = None) -> Optiona
     """
     wt = ctx.worktree
     cmd = ctx.cfg.format_cmd
+    if human_steps.private_hits(ctx.flow, message):
+        # A pasted result never reaches a commit: the message is replaced by a plain one, and the log says so.
+        message = "Issue #%d: stage work (commit message held back)" % ctx.issue
+        ctx.flow.event("private_hit", where="commit")
+        record.journal(ctx.flow, "A commit message carried a stored human-step result; a plain message was used.")
     if paths is not None and set(gitops.changed_files(wt)) <= set(paths):
         paths = None  # nothing else is dirty, so what the format command touches belongs to this commit too
     if cmd and not _is_clean(wt):
@@ -747,6 +753,8 @@ def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequ
     require_clean(wt)  # before the call: afterwards every dirty path is the model's, so reverting is safe
     current = spec
     reverted: List[str] = []
+    # Kept for the rest of the call: an attempt in a fresh session has not seen the revert it restates.
+    rule_note = ""
     protected_used = False
     continuations = 0
     escalated = False
@@ -770,7 +778,6 @@ def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequ
         evidence = _call_evidence(ctx, result)
 
         violations = path_violations(gitops.changed_files(wt), allowed, protected)
-        rule_note = ""
         if violations:
             gitops.revert_paths(wt, violations)
             if protected_used:

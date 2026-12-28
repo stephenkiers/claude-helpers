@@ -222,9 +222,10 @@ FIXED_TEST = "def test_one():\n    assert 1 + 1 == 2\n"
 
 WEAK_TEST = "def test_one():\n    pass\n"
 
-def judge(verdict: str, reason: str = "because", weakens: bool = False, edit: str = "") -> Dict[str, Any]:
+def judge(verdict: str, reason: str = "because", weakens: bool = False, edit: str = "",
+          **card: str) -> Dict[str, Any]:
     return {"role": "judge", "output": {"verdict": verdict, "reason": reason, "edit_weakens": weakens,
-                                         "test_edit": edit}}
+                                         "test_edit": edit, **card}}
 
 def outcome(b: Box) -> str:
     """How the stage ended: done, needs_human, or stop:<class>, which must carry a reason."""
@@ -234,10 +235,10 @@ def outcome(b: Box) -> str:
         return "stop:%s" % stop.cls if stop.reason.strip() and stop.cls else "stop:EMPTY"
 
 # -- resume after a judge card ------------------------------------------------------------------
-def weak_box(name: str) -> Box:
+def weak_box(name: str, **card: str) -> Box:
     bx = mkbox(name, mkplan(two=False))
     bx.spec_results("fail", "fail")
-    bx.script([w("unit-u1", "src/a.py"), judge("test_wrong", "the assertion is too strict", weakens=True, edit="drop it"),
+    bx.script([w("unit-u1", "src/a.py"), judge("test_wrong", "the assertion is too strict", weakens=True, edit="drop it", **card),
                w("fix-test-u1", "tests/test_a.py", WEAK_TEST, role="fixer")])
     return bx
 

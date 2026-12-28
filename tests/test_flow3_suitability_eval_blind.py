@@ -43,7 +43,8 @@ def test_eval_script():
     subprocess.run(["git", "init", "-q", str(tree)], check=True)
 
     answer = {"output": {"ticket_kind": "mixed", "reason": "It has manual steps.",
-                         "steps": ["Rotate the key", "Email the vendor"]}}
+                         "steps": [{"do": "Rotate the key", "bring_back": "the new key id", "when": "before_build"},
+                                   {"do": "Email the vendor", "bring_back": "the reply", "when": "before_merge"}]}}
     right = {"text": "Add the widget, rotate the key and email the vendor.",
              "verdict": "has_human_steps", "ticket_kind": "mixed", "steps": 2}
     # A failed call judges as unsure with no kind or steps: only check_failed can fail this case.

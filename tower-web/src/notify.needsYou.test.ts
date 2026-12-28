@@ -14,6 +14,7 @@ import type {
   Snapshot,
   TicketRow,
 } from "./types";
+import { isReadable } from "./types";
 
 function row(over: Partial<TicketRow> = {}): TicketRow {
   return {
@@ -23,6 +24,7 @@ function row(over: Partial<TicketRow> = {}): TicketRow {
     requires: [],
     required_by: [],
     related: [],
+    waits_on_steps: [],
     epic: null,
     added: "2026-12-02T00:00:00+00:00",
     state: "launched",
@@ -105,7 +107,11 @@ test("a done flow listed before a waiting flow does not hide the server's need",
   );
   const items = allNeeds(s);
   expect(items).toHaveLength(1);
-  expect(items[0]).toMatchObject({ repo: "alpha", issue: 12, kind: "question" });
+  expect(items[0]).toMatchObject({
+    repo: "alpha",
+    issue: 12,
+    kind: "question",
+  });
   expect(newNeedsKeys(new Set(), s)).toEqual(["alpha#12:question"]);
 });
 
@@ -120,6 +126,7 @@ test("needs_you false suppresses the ticket's stopped flow", () => {
 
 function stubNotification() {
   const ctor = vi.fn();
+  // biome-ignore lint/complexity/useArrowFunction: the code calls it with new
   const N = function (title: string, options?: unknown) {
     ctor(title, options);
   };
@@ -147,9 +154,7 @@ test("a newly launch-failed ticket notifies once and is in the tab count", () =>
   const n = createNotifier();
   n.update(
     snap({
-      alpha: [
-        row({ state: "queued", needs_you: false, needs_you_kind: null }),
-      ],
+      alpha: [row({ state: "queued", needs_you: false, needs_you_kind: null })],
     }),
   );
   const failed = snap({ alpha: [launchFailed] });
@@ -161,4 +166,64 @@ test("a newly launch-failed ticket notifies once and is in the tab count", () =>
     expect.objectContaining({ body: "alpha #12 needs you" }),
   );
   expect(document.title).toBe("(1) Tower");
+});
+
+// A ticket with open human steps waits on the person: the board pins it, so notifications must say so too.
+function stepsEntry(open: number) {
+  return {
+    repo: "alpha",
+    issue: 12,
+    kind: "human_steps" as const,
+    priority: 30 as const,
+    cards: [],
+    waiting_secs: 5,
+    title: "Ticket 12",
+    flow: "12-flow",
+    stage: "worktree",
+    since: "2026-12-02T00:00:00+00:00",
+    reason: null,
+    steps: {
+      gate: "before_build" as const,
+      total: 1,
+      done: 1 - open,
+      dropped: 0,
+      open,
+      steps_only: false,
+      notes: [],
+      proposal: null,
+      steps: [],
+    },
+  };
+}
+
+function stepsSnap(open: number, held: boolean) {
+  const s = snap(
+    { alpha: [row({ needs_you: false })] },
+    { alpha: [flow("alpha", "running")] },
+  );
+  const entry = stepsEntry(open);
+  s.needs = { top: [], rest: {}, entries: [entry] };
+  const flowRow = s.flows.alpha?.[0];
+  if (flowRow && isReadable(flowRow) && held)
+    flowRow.held_by = [
+      {
+        id: "h1",
+        repo: "alpha",
+        scope: "ticket",
+        target: 12,
+        reason: "paused",
+        placed_at: "2026-12-02T00:00:00+00:00",
+        placed_by: "me",
+      },
+    ];
+  return s;
+}
+
+test("open human steps are a need even when the ticket row says none", () => {
+  expect([...needsKeys(stepsSnap(1, false))]).toEqual(["alpha#12:human_steps"]);
+});
+
+test("a held ticket's open steps are no need, and finished steps are none", () => {
+  expect([...needsKeys(stepsSnap(1, true))]).toEqual([]);
+  expect([...needsKeys(stepsSnap(0, false))]).toEqual([]);
 });

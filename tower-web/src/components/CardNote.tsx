@@ -1,11 +1,11 @@
-import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
-import { getReceipt } from "../api";
 import { sanitizeId } from "../focus";
+import { useReceipt } from "../queries";
 import type { NeedsEntry, NoteProposal, StopAction } from "../types";
-import { COMMAND_POLL_MS, useCommand } from "../useCommand";
+import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
 import { CopyFlowCommand } from "./CopyFlowCommand";
+import { dependentsText } from "./FollowupChoices";
 import { RaiseLimit, ResumeWithNote } from "./StopActionForms";
 import { claudePrompt, resumeBlocker } from "./WaysForward";
 
@@ -38,12 +38,22 @@ function ConfirmButton(props: {
 }) {
   const { entry, kind, label, disabled } = props;
   const cmd = useCommand(entry.repo);
+  // Putting a flow away here follows the Put away button's rules (#1290).
+  const putAway = kind === "abandon";
+  const warning = putAway
+    ? dependentsText(entry.issue, entry.waited_on_by)
+    : "";
+  const unsigned = putAway && (entry.followups ?? []).length > 0;
   return (
     <div className="space-y-1">
+      {warning ? <p className="text-amber-800">{warning}</p> : null}
+      {unsigned ? (
+        <p>Save what happens to the issues on this card first.</p>
+      ) : null}
       <button
         type="button"
         className={BUTTON}
-        disabled={disabled || cmd.busy || cmd.sent}
+        disabled={disabled || unsigned || cmd.busy || cmd.sent}
         onClick={() => cmd.send({ kind, payload: { issue: entry.issue } })}
       >
         Yes: {label}
@@ -180,22 +190,24 @@ export function CardNote(props: { entry: NeedsEntry; disabled?: boolean }) {
   const cmd = useCommand(entry.repo);
   const [text, setText] = useState("");
   const [sentText, setSentText] = useState("");
+  // True once the model's suggestion went into the box: flow3 then saves nothing without a confirmed action (#1420).
+  const [suggested, setSuggested] = useState(false);
   const receiptId = cmd.id === null ? null : (cmd.record?.receipt_id ?? cmd.id);
-  const receipt = useQuery({
-    queryKey: ["receipt", entry.repo, receiptId],
-    queryFn: () => getReceipt(entry.repo, receiptId ?? ""),
-    enabled: mode === "stop" && receiptId !== null && cmd.phase === "ok",
-    retry: false,
-    refetchInterval: (q) => (q.state.data ? false : COMMAND_POLL_MS),
+  const receipt = useReceipt(entry.repo, receiptId, {
+    enabled: mode === "stop" && cmd.phase === "ok",
+    pollUntilData: true,
   });
   const proposal =
     mode === "stop" && cmd.phase === "ok" ? receipt.data?.proposal : undefined;
   const fieldId = `card-note-${sanitizeId(entry.repo)}-${entry.issue}`;
   const hintId = `${fieldId}-hint`;
   const trimmed = text.trim();
+  const suggestion = mode === "stop" ? entry.card?.suggestion : undefined;
+  const withSuggestion = trimmed ? `${trimmed}\n\n${suggestion}` : suggestion;
   const again = () => {
     cmd.reset();
     setText("");
+    setSuggested(false);
   };
 
   if (proposal)
@@ -230,8 +242,27 @@ export function CardNote(props: { entry: NeedsEntry; disabled?: boolean }) {
         value={text}
         disabled={disabled || cmd.busy}
         aria-describedby={hintId}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => {
+          setText(e.target.value);
+          if (!e.target.value.trim()) setSuggested(false);
+        }}
       />
+      {suggestion && withSuggestion ? (
+        <p className="text-xs text-slate-600">
+          The model suggested a direction.{" "}
+          <button
+            type="button"
+            className="underline disabled:opacity-50"
+            disabled={disabled || cmd.busy || withSuggestion.length > NOTE_MAX}
+            onClick={() => {
+              setText(withSuggestion);
+              setSuggested(true);
+            }}
+          >
+            Use as a starting text
+          </button>
+        </p>
+      ) : null}
       <p id={hintId} className="text-xs text-slate-600">
         {HINT[mode]}
       </p>
@@ -241,10 +272,15 @@ export function CardNote(props: { entry: NeedsEntry; disabled?: boolean }) {
         disabled={disabled || cmd.busy || !trimmed}
         onClick={() => {
           setSentText(trimmed);
-          cmd.send({
-            kind: mode === "stop" ? "read_note" : "say_note",
-            payload: { issue: entry.issue, text: trimmed },
-          });
+          const payload = { issue: entry.issue, text: trimmed };
+          if (mode !== "stop") cmd.send({ kind: "say_note", payload });
+          else
+            cmd.send({
+              kind: "read_note",
+              payload: suggested
+                ? { ...payload, from_suggestion: true }
+                : payload,
+            });
         }}
       >
         {mode === "stop" ? "Suggest an action" : "Save my words"}

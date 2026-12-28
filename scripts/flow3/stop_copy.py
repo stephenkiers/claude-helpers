@@ -12,7 +12,7 @@ generic wording, never the raw reason.
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from .types import STOP_CLASSES
 
@@ -158,41 +158,99 @@ GENERIC: Dict[str, Any] = {
 _ALREADY_MERGED_RE = re.compile(r"\balready merged\b", re.I)
 
 # Recognised shapes of a reason that deserve more specific wording than the class alone. Only fixed text is used.
+# What a blocked step's reason starts with (`heal.BLOCKED_NEEDS` names the need). Anchored at the start, so a worker's
+# own words, which the reason quotes at its end, can never pick the wording.
+_BLOCKED = r"^the \S+ cannot finish from here: it needs "
+
+# A stage's question-round cap (`work.question_cap_stop`): a plain resume asks the open questions.
+_KEPT_ASKING_RE = re.compile(r"kept (?:asking|raising) questions", re.I)
+_KEPT_ASKING = {
+    "headline": "The agent kept asking questions",
+    "what_happened": "One part of the work reached its limit of question rounds with questions still open.",
+    "recommended": "Resume; flow3 asks you the open questions before it goes on.",
+    "choices": ["Resume and answer them", PUT_AWAY],
+}
+
+# (class, pattern over the reason, wording, id). The first match wins; `special_id` gives the id to `stop_card`.
 _SPECIAL = (
+    ("implement", re.compile(_BLOCKED + r"a command run, which it cannot do"), {
+        "headline": "A step needs a command the agent cannot run",
+        "what_happened": "A step of the plan can only be finished by running a command, and the agent that builds the "
+                         "code is not allowed to run any.",
+        "recommended": "Resume with a note that drops or moves that step; the setup is not at fault.",
+        "choices": ["Resume with a note", PUT_AWAY + ", then plan it again"],
+    }, "blocked-shell"),
+    ("implement", re.compile(_BLOCKED + r"a change in a file it may not edit"), {
+        "headline": "The agent needs a change in a file it may not edit",
+        "what_happened": "The work needs a change in a file that is closed to the agent, so it stopped before "
+                         "changing it.",
+        "recommended": "Make that change by hand in the worktree and commit it, then resume. A plain resume is refused "
+                       "until something there changes.",
+        "choices": ["Change it by hand, then resume", "Release the spec files and resume, when that is offered",
+                    PUT_AWAY],
+    }, "blocked-other-file"),
+    ("environment", re.compile(_BLOCKED + r"a change to the environment"), {
+        "headline": "The ticket needs a tool or setting that is missing",
+        "what_happened": "The work needs a tool, a dependency or a setting that this machine does not have.",
+        "recommended": "Set it up on this machine, recheck if wanted, then resume.",
+        "choices": ["Set it up, then resume", PUT_AWAY],
+    }, "blocked-environment"),
     ("implement", re.compile(r"asked questions while editing existing tests", re.I), {
         "headline": "The implementer has questions about changing tests",
         "what_happened": "While changing existing tests, the agent asked questions instead of finishing. Changing "
                          "tests needs a person's say.",
-        "recommended": "Read the questions in Details and decide; make the test change by hand if you agree, "
-                       "then resume.",
-    }),
-    ("implement", re.compile(r"kept asking questions", re.I), {
-        "headline": "The implementer kept asking questions",
-        "what_happened": "One part of the plan kept raising questions instead of being finished.",
-        "recommended": "Read the questions in Details, finish that part by hand or clarify the plan, then resume.",
-    }),
+        "recommended": "Resume; flow3 runs the test changes again and asks you any questions as cards.",
+        "choices": ["Resume", PUT_AWAY],
+    }, "test-edit-questions"),
+    ("implement", _KEPT_ASKING_RE, _KEPT_ASKING, "kept-asking"),
+    ("conflict", _KEPT_ASKING_RE, _KEPT_ASKING, "kept-asking"),
     ("implement", re.compile(r"is not committed|no commit in the worktree changes", re.I), {
         "headline": "A hand edit is not committed",
         "what_happened": "A part handed to a person is waiting for its change to be committed in the worktree.",
         "recommended": "Commit the change in the worktree, then resume.",
         "choices": ["Commit it, then resume", PUT_AWAY],
-    }),
+    }, "hand-edit-uncommitted"),
     ("human", re.compile(r"uncommitted changes", re.I), {
         "headline": "The worktree has uncommitted changes",
         "what_happened": "There are changes in the worktree that are not committed, so the flow will not carry on "
                          "over them.",
         "recommended": "Commit them if they belong to this ticket, or remove them, then resume.",
         "choices": ["Commit them and resume", "Remove them by hand, then resume", PUT_AWAY],
-    }),
+    }, "dirty-worktree"),
     ("merge", _ALREADY_MERGED_RE, {
         "headline": "Already merged",
         "what_happened": "The pull request was merged outside the flow.",
         "recommended": "Put it away; there is nothing left to do.",
         "choices": ["Put it away"],
-    }),
+    }, "already-merged"),
 )
 
 _ISSUE_RE = re.compile(r"depends on #(\d+)")
+
+
+def _special(cls: str, reason: str) -> Optional[Tuple[Mapping[str, Any], str]]:
+    for special_cls, pattern, override, name in _SPECIAL:
+        if cls == special_cls and pattern.search(reason):
+            return override, name
+    return None
+
+
+def special_id(cls: Optional[str], reason: Optional[str] = "") -> Optional[str]:
+    """The id of the known shape this reason has within its class (``dirty-worktree``, ``kept-asking``); else None."""
+    special = _special(str(cls or ""), str(reason or ""))
+    return special[1] if special is not None else None
+
+
+def split_unsigned(count: int) -> Dict[str, Any]:
+    """The card for a split ticket that is shown only because ``count`` issues it found still wait for a yes."""
+    many = "%d issues wait" % count if count != 1 else "1 issue waits"
+    return {
+        "headline": "%s for your yes" % many,
+        "what_happened": "This ticket was split into smaller ones, which carry its work. flow3 also found %s outside "
+                         "it and has filed nothing yet." % ("problems" if count != 1 else "a problem"),
+        "recommended": "Say what happens to each one. Nothing else is left to do on this ticket.",
+        "choices": ["File it, now or for later", "Leave it"],
+    }
 
 
 def describe(cls: Optional[str], reason: Optional[str] = "") -> Dict[str, Any]:
@@ -205,10 +263,9 @@ def describe(cls: Optional[str], reason: Optional[str] = "") -> Dict[str, Any]:
     base = _COPY.get(key, GENERIC)
     out: Dict[str, Any] = {k: (list(v) if isinstance(v, list) else v) for k, v in base.items()}
     text = str(reason or "")
-    for special_cls, pattern, override in _SPECIAL:
-        if key == special_cls and pattern.search(text):
-            out.update({k: (list(v) if isinstance(v, list) else v) for k, v in override.items()})
-            break
+    special = _special(key, text)
+    if special is not None:
+        out.update({k: (list(v) if isinstance(v, list) else v) for k, v in special[0].items()})
     if key == "dependency":
         m = _ISSUE_RE.search(text)
         if m:

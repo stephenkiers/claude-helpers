@@ -329,6 +329,14 @@ class FlowState:
     stop: Optional[StopInfo] = None
 
 
+# Event kinds that close a flow from any status, because something outside flow3 ended it. The driver finishes
+# the flow on them.
+CLOSING_EVENT_KINDS: FrozenSet[str] = frozenset({"merged_elsewhere", "superseded"})
+# Event kinds in events.jsonl that end a flow's timeline. "finish" is written by engine.py when the driver
+# returns Action('finish'). If you add a kind, check driver.step and ticket_metrics.flow_times.
+TERMINAL_EVENT_KINDS: FrozenSet[str] = CLOSING_EVENT_KINDS | frozenset({"finish"})
+
+
 @dataclass(frozen=True)
 class Event:
     """
@@ -343,6 +351,10 @@ class Event:
                                                 release_paths ask for the one-attempt spec-file release
       "merged_elsewhere"                        the flow's PR was merged outside flow3, and the caller has
                                                 checked it
+      "superseded"                              the flow's issue was closed by something other than this
+                                                flow's own work, and the caller has checked it; it is not a
+                                                merge. The writer records previous_status and previous_stage,
+                                                as merged_elsewhere does. The supersede command (#1175) writes it.
     """
 
     kind: str
@@ -374,7 +386,7 @@ class Action:
       "park"                     wait for the human to answer the open batch; the process exits
       "merge_gate"               show the merge gate; the process exits
       "stop"       stop          write stop.json; the process exits
-      "finish"                   the flow is merged and done
+      "finish"                   the flow is done: merged, merged elsewhere, or superseded
     """
 
     kind: str
@@ -425,6 +437,9 @@ class Answer:
     # #1232): their words verbatim, and the plan they agreed to.
     words: str = ""
     plan_instead: str = ""
+    # Files the chosen option adds to the asking worker's allowed list (the option's `adds_files`). The step that
+    # asked grants them; empty for every option that adds none.
+    adds_files: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         """Validate the answer. Each rule below raises ValueError when broken:
@@ -452,6 +467,8 @@ class Answer:
             object.__setattr__(self, "basis", tuple(str(x) for x in self.basis))
         if self.settled not in SETTLED_HOW:
             raise ValueError(f"unknown settled: {self.settled!r}")
+        if not isinstance(self.adds_files, tuple):  # a list when read back from the stored batch
+            object.__setattr__(self, "adds_files", tuple(str(x) for x in self.adds_files))
         if self.settled and (self.source != "driver" or not self.basis):
             raise ValueError("a low-stakes answer must be the driver's and name its basis")
         if self.source not in ANSWER_SOURCES:

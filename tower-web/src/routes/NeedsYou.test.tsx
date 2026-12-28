@@ -938,35 +938,62 @@ test("collapsing a row with a typed reply draft and expanding it keeps the draft
   expect(textboxAfter).toHaveValue("my draft text");
 });
 
-// Test 35: Sticky order and Re-sort button
-test("when server order differs from sticky order, Re-sort button appears", async () => {
-  const snap1 = snap([entry({ issue: 1 }), entry({ issue: 2 })], {
-    needs: {
-      top: [entry({ issue: 1 }), entry({ issue: 2 })],
-      rest: {},
-      entries: [entry({ issue: 1 }), entry({ issue: 2 })],
-    },
-  } as Partial<Snapshot>);
-  const { rerender } = render(ui(snap1));
+// The list follows the server; only the selected ticket holds its place.
+test("the other tickets re-sort live while the selected one stays put", () => {
+  const list = (...n: number[]) =>
+    snapEntries(n.map((issue) => entry({ issue })));
+  const { rerender } = render(ui(list(1, 2, 3)));
+  rerender(ui(list(3, 2, 1)));
+  expect(rowOrder()).toEqual([
+    "ticket-alpha-1",
+    "ticket-alpha-3",
+    "ticket-alpha-2",
+  ]);
+  expect(expandedOf(1)).toBe("true");
   expect(screen.queryByRole("button", { name: /Re-sort/ })).toBeNull();
-  // Swap server order
-  const snap2 = snap([entry({ issue: 2 }), entry({ issue: 1 })], {
-    needs: {
-      top: [entry({ issue: 2 }), entry({ issue: 1 })],
-      rest: {},
-      entries: [entry({ issue: 2 }), entry({ issue: 1 })],
-    },
-  } as Partial<Snapshot>);
-  rerender(ui(snap2));
-  // Sticky order: the rows stay where they were.
+});
+
+test.each(["click", "type"])(
+  "a %s in a lower ticket selects it, and it holds that place",
+  async (how) => {
+    const list = (...n: number[]) =>
+      snapEntries(n.map((issue) => entry({ issue })));
+    const { rerender } = render(ui(list(1, 2, 3)));
+    await userEvent.click(rowToggle(screen.getByTestId("ticket-alpha-2")));
+    const row = within(screen.getByTestId("ticket-alpha-2"));
+    const box = row.getByRole("textbox", { name: /reply/i });
+    if (how === "type") await userEvent.type(box, "half a thought");
+    else await userEvent.click(box);
+    rerender(ui(list(3, 1, 2)));
+    expect(rowOrder()).toEqual([
+      "ticket-alpha-3",
+      "ticket-alpha-2",
+      "ticket-alpha-1",
+    ]);
+    expect(box).toHaveFocus();
+    // The one that was selected stays open, so nothing shifts under the reader.
+    expect(expandedOf(1)).toBe("true");
+    expect(
+      screen.getByTestId("ticket-alpha-2").closest("[data-selected]"),
+    ).not.toBeNull();
+    expect(
+      screen.getByTestId("ticket-alpha-1").closest("[data-selected]"),
+    ).toBeNull();
+  },
+);
+
+test("the selection survives leaving the page and coming back", async () => {
+  const client = new QueryClient();
+  const view = (...n: number[]) => (
+    <QueryClientProvider client={client}>
+      <NeedsYou snapshot={snapEntries(n.map((issue) => entry({ issue })))} />
+    </QueryClientProvider>
+  );
+  const first = render(view(1, 2));
+  first.unmount();
+  render(view(2, 1));
   expect(rowOrder()).toEqual(["ticket-alpha-1", "ticket-alpha-2"]);
-  const resortBtn = screen.getByRole("button", { name: /Re-sort/ });
-  expect(resortBtn).toBeInTheDocument();
-  expect(resortBtn).toHaveTextContent(/2 changed/);
-  // Clicking it applies the server order.
-  await userEvent.click(resortBtn);
-  expect(rowOrder()).toEqual(["ticket-alpha-2", "ticket-alpha-1"]);
-  expect(screen.queryByRole("button", { name: /Re-sort/ })).toBeNull();
+  expect(expandedOf(1)).toBe("true");
 });
 
 // Test 36: New tickets append and don't auto-expand
@@ -1029,37 +1056,6 @@ test("a ticket missing from a later snapshot stays visible read-only with No lon
   for (const b of selectBtns) expect(b).toBeDisabled();
 });
 
-test("Re-sort button shows count of changed items including vanished rows", async () => {
-  const snap1 = snap(
-    [entry({ issue: 1 }), entry({ issue: 2 }), entry({ issue: 3 })],
-    {
-      needs: {
-        top: [entry({ issue: 1 }), entry({ issue: 2 }), entry({ issue: 3 })],
-        rest: {},
-        entries: [
-          entry({ issue: 1 }),
-          entry({ issue: 2 }),
-          entry({ issue: 3 }),
-        ],
-      },
-    } as Partial<Snapshot>,
-  );
-  const { rerender } = render(ui(snap1));
-  // Opening a row marks it as in use, so it is kept when it leaves.
-  await userEvent.click(rowToggle(screen.getByTestId("ticket-alpha-2")));
-  // Issue 2 vanishes, 1 and 3 swap
-  const snap2 = snap([entry({ issue: 3 }), entry({ issue: 1 })], {
-    needs: {
-      top: [entry({ issue: 3 }), entry({ issue: 1 })],
-      rest: {},
-      entries: [entry({ issue: 3 }), entry({ issue: 1 })],
-    },
-  } as Partial<Snapshot>);
-  rerender(ui(snap2));
-  const resortBtn = screen.getByRole("button", { name: /Re-sort/ });
-  expect(resortBtn).toHaveTextContent(/3 changed/); // 1,3 swapped + 2 vanished
-});
-
 // Test 38: Tag row content
 test("a collapsed question row with 2 open cards shows 2 questions in tag row", () => {
   const entries = [
@@ -1106,8 +1102,7 @@ test("a merge-gate row's tag row shows merge gate", () => {
   expect(within(toggle).getByText(/merge gate/)).toBeVisible();
 });
 
-// M7 / R2: a new ticket the server ranks first still appends last, collapsed.
-test("a new urgent ticket the server lists first renders last and collapsed", () => {
+test("a new urgent ticket the server lists first goes right below the selected one, collapsed", () => {
   const { rerender } = render(
     ui(snapEntries([entry({ issue: 1 }), entry({ issue: 2 })])),
   );
@@ -1122,87 +1117,23 @@ test("a new urgent ticket the server lists first renders last and collapsed", ()
   );
   expect(rowOrder()).toEqual([
     "ticket-alpha-1",
-    "ticket-alpha-2",
     "ticket-alpha-3",
-  ]);
-  expect(rowToggle(screen.getByTestId("ticket-alpha-3"))).toHaveAttribute(
-    "aria-expanded",
-    "false",
-  );
-  expect(rowToggle(screen.getByTestId("ticket-alpha-1"))).toHaveAttribute(
-    "aria-expanded",
-    "true",
-  );
-});
-
-// L6: the count is positional, so one insertion at the top shifts and counts every row.
-test("one new ticket inserted at the top of the server order counts every row as changed", () => {
-  const { rerender } = render(
-    ui(snapEntries([entry({ issue: 1 }), entry({ issue: 2 })])),
-  );
-  rerender(
-    ui(
-      snapEntries([
-        entry({ issue: 3 }),
-        entry({ issue: 1 }),
-        entry({ issue: 2 }),
-      ]),
-    ),
-  );
-  expect(screen.getByRole("button", { name: /Re-sort/ })).toHaveTextContent(
-    "Re-sort (3 changed)",
-  );
-});
-
-// M5 / R5 test 37: a vanish-only change, then Re-sort removes the row.
-test("a vanish-only change shows Re-sort (1 changed), and Re-sort removes the row", async () => {
-  const { rerender } = render(
-    ui(
-      snapEntries([
-        entry({ issue: 1 }),
-        entry({ issue: 2 }),
-        entry({ issue: 3 }),
-      ]),
-    ),
-  );
-  // Opening a row marks it as in use, so it is kept when it leaves.
-  await userEvent.click(rowToggle(screen.getByTestId("ticket-alpha-2")));
-  rerender(ui(snapEntries([entry({ issue: 1 }), entry({ issue: 3 })])));
-  expect(rowOrder()).toEqual([
-    "ticket-alpha-1",
     "ticket-alpha-2",
-    "ticket-alpha-3",
   ]);
-  const resortBtn = screen.getByRole("button", { name: /Re-sort/ });
-  expect(resortBtn).toHaveTextContent("Re-sort (1 changed)");
-  await userEvent.click(resortBtn);
-  expect(rowOrder()).toEqual(["ticket-alpha-1", "ticket-alpha-3"]);
-  expect(screen.queryByTestId("ticket-alpha-2")).toBeNull();
-  expect(screen.queryByText(/No longer waiting here/)).toBeNull();
-  expect(screen.queryByRole("button", { name: /Re-sort/ })).toBeNull();
-  // R2: the top keeps the default it already had; the rest stay collapsed.
-  expect(rowToggle(screen.getByTestId("ticket-alpha-1"))).toHaveAttribute(
-    "aria-expanded",
-    "true",
-  );
-  expect(rowToggle(screen.getByTestId("ticket-alpha-3"))).toHaveAttribute(
-    "aria-expanded",
-    "false",
-  );
+  expect(expandedOf(3)).toBe("false");
+  expect(expandedOf(1)).toBe("true");
 });
 
-// R2: a key that becomes the displayed top for the first time gets the expanded default once.
-test("an untouched row that vanishes is removed at once and the new top expands", () => {
+test("the selected ticket stays, greyed, when it leaves the list, until it is closed", async () => {
   const { rerender } = render(
     ui(snapEntries([entry({ issue: 1 }), entry({ issue: 2 })])),
   );
   rerender(ui(snapEntries([entry({ issue: 2 })])));
+  expect(rowOrder()).toEqual(["ticket-alpha-1", "ticket-alpha-2"]);
+  expect(screen.getByText(/No longer waiting here/)).toBeInTheDocument();
+  await userEvent.click(rowToggle(screen.getByTestId("ticket-alpha-1")));
   expect(rowOrder()).toEqual(["ticket-alpha-2"]);
-  expect(rowToggle(screen.getByTestId("ticket-alpha-2"))).toHaveAttribute(
-    "aria-expanded",
-    "true",
-  );
-  expect(screen.queryByRole("button", { name: /Re-sort/ })).toBeNull();
+  expect(expandedOf(2)).toBe("true");
 });
 
 // M1: hiding a repo while the tab is mounted hides its rows; it does not mark them "No longer waiting".
@@ -1219,11 +1150,11 @@ test("hiding a repo while mounted hides its rows without marking them read-only 
   expect(screen.getByTestId("ticket-beta-2")).toBeInTheDocument();
   expect(screen.queryByText(/No longer waiting here/)).toBeNull();
   expect(screen.queryByRole("button", { name: /Re-sort/ })).toBeNull();
-  // Showing it again brings the row back live, in its place.
+  // Showing it again brings the row back live, below the ticket that took its place.
   rerender(
     ui(snapEntries(entries, { view: { repos: { alpha: { shown: true } } } })),
   );
-  expect(rowOrder()).toEqual(["ticket-alpha-1", "ticket-beta-2"]);
+  expect(rowOrder()).toEqual(["ticket-beta-2", "ticket-alpha-1"]);
   expect(screen.queryByText(/No longer waiting here/)).toBeNull();
   expect(screen.queryByRole("button", { name: /Re-sort/ })).toBeNull();
 });
@@ -1681,7 +1612,7 @@ test("a set-aside ticket can be opened again and then loses its tag", async () =
   expect(screen.queryByText(/set aside/)).toBeNull();
 });
 
-test("a ticket with new work after being set aside is active again", async () => {
+test("a set-aside ticket with new work does not take over from the selected one", async () => {
   const { rerender } = render(ui(manyEntries(1, 2)));
   await userEvent.click(rowToggle(screen.getByTestId("ticket-alpha-1")));
   expect(expandedOf(2)).toBe("true");
@@ -1696,7 +1627,9 @@ test("a ticket with new work after being set aside is active again", async () =>
       } as Partial<Snapshot>),
     ),
   );
-  expect(expandedOf(1)).toBe("true");
+  expect(expandedOf(2)).toBe("true");
+  expect(expandedOf(1)).toBe("false");
+  expect(screen.queryByText(/set aside/)).toBeNull();
 });
 
 // Spec 18 (#1129): priority is not searched on Needs You either.
@@ -1757,94 +1690,4 @@ test("the receipt is still shown when the ticket left the list before its follow
     view(step(entry({ cards: [card("q1-words-1", { followup_of: "q1" })] }))),
   );
   expect(row().getByText("Alpha q1 chosen")).toBeInTheDocument();
-});
-
-describe("a ticket you sent for that comes back about your words", () => {
-  const followed = {
-    "a check card": {
-      followup_of: "q1",
-      open_reason: "This is what I heard: x",
-    },
-    "a follow-up card": { followup_of: "q1" },
-  };
-  // Ticket 12 is ranked last by the server, and its reply is on its way.
-  const step = (
-    twelve: NeedsEntry | null,
-    status = "ok",
-    finished_at: string | null = null,
-  ) => {
-    const list = [entry({ issue: 1 }), entry({ issue: 2 })];
-    if (twelve) list.push(twelve);
-    return ui(
-      snap(list, {
-        needs: { top: list, rest: {}, entries: list },
-        commands: { alpha: [record({ status, finished_at })] },
-      } as Partial<Snapshot>),
-    );
-  };
-  const TOP = ["ticket-alpha-12", "ticket-alpha-1", "ticket-alpha-2"];
-  const RANKED = ["ticket-alpha-1", "ticket-alpha-2", "ticket-alpha-12"];
-
-  test.each(Object.entries(followed))(
-    "%s moves it to the top, whether or not it left the list",
-    (_, over) => {
-      const back = entry({ cards: [card("q1-words-1", over)] });
-      const left = render(step(entry(), "running"));
-      left.rerender(step(null));
-      left.rerender(step(back));
-      expect(rowOrder()).toEqual(TOP);
-      left.unmount();
-
-      const stayed = render(step(entry(), "running"));
-      stayed.rerender(step(back));
-      expect(rowOrder()).toEqual(TOP);
-    },
-  );
-
-  test("a row you have typed in stays active when a returned ticket moves above it", async () => {
-    const back = entry({
-      cards: [card("q1-words-1", followed["a follow-up card"])],
-    });
-    const { rerender } = render(step(entry(), "running"));
-    rerender(step(null));
-    await userEvent.type(
-      within(screen.getByTestId("ticket-alpha-1")).getByRole("textbox", {
-        name: /reply/i,
-      }),
-      "half a thought",
-    );
-    rerender(step(back));
-    expect(rowOrder()).toEqual(TOP);
-    expect(expandedOf(1)).toBe("true");
-    expect(expandedOf(12)).toBe("false");
-  });
-
-  test("it still moves to the top when the old entry lingers past the settle time", () => {
-    const { rerender } = render(step(entry(), "running"));
-    // The command finished long ago and the old entry is still listed.
-    const long = "2000-01-01T00:00:00Z";
-    const back = entry({
-      cards: [card("w", followed["a follow-up card"])],
-    });
-    rerender(step(entry(), "ok", long));
-    rerender(step(null, "ok", long));
-    rerender(step(back, "ok", long));
-    expect(rowOrder()).toEqual(TOP);
-  });
-
-  test("an ordinary new question brings it back at its ranked place", () => {
-    const { rerender } = render(step(entry(), "running"));
-    rerender(step(null));
-    rerender(step(entry({ cards: [card("q2")] })));
-    expect(rowOrder()).toEqual(RANKED);
-  });
-
-  test("a follow-up on a ticket you did not send for here is not moved", () => {
-    const list = [entry({ issue: 1 })];
-    const { rerender } = render(ui(snap(list)));
-    rerender(
-      ui(snap([entry({ cards: [card("w", { followup_of: "q1" })] }), ...list])),
-    );
-    expect(rowOrder()).toEqual(["ticket-alpha-1", "ticket-alpha-12"]);
-  });
 });

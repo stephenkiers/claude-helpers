@@ -14,9 +14,12 @@ drives a flow passes the ticket's priority as ``FLOW3_PRIORITY``. Option values 
 import os
 import subprocess
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 PREFIX = ["python3", "-m", "scripts.flow3"]
+# A step command is a person's click in Tower, even when Tower was started from a Claude session: flow3 must
+# not see CLAUDECODE, or it would treat the click as a Claude session (and refuse drop, reopen and confirm).
+STEP_UNSET_ENV: Tuple[str, ...] = ("CLAUDECODE",)
 TIMEOUT_EXIT = 124
 ANSWER_TIMEOUT = 900.0
 # scripts/tower/flow3cli.py -> the claude-helpers root, where `-m scripts.flow3` resolves.
@@ -46,7 +49,8 @@ class Gateway:
         self.cwd = cwd
 
     def _go(self, args: List[str], stdin_bytes: Optional[bytes] = None,
-            env_extra: Optional[Dict[str, str]] = None, timeout: Optional[float] = None) -> Dict[str, Any]:
+            env_extra: Optional[Dict[str, str]] = None, timeout: Optional[float] = None,
+            unset_env: Tuple[str, ...] = ()) -> Dict[str, Any]:
         argv = PREFIX + args
         limit = self.timeout if timeout is None else timeout
         result: Dict[str, Any] = {"argv": argv, "exit": None, "stdout": "", "stderr": "",
@@ -56,6 +60,8 @@ class Gateway:
             return result
         env = dict(os.environ)
         env.update(env_extra or {})
+        for name in unset_env:  # a child variable removed on purpose (see STEP_UNSET_ENV)
+            env.pop(name, None)
         try:
             code, out, err = self.runner(argv, stdin_bytes, env, limit, self.cwd)
         except subprocess.TimeoutExpired:
@@ -89,6 +95,16 @@ class Gateway:
         """`flow3 abandon`: put a stopped flow away (Tower's confirmed Put away, #1394). flow3 refuses any other."""
         return self._go(["abandon", str(issue), "--repo", repo])
 
+    @staticmethod
+    def _followup_args(followups: Mapping[str, str]) -> List[str]:
+        return ["--followup=%s=%s" % (key, choice) for key, choice in followups.items()]
+
+    def signoff(self, repo: str, issue: int, followups: Mapping[str, str]) -> Dict[str, Any]:
+        """`flow3 signoff`: answer the issues flow3 wants to file (#1290). It never resumes the flow. Filing calls
+        GitHub, so it gets the long limit."""
+        return self._go(["signoff", str(issue), "--repo", repo] + self._followup_args(followups),
+                        timeout=self.answer_timeout)
+
     def recheck(self, repo: str, issue: int) -> Dict[str, Any]:
         """A detached `flow3 recheck`: run a stopped flow's fast check again, no model call, no resume (#1398).
         flow3 refuses a flow that is not stopped, has no worktree or is held."""
@@ -99,10 +115,11 @@ class Gateway:
         and an amount not above the limit in force; the flow is not resumed."""
         return self._go(["raise-budget", str(issue), "--repo", repo, "--usd=%s" % usd])
 
-    def read_note(self, repo: str, issue: int, text: str) -> Dict[str, Any]:
+    def read_note(self, repo: str, issue: int, text: str, from_suggestion: bool = False) -> Dict[str, Any]:
         """`flow3 read-note`: read words typed on a stop card (stdin) into a proposed action, printed as JSON. It may
         make one model call, so it gets the long limit; it runs no action."""
-        return self._go(["read-note", str(issue), "--repo", repo], stdin_bytes=text.encode("utf-8"),
+        flag = ["--from-suggestion"] if from_suggestion else []
+        return self._go(["read-note", str(issue), "--repo", repo] + flag, stdin_bytes=text.encode("utf-8"),
                         timeout=self.answer_timeout)
 
     def say(self, repo: str, issue: int, text: str) -> Dict[str, Any]:
@@ -181,11 +198,15 @@ class Gateway:
         return self._go(["remove", str(issue)])
 
     def merge(self, repo: str, issue: int, action: str, notes: str,
-              priority: Optional[int] = None, expect_head: Optional[str] = None) -> Dict[str, Any]:
+              priority: Optional[int] = None, expect_head: Optional[str] = None,
+              followups: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
+        if followups and action != "merge":
+            raise ValueError("followups go only with the action merge")
         if action == "merge":
             decision = ["--merge"]
             if expect_head:
                 decision.append("--expect-head=%s" % expect_head)
+            decision += self._followup_args(followups or {})
         elif action == "send_back":
             if not notes.strip():
                 raise ValueError("send_back needs notes")
@@ -200,4 +221,40 @@ class Gateway:
             decision = ["--stop=%s" % notes] if notes else ["--stop"]
         else:
             raise ValueError("unknown merge action: %r" % (action,))
-        return self._go(["merge", str(issue), "--repo", repo] + decision, env_extra=self._prio(priority))
+        # Filing the answered follow-ups calls GitHub before the merge starts, so a merge with them gets the long limit.
+        return self._go(["merge", str(issue), "--repo", repo] + decision, env_extra=self._prio(priority),
+                        timeout=self.answer_timeout if followups else None)
+
+
+    # ---- human steps: the result is only ever sent on stdin --------------------------------------
+    def _step(self, args: List[str], stdin_bytes: Optional[bytes] = None,
+              timeout: Optional[float] = None) -> Dict[str, Any]:
+        return self._go(["step"] + args, stdin_bytes=stdin_bytes, unset_env=STEP_UNSET_ENV, timeout=timeout)
+
+    def step_done(self, repo: str, issue: int, step: str, result: Optional[str] = None) -> Dict[str, Any]:
+        """Mark a step done. A pasted result goes on stdin; it is never an argument, so it is never in argv."""
+        stdin = result.encode("utf-8") if result is not None else None
+        return self._step(["done", str(issue), step, "--repo", repo], stdin_bytes=stdin)
+
+    def step_drop(self, repo: str, issue: int, step: str, reason: str,
+                  outcome: Optional[str] = None) -> Dict[str, Any]:
+        args = ["drop", str(issue), step, "--repo", repo, "--reason=%s" % reason]
+        if outcome:
+            args.append("--outcome=%s" % outcome)
+        return self._step(args)
+
+    def step_reopen(self, repo: str, issue: int, step: str) -> Dict[str, Any]:
+        return self._step(["reopen", str(issue), step, "--repo", repo])
+
+    def step_confirm(self, repo: str, issue: int, keep: Sequence[str], build: str) -> Dict[str, Any]:
+        args = ["confirm", str(issue), "--repo", repo]
+        if keep:
+            args += ["--keep"] + list(keep)  # step ids are plain hex, so none can read as an option
+        return self._step(args + ["--build=%s" % build])
+
+    def step_prompt(self, repo: str, issue: int, step: str) -> Dict[str, Any]:
+        return self._step(["prompt", "--repo", repo, "--", str(issue), step])
+
+    def step_sync(self, repo: str, issue: int) -> Dict[str, Any]:
+        # Run inside the orchestrator tick, so it gets a short limit.
+        return self._step(["sync", str(issue), "--repo", repo], timeout=20.0)

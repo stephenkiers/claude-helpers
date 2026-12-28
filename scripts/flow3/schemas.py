@@ -75,6 +75,9 @@ QUESTION: Schema = _obj(
                     "risk": _STR,
                     # affects: other tickets this option changes, {issue, how}; optional; the driver keeps only issues in the flow's sibling set (questions.filter_affects)
                     "affects": _arr(_obj({"issue": _INT, "how": _TEXT})),
+                    # adds_files: files this option adds to the asking worker's allowed list; optional. Only the fix
+                    # stage grants them; the driver drops an option whose files it cannot add (questions.check_adds)
+                    "adds_files": _arr(_TEXT),
                 },
                 required=["id", "label", "consequence"],
             ),
@@ -352,7 +355,13 @@ JUDGE: Schema = _obj(
         "verdict": {"type": "string", "enum": ["code_wrong", "test_wrong", "spec_wrong", "tests_cannot_run"]},
         "reason": _TEXT,
         "edit_weakens": _BOOL,  # for test_wrong: would the correcting edit weaken or remove an assertion
-        "test_edit": _STR,  # for test_wrong: what to change in the test, in words
+        "test_edit": _STR,  # for test_wrong and spec_wrong: what to change in the test, in words
+        # The short card text, used only when the verdict goes to the human (spec_wrong, or a weakening test_wrong).
+        "question": _STR,  # one sentence: the behaviour the person is choosing
+        "summary": _STR,  # two or three plain sentences: why the person is being asked
+        "change_does": _STR,  # one or two sentences: what choosing "Change the test" leads to
+        "keep_does": _STR,  # one or two sentences: what choosing "Keep the test as it is" leads to
+        "recommend": {"type": "string", "enum": ["apply", "keep"]},
         "test_files": _arr(_STR),  # the spec test files the verdict is about; empty or absent means all of them
     },
     required=["verdict", "reason"],
@@ -403,7 +412,7 @@ REVIEW_CARL: Schema = _obj(
 )
 
 DEFER_KINDS = ("beyond_ticket", "non_goal", "not_worth_it")
-DEFER_OPTIONS = ("fix", "file_start", "file_it")
+DEFER_OPTIONS = ("fix", "file_start", "file_blocked", "file_it", "leave")
 
 VERIFIER: Schema = _obj(
     {
@@ -627,6 +636,9 @@ REPOSE: Schema = _obj(
     required=["question", "what_changed"],
 )
 
+# Whether words typed on a card can be acted on (questions._can_act_on).
+REPLY_TRIAGE: Schema = _obj({"proceed": _BOOL}, required=["proceed"])
+
 # One typed answer read against its card (questions.read_free_text). `option_id` is one of the card's option ids, or ""
 # when the words name none. `clear` says the decision and the path are both plain from the words; `pivot` is set when
 # they change scope beyond the card. `directions` are instructions the words also give, beside the answer.
@@ -667,9 +679,32 @@ SUITABILITY: Schema = _obj(
         "ticket_kind": {"type": "string",
                         "enum": ["build", "experiment", "investigation", "human_action", "mixed", "unsure"]},
         "reason": _STR,
-        "steps": _arr(_STR),
+        # A human step: do (what the person does), bring_back (what they return with, '' when nothing), when (the gate).
+        "steps": _arr(_obj({"do": _TEXT, "bring_back": _STR,
+                            "when": {"type": "string", "enum": ["before_build", "before_merge"]}},
+                           required=["do", "bring_back", "when"])),
     },
     required=["ticket_kind", "reason", "steps"],
+)
+
+# The kinds a stop card may offer: the keys of stop_actions.KINDS, which imports this module's importers
+# (stop_card asserts that the two agree).
+STOP_ACTION_KINDS = ("recheck", "resume", "resume_note", "raise_budget", "abandon", "claude_prompt")
+
+# The card for a stop nobody planned for (stop_card.py). Python fills in every label.
+STOP_CARD: Schema = _obj(
+    {
+        "headline": _TEXT,
+        "why_blocked": _TEXT,
+        "why_matters": _TEXT,
+        "decision": _TEXT,
+        "options": _arr(_obj({"kind": {"type": "string", "enum": list(STOP_ACTION_KINDS)}, "effect": _TEXT}),
+                        min_items=2),
+        "recommended_kind": {"type": "string", "enum": list(STOP_ACTION_KINDS)},
+        "recommended_why": _TEXT,
+        "suggestion": _STR,
+    },
+    required=["headline", "why_blocked", "why_matters", "decision", "options", "recommended_kind", "recommended_why"],
 )
 
 BY_ROLE: Dict[str, Schema] = {
@@ -704,11 +739,13 @@ BY_ROLE: Dict[str, Schema] = {
     "resolver": PRINCIPLE_RESOLVER,
     "epic_matcher": EPIC_MATCHER,
     "suitability": SUITABILITY,
+    "stop_card": STOP_CARD,
     "card_matcher": CARD_MATCHER,
     "dup_judge": DUP_JUDGE,
     "voice": VOICE,
     "reposer": REPOSE,
     "free_text_reader": READ_FREE_TEXT,
+    "reply_triage": REPLY_TRIAGE,
     "pr_text": PR_TEXT,
     "finding_summary": FINDING_SUMMARY,
 }

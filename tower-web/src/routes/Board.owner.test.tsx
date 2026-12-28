@@ -34,6 +34,7 @@ function ticket(over: Partial<TicketRow> = {}): TicketRow {
     requires: [],
     required_by: [],
     related: [],
+    waits_on_steps: [],
     epic: null,
     added: "2026-12-02T00:00:00+00:00",
     state: "launched",
@@ -102,9 +103,7 @@ test.each(["stopped", "running"] as const)(
     expect(column("needs_action").getAllByTestId("card-alpha-12")).toHaveLength(
       1,
     );
-    expect(column("implement").getAllByTestId("card-alpha-12")).toHaveLength(
-      1,
-    );
+    expect(column("implement").getAllByTestId("card-alpha-12")).toHaveLength(1);
     expect(column("review").queryAllByTestId("card-alpha-12")).toHaveLength(0);
   },
 );

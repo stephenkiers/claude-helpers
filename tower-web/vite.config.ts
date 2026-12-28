@@ -18,7 +18,13 @@ export default defineConfig({
       },
     },
   },
-  build: { outDir: "dist", emptyOutDir: true },
+  // Tower is served on loopback only, so ship readable code: a browser stack trace names real functions.
+  build: {
+    outDir: "dist",
+    emptyOutDir: true,
+    minify: false,
+    sourcemap: true,
+  },
   test: {
     environment: "jsdom",
     globals: true,

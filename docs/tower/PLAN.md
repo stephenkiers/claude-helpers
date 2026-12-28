@@ -62,7 +62,7 @@ every file under `scripts/` into `~/.claude`.
 `$TOWER_HOME` (default `~/.claude/tower`):
 
 ```
-view.json                       which repos are shown and their colour; repos[repo] has shown (bool) and color (palette name or null); written only by the API's view command handler; POST /api/view body: shown? (boolean) and/or color? (palette name or null), at least one required, anything else is 400; unknown stored colours are dropped from the snapshot
+view.json                       which repos are shown and their colour; repos[repo] has shown (bool) and color (palette name, #rrggbb or null; hex is stored in lowercase); written only by the API's view command handler; POST /api/view body: shown? (boolean) and/or color? (palette name, #rrggbb or null), at least one required, anything else is 400; invalid stored colours are dropped from the snapshot
 token                           the API token, mode 0600
 <repo>/tickets.json.migrated    the pre-#675 registry, renamed after its one-time import
 <repo>/events.jsonl             append-only timeline

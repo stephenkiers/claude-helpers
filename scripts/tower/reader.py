@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from scripts.flow3 import hold as flow_hold
-from scripts.flow3 import inbox, record, stop_copy
+from scripts.flow3 import budget_raise, inbox, record, signoff, stop_actions, stop_card, stop_copy
 from scripts.flow3.state import FlowDir
 
 
@@ -125,7 +125,8 @@ def hold_cover(repo: str) -> Callable[[Any], List[Dict[str, Any]]]:
 
 def snapshot(repo: str) -> Dict[str, Any]:
     """Flows, open questions (full cards), merge gates, stops and holds for one repo, as plain data."""
-    out: Dict[str, Any] = {"repo": repo, "flows": [], "questions": [], "merge_gates": [], "stops": []}
+    out: Dict[str, Any] = {"repo": repo, "flows": [], "questions": [], "merge_gates": [], "stops": [],
+                           "human_steps": []}
     holds, covering = _load_holds(repo)
     out["holds"] = [h.to_dict() for h in holds]
     for flow in _flow_dirs(repo):
@@ -136,13 +137,19 @@ def snapshot(repo: str) -> Dict[str, Any]:
             if row["repo"] and row["repo"] != repo:
                 continue
             item = inbox.item_for(flow, row, events)
+            view = inbox.steps_view(flow) or {}
         except Exception as exc:  # a bad flow must not hide the others
             out["flows"].append(inbox.unreadable_row(flow.name, repo, exc))
             continue
+        # Step counts and steps_only on the flow row: the Board's "your turn (n/m)" card and the waits read them.
+        row["steps_total"] = int(view.get("total") or 0)
+        row["steps_done"] = int(view.get("done") or 0)
+        row["steps_open"] = int(view.get("open") or 0)
+        row["steps_only"] = bool(view.get("steps_only") or row.get("steps_only"))
         if item is not None and item[0] == "stops":
             row["stop_cls"] = item[1].get("cls")  # the Board tells a parked (held) stop from one to act on
             if item[1].get("cls") == "not_fit":  # the Board's card shows the same "not for flow3" tag
-                row["suitability"] = item[1].get("suitability") or {}
+                row["suitability"] = item[1].get("suitability") or None
         out["flows"].append(row)
         if item is not None:
             out[item[0]].append(item[1])
@@ -158,7 +165,7 @@ def snapshot(repo: str) -> Dict[str, Any]:
             skipped = inbox.not_restarted(repo, issue)
             if skipped is not None:
                 row["shutdown_skip"] = skipped
-    for key in ("questions", "merge_gates", "stops"):
+    for key in ("questions", "merge_gates", "stops", "human_steps"):
         out[key].sort(key=lambda r: str(r.get("since") or ""))
     return out
 
@@ -484,13 +491,26 @@ def flow_detail(repo: str, flow: str) -> Dict[str, Any]:
     out["split_complete"] = _split_complete(split)
     stop = record.read_stop(fd) if row["status"] == "stopped" else None
     if isinstance(stop, dict):
-        stop = dict(stop)
+        raw, stop = stop, dict(stop)
         stop["blocked"] = inbox.blocked_view(stop.get("blocked"), stop.get("released"))
         stop["dirty"] = record.uncommitted(str(stop.get("worktree") or doc.get("worktree") or ""))
         stop["dirty_protected"] = record.protected_dirty(fd, stop["dirty"])
         stop["git_in_progress"] = record.git_in_progress(fd)
         stop["last_refusal"] = inbox.last_refusal(stop.get("tried"))
-        stop["copy"] = stop_copy.describe(stop.get("cls"), stop.get("reason"))  # plain wording (#1396)
+        stop["followups"], stop["waited_on_by"] = signoff.public_rows(fd), inbox.waited_on_by(row)
+        unsigned_split = stop.get("cls") == "split" and bool(stop["followups"])
+        stop["copy"] = (stop_copy.split_unsigned(len(stop["followups"])) if unsigned_split
+                        else stop_copy.describe(stop.get("cls"), stop.get("reason")))  # plain wording (#1396)
+        # The stop's own headline, actions and card only leave here checked (#1420).
+        headline = stop_actions.headline_for(raw)
+        if headline and not unsigned_split:
+            stop["copy"]["headline"] = headline
+        stop.pop("headline", None)
+        stop["actions"] = stop_actions.actions_for(raw.get("cls"), raw.get("reason"), raw,
+                                                   raised_usd=budget_raise.raised_usd(fd))
+        if unsigned_split:  # its sub-tickets carry the work, so there is nothing to resume (#1290)
+            stop["actions"] = [dict(x, recommended=False) for x in stop["actions"] if x["kind"] != "resume"]
+        stop["card"] = stop_card.view(raw)
     out["stop"] = stop if isinstance(stop, dict) else None
     return out
 

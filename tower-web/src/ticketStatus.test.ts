@@ -1,6 +1,6 @@
 // needsYouKind(row, flow): whether a ticket needs a human, and why.
 import { expect, test } from "vitest";
-import { needsYouKind, type NeedsYouFlow } from "./ticketStatus";
+import { type NeedsYouFlow, needsYouKind } from "./ticketStatus";
 import type { Hold, NeedsYouKind, TicketRow } from "./types";
 
 const ticketHold: Hold = {
@@ -29,6 +29,7 @@ function row(over: Partial<TicketRow> = {}): TicketRow {
     requires: [],
     required_by: [],
     related: [],
+    waits_on_steps: [],
     epic: null,
     added: "2026-12-02T00:00:00+00:00",
     state: "launched",

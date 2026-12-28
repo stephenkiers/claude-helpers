@@ -84,7 +84,7 @@ LAUNCH_GRACE_SECS = 300
 # 5 s poll). A flow started while the registry lock was held gets no row at creation; this recovers it.
 BACKFILL_EVERY_TICKS = 12
 GATEWAY_KINDS = ("resume", "release_resume", "commit_resume", "commit_release_resume", "reply", "answer_option", "merge",
-                 "abandon", "recheck", "resume_note", "raise_budget", "read_note", "say_note")
+                 "abandon", "signoff", "recheck", "resume_note", "raise_budget", "read_note", "say_note")
 # Flow statuses that may wait on the human; their issues' states are looked up each tick (#1394).
 WAITING_STATUSES = ("stopped", "waiting_human", "merge_gate")
 log = logging.getLogger("tower")
@@ -138,7 +138,7 @@ def _gateway_error(res: Any) -> Optional[str]:
         return ("timeout: flow3 did not finish in time; it may still be working, so check the flow "
                 "before sending this again")
     msg = "flow3 exited %s" % (code,)
-    return "%s: %s" % (msg, detail[:300]) if detail else msg
+    return "%s: %s" % (msg, detail[:2000]) if detail else msg
 
 
 def _answer_text(answer: Any) -> str:
@@ -489,16 +489,24 @@ class Orchestrator:
         out["say"] = said.get("gateway")
         return out
 
-    def _read_note(self, cid: str, issue: int, text: str) -> dict[str, Any]:
+    def _read_note(self, cid: str, issue: int, text: str, from_suggestion: bool = False) -> dict[str, Any]:
         """Read words typed on a stop card (#1398). The receipt carries flow3's proposal, which the page shows with a
         confirm button; no action is run here. When flow3 cannot read them (busy, timed out, no stop), they are saved
-        with `flow3 say`, so they are not lost."""
-        out = self._gw(self.gateway.read_note, self.repo, issue, text)
+        with `flow3 say`, so they are not lost. Words that started as the card's suggestion are the exception (#1420):
+        those are never saved without a confirmed action."""
+        flag = {"from_suggestion": True} if from_suggestion else {}
+        out = self._gw(self.gateway.read_note, self.repo, issue, text, **flag)
         proposal: Optional[dict[str, Any]] = None
         if out.get("ok") and not (out.get("gateway") or {}).get("dry_run"):
             proposal = _proposal((out.get("gateway") or {}).get("stdout"))
         if proposal is None and not (out.get("gateway") or {}).get("dry_run"):
             why = str(out.get("error") or "flow3 gave no reading")
+            if from_suggestion:
+                proposal = {"action": None, "heard": "", "saved": False,
+                            "why": "Your words were not read (%s). Nothing was saved, because the text started from "
+                                   "the model's suggestion." % why}
+                self._receipt(cid, "read_note", issue, out, proposal=proposal)
+                return out
             out = self._gw(self.gateway.say, self.repo, issue, text)
             if out.get("ok"):
                 proposal = {"action": None, "heard": "", "saved": True, "why": "Your words were not read (%s)." % why}
@@ -701,6 +709,31 @@ class Orchestrator:
         self._receipt(cid, kind, issue, out)
         return out
 
+    def _step_command(self, cid: str, kind: str, p: dict[str, Any]) -> dict[str, Any]:
+        """Mark, drop, reopen or confirm a human step through flow3, with a receipt. flow3 does the refusing.
+
+        A pasted result goes to flow3 on stdin only. The receipt and the command result keep neither the
+        result nor stdin: _jsonable keeps only argv, exit, stdout, stderr, dry_run and timed_out.
+        """
+        issue = p["issue"]
+        if p["repo"] != self.repo:
+            out: dict[str, Any] = {"ok": False, "error": "that step command is for another repo"}
+        else:
+            try:
+                if kind == "step_done":
+                    out = self._gw(self.gateway.step_done, self.repo, issue, p["step"], p.get("result"))
+                elif kind == "step_drop":
+                    out = self._gw(self.gateway.step_drop, self.repo, issue, p["step"], p["reason"],
+                                   outcome=p.get("outcome"))
+                elif kind == "step_reopen":
+                    out = self._gw(self.gateway.step_reopen, self.repo, issue, p["step"])
+                else:
+                    out = self._gw(self.gateway.step_confirm, self.repo, issue, p["keep"], p["build"])
+            except Exception as exc:  # the receipt is still written, so the human sees what happened
+                out = {"ok": False, "error": _one_line(exc)}
+        self._receipt(cid, kind, issue, out)
+        return out
+
     def _handle(self, cmd: dict[str, Any]) -> dict[str, Any]:
         kind, p, cid = cmd.get("kind"), cmd.get("payload") or {}, str(cmd.get("id"))
         commands.validate(kind, p)
@@ -732,6 +765,8 @@ class Orchestrator:
             return self._hold_command(cid, kind, p)
         elif kind in ("run_anyway", "remove_not_fit"):
             return self._not_fit_command(cid, kind, p)
+        elif kind in commands.STEP_KINDS:
+            return self._step_command(cid, kind, p)
         elif kind in GATEWAY_KINDS:
             issue = p["issue"]
             prio = tickets.priority_of(repo, issue)
@@ -739,11 +774,13 @@ class Orchestrator:
                 return self._reply(cid, issue, p["text"], prio)
             try:
                 if kind == "read_note":
-                    return self._read_note(cid, issue, p["text"])
+                    return self._read_note(cid, issue, p["text"], p.get("from_suggestion") is True)
                 if kind == "resume":
                     out = self._gw(self.gateway.resume, repo, issue, priority=prio)
                 elif kind == "abandon":  # Put away (#1394): flow3 refuses any flow that is not stopped
                     out = self._gw(self.gateway.abandon, repo, issue)
+                elif kind == "signoff":  # #1290: answers the issues flow3 wants to file; the flow is not resumed
+                    out = self._gw(self.gateway.signoff, repo, issue, p["followups"])
                 elif kind == "recheck":  # #1398: flow3 refuses a held or unstopped flow, as resume does
                     out = self._gw(self.gateway.recheck, repo, issue)
                 elif kind == "resume_note":
@@ -764,6 +801,8 @@ class Orchestrator:
                     self._check_merge(p)
                     # flow3 checks the approved head again under the merge lock; the check above can go stale.
                     expect = {"expect_head": p["head"]} if p["action"] == "merge" and p.get("head") else {}
+                    if p.get("followups"):
+                        expect["followups"] = p["followups"]
                     out = self._gw(self.gateway.merge, repo, issue, p["action"], p.get("notes") or "",
                                    priority=prio, **expect)
             except Exception as exc:

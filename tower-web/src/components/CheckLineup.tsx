@@ -1,11 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import {
-  ApiError,
-  getCommand,
-  moveCheck,
-  setCheckLimit,
-} from "../api";
+import { ApiError, getCommand, moveCheck, setCheckLimit } from "../api";
 import { flowUrl } from "../links";
 import { qk, useCheckLimits, useCheckQueue } from "../queries";
 import { formatDuration } from "../time";

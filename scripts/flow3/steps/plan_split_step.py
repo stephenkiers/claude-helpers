@@ -20,9 +20,13 @@ the composition and the filing.
 """
 
 import json
+import os
+import re
+from pathlib import Path
 from typing import Any, Callable, Dict, List, NoReturn, Optional, Sequence, Tuple, cast
 
-from scripts.flow3 import epic_rulings, heal, plan_split, prompts, principles, record, schemas, split_record
+from scripts.flow3 import (epic_rulings, heal, human_steps, paths, plan_split, prompts, principles, record, schemas,
+                           signoff, split_record)
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import ProviderError
 from scripts.flow3.steps import common
@@ -37,8 +41,12 @@ READ_ONLY = ("Read", "Grep", "Glob")
 OPEN_SEARCH = 200
 # The gap card's extra option: the ticket is filed with no answer to that question.
 FILE_AS_IS = "file-as-is"
+# The card that asks which new ticket gets the parent's open before-the-merge human steps.
+HUMAN_CARD = "split-human-steps"
+HUMAN_SECTION = "## Human steps"
+RESULTS_DIR = "human_step_results"
 
-Save = Callable[[Dict[str, Any]], None]
+Save =Callable[[Dict[str, Any]], None]
 Settle = Callable[[Ctx, Dict[str, Any], List[Dict[str, Any]], str, str, Optional[str]],
                   Optional[Dict[str, Answer]]]
 
@@ -166,12 +174,67 @@ def _ticket_of(ruling: split_record.InheritedRuling) -> Optional[int]:
     return plan_split.gap_ticket(str(ruling.get("question_id") or ""))
 
 
-def _cut(text: str) -> str:
-    """The body within GitHub's limit. A longer body is cut at the end, and the cut says so."""
-    if len(text) <= plan_split.MAX_BODY:
+def _cut_end(text: str, limit: int) -> str:
+    """The text within `limit`. A longer text is cut at the end, and the cut says so."""
+    if len(text) <= limit:
         return text
     note = "Shortened to fit GitHub: left out the end of the text.\n"
-    return text[: plan_split.MAX_BODY - len(note) - 1] + "\n" + note
+    return text[: max(0, limit - len(note) - 1)] + "\n" + note
+
+
+def _fit_lines(section: str, room: int) -> str:
+    """The section's first whole lines that fit in `room` characters; a cut says so."""
+    if len(section) <= room:
+        return section
+    note = "(more steps were left out to fit GitHub)"
+    kept: List[str] = []
+    used = len(note) + 1
+    for line in section.split("\n"):
+        if used + len(line) + 1 > room:
+            break
+        kept.append(line)
+        used += len(line) + 1
+    return "\n".join(kept + [note])
+
+
+def _cut(text: str) -> str:
+    """
+    The body within GitHub's limit. The '## Human steps' section is kept: the rest is cut to leave it room, and a
+    section too long to fit on its own loses its last lines (and says so) before any step is lost from the front.
+    """
+    if len(text) <= plan_split.MAX_BODY:
+        return text
+    rest, section = human_steps.split_body(text)
+    if section.strip():
+        lead = "\n\n" + HUMAN_SECTION + "\n"
+        room = plan_split.MAX_BODY - len(lead) - 16
+        section = _fit_lines(section.strip("\n"), max(room, 0))
+        tail = lead + section + "\n"
+        head = _cut_end(rest, plan_split.MAX_BODY - len(tail) - 8).rstrip()
+        # A cut inside a code fence or comment would hide the heading, so it is closed first.
+        for closer in ("", "\n```", "\n~~~", "\n````", "\n-->"):
+            body = head + closer + tail
+            if len(body) <= plan_split.MAX_BODY and human_steps.split_body(body)[1].strip():
+                return body
+        body = tail.lstrip("\n")  # the steps alone, when no cut of the rest keeps the heading visible
+        if len(body) <= plan_split.MAX_BODY and human_steps.split_body(body)[1].strip():
+            return body
+    return _cut_end(text, plan_split.MAX_BODY)
+
+
+def _without_results(ctx: Ctx, text: str) -> str:
+    """The text with every pasted human-step result in it replaced: one never goes into an issue."""
+    book = common.guard(human_steps.load, ctx.flow)
+    stored = [str(s.result) for s in book.steps if s.result] + [str(e["result"]) for e in book.inherited]
+    # Each result and its sanitised form (what sanitize_body leaves of '@' and closing keywords), longest first.
+    forms = set(stored) | {common.sanitize_body(r) for r in stored}
+    for result in sorted(forms, key=len, reverse=True):
+        words = result.split()
+        if len(" ".join(words)) >= human_steps.MIN_LEAK_CHARS:  # the same rule as human_steps.private_hits
+            # A line break may be followed by the '> ' prefix that plan_split.defuse adds.
+            pattern = r"\s+(?:>\s*)*".join(re.escape(w) for w in words)
+            text = re.sub(pattern, "(result kept on this machine)", text)
+    return text
 
 
 def _compose(ctx: Ctx, d: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[split_record.InheritedRuling]]:
@@ -195,9 +258,183 @@ def _compose(ctx: Ctx, d: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[sp
         if mine:
             tickets[i] = plan_split.ticket_bodies(ctx.issue, plan, split, decisions=list(rows) + mine,
                                                   directions=directions)[i]
+    chosen = _chosen_child(d, tickets)
+    if chosen is not None:
+        tickets[chosen]["body"] = _with_steps(tickets[chosen]["body"], _open_before_merge(ctx))
     for ticket in tickets:
-        ticket["body"] = _cut(plan_split.defuse(common.sanitize_body(ticket["body"])))
+        ticket["title"] = _without_results(ctx, ticket["title"])
+        # Before and after the rewrites: the rewrites can change a result's form (a '@' or a dependency line).
+        body = _without_results(ctx, ticket["body"])
+        body = _without_results(ctx, plan_split.defuse(common.sanitize_body(body)))
+        ticket["body"] = _cut(body)
     return tickets, list(rows) + gaps
+
+
+# -- human steps carried into a child ---------------------------------------------------------
+
+def _open_before_merge(ctx: Ctx) -> List[human_steps.Step]:
+    """The parent's open steps that gate the merge. A record that cannot be read stops the flow as blocked."""
+    book = common.guard(human_steps.load, ctx.flow)
+    return [s for s in book.steps if s.status == "open" and s.when == "before_merge"]
+
+
+def _parent_results(ctx: Ctx) -> List[Dict[str, Any]]:
+    """The parent's completed steps with their pasted results, and the results it inherited itself (each keeping
+    the parent it came from). Local only: never written to an issue."""
+    book = common.guard(human_steps.load, ctx.flow)
+    own = [{"step": s.id, "text": s.text, "result": str(s.result)} for s in book.steps
+           if s.status == "done" and s.result]
+    return own + [dict(e) for e in book.inherited]
+
+
+def _one_line(text: str) -> str:
+    """Text on one line, so a step cannot start a new checklist item or heading."""
+    return " ".join(str(text).split())
+
+
+def _with_steps(body: str, steps: Sequence[human_steps.Step]) -> str:
+    """The body with the steps added to its '## Human steps' section (created when missing). Existing lines stay."""
+    if not steps:
+        return body
+    rest, section = human_steps.split_body(body)
+    lines = [section.rstrip()] if section.strip() else []
+    for s in steps:
+        lines.append("- [ ] %s (before the merge)" % _one_line(s.text))
+        if s.asks:
+            lines.append("  Bring back: %s" % _one_line(s.asks))
+    return rest.rstrip() + "\n\n" + HUMAN_SECTION + "\n" + "\n".join(lines) + "\n"
+
+
+def _chosen_child(d: Dict[str, Any], tickets: Sequence[Dict[str, Any]]) -> Optional[int]:
+    """
+    The index of the ticket the open before-the-merge steps go to, or None when none was chosen. The choice is kept
+    with the ticket's title, so a proposal that has changed since is refused instead of sending the steps to
+    another ticket (or dropping them).
+    """
+    st = _state(d)
+    chosen = st.get("human_child")
+    if chosen is None:
+        return None
+    title = st.get("human_child_title")
+    if not isinstance(chosen, int) or not 0 <= chosen < len(tickets) or (
+            title is not None and str(tickets[chosen].get("title") or "").strip() != title):
+        raise FlowStop("human", "the new ticket chosen for the open human steps no longer matches the split. "
+                       "Resume to be asked which ticket gets them.", tried=["compared the choice with the split"],
+                       resumable=True)
+    return chosen
+
+
+def _forget_child(st: Dict[str, Any]) -> None:
+    """Drop the chosen child, so the card asking for it is shown again. Always returns None."""
+    st.pop("human_child", None)
+    st.pop("human_child_title", None)
+    st.pop("bodies", None)
+
+
+def _drop_proposal(st: Dict[str, Any]) -> None:
+    """Drop the saved split proposal, and the child chosen from it: a choice never outlives its proposal."""
+    st.pop("proposal", None)
+    _forget_child(st)
+
+
+def _check_child(ctx: Ctx, d: Dict[str, Any], save: Save) -> None:
+    """A child chosen from a split that has changed since is forgotten and the journal says so: the card is shown again."""
+    st = _state(d)
+    tickets = [t for t in (st.get("proposal") or {}).get("tickets") or [] if isinstance(t, dict)]
+    try:
+        _chosen_child(d, tickets)
+    except FlowStop:
+        _forget_child(st)
+        save(d)
+        record.journal(ctx.flow, "Plan: the ticket chosen for the open human steps no longer matches the split, so "
+                                 "you are asked again which ticket gets them.")
+
+
+def _child_card(ctx: Ctx, d: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The must-ask card asking which new ticket gets the open before-the-merge steps. None when there are none,
+    or when the child is already chosen."""
+    st = _state(d)
+    if st.get("human_child") is not None:
+        return None
+    tickets = [t for t in (st.get("proposal") or {}).get("tickets") or [] if isinstance(t, dict)]
+    steps = _open_before_merge(ctx)
+    if not tickets or not steps:
+        return None
+    options = [{"id": "child-%d" % i, "label": "Ticket %d: %s" % (i + 1, str(t.get("title") or "").strip()),
+                "consequence": "The steps are added to this ticket's checklist under '## Human steps'."}
+               for i, t in enumerate(tickets)]
+    return {
+        "id": HUMAN_CARD,
+        "question": "Which new ticket gets the %d human step%s still open on this ticket?"
+                    % (len(steps), "" if len(steps) == 1 else "s"),
+        "context": "\n".join("- %s" % _one_line(s.text) for s in steps),
+        "options": options, "recommended": options[0]["id"], "kind": "behaviour", "reversible": True,
+        "themes": ["plan-split"], "must_ask": True,
+    }
+
+
+def take_child_answer(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer], save: Save) -> None:
+    """Keep which child the open human steps go to. Nothing is kept when the card was not answered."""
+    a = answers.get(HUMAN_CARD)
+    if a is None or not a.option_id.startswith("child-"):
+        return
+    try:
+        index = int(a.option_id[len("child-"):])
+    except ValueError:
+        return
+    tickets = [t for t in (_state(d).get("proposal") or {}).get("tickets") or [] if isinstance(t, dict)]
+    if not 0 <= index < len(tickets):
+        return
+    _state(d)["human_child"] = index
+    _state(d)["human_child_title"] = str(tickets[index].get("title") or "").strip()
+    save(d)
+    record.journal(ctx.flow, "Plan: the open human steps go to ticket %d of the split." % (index + 1))
+
+
+def _results_dir(repo: str) -> Path:
+    """flow home / human_step_results / <repo key>, created on demand. The key is the repo name, made file-safe."""
+    key = re.sub(r"[^A-Za-z0-9._-]", "_", repo or "")
+    if key in ("", ".", ".."):
+        raise FlowStop("environment", "no repo name to keep human-step results under")
+    path = paths.flow_home() / RESULTS_DIR / key
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for folder in (path.parent, path):  # the files inside are 0600; so are the folders, even ones made earlier
+        try:
+            os.chmod(str(folder), 0o700)
+        except OSError:
+            pass
+    return path
+
+
+def purge_results(repo: str, number: int) -> bool:
+    """Delete the results file saved for child #number (its parent's pasted results). True when one was removed.
+    Called once the child has merged: the child keeps its own copy in its record, so the file is no longer needed.
+    Never raises."""
+    key = re.sub(r"[^A-Za-z0-9._-]", "_", repo or "")
+    if key in ("", ".", ".."):
+        return False
+    path = paths.flow_home() / RESULTS_DIR / key / ("%d.json" % number)
+    try:
+        path.unlink()
+    except OSError:
+        return False
+    return True
+
+
+def _write_results(ctx: Ctx, number: int, results: List[Dict[str, Any]]) -> None:
+    """The parent's results for one child, saved locally with mode 0600. Overwritten each time, so it is re-entrant."""
+    path = _results_dir(ctx.repo) / ("%d.json" % number)
+    tmp = path.with_name(path.name + ".tmp")
+    data = json.dumps({"parent": ctx.issue, "results": results}, indent=2, sort_keys=True) + "\n"
+    try:
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(data)
+        os.chmod(str(tmp), 0o600)
+        os.replace(str(tmp), str(path))
+    except OSError as exc:
+        raise FlowStop("environment", "could not save the human-step results for #%d locally: %s"
+                       % (number, type(exc).__name__))
 
 
 def _store_bodies(ctx: Ctx, d: Dict[str, Any], save: Save) -> None:
@@ -344,6 +581,18 @@ def _ready_and_file(ctx: Ctx, d: Dict[str, Any], settle: Settle, save: Save) -> 
     if stop is not None:
         return stop
     if "bodies" not in _state(d):
+        _check_child(ctx, d, save)
+        # Open human steps need a child chosen before the bodies are saved; a choice that was not given on the
+        # split card is asked here, on its own card.
+        human = _child_card(ctx, d)
+        if human is not None:
+            answers = settle(ctx, d, [human], "split", "plan_synthesis", d.get("session"))
+            if answers is None:
+                save(d)
+                return StageResult("needs_human")
+            take_child_answer(ctx, d, answers, save)
+            if _state(d).get("human_child") is None:
+                return StageResult("needs_human")
         _store_bodies(ctx, d, save)
     file_and_stop(ctx, d, save)
     return None
@@ -373,7 +622,7 @@ def check(ctx: Ctx, d: Dict[str, Any], settle: Settle, save: Save) -> Optional[S
                                      "has %d units, so the flow goes on as one ticket." % (limit, len(units)))
         return None
     if _stale(st.get("proposal")) and not st.get("filed"):
-        st.pop("proposal", None)
+        _drop_proposal(st)
         st.pop("choice", None)
         save(d)
     if not isinstance(st.get("proposal"), dict):
@@ -386,18 +635,23 @@ def check(ctx: Ctx, d: Dict[str, Any], settle: Settle, save: Save) -> Optional[S
                                      "synthesis could not propose a valid split (%s), so the flow goes on as one "
                                      "ticket." % (limit, "; ".join(errors)))
             return None
+        _forget_child(st)  # a choice made on an earlier proposal never carries over to a new one
         st["proposal"] = proposal
         save(d)
     d["phase"] = "split"
     cards_before = d.get("human_cards")
-    answers = settle(ctx, d, [plan_split.split_question(plan, st["proposal"], limit)], "split", "plan_synthesis",
-                     d.get("session"))
+    cards = [plan_split.split_question(plan, st["proposal"], limit)]
+    human = _child_card(ctx, d)
+    if human is not None:
+        cards.append(human)
+    answers = settle(ctx, d, cards, "split", "plan_synthesis", d.get("session"))
     if answers is None:
         # The split card is not a question about the plan, so it does not stand in for the confirm card.
         d["human_cards"] = int(cards_before or 0)
         save(d)
         return StageResult("needs_human")
     take_answer(ctx, d, answers, save)
+    take_child_answer(ctx, d, answers, save)
     if _state(d).get("choice") == "split":
         return _ready_and_file(ctx, d, settle, save)
     return None
@@ -413,13 +667,20 @@ def take_answer(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer], save: S
     st = _state(d)
     a = answers.get(plan_split.SPLIT_ID)
     if a is not None and a.option_id not in ("split", "continue"):
-        st.pop("proposal", None)
+        _drop_proposal(st)
         st.pop("choice", None)
         save(d)
         record.journal(ctx.flow, "Plan: nothing was split. The plan is revised with your words: %s" % a.text)
         return True
     # A grouped approval's reason is the system's text, so only the human's own reason is kept.
     reason = "" if a is None or a.in_group else (a.reason.strip() or a.words.strip())
+    if a is not None and a.option_id == "split" and a.source != "human" and signoff.enabled(ctx.cfg):
+        # Splitting files issues, and flow3 files nothing without the person's own yes (#1290).
+        st["choice"] = "continue"
+        st["why"] = "the split was not your own answer, and nothing is filed without your yes"
+        save(d)
+        record.journal(ctx.flow, "Plan: the plan goes on as one ticket: %s." % st["why"])
+        return False
     if a is not None and a.option_id == "split":
         st["choice"] = "split"
         if reason:
@@ -504,6 +765,7 @@ def file_and_stop(ctx: Ctx, d: Dict[str, Any], save: Save) -> NoReturn:
     checked = ready.get("checked") is not False
     filed: List[Dict[str, Any]] = st.setdefault("filed", [])
     if not st.get("done"):
+        results = _parent_results(ctx)
         for k, ticket in enumerate(tickets):
             fresh = k >= len(filed)
             if fresh:
@@ -513,6 +775,17 @@ def file_and_stop(ctx: Ctx, d: Dict[str, Any], save: Save) -> NoReturn:
             if not rec.get("number"):
                 done_so_far = ["filed #%d (ticket %d)" % (int(r["number"]), i + 1)
                                for i, r in enumerate(filed[:k]) if r.get("number")]
+                # A pasted result never goes into an issue: a ticket that would carry one is not filed.
+                hits = human_steps.private_hits(ctx.flow, "\n".join([ticket["title"], ticket["body"]]))
+                if hits:
+                    fix = "Remove it and resume."
+                    if not any(r.get("number") for r in filed):
+                        st.pop("bodies", None)
+                        st["filed"] = []
+                        fix = "Resume to write the tickets again without it."
+                    save(d)
+                    raise FlowStop("human", "ticket %d of %d was not filed: its text holds a pasted human-step result "
+                                   "(step %s). %s" % (k + 1, len(tickets), ", ".join(hits), fix), tried=done_so_far)
                 try:
                     # An intent saved by an earlier run with no number may have been filed before that run ended.
                     number = None if fresh else _find_open(ctx, str(rec.get("title") or ticket["title"]))
@@ -525,6 +798,8 @@ def file_and_stop(ctx: Ctx, d: Dict[str, Any], save: Save) -> NoReturn:
                                    % (k + 1, len(tickets), exc), tried=done_so_far)
                 rec["number"] = int(number)
                 save(d)
+            if results:
+                _write_results(ctx, int(rec["number"]), results)
             rec["depends_on"] = [int(filed[a]["number"]) for a in ticket["after"]]
             save(d)
             if not rec.get("linked") and not rec.get("link_error"):

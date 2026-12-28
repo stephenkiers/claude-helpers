@@ -20,6 +20,7 @@ test("the blocked badge lists requirements on hover and focus", () => {
           stage: "plan",
           flow: "1-one",
           stale: false,
+          needsYou: null,
           baseSecs: null,
           requires: [
             { issue: 2, met: true, why: "closed", title: "Two" },

@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import heal, questions, suitability  # noqa: E402
+from scripts.flow3 import heal, human_steps, questions, suitability  # noqa: E402
 from scripts.flow3.steps import worktree  # noqa: E402
 from scripts.flow3.types import STOP_CLASSES, FlowStop  # noqa: E402
 
@@ -52,14 +52,16 @@ saved = []
 events = []
 FLOW = SimpleNamespace(event=lambda *a, **k: events.append((a, k)), get=lambda k: "T")
 ACTX = SimpleNamespace(flow=FLOW, issue=7)
-orig = (suitability.judge, suitability.write, questions.save_human_cards)
+orig = (suitability.judge, suitability.write, questions.save_human_cards, human_steps.leave_gate)
+human_steps.leave_gate = lambda *a, **k: None  # type: ignore[assignment]  # the stand-in flow has no state file
 suitability.write = lambda flow, rec, **k: saved.append(rec)  # type: ignore[assignment]
 questions.save_human_cards = lambda *a, **k: parked.append(a)  # type: ignore[assignment]
+ISSUE = SimpleNamespace(body="")  # the issue body carries no "## Human steps" section
 REC = {"state": "judged", "text_sha": "abc", "verdict": "unsure", "ticket_kind": None, "reason": "", "steps": []}
 try:
     suitability.judge = lambda *a, **k: NOT_FIT  # type: ignore[assignment]
     try:
-        got = worktree._answered(ACTX, REC, "text", False, "abc", SimpleNamespace(option_id="", text="it is a study"))  # type: ignore[arg-type]
+        got = worktree._answered(ACTX, ISSUE, REC, "text", False, "abc", SimpleNamespace(option_id="", text="it is a study"), 0)  # type: ignore[arg-type]
     except FlowStop as exc:
         got = exc
     ok = isinstance(got, FlowStop) and got.cls == "not_fit" and "investigation" in got.reason and not parked
@@ -68,11 +70,11 @@ try:
 
     unsure = suitability.Judgement("unsure", None, "unclear", (), "model")
     suitability.judge = lambda *a, **k: unsure  # type: ignore[assignment]
-    got = worktree._answered(ACTX, REC, "text", False, "abc", SimpleNamespace(option_id="", text="hmm"))  # type: ignore[arg-type]
+    got = worktree._answered(ACTX, ISSUE, REC, "text", False, "abc", SimpleNamespace(option_id="", text="hmm"), 0)  # type: ignore[arg-type]
     h.test_result("written answer re-judging to unsure parks the card again",
                   got is not None and got.kind == "needs_human" and len(parked) == 1, "got %r" % (got,))
 finally:
-    suitability.judge, suitability.write, questions.save_human_cards = orig  # type: ignore[assignment]
+    suitability.judge, suitability.write, questions.save_human_cards, human_steps.leave_gate = orig  # type: ignore[assignment]
 
 # r0-16: the card refuses any verdict other than unsure or has_human_steps
 CARD_CTX = SimpleNamespace(flow=SimpleNamespace(get=lambda k: "T"), issue=7)
@@ -84,7 +86,7 @@ for verdict in ("fit", "not_fit"):
     except ValueError:
         ok = True
     h.test_result("_check_card refuses a %s verdict" % verdict, ok)
-for verdict, steps in (("unsure", ()), ("has_human_steps", ("sign it",))):
+for verdict, steps in (("unsure", ()), ("has_human_steps", ({"do": "sign it", "bring_back": "", "when": "before_build"},))):
     j = suitability.Judgement(verdict, None, "r", steps, "")  # type: ignore[arg-type]
     try:
         card = worktree._check_card(CARD_CTX, j)  # type: ignore[arg-type]

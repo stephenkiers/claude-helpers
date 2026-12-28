@@ -6,19 +6,24 @@ import {
   Link,
   Outlet,
   redirect,
+  type RouterHistory,
   RouterProvider,
+  useNavigate,
   useParams,
+  useSearch,
 } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { MonitorLink } from "./components/MonitorLink";
 import { RepoChips } from "./components/RepoChips";
+import { useRepoControls } from "./mutations";
 import {
   createNotifier,
   notificationPermission,
   requestNotificationPermission,
 } from "./notify";
-import { slowRepos } from "./slowReads";
+import { useLiveSnapshot, useSnapshot } from "./queries";
 import { Board } from "./routes/Board";
+import { parseBoardSearch, toBoardParams } from "./routes/board/boardSearch";
 import { Disk } from "./routes/Disk";
 import { FlowPage } from "./routes/FlowPage";
 import { Lineup } from "./routes/Lineup";
@@ -28,8 +33,7 @@ import { Orchestrators } from "./routes/Orchestrators";
 import { Precedents } from "./routes/Precedents";
 import { Running } from "./routes/Running";
 import { Timings } from "./routes/Timings";
-import { useLiveSnapshot, useSnapshot } from "./queries";
-import { useRepoControls } from "./mutations";
+import { slowRepos } from "./slowReads";
 
 const queryClient = new QueryClient();
 
@@ -89,6 +93,7 @@ function Layout() {
               paused={data.paused ?? {}}
               orchestrators={data.orchestrators}
               holds={data.holds}
+              repoMeta={data.repo_meta}
               onToggleShown={(repo, s) => shown.mutate({ repo, shown: s })}
               onTogglePause={(repo, p) => pause.mutate({ repo, paused: p })}
               onControl={(repo, action) => control.mutate({ repo, action })}
@@ -132,7 +137,7 @@ function Layout() {
               activeProps={{
                 className: "px-1 py-2 border-b-2 border-blue-600",
               }}
-              activeOptions={{ exact: true }}
+              activeOptions={{ exact: true, includeSearch: false }}
             >
               {t.label}
             </Link>
@@ -151,6 +156,26 @@ function NeedsYouRoute() {
   const snap = useSnapshot();
   if (!snap.data) return <p className="text-slate-500">Loading.</p>;
   return <NeedsYou snapshot={snap.data} />;
+}
+
+function BoardRoute() {
+  const params = useSearch({ strict: false });
+  const search = useMemo(() => parseBoardSearch(params), [params]);
+  const navigate = useNavigate();
+  return (
+    <Board
+      search={search}
+      onSearchChange={(next) =>
+        void navigate({
+          to: "/board",
+          search: () => toBoardParams(next),
+          replace: true,
+          // A filter change is not a new page: stay where the reader is.
+          resetScroll: false,
+        })
+      }
+    />
+  );
 }
 
 function FlowRoute() {
@@ -179,7 +204,10 @@ const routeTree = rootRoute.addChildren([
   createRoute({
     getParentRoute: () => rootRoute,
     path: "/board",
-    component: Board,
+    // The router writes everything this returns into the URL, so the defaults are left out.
+    validateSearch: (raw: Record<string, unknown>) =>
+      toBoardParams(parseBoardSearch(raw)),
+    component: BoardRoute,
   }),
   createRoute({
     getParentRoute: () => rootRoute,
@@ -222,11 +250,16 @@ monitorRoute.addChildren([
   }),
 ]);
 
-const router = createRouter({ routeTree });
+/** A router over the whole app; tests pass a memory history. */
+export function createAppRouter(history?: RouterHistory) {
+  return createRouter({ routeTree, history });
+}
+
+const router = createAppRouter();
 
 declare module "@tanstack/react-router" {
   interface Register {
-    router: typeof router;
+    router: ReturnType<typeof createAppRouter>;
   }
 }
 

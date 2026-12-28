@@ -34,7 +34,7 @@ check("build is fit", raw("build"), "fit", "", ticket_kind="build")
 for kind in ("experiment", "investigation", "human_action"):
     check("%s is not_fit" % kind, raw(kind), "not_fit", "", ticket_kind=kind, reason=REASON)
 check("mixed has human steps", raw("mixed", steps=[STEP]), "has_human_steps", "",
-      ticket_kind="mixed", steps=(STEP,))
+      ticket_kind="mixed", steps=({"do": STEP, "bring_back": "", "when": "before_build"},))
 check("model unsure is unsure with cause model", raw("unsure"), "unsure", "model")
 
 # every illegal combination is unsure / check_failed, never not_fit

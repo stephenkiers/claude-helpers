@@ -61,3 +61,25 @@ test("a stop with no wording from the server gets a generic headline, not the ra
     within(screen.getByTestId("stop-details")).getByText(/raw text here/),
   ).toBeInTheDocument();
 });
+
+test("a stop's own card leads with the decision; without one the class wording stays", () => {
+  const card = {
+    source: "code" as const,
+    why_blocked: "It waits for another ticket.",
+    why_matters: "Nothing here can be built yet.",
+    decision: "Wait, or start without it?",
+    recommended_why: "The other ticket is nearly done.",
+  };
+  const props = { stage: "plan", cls: "dependency", reason: "raw", copy };
+  const { rerender } = render(<StopSummary {...props} card={card} />);
+  expect(screen.getByText("Your decision")).toBeInTheDocument();
+  expect(screen.getByTestId("stop-decision")).toHaveTextContent(card.decision);
+  expect(screen.getByTestId("stop-why-blocked")).toHaveTextContent(
+    card.why_blocked,
+  );
+  rerender(<StopSummary {...props} card={null} />);
+  expect(screen.queryByText("Your decision")).not.toBeInTheDocument();
+  expect(screen.getByTestId("stop-recommended")).toHaveTextContent(
+    copy.recommended,
+  );
+});

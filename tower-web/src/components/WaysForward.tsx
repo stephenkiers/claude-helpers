@@ -45,6 +45,12 @@ export function claudePrompt(entry: NeedsEntry): string {
     facts.push(`In short: ${asData(entry.copy.headline)}`);
   if (entry.copy?.what_happened)
     facts.push(`What happened: ${asData(entry.copy.what_happened)}`);
+  if (entry.card) {
+    facts.push(
+      `Why it stopped: ${asData(entry.card.why_blocked)} ${asData(entry.card.why_matters)}`,
+    );
+    facts.push(`Decision needed: ${asData(entry.card.decision)}`);
+  }
   if (entry.reason)
     facts.push(`flow3's reason: ${asData(entry.reason, PROMPT_FIELD_MAX)}`);
   const evidence = evidenceText(entry.evidence);
@@ -194,7 +200,11 @@ function control(
           repo={repo}
           issue={issue}
           info={entry.put_away}
+          flow={entry.flow}
+          followups={entry.followups}
+          waitedOnBy={entry.waited_on_by}
           disabled={disabled}
+          listShown
         />
       );
     case "claude_prompt":
@@ -216,7 +226,7 @@ function control(
  * closed table), each with what it does shown before anything is sent. An action this page does not know is
  * shown without a button. When commits came after the stop, the card says the actions are older than the code and
  * puts Recheck first. `resume` is the card's own Resume control, which knows about uncommitted files; it is
- * always shown.
+ * always shown, except on a split ticket: its sub-tickets carry the work, so there is nothing to resume.
  */
 export function WaysForward(props: {
   entry: NeedsEntry;
@@ -249,7 +259,7 @@ export function WaysForward(props: {
           {recheck ? " Recheck first." : ""}
         </p>
       ) : null}
-      {has("resume") ? null : resume}
+      {has("resume") || entry.cls === "split" ? null : resume}
       <ul className="space-y-2">
         {actions.map((a) => (
           <li key={a.kind} className="space-y-1" data-testid={`way-${a.kind}`}>
@@ -277,7 +287,11 @@ export function WaysForward(props: {
           repo={entry.repo}
           issue={entry.issue}
           info={entry.put_away}
+          flow={entry.flow}
+          followups={entry.followups}
+          waitedOnBy={entry.waited_on_by}
           disabled={disabled}
+          listShown
         />
       )}
     </div>

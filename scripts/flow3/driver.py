@@ -8,7 +8,7 @@ import dataclasses
 from typing import Optional, Tuple
 
 from scripts.flow3.config import MAX_REVIEW_ROUNDS
-from scripts.flow3.types import Action, Event, FlowState, make_stop
+from scripts.flow3.types import CLOSING_EVENT_KINDS, Action, Event, FlowState, make_stop
 
 LOOP_EXTRA_ROUNDS = 2  # review rounds past the cap before a never-finishing fix loop is stopped (#1187)
 
@@ -46,14 +46,17 @@ def _check_stage(state: FlowState, event: Event) -> None:
 
 
 def step(state: FlowState, event: Event, resume_command: str) -> Tuple[FlowState, Action]:
-    """Apply one event. Raises ValueError for a mismatched stage or any pair not in the table."""
+    """Apply one event. Raises ValueError for a mismatched stage or any pair not in the table.
+
+    merged_elsewhere and superseded are valid in every status; on a done flow both return the state unchanged.
+    """
     kind = event.kind
 
     if state.status == "done":
         return state, Action("finish")
 
-    if kind == "merged_elsewhere":
-        # The PR was merged outside flow3 and the caller has checked it: close the flow from any status.
+    if kind in CLOSING_EVENT_KINDS:
+        # The PR was merged outside flow3, or the issue closed, and the caller has checked it: close the flow from any status.
         return dataclasses.replace(state, stage="done", status="done", stop=None), Action("finish")
 
     if kind == "start":
@@ -78,6 +81,9 @@ def step(state: FlowState, event: Event, resume_command: str) -> Tuple[FlowState
             stop = make_stop("human", f"review and fix are still looping after {state.review_round} review rounds; "
                              "take over by hand", state.stage, resume_command)
             return dataclasses.replace(state, status="stopped", stop=stop), Action("stop", stop=stop)
+        if stage == "worktree" and bool(event.info.get("steps_only")):
+            # A ticket confirmed as steps-only: no plan, build, worktree or PR. Its steps decide when it is done.
+            return dataclasses.replace(state, stage="done", status="done"), Action("finish")
         if stage in _NEXT:
             return _run(state, _NEXT[stage])
         if stage == "review":
@@ -90,6 +96,10 @@ def step(state: FlowState, event: Event, resume_command: str) -> Tuple[FlowState
             new = dataclasses.replace(state, stage="merge_gate", status="merge_gate")
             return new, Action("merge_gate")
         if stage == "merge":
+            if event.info.get("human_steps"):
+                # A step still open before the merge: back to the merge gate, which refuses merge until it is done.
+                new = dataclasses.replace(state, stage="merge_gate", status="merge_gate")
+                return new, Action("merge_gate")
             if event.info.get("reship"):
                 # The branch left the approved commit: ship it again so the merge gate asks about the new head.
                 return _run(state, "ship")

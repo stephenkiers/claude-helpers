@@ -32,6 +32,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 from urllib.parse import parse_qs, urlsplit
 
 from scripts.flow3 import hold as flow_hold
+from scripts.flow3 import human_steps
 from scripts.flow3 import inbox
 from scripts.flow3.paths import flow_home
 from scripts.flow3.state import FlowDir
@@ -39,6 +40,7 @@ from scripts.workflow import check_queue
 
 from . import (addplan, colors, commands, disk, feedback, heals, issue_links, lineup, needs, orchestrator, precedents, readmodel,
                reader, refs, tickets, timeline, timings)
+from . import flow3cli
 from .paths import repo_dir, tower_home
 from .store import LockBusy, atomic_write_json, locked, read_json
 from .supervisor import SupervisorError
@@ -377,7 +379,8 @@ class TowerApp:
             "/api/receipt": self._receipt, "/api/flow": self._flow, "/api/flow-log": self._flow_log, "/api/disk": self._disk,
             "/api/check-queue": self._check_queue, "/api/check-queue/limits": self._check_limits,
             "/api/command": self._command_status, "/api/merge-gate": self._merge_gate,
-            "/api/ref": self._ref, "/api/hold-preview": self._hold_preview}
+            "/api/ref": self._ref, "/api/hold-preview": self._hold_preview,
+            "/api/step-prompt": self._step_prompt}
         posts: Dict[str, Callable[[Dict[str, Any]], Any]] = {
             "/api/command": self._command, "/api/view": self._view, "/api/orchestrator": self._orchestrator,
             "/api/repo": self._register_repo, "/api/repo/remove": self._remove_repo, "/api/add-plan": self._add_plan,
@@ -525,20 +528,21 @@ class TowerApp:
             except Exception as exc:
                 repo_errors.setdefault(repo, exc_line(exc))
                 recent[repo] = []
-        # R6: strip unknown colours from view copy, do not write
+        # R6: colours are normalised or stripped in the view copy, never written back
         view_copy: Dict[str, Any] = dict(view)
         view_copy["repos"] = {}
         for repo, entry in view.get("repos", {}).items():
-            if isinstance(entry, dict) and "color" in entry:
-                valid = colors.valid_color(entry.get("color"))
-                if valid is None:
-                    entry_copy = dict(entry)
-                    entry_copy.pop("color")
-                    view_copy["repos"][repo] = entry_copy
-                else:
-                    view_copy["repos"][repo] = dict(entry)
+            if isinstance(entry, dict):
+                entry_copy = dict(entry)
+                if "color" in entry_copy:
+                    valid = colors.valid_color(entry_copy.get("color"))
+                    if valid is None:
+                        entry_copy.pop("color")
+                    else:
+                        entry_copy["color"] = valid
+                view_copy["repos"][repo] = entry_copy
             else:
-                view_copy["repos"][repo] = dict(entry) if isinstance(entry, dict) else entry
+                view_copy["repos"][repo] = entry
         # Compute repo_meta
         try:
             cfg_home = config_home()
@@ -776,14 +780,43 @@ class TowerApp:
         detail["related_links"] = ticket.get("related_links") or []
         detail["in_state_secs"] = round(timeline.in_state_secs(repo, detail, now), 1)
         detail["head"] = self._head_of(repo, name, {repo: [detail]}, {})
+        detail["human_steps"] = self._steps_view(repo, name)
         return detail
+
+    @staticmethod
+    def _steps_view(repo: str, flow: str) -> Any:
+        """The flow's human-steps view (no results, see human_steps.view), or None. A corrupt record is shown as
+        an error line, never hidden: the gates already treat it as blocked."""
+        try:
+            return human_steps.view(FlowDir(reader._flow_path(repo, flow)))
+        except human_steps.StepError as exc:
+            return {"error": _one_line(str(exc))}
+
+    def _step_prompt(self, query: Dict[str, List[str]]) -> Any:
+        """The prompt for "Do it with Claude" on one step: flow3 `step prompt`, read-only. Returns {"prompt": ...}."""
+        repo = self._repo(self._param(query, "repo"))
+        issue = self._param(query, "issue")
+        if not re.fullmatch(r"[1-9][0-9]{0,8}", issue):
+            raise ApiError(400, "invalid issue")
+        step = self._param(query, "step")
+        if not human_steps.STEP_ID_RE.fullmatch(step):
+            raise ApiError(400, "invalid step id")
+        # Reading a prompt changes nothing, so it runs for real even when Tower is a dry run.
+        res = flow3cli.Gateway(dry_run=False).step_prompt(repo, int(issue), step)
+        if res.get("exit") != 0:
+            raise ApiError(400, _one_line(str(res.get("stderr") or "no prompt for this step")))
+        return {"prompt": str(res.get("stdout") or "")}
 
     def _merge_gate(self, query: Dict[str, List[str]]) -> Any:
         repo = self._repo(self._param(query, "repo"))
+        name = self._param(query, "flow")
         try:
-            return reader.merge_recap(repo, self._param(query, "flow"))
+            recap = reader.merge_recap(repo, name)
         except reader.FlowDetailError as exc:
             raise ApiError(exc.status, exc.message)
+        if isinstance(recap, dict):
+            recap["human_steps"] = self._steps_view(repo, name)
+        return recap
 
     def _flow_log(self, query: Dict[str, List[str]]) -> Any:
         repo = self._repo(self._param(query, "repo"))
@@ -988,18 +1021,18 @@ class TowerApp:
             raise ApiError(400, "shown or color is required")
         if has_shown and not isinstance(data["shown"], bool):
             raise ApiError(400, "shown must be a boolean")
+        color_value = None
         if has_color:
-            color_value = data["color"]
-            if color_value is not None and colors.valid_color(color_value) is None:
-                raise ApiError(400, "color must be one of the palette names or null")
+            color_value = colors.valid_color(data["color"])
+            if data["color"] is not None and color_value is None:
+                raise ApiError(400, "color must be a palette name, #rrggbb or null")
         with self._view_lock:
             doc = self._view_doc()
             entry = dict(doc["repos"].get(repo)) if isinstance(doc["repos"].get(repo), dict) else {}
             if has_shown:
                 entry["shown"] = data["shown"]
             if has_color:
-                color_value = data["color"]
-                if color_value is None:
+                if data["color"] is None:
                     entry.pop("color", None)
                 else:
                     entry["color"] = color_value

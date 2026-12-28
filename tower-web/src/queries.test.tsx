@@ -133,10 +133,9 @@ test.each([
   ["a null id", null, true],
   ["enabled false", "cmd1", false],
 ])("useReceipt makes no request for %s", async (_name, id, enabled) => {
-  renderHook(
-    () => useReceipt("alpha", id, { enabled, pollUntilData: true }),
-    { wrapper },
-  );
+  renderHook(() => useReceipt("alpha", id, { enabled, pollUntilData: true }), {
+    wrapper,
+  });
   await flush(5000);
   expect(calls("/api/receipt")).toBe(0);
 });
@@ -144,8 +143,7 @@ test.each([
 test("useReceipt with pollUntilData repeats until data arrives, then stops", async () => {
   receiptFailures = 2;
   const { result } = renderHook(
-    () =>
-      useReceipt("alpha", "cmd1", { enabled: true, pollUntilData: true }),
+    () => useReceipt("alpha", "cmd1", { enabled: true, pollUntilData: true }),
     { wrapper },
   );
   await flush(10_000);
@@ -156,8 +154,7 @@ test("useReceipt with pollUntilData repeats until data arrives, then stops", asy
 test("useReceipt without pollUntilData requests once", async () => {
   receiptFailures = 1;
   renderHook(
-    () =>
-      useReceipt("alpha", "cmd1", { enabled: true, pollUntilData: false }),
+    () => useReceipt("alpha", "cmd1", { enabled: true, pollUntilData: false }),
     { wrapper },
   );
   await flush(10_000);

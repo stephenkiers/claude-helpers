@@ -329,6 +329,28 @@ def test_install_that_does_not_link_stops():
     return True, "ok"
 
 
+def test_install_failure_quotes_the_error_line_not_the_summary():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        repo, sha = make_repo(root)
+        fake = FakeRunner(["valid"], repo=repo)
+        sup = supervisor(root, repo, sha, fake)
+        (root / "out").mkdir(parents=True, exist_ok=True)
+        (root / "home").mkdir(parents=True, exist_ok=True)
+        sup.snapshot = {}
+        stderr = ("Error: could not write the Spotlight marker in /x/worktrees (permission denied)\n"
+                  "Install finished, but the Spotlight marker step failed (see the error above).\n")
+        sup.runner = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, stdout="Claude helpers installed!\n", stderr=stderr)
+        problem = sup.install_side(sup.sides["before"])
+        if not problem or "permission denied" not in problem or "see the error above" in problem:
+            return False, f"expected the first error line, got {problem!r}"
+        sup.runner = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, stdout="", stderr="boom\n")
+        problem = sup.install_side(sup.sides["before"])
+        if not problem or not problem.endswith("boom"):
+            return False, f"without an error line the last line is quoted, got {problem!r}"
+    return True, "ok"
+
+
 def test_claude_version_change_stops_and_blocks_resume():
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
@@ -427,6 +449,7 @@ if __name__ == "__main__":
             (test_abba_schedule, "ABBA schedule"),
             (test_interleaved_installs_each_side_and_prunes_the_other, "interleaved installs each side and prunes the other"),
             (test_install_that_does_not_link_stops, "install that does not link stops"),
+            (test_install_failure_quotes_the_error_line_not_the_summary, "install failure quotes the error line"),
             (test_claude_version_change_stops_and_blocks_resume, "claude version change stops and blocks resume"),
             (test_quiet_gate_waits_then_records, "quiet gate waits then records"),
             (test_heal_class_gates_retry, "heal class gates retry"),

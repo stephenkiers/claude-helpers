@@ -1,9 +1,17 @@
+import { AppLink } from "./AppLink";
+
 export type TicketTitleProps =
   | { variant: "card"; title: string }
   | { variant: "row"; title: string }
   | { variant: "plain"; issue: number; title: string }
   | { variant: "drawer"; repo: string; issue: number; title: string }
-  | { variant: "flow"; repo: string; issue: number; title: string; href: string | null }
+  | {
+      variant: "flow";
+      repo: string;
+      issue: number;
+      title: string;
+      href: string | null;
+    }
   | { variant: "link"; issue: number; title: string; href: string | null }
   | {
       variant: "lineup";
@@ -27,9 +35,9 @@ const LINK_CLASS = "text-blue-700 underline";
 /** The issue number: a link when there is an href, else a plain span. */
 function IssueMark({ issue, href }: { issue: number; href: string | null }) {
   return href ? (
-    <a className={LINK_CLASS} href={href}>
+    <AppLink className={LINK_CLASS} href={href}>
       #{issue}
-    </a>
+    </AppLink>
   ) : (
     <span>#{issue}</span>
   );
@@ -45,7 +53,10 @@ export function TicketTitle(props: TicketTitleProps) {
       return <div className="font-medium">{props.title}</div>;
     case "row":
       return (
-        <span className="block min-w-0 truncate font-semibold" title={props.title}>
+        <span
+          className="block min-w-0 truncate font-semibold"
+          title={props.title}
+        >
           {props.title}
         </span>
       );
@@ -76,10 +87,10 @@ export function TicketTitle(props: TicketTitleProps) {
     case "lineup": {
       const head = props.issue !== null ? `#${props.issue}` : props.name;
       return (
-        <a className={LINK_CLASS} href={props.href}>
+        <AppLink className={LINK_CLASS} href={props.href}>
           {head}
           {props.title ? ` ${props.title}` : ""}
-        </a>
+        </AppLink>
       );
     }
   }

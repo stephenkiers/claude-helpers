@@ -43,7 +43,11 @@ function TicketList(props: {
       <ul>
         {props.tickets.map((c) => (
           <li key={c.issue}>
-            <TicketTitle variant="plain" issue={c.issue} title={c.title} />
+            <TicketTitle
+              variant="plain"
+              issue={c.issue}
+              title={c.title ?? ""}
+            />
           </li>
         ))}
       </ul>

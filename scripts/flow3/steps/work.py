@@ -15,7 +15,7 @@ import shlex
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, cast
 
-from scripts.flow3 import config, gitops, heal, prompts, repoconfig, schemas, voice
+from scripts.flow3 import config, gitops, heal, human_steps, prompts, repoconfig, schemas, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3 import plan_interfaces
 from scripts.flow3.paths import is_test_path  # noqa: F401  (re-exported: implement.py and tests use work.is_test_path)
@@ -321,7 +321,8 @@ def fixer_prompt(ctx: Ctx, task: str, allowed: Sequence[str], protected: Sequenc
                           allowed=list_text(allowed),
                           protected=list_text(protected),
                           interfaces=plan_interfaces.interfaces_text(plan_interfaces.plan_of(ctx)),
-                          directions=voice.directions_text(ctx.flow))
+                          directions=voice.directions_text(ctx.flow),
+                          human_results=human_steps.results_block(ctx.flow))
 
 
 def check_unit(ctx: Ctx, fixer_allowed: Sequence[str], raise_on_fail: bool = True,

@@ -1,4 +1,4 @@
-import type { RepoColor } from "./components/repoColors";
+import type { StoredColor } from "./components/repoColors";
 
 export type CommandKind =
   | "reply"
@@ -9,6 +9,7 @@ export type CommandKind =
   | "commit_resume"
   | "commit_release_resume"
   | "abandon"
+  | "signoff"
   | "recheck"
   | "resume_note"
   | "raise_budget"
@@ -24,7 +25,11 @@ export type CommandKind =
   | "hold"
   | "release"
   | "run_anyway"
-  | "remove_not_fit";
+  | "remove_not_fit"
+  | "step_done"
+  | "step_drop"
+  | "step_reopen"
+  | "step_confirm";
 
 export type HoldScope = "ticket" | "epic" | "repo";
 
@@ -76,12 +81,73 @@ export type Suitability =
 export function isNotFit(
   entry: { suitability?: Suitability | null } | null | undefined,
 ): entry is { suitability: Suitability } {
-  return !!entry && !!entry.suitability;
+  return !!entry?.suitability?.state;
 }
 
 /** A whole number 0-100 (scripts/flow3/tickets.py); higher runs first. */
 export type Priority = number;
-export type NeedsKind = "question" | "merge_gate" | "stop";
+export type NeedsKind = "question" | "merge_gate" | "stop" | "human_steps";
+
+/** When a step has to be done: before the build starts, or before the merge. */
+export type StepWhen = "before_build" | "before_merge";
+/** Where a step stands. */
+export type StepStatus = "open" | "done" | "dropped";
+/** Who recorded a step. */
+export type StepVia = "person" | "claude_session";
+/** How a ticket's steps end it: build it too, only the steps, or not at all. */
+export type StepBuild = "build" | "steps_only" | "dont_build";
+/** What a last drop says the ticket's outcome is. */
+export type StepOutcome = "finished" | "not_happening";
+
+/** One step a person does by hand (scripts/flow3/human_steps.py `view`). */
+export interface HumanStep {
+  id: string;
+  text: string;
+  /** What to bring back, or null when nothing is asked. */
+  asks: string | null;
+  when: StepWhen;
+  source: "issue" | "check";
+  status: StepStatus;
+  reason: string | null;
+  via: StepVia | null;
+  ticked_in_issue: boolean;
+  in_issue: boolean;
+  /** True when a stored result exists; the result itself is never sent to Tower. */
+  has_result: boolean;
+  can_reopen: boolean;
+  /** A done before-the-merge step whose code changed after it was done. */
+  stale: boolean;
+}
+
+/** A step the suitability check found, waiting for the human's confirmation. */
+export interface HumanStepProposalItem {
+  id: string;
+  text: string;
+  asks: string | null;
+  when: StepWhen;
+}
+
+export interface HumanStepsProposal {
+  found: HumanStepProposalItem[];
+  preselect_build: boolean;
+  /** True when more steps were found than are listed. */
+  more: boolean;
+}
+
+/** GET flow human steps (scripts/flow3/human_steps.py `view`). */
+export interface HumanStepsView {
+  /** The gate the flow is parked on, or null. */
+  gate: StepWhen | null;
+  total: number;
+  done: number;
+  dropped: number;
+  open: number;
+  steps_only: boolean;
+  /** Lines flow3 could not read, shown as they are. */
+  notes: string[];
+  proposal: HumanStepsProposal | null;
+  steps: HumanStep[];
+}
 
 export interface CardOption {
   id: string;
@@ -198,6 +264,31 @@ export interface StopBlocked {
   released?: boolean;
 }
 
+export type FollowupChoice = "now" | "blocked" | "later" | "leave";
+
+/** An issue flow3 wants to file and has no yes for (scripts/flow3/signoff.py `public_rows`, #1290). */
+export interface Followup {
+  id: string;
+  title: string;
+  why: string;
+  severity: string;
+  /** pending, failed, or filing: a filing cut short, which already has its `choice`. */
+  status: "pending" | "failed" | "filing";
+  recommended: FollowupChoice | null;
+  /** The choices this item allows, each with what it does. */
+  choices: { id: FollowupChoice; text: string }[];
+  choice: FollowupChoice | null;
+  /** The existing issue about the same problem, when there is one. */
+  issue: number | null;
+  /** Issues with a close title that are not known to be the same problem. */
+  look_alikes: { issue: number; title: string }[];
+  /** How many low-severity lines a tracker item holds; 0 for any other item. */
+  lines: number;
+  error: string | null;
+  /** Where a failed filing's text is kept. */
+  draft: string | null;
+}
+
 export interface NeedsEntry {
   repo: string;
   issue: number;
@@ -248,6 +339,8 @@ export interface NeedsEntry {
   last_answer?: string;
   /** Set on a not_fit stop entry: why flow3 will not run it. */
   suitability?: Suitability | null;
+  /** The human-steps view when kind is 'human_steps'. */
+  steps?: HumanStepsView | null;
   /** A stop whose branch has commits made after it stopped (flow3 inbox), so its evidence may be out of
    * date. Not the board rows' age-based `stale`. */
   stale?: boolean;
@@ -267,12 +360,19 @@ export interface NeedsEntry {
   recheck_running?: boolean;
   /** What a person can do about a stop, in order (scripts/flow3/stop_actions.py `actions_for`; #1398). */
   actions?: StopAction[] | null;
+  /** The stop's own card, checked by flow3 on every read; null shows the fixed wording (#1420). */
+  card?: StopCard | null;
   /** The commit the stop and its actions were made at, or null when none was recorded. */
   made_at?: string | null;
   /** The flow's folder under the flow home (its logs), for a stop entry (#1398). */
   flow_dir?: string | null;
   /** Whether Put away (flow3 abandon) can stop this flow; if not, why and the command to copy instead. */
   put_away?: PutAway;
+  /** Issues flow3 wants to file and has no yes for, on a merge gate or a stop (#1290). */
+  followups?: Followup[] | null;
+  /** The tickets that wait on this one; null when the ticket registry could not be read. Not `waiting_on`,
+   * which is the ticket this one waits for. */
+  waited_on_by?: number[] | null;
 }
 
 /** One action of a stop, from flow3's closed table. The server refuses any kind outside it. */
@@ -349,6 +449,8 @@ export interface MergeRecap {
   };
   sections: { title: string; lines: string[] }[];
   unfixed?: UnfixedFindings;
+  followups?: Followup[] | null;
+  waited_on_by?: number[] | null;
   cost_usd: number | null;
   pr_url: string | null;
 }
@@ -452,7 +554,11 @@ export interface CommandPayloads {
     flow?: string;
     /** Recorded ship head; sent with 'merge' only, when known. */
     head?: string;
+    /** What to do with each issue on the sign-off list; with 'merge' only. */
+    followups?: Record<string, FollowupChoice>;
   };
+  /** Answer a flow's sign-off list; never resumes the flow (#1290). */
+  signoff: { issue: number; followups: Record<string, FollowupChoice> };
   resume: { issue: number };
   release_resume: { issue: number };
   commit_resume: { issue: number };
@@ -465,7 +571,7 @@ export interface CommandPayloads {
   /** Raise one budget-stopped ticket's limit; a person confirmed the amount. Does not resume (#1398). */
   raise_budget: { issue: number; usd: number; confirmed: true };
   /** Read words typed on a stop into a proposed action, put on the receipt; runs nothing (#1398). */
-  read_note: { issue: number; text: string };
+  read_note: { issue: number; text: string; from_suggestion?: true };
   /** Save words as a direction (`flow3 say`); nothing else happens (#1398). */
   say_note: { issue: number; text: string };
   add: {
@@ -498,6 +604,22 @@ export interface CommandPayloads {
   /** Run a not_fit ticket anyway; `text_sha` is the judged text it was checked on. */
   run_anyway: { issue: number; text_sha: string };
   remove_not_fit: { issue: number };
+  /** Record a step done; `result` only when the step asks for one. */
+  step_done: { repo: string; issue: number; step: string; result?: string };
+  step_drop: {
+    repo: string;
+    issue: number;
+    step: string;
+    reason: string;
+    outcome?: StepOutcome;
+  };
+  step_reopen: { repo: string; issue: number; step: string };
+  step_confirm: {
+    repo: string;
+    issue: number;
+    keep: string[];
+    build: StepBuild;
+  };
 }
 
 /** GET /api/hold-preview: what a hold would cover, and any hold already in place. */
@@ -544,8 +666,8 @@ export interface Timings {
 export interface Snapshot {
   repos: string[];
   view: {
-    /** The server strips a colour outside the palette (R6). Read colours from `repo_meta`. */
-    repos: Record<string, { shown?: boolean; color?: RepoColor }>;
+    /** The server strips invalid colours and lowercases hex. Read colours from `repo_meta`. */
+    repos: Record<string, { shown?: boolean; color?: StoredColor }>;
   };
   flows: Record<string, FlowRow[]>;
   needs: {
@@ -572,7 +694,7 @@ export interface Snapshot {
   commands?: Record<string, CommandRecord[]>;
   repo_meta?: Record<
     string,
-    { color: RepoColor | null; issue_url_base: string | null }
+    { color: StoredColor | null; issue_url_base: string | null }
   >;
   /** Optional: how long the last snapshot took and each repo's latest tick and read timings. */
   timings?: Timings;
@@ -631,7 +753,12 @@ export interface AddPlan {
 export type TicketState = "not_started" | "running" | "done" | "ready_to_close";
 
 /** Why a ticket needs a human (scripts/tower/readmodel.py `needs_you_kind`). */
-export type NeedsYouKind = "decision" | "problem" | "merge" | "information";
+export type NeedsYouKind =
+  | "decision"
+  | "problem"
+  | "merge"
+  | "information"
+  | "your_steps";
 
 /**
  * A ticket's priority and where any inherited part comes from (scripts/tower/readmodel.py).
@@ -706,6 +833,11 @@ export interface TicketRow {
    * always false when `blocked` is true.
    */
   blocking?: boolean;
+  /**
+   * The unfinished tickets (never epics) that wait on this one, sorted; empty when `blocking` is false.
+   * Absent when the server's read model failed.
+   */
+  blocks?: number[];
   /** Priority with its inheritance source. */
   priority_reason?: PriorityReason;
   /** Open epics this ticket belongs to, with their sibling tickets. */
@@ -718,6 +850,8 @@ export interface TicketRow {
   shutdown_skip?: string;
   /** Set on a ticket flow3 should not run (a not_fit stop). */
   suitability?: Suitability | null;
+  /** Issues this ticket waits on for its human steps ("waiting on #N: your steps"); empty when none. */
+  waits_on_steps: number[];
 }
 
 export interface TimelineRow {
@@ -940,6 +1074,17 @@ export interface RecheckResult {
   command: string;
 }
 
+/** A stop's own card (scripts/flow3/stop_card.py `view`; #1420). Every field is plain text. */
+export interface StopCard {
+  why_blocked: string;
+  why_matters: string;
+  decision: string;
+  recommended_why: string;
+  /** A direction the model proposes. Shown only; nothing uses it until the person confirms it. */
+  suggestion?: string;
+  source?: string;
+}
+
 export interface StopCopy {
   headline: string;
   what_happened: string;
@@ -999,7 +1144,11 @@ export interface FlowDetail {
     git_in_progress?: string | null;
     last_refusal?: string | null;
     suitability?: Suitability | null;
+    card?: StopCard | null;
+    actions?: StopAction[] | null;
     copy?: StopCopy | null;
+    followups?: Followup[] | null;
+    waited_on_by?: number[] | null;
   } | null;
   open_questions: {
     id: string;

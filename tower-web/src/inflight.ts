@@ -3,13 +3,13 @@
 // each row polls for its own command, which can be ahead of the snapshot.
 import { useMutationState, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
+import { COMMAND_KEY, qk } from "./queries";
 import type {
   CommandInput,
   CommandRecord,
   NeedsEntry,
   Snapshot,
 } from "./types";
-import { COMMAND_KEY, qk } from "./queries";
 import { isTerminal, SEND_KEY } from "./useCommand";
 
 /** How long after an "ok" the old entry may still be in the snapshot before the row is shown again. */
@@ -94,18 +94,6 @@ function stateOf(
   return time - done < SETTLE_MS ? "done, updating" : null;
 }
 
-export function insertAtRank(
-  order: string[],
-  key: string,
-  serverKeys: string[],
-): string[] {
-  const rest = order.filter((k) => k !== key);
-  const before = serverKeys.slice(0, serverKeys.indexOf(key)).reverse();
-  const anchor = before.find((k) => rest.includes(k));
-  const at = anchor === undefined ? 0 : rest.indexOf(anchor) + 1;
-  return [...rest.slice(0, at), key, ...rest.slice(at)];
-}
-
 /** `repo#issue` of every ticket whose row is out of the list while its command runs. */
 export function useInFlight(
   snapshot: Snapshot,
@@ -173,7 +161,10 @@ export function useInFlight(
   useEffect(
     () =>
       qc.getQueryCache().subscribe((event) => {
-        if (event.type === "updated" && event.query.queryKey[0] === COMMAND_KEY) {
+        if (
+          event.type === "updated" &&
+          event.query.queryKey[0] === COMMAND_KEY
+        ) {
           setPolled((n) => n + 1);
         }
       }),

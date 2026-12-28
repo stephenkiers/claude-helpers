@@ -277,4 +277,10 @@ h.test_result("770 a stop entry forwards git_in_progress and last_refusal",
 h.test_result("770 a stop with neither field has empty git_in_progress and last_refusal",
               _gip_by_issue[4]["git_in_progress"] == "" and _gip_by_issue[4]["last_refusal"] == "", str(_gip_by_issue))
 
+# #1420: a stop's own card reaches the entry, and a stop without one has None
+_card = {"source": "code", "why_blocked": "w", "why_matters": "m", "decision": "d?", "recommended_why": "r"}
+res = run_entries({"alpha": snap("alpha", stops=[dict(stop("alpha", 5), card=_card), stop("alpha", 6)])})
+_cards = {e["issue"]: e["card"] for e in res["entries"]}
+h.test_result("1420 a stop entry forwards the stop's card", _cards == {5: _card, 6: None}, str(_cards))
+
 h.summarize_and_exit()

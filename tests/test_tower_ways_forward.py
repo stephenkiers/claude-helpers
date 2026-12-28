@@ -112,8 +112,8 @@ class FakeGateway:
         self.calls.append(("raise_budget", issue, usd))
         return self._res()
 
-    def read_note(self, repo, issue, text):
-        self.calls.append(("read_note", issue, text))
+    def read_note(self, repo, issue, text, **flags):
+        self.calls.append(("read_note", issue, text) + ((flags,) if flags.get("from_suggestion") else ()))
         if self.reading is None:
             return self._res(1, "another process is already running it")
         return dict(self._res(), stdout=json.dumps(self.reading))
@@ -191,5 +191,18 @@ h.test_result("words that were neither read nor saved are an error",
 gw = FakeGateway()
 out = handle(gw, "say_note", {"issue": 5, "text": "remember this"}, cid="c8")
 h.test_result("say_note only saves the words", out["ok"] and gw.calls == [("say", 5, "remember this")], repr(gw.calls))
+
+# #1420: words that started as the model's suggestion are never saved without the person's confirmation
+h.test_result("read_note refuses a from_suggestion that is not true or false",
+              rejects("read_note", {"issue": 3, "text": "x", "from_suggestion": "yes"})
+              and not rejects("read_note", {"issue": 3, "text": "x", "from_suggestion": True}))
+h.test_result("read_note tells flow3 that the words came from a suggestion",
+              dry.read_note("alpha", 4, "x", from_suggestion=True)["argv"][-1] == "--from-suggestion"
+              and "--from-suggestion" not in dry.read_note("alpha", 4, "x")["argv"])
+gw = FakeGateway(reading=None)
+out = handle(gw, "read_note", {"issue": 5, "text": "pin the zone", "from_suggestion": True}, cid="c9")
+h.test_result("a suggestion that could not be read is not saved, and the receipt says so",
+              [c[0] for c in gw.calls] == ["read_note"] and gw.calls[0][3] == {"from_suggestion": True}
+              and (receipt("c9").get("proposal") or {}).get("saved") is False, "%r %r" % (gw.calls, receipt("c9")))
 
 h.summarize_and_exit()

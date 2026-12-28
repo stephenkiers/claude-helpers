@@ -38,12 +38,14 @@ def _stop_item(flow: FlowDir, alive: Callable[[FlowDir], bool]) -> Dict[str, Any
 
 
 def stop_card(item: Mapping[str, Any]) -> Dict[str, Any]:
-    """The stop as a question card for the reader: its known actions are the options."""
-    copy = item.get("copy") or {}
+    """The stop as a question card for the reader: its known actions are the options. With a card of its own, the
+    words are judged against the decision the person was shown."""
+    copy, own = item.get("copy") or {}, item.get("card") or {}
     known = [a for a in item.get("actions") or [] if not a.get("unknown")]
     return {"id": "stop-%s" % (item.get("cls") or "unknown"), "kind": "stop",
-            "decision": "This ticket stopped: %s. How should it go on?" % (copy.get("headline") or item.get("cls")),
-            "why": " ".join(t for t in (copy.get("what_happened"), item.get("reason")) if t),
+            "decision": own.get("decision") or "This ticket stopped: %s. How should it go on?" % (
+                copy.get("headline") or item.get("cls")),
+            "why": " ".join(t for t in (own.get("why_blocked") or copy.get("what_happened"), item.get("reason")) if t),
             "options": [{"id": a["kind"], "label": a["label"], "consequence": a["effect"]} for a in known]}
 
 
@@ -83,11 +85,15 @@ def _read(flow: FlowDir, card: Dict[str, Any], answer: Answer) -> questions.Free
                                     outcome=became)
 
 
-def run(flow: FlowDir, text: str, reader: Optional[Reader] = None) -> Dict[str, Any]:
+def run(flow: FlowDir, text: str, reader: Optional[Reader] = None,
+        from_suggestion: bool = False) -> Dict[str, Any]:
     """{action, heard, saved, why}: the proposed action, or None with the words saved as a direction.
 
     `why` says in plain words why there is no proposal. Raises NoteRefused when the flow has no stop on its card, and
-    NoteBusy when the flow is being driven; the words are not saved then. Any failure to read them saves them."""
+    NoteBusy when the flow is being driven; the words are not saved then. Any failure to read them saves them.
+
+    `from_suggestion` marks words that started as the model's suggestion on the card. Those only become a direction
+    when the person confirms a proposal, so words that name no action are not saved as one."""
     item = _stop_item(flow, inbox.is_running)
     heard, why, action = "", "", None
     if flow.flow_state().status != "stopped":
@@ -115,6 +121,10 @@ def run(flow: FlowDir, text: str, reader: Optional[Reader] = None) -> Dict[str, 
                     why = "Your words could not be read (%s: %s)." % (type(exc).__name__, exc)
         except LockHeld:
             raise NoteBusy("another process is already running %s" % flow.name) from None
-    if action is None:
+    saved = action is None and not from_suggestion
+    if saved:
         voice.say(flow, text, source="say")
-    return {"action": action, "heard": heard, "saved": action is None, "why": why}
+    elif action is None:
+        why += " Nothing was saved, because the text started from the model's suggestion. Say what you want done, " \
+               "for example \"resume with this\", and confirm it."
+    return {"action": action, "heard": heard, "saved": saved, "why": why}
