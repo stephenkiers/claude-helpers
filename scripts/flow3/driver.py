@@ -119,7 +119,7 @@ def step(state: FlowState, event: Event, resume_command: str) -> Tuple[FlowState
             raise _bad(state, event)
         stop = make_stop(event.stop_cls, event.reason, state.stage, resume_command,
                          evidence=event.evidence, tried=list(event.tried), blocked=event.blocked,
-                         resets_at=event.resets_at)
+                         resets_at=event.resets_at, failing_tests=list(event.failing_tests))
         return dataclasses.replace(state, status="stopped", stop=stop), Action("stop", stop=stop)
 
     if kind == "answered":

@@ -1,13 +1,9 @@
-import { useEffect, useRef, useState } from "react";
 import { AddTicket } from "../components/AddTicket";
-import { CheckLineup } from "../components/CheckLineup";
-import { FlowDetail } from "../components/FlowDetail";
 import { HoldControl } from "../components/HoldControl";
-import { PrioritySelect } from "../components/PrioritySelect";
+import { QueueLink } from "../components/QueueLink";
 import type { BoardItem } from "../components/TicketCard";
-import { TicketTitle } from "../components/TicketTitle";
-import { Timeline } from "../components/Timeline";
-import { flowUrl } from "../links";
+import { keyOf } from "../focus";
+import { usePendingPriorities } from "../mutations";
 import { band } from "../priority";
 import { useLiveSnapshot } from "../queries";
 import { matchesQuery } from "../search";
@@ -44,35 +40,10 @@ export function Board(props: {
     change,
   } = useBoardSearch(props.search, props.onSearchChange);
   const { epic, priority, needsMe, order } = search;
-  const [selected, setSelected] = useState<string | null>(null);
-  const [chosen, setChosen] = useState<Record<string, number>>({});
-  const forget = (key: string | null) => {
-    if (key === null) return;
-    setChosen((c) => {
-      if (!(key in c)) return c;
-      const { [key]: _, ...rest } = c;
-      return rest;
-    });
-  };
+  const pending = usePendingPriorities();
 
   const snap = snapQ.data;
   const all = snap ? buildItems(snap) : [];
-  // Once the snapshot agrees with a chosen priority, the choice is done: drop it so it never goes stale.
-  const agreed = all
-    .filter((i) => chosen[i.key] !== undefined && chosen[i.key] === i.priority)
-    .map((i) => i.key)
-    .join("\n");
-  useEffect(() => {
-    if (agreed) for (const k of agreed.split("\n")) forget(k);
-  }, [agreed]);
-
-  const detailHeading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => {
-    if (selected === null) return;
-    const h = detailHeading.current;
-    h?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
-    h?.focus();
-  }, [selected]);
 
   if (!snap) return <p className="text-slate-500">Loading board...</p>;
 
@@ -118,10 +89,9 @@ export function Board(props: {
     visible.filter((i) => !isOld(i) || searching),
     order,
   );
-  const open = all.find((i) => i.key === selected) ?? null;
   const unreadable = unreadableRows(snap).filter((r) => !hiddenRepo(r.repo));
   const isPending = (i: BoardItem) => {
-    const c = chosen[i.key];
+    const c = pending.get(keyOf(i));
     return c !== undefined && c !== i.priority;
   };
 
@@ -143,7 +113,7 @@ export function Board(props: {
         total={preSearchVisible.length}
       />
       <AddTicket repos={snap.repos} />
-      <CheckLineup hidden={hiddenRepo} repos={snap.repos} />
+      <QueueLink hidden={hiddenRepo} repos={snap.repos} />
       {epicGroups.length > 0 ? (
         <section
           data-testid="epic-groups"
@@ -168,7 +138,10 @@ export function Board(props: {
           ))}
         </section>
       ) : null}
-      <div className="flex gap-3 overflow-x-auto">
+      <div
+        data-scroll-restoration-id="board-columns"
+        className="flex gap-3 overflow-x-auto"
+      >
         {COLUMNS.map((col) => (
           <BoardColumn
             key={col}
@@ -177,7 +150,6 @@ export function Board(props: {
             collapsed={collapsed}
             elapsed={elapsed}
             isPending={isPending}
-            onOpen={setSelected}
           />
         ))}
       </div>
@@ -194,69 +166,6 @@ export function Board(props: {
             ))}
           </ul>
         </section>
-      ) : null}
-      {open ? (
-        <aside
-          data-testid="ticket-detail"
-          className="fixed inset-y-0 right-0 z-10 w-full max-w-lg space-y-2 overflow-y-auto border-l border-slate-300 bg-white p-3 shadow-xl"
-        >
-          <div className="flex items-center justify-between">
-            <h3 ref={detailHeading} tabIndex={-1} className="font-semibold">
-              <TicketTitle
-                variant="drawer"
-                repo={open.repo}
-                issue={open.issue}
-                title={open.title}
-              />
-            </h3>
-            <button
-              type="button"
-              className="text-sm text-slate-500"
-              onClick={() => setSelected(null)}
-            >
-              Close
-            </button>
-          </div>
-          <PrioritySelect
-            repo={open.repo}
-            issue={open.issue}
-            value={chosen[open.key] ?? open.priority}
-            onChosen={(p) => {
-              setChosen((c) => ({ ...c, [open.key]: p }));
-            }}
-            // The failed command may be for a ticket opened earlier: forget that ticket's choice.
-            onFailed={(repo, issue) => {
-              for (const i of all) {
-                if (i.repo === repo && i.issue === issue) forget(i.key);
-              }
-            }}
-          />
-          {open.flow ? (
-            <>
-              <a
-                className="text-sm text-blue-700 underline"
-                href={flowUrl(open.repo, open.flow)}
-              >
-                Open as a page
-              </a>
-              <FlowDetail
-                key={`${open.repo}/${open.flow}`}
-                repo={open.repo}
-                flow={open.flow}
-                hideTitle
-                issueUrlBase={
-                  snap.repo_meta?.[open.repo]?.issue_url_base ?? null
-                }
-              />
-              <details>
-                <summary className="cursor-pointer text-xs font-semibold uppercase text-slate-500">
-                  State changes
-                </summary>
-                <Timeline repo={open.repo} flow={open.flow} />
-              </details>
-            </>
-          ) : null}
-        </aside>
       ) : null}
     </div>
   );

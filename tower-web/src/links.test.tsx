@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 import { TicketCard } from "./components/TicketCard";
 import { matchesQuery } from "./search";
 
@@ -29,7 +29,6 @@ test("the blocked badge lists requirements on hover and focus", () => {
         }}
         liveSecs={null}
         pending={false}
-        onOpen={vi.fn()}
       />
     </QueryClientProvider>,
   );

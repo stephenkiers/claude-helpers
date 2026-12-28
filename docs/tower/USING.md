@@ -484,6 +484,62 @@ or unreadable flows and no open commands, and asks you to confirm. Nothing is de
 `~/.claude/flow3/_removed/<repo>-<time>/`. To restore it, move `flow3/` back to `~/.claude/flow3/<repo>`
 and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if flow3 runs in it again.
 
+## Monitor
+
+The console icon beside the gear opens Monitor. Its sub-tabs are Disk, Running, Lineup and Timings, at
+`/monitor/disk`, `/monitor/running`, `/monitor/lineup` and `/monitor/timings`. `/monitor` opens Disk.
+Disk sizes are measured only when Disk is opened. Running and Timings use the snapshot that every page already loads, and the check queue shown on Lineup is also read by the Board's Queue link.
+
+- **Disk.** The size of each flow's worktree and state, so you can see what to clean up. Sizes are
+  measured with du and kept for ten minutes in disk-cache.json. Gone rows are collapsed behind a count,
+  which also says how many are not finished.
+- **Running.** Flows with status running in the shown repos, not those waiting on you or at the merge
+  gate, so its number can differ from the live flows count on an orchestrator card. A running flow with
+  no live process is marked "no live process". Flows that could not be read are listed separately. The
+  orchestrator list shows each repo's orchestrator as running, running (with an error), errored or
+  stopped, with its last tick and last error, and an "Open orchestrator" link to its card.
+- **Lineup.** Shows the per-repo check queue: running checks
+  first, then waiting checks in the order they will be granted (a merge-gate check, badged `gate`,
+  goes ahead of older normal ones). Inside a class, moved checks come first, then the rest by score,
+  highest first (#1131): the ticket's priority, plus the boosts its last answered card carried, plus 35
+  points for every 120 s waited; a check with no ticket counts as 30 plus its wait. Each row gives the
+  position, the flow it belongs to (`#issue title`, linking to the flow page) or else the check label and
+  worktree folder, how long it has waited or run, and for a waiting check `score N`, its score now. The
+  position and `behind` text count only checks of the same repo's queue. The flow drawer shows one line when its flow has a check queued: `Tests: running for 3m 0s`
+  or `Tests: waiting, 2nd in line (behind #670)`. It reads `GET /api/check-queue` every 5 seconds,
+  which calls `check_queue.status` (the queue's own reader and ordering) and matches a ticket to a flow
+  when the ticket's worktree and the flow's recorded worktree are the same path after `realpath`.
+  The answer is cached for about 2 seconds, is separate from `/api/snapshot`, and never includes a
+  pid. The server never writes ticket files itself; `status` removes tickets of dead processes, which is
+  the queue's own housekeeping. Hiding a repo chip hides its checks too; a check with no matching
+  flow is hidden when its `<owner>.<name>` key ends in a hidden repo's name.
+  **Moving a waiting check.** A waiting row from a repo Tower has a checkout for shows Move to front, Up
+  and Down. A move is a `check_move` command in Tower's command log (`POST /api/check-queue/move`); the
+  repo's orchestrator runs it by calling `check_queue.move`, which does the whole edit under the queue lock:
+  it checks the ticket still exists with the same enqueue time, is not running, and is not an old-format
+  ticket, then writes only the ticket's `band` and `order` fields (never `priority`, which is shown as
+  `gate`). A check moved past a merge-gate check takes that gate band, so the page asks first, and also warns
+  when the check has waited, or its typical run time is long enough, that moving it behind others could
+  run into the wait ceiling. A moved check shows a `moved` badge. Only the moved check changes place: because
+  unmoved checks reorder by score as they wait, the move also pins the checks of its band ahead of it (they get
+  `band` and `order` and show the `moved` badge too), and later checks sort by score behind them. A move or pin
+  cannot be cleared: moving again only reorders (and can pin more). It ends when the ticket leaves the queue (its
+  check finishes, or its waiter gives up or dies), and a later run of the check is unpinned. The same edit is available from the
+  terminal: `check-queue.py move <ticket-file> --to front|up|down` (`status` prints each ticket's file name).
+  A dry-run Tower records the command and moves nothing. A waiter that vanished or started in the meantime
+  is refused with a plain reason; nothing is ever removed.
+  **Short lane.** Checks in a repo's short lane (its own queue, key `<owner>.<name>.short`) are listed with a
+  `short` label and can be moved within that lane like any other waiting check; the short lane's limit is set
+  in `flow.yaml` (`check.max_concurrent_short`) or the environment (`CLAUDE_CHECK_MAX_CONCURRENT_SHORT`),
+  not from Tower.
+  **Concurrency limit.** The lineup header shows each repo's limit and where it came from. When the limit
+  comes from the per-repo file or the default, you can set it to 0 to 8 (`POST /api/check-queue/limit`, a
+  `check_limit` command that calls `check_queue.write_repo_limit`). It is read-only, with the reason, when
+  `CLAUDE_CHECK_MAX_CONCURRENT` or `flow.yaml` decides it, or when the repo has no `origin` remote. Saving 0
+  warns first that checks then bypass the queue. A new limit applies to checks queued after the change,
+  not to checks already waiting.
+- **Timings.** Read-time figures and the slow-read badge; see [Timings](#timings).
+
 ## The tabs
 
 - **Stop recovery buttons.** A stopped ticket's stop shows the blocked need, the blocked spec files, the
@@ -532,7 +588,7 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   heard instead ("This is what I heard: ..."). Merge gates offer
   merge, send back and stop; a conflicting one offers update from main instead of merge. The repo chips at
   the top hide a repo's items: a hidden repo is never shown, counted or notified, whatever its priority, stops
-  and orchestrator banner included. Each tab has a search box to find a ticket by number, text or state.
+  and orchestrator notice included. Monitor's Timings and its slow-read badge are the exception: they cover every repo, hidden ones included, because they describe the machine. Each tab has a search box to find a ticket by number, text or state.
 - **Finished.** An entry whose issue is closed (from the saved issue states above), or a stop of class
   `merge` whose reason says the pull request is already merged, is finished work: it is not a row in Needs
   you and is not counted, but is listed in a collapsed **Finished** group under the list with the reason. An
@@ -551,7 +607,11 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   what happened, a recommended next step and the choices you have (#1396). The class wording comes from
   `scripts/flow3/stop_copy.py`, one entry per stop class plus `driver-died`, worked out when the stop is read, so
   stops already on disk get it too; reading a stop never makes a model call. It never quotes the raw reason, a log
-  or a path. The raw
+  or a path. A check stop's wording depends on what flow3 recorded: no fix tried, no fixer could be started, how many
+  fix rounds ran, fixes a judge called for, or neutral wording when the record is missing or not recognised. The card
+  lists up to five failing test names, with "and N more" (or "and at least N more") for the rest. flow3 stores up to
+  10 names per stop. Stops recorded before this change list none. The wording still never quotes the raw
+  reason. The raw
   reason, worktree, last refused attempt and evidence are under a collapsed **Details**. A class with no wording
   gets the generic headline "This ticket stopped". The field is `copy` on the stop's Needs you entry and on
   `stop` in the flow detail. A stop may instead carry a card of its own (#1420), which flow3 writes when the ticket
@@ -601,7 +661,7 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
 - **Board.** One column per stage (queued, worktree, plan, spec tests, implement, review, fix, ship,
   merge gate, done, stopped), one card per ticket, with the time in its current state counting
   live. Change a ticket's priority from its card (presets urgent 100, high 65, normal 30, low 10; any other number shows as is); the priority filter picks a band (100 urgent, 65-99 high, 30-64 normal, 0-29 low); open a card to see its timeline of state changes.
-  Pause a repo from its chip: it stops new launches only. Running flows and their self-heals carry on, and
+  A link reading `Queue: N running, M waiting` opens Lineup. Pause a repo from its chip: it stops new launches only. Running flows and their self-heals carry on, and
   unpausing the repo lifts it.
   **Hold** is different. It parks running flows at their next step, blocks launches and heals of the tickets
   it covers, and lasts until released. Hold a ticket, an epic's members, or the whole repo from its control
@@ -657,50 +717,8 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   flow's own `checks/` directory (last 256 KB; any other name is refused). Limits: events carry
   no check duration, so it is estimated from the previous event and shown with a `~`; the issue
   link is derived from the PR URL, so a flow with no PR yet shows no link.
-- **Test lineup.** A strip above the Board columns showing the per-repo check queue: running checks
-  first, then waiting checks in the order they will be granted (a merge-gate check, badged `gate`,
-  goes ahead of older normal ones). Inside a class, moved checks come first, then the rest by score,
-  highest first (#1131): the ticket's priority, plus the boosts its last answered card carried, plus 35
-  points for every 120 s waited; a check with no ticket counts as 30 plus its wait. Each row gives the
-  position, the flow it belongs to (`#issue title`, linking to the flow page) or else the check label and
-  worktree folder, how long it has waited or run, and for a waiting check `score N`, its score now. The
-  position and `behind` text count only checks of the same repo's queue. The flow drawer shows one line when its flow has a check queued: `Tests: running for 3m 0s`
-  or `Tests: waiting, 2nd in line (behind #670)`. It reads `GET /api/check-queue` every 5 seconds,
-  which calls `check_queue.status` (the queue's own reader and ordering) and matches a ticket to a flow
-  when the ticket's worktree and the flow's recorded worktree are the same path after `realpath`.
-  The answer is cached for about 2 seconds, is separate from `/api/snapshot`, and never includes a
-  pid. The server never writes ticket files itself; `status` removes tickets of dead processes, which is
-  the queue's own housekeeping. Hiding a repo chip hides its checks too; a check with no matching
-  flow is hidden when its `<owner>.<name>` key ends in a hidden repo's name.
-  **Moving a waiting check.** A waiting row from a repo Tower has a checkout for shows Move to front, Up
-  and Down. A move is a `check_move` command in Tower's command log (`POST /api/check-queue/move`); the
-  repo's orchestrator runs it by calling `check_queue.move`, which does the whole edit under the queue lock:
-  it checks the ticket still exists with the same enqueue time, is not running, and is not an old-format
-  ticket, then writes only the ticket's `band` and `order` fields (never `priority`, which is shown as
-  `gate`). A check moved past a merge-gate check takes that gate band, so the page asks first, and also warns
-  when the check has waited, or its typical run time is long enough, that moving it behind others could
-  run into the wait ceiling. A moved check shows a `moved` badge. Only the moved check changes place: because
-  unmoved checks reorder by score as they wait, the move also pins the checks of its band ahead of it (they get
-  `band` and `order` and show the `moved` badge too), and later checks sort by score behind them. A move or pin
-  cannot be cleared: moving again only reorders (and can pin more). It ends when the ticket leaves the queue (its
-  check finishes, or its waiter gives up or dies), and a later run of the check is unpinned. The same edit is available from the
-  terminal: `check-queue.py move <ticket-file> --to front|up|down` (`status` prints each ticket's file name).
-  A dry-run Tower records the command and moves nothing. A waiter that vanished or started in the meantime
-  is refused with a plain reason; nothing is ever removed.
-  **Short lane.** Checks in a repo's short lane (its own queue, key `<owner>.<name>.short`) are listed with a
-  `short` label and can be moved within that lane like any other waiting check; the short lane's limit is set
-  in `flow.yaml` (`check.max_concurrent_short`) or the environment (`CLAUDE_CHECK_MAX_CONCURRENT_SHORT`),
-  not from Tower.
-  **Concurrency limit.** The lineup header shows each repo's limit and where it came from. When the limit
-  comes from the per-repo file or the default, you can set it to 0 to 8 (`POST /api/check-queue/limit`, a
-  `check_limit` command that calls `check_queue.write_repo_limit`). It is read-only, with the reason, when
-  `CLAUDE_CHECK_MAX_CONCURRENT` or `flow.yaml` decides it, or when the repo has no `origin` remote. Saving 0
-  warns first that checks then bypass the queue. A new limit applies to checks queued after the change,
-  not to checks already waiting.
 - **Precedents.** Your past answers per repo, with whether you took the recommendation, and a hit
   rate per kind of question.
-- **Disk.** The size of each flow's worktree and state, so you can see what to clean up. Each visit
-  measures again (with `du`), and the last result is kept in `disk-cache.json`.
 
 The page can notify you when a new item needs you, if the browser allows notifications.
 
@@ -853,16 +871,16 @@ build. Records go to `$TOWER_HOME/<repo>/timings.jsonl`, one JSON line each, wit
 `read_ms`, the total time spent reading flows in one tick (the tick reads twice, so this is both reads
 summed).
 
-**Footer.** The page footer shows `Snapshot: {n} ms` for the last snapshot build (or `Snapshot: not
+**Read times.** The Timings sub-tab shows these lines: `Snapshot: {n} ms` for the last snapshot build (or `Snapshot: not
 yet measured`), and for each repo `{repo}: tick {n} ms, reads {n} ms`, with `not yet measured` for
 any value not yet recorded.
 
-**Slow-read notice.** A repo's reads are slow when the time spent reading flows in one tick (both
-reads, summed) exceeds 10% of `--poll-secs` (default 5, so 500 ms). A slow repo shows a status notice:
-`Reading flows for {repo} took {read_ms} ms (limit {threshold_ms} ms, 10% of the {poll_secs} s poll).
-Run `tower timings` to see recent reads.` The comparison is strict: a read exactly at the limit is not
-slow. The notice only shows while the repo's orchestrator is running; a stopped orchestrator's last
-read time stays in `orchestrator.json` and in the footer but is not flagged.
+**Slow-read badge.** A repo's reads are slow when the time spent reading flows in one tick (both
+reads, summed) exceeds 10% of `--poll-secs` (default 5, so 500 ms). A slow repo puts an error badge on
+the Monitor icon and on the Timings sub-tab; the icon then opens Timings, which explains what to do. The
+badge follows the latest check and sends no browser notification. The comparison is strict: a read exactly
+at the limit is not slow. Only a running orchestrator is flagged: a stopped orchestrator's last read time
+stays in `orchestrator.json` and on the Timings sub-tab but is not flagged.
 
 **`tower timings`.** Prints the last 100 records per repo and kind, and exits 0:
 

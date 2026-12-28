@@ -8,7 +8,6 @@ export function BoardColumn({
   collapsed,
   elapsed,
   isPending,
-  onOpen,
 }: {
   col: (typeof COLUMNS)[number];
   items: BoardItem[];
@@ -17,7 +16,6 @@ export function BoardColumn({
   /** Seconds since the snapshot arrived, added to each card's time in state. */
   elapsed: number;
   isPending: (item: BoardItem) => boolean;
-  onOpen: (key: string) => void;
 }) {
   return (
     <section
@@ -35,7 +33,6 @@ export function BoardColumn({
           item={i}
           liveSecs={i.baseSecs === null ? null : i.baseSecs + elapsed}
           pending={isPending(i)}
-          onOpen={() => onOpen(i.key)}
         />
       ))}
       {col === "done" && collapsed > 0 ? (

@@ -194,7 +194,10 @@ export async function requestNotificationPermission(): Promise<
   }
 }
 
-export function createNotifier(): { update(snapshot: Snapshot): void } {
+/** `onOpen` is called with the ticket when its notification is clicked. */
+export function createNotifier(
+  onOpen?: (repo: string, issue: number) => void,
+): { update(snapshot: Snapshot): void } {
   let prev: Set<string> | null = null;
   return {
     update(snapshot: Snapshot): void {
@@ -205,10 +208,17 @@ export function createNotifier(): { update(snapshot: Snapshot): void } {
         for (const k of newNeedsKeys(prev, snapshot)) {
           const e = items.find((x) => keyOf(x) === k);
           const text = e ? ticketTitleText(e) : { title: k, label: " #" };
-          new Notification(`Tower: ${text.title}`, {
+          const note = new Notification(`Tower: ${text.title}`, {
             tag: k,
             body: `${text.label} needs you`,
           });
+          if (e && onOpen) {
+            note.onclick = () => {
+              window.focus();
+              onOpen(e.repo, e.issue);
+              note.close();
+            };
+          }
         }
       }
       prev = needsKeys(snapshot);

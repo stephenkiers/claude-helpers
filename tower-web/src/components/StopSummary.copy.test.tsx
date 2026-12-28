@@ -4,7 +4,7 @@ import { StopSummary } from "./StopDetail";
 
 const copy = {
   headline: "The check still fails",
-  what_happened: "The project's check kept failing after the fixes ran out.",
+  what_happened: "The check still fails after 1 automatic fix round.",
   recommended: "Fix it in the worktree and commit, then resume.",
   choices: ["Fix it by hand, then resume", "Put it away"],
 };

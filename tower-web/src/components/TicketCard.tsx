@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ticketUrl } from "../links";
 import { stepsOnCard } from "../needsRule";
 import { needsYouLabel } from "../ticketStatus";
 import { formatDuration } from "../time";
@@ -13,7 +14,8 @@ import {
   type RequirementLink,
   type Suitability,
 } from "../types";
-import { CloseEpic } from "./EpicCloseCard";
+import { AppLink } from "./AppLink";
+import { CloseEpic } from "./CloseEpic";
 import { HoldControl } from "./HoldControl";
 import { yourTurnLabel } from "./HumanSteps";
 import { PriorityBadge } from "./PriorityBadge";
@@ -58,12 +60,10 @@ export function TicketCard({
   item,
   liveSecs,
   pending,
-  onOpen,
 }: {
   item: BoardItem;
   liveSecs: number | null;
   pending: boolean;
-  onOpen: () => void;
 }) {
   const id = `${item.repo}-${item.issue}`;
   const ready = item.status === "ready_to_close";
@@ -91,11 +91,7 @@ export function TicketCard({
   // A launch failure with no flow reads "launch failed" alone.
   const launchFailed = item.flow === null && item.status === "launch_failed";
   const card = (
-    <button
-      type="button"
-      onClick={onOpen}
-      className="block w-full rounded border border-slate-200 bg-white p-2 text-left text-sm shadow-sm hover:border-slate-400"
-    >
+    <div className="relative rounded border border-slate-200 bg-white p-2 text-left text-sm shadow-sm has-focus-visible:ring-2 has-focus-visible:ring-blue-600 hover:border-slate-400">
       <div className="flex flex-wrap items-center gap-1 text-xs text-slate-500">
         <span>{item.repo}</span>
         <span>#{item.issue}</span>
@@ -170,7 +166,14 @@ export function TicketCard({
           </span>
         ) : null}
       </div>
-      <TicketTitle variant="card" title={item.title} />
+      {/* The link's `after:` box covers the whole card, so a click anywhere on it opens the ticket. */}
+      <AppLink
+        href={ticketUrl(item.repo, item.issue)}
+        aria-label={`#${item.issue} ${item.title}`}
+        className="block outline-none after:absolute after:inset-0"
+      >
+        <TicketTitle variant="card" title={item.title} />
+      </AppLink>
       {item.epic ? (
         <div className="text-xs text-slate-500">{item.epic}</div>
       ) : null}
@@ -183,7 +186,8 @@ export function TicketCard({
               <span
                 data-testid={`requires-${id}-${r.issue}`}
                 title={r.why}
-                className={r.met ? "line-through" : undefined}
+                // Above the card's link, so the tooltip still shows.
+                className={`relative z-10 ${r.met ? "line-through" : ""}`}
               >
                 #{r.issue}
               </span>
@@ -199,21 +203,12 @@ export function TicketCard({
           {formatDuration(liveSecs)}
         </div>
       ) : null}
-    </button>
+    </div>
   );
   const badge = blocked ? <BlockedBadge id={id} requires={requires} /> : null;
-  // A button cannot nest in the card's button (the badge, Close and the hold control are
-  // buttons of their own), so the card is always a wrapper around them. A click on the
-  // wrapper itself opens the card, as a click on the card's button does.
+  // Controls are siblings of the card's box, never inside its link.
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: a mouse-only convenience; the card's own button inside is the keyboard path
-    <div
-      data-testid={`card-${id}`}
-      className="relative space-y-1"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onOpen();
-      }}
-    >
+    <div data-testid={`card-${id}`} className="relative space-y-1">
       {card}
       {badge}
       {ready ? <CloseEpic repo={item.repo} issue={item.issue} /> : null}

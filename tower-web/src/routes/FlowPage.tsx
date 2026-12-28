@@ -1,12 +1,14 @@
+import { AppLink } from "../components/AppLink";
 import { FlowDetail } from "../components/FlowDetail";
+import { boardHref } from "./board/boardReturn";
 
-/** /flow/<repo>/<flow>: the same detail as the Board drawer, as a page that survives a reload. */
+/** /flow/<repo>/<flow> for a flow with no ticket page to go to (unknown or unreadable). */
 export function FlowPage({ repo, flow }: { repo: string; flow: string }) {
   return (
     <div className="space-y-3">
-      <a className="text-sm text-blue-700 underline" href="/board">
-        Back to the board
-      </a>
+      <AppLink className="text-sm text-blue-700 underline" href={boardHref()}>
+        ‹ Board
+      </AppLink>
       <FlowDetail repo={repo} flow={flow} />
     </div>
   );
