@@ -3,6 +3,7 @@ import { Link, Outlet } from "@tanstack/react-router";
 export const MONITOR_TABS = [
   { to: "/monitor/disk", label: "Disk" },
   { to: "/monitor/running", label: "Running" },
+  { to: "/monitor/lineup", label: "Lineup" },
 ] as const;
 
 export function Monitor() {

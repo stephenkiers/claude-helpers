@@ -22,6 +22,7 @@ import {
 import { Board } from "./routes/Board";
 import { Disk } from "./routes/Disk";
 import { FlowPage } from "./routes/FlowPage";
+import { Lineup } from "./routes/Lineup";
 import { Monitor } from "./routes/Monitor";
 import { NeedsYou } from "./routes/NeedsYou";
 import { Orchestrators } from "./routes/Orchestrators";
@@ -211,6 +212,11 @@ monitorRoute.addChildren([
     getParentRoute: () => monitorRoute,
     path: "/running",
     component: Running,
+  }),
+  createRoute({
+    getParentRoute: () => monitorRoute,
+    path: "/lineup",
+    component: Lineup,
   }),
 ]);
 

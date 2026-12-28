@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AddTicket } from "../components/AddTicket";
 import { useAgeSecs } from "../useNow";
-import { CheckLineup } from "../components/CheckLineup";
+import { QueueLink } from "../components/QueueLink";
 import { FlowDetail } from "../components/FlowDetail";
 import { HoldControl } from "../components/HoldControl";
 import { PrioritySelect } from "../components/PrioritySelect";
@@ -406,7 +406,7 @@ export function Board() {
         />
       </div>
       <AddTicket repos={snap.repos} />
-      <CheckLineup hidden={hiddenRepo} repos={snap.repos} />
+      <QueueLink hidden={hiddenRepo} repos={snap.repos} />
       {epicGroups.length > 0 ? (
         <section
           data-testid="epic-groups"
