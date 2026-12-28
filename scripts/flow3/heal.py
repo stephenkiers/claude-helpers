@@ -15,8 +15,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from scripts.flow3 import (budget_raise, check_errors, checks, config, entries, gitops, human_steps, record, runner,
-                           schemas)
+from scripts.flow3 import (budget_raise, check_errors, checks, config, entries, gitops, human_steps, main_red, record,
+                           runner, schemas)
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps.common import API_ERROR_MARKER, OUT_OF_TURNS_MARKER
 from scripts.flow3.types import (STOP_FOR, CallResult, CallSpec, CheckRun, Failure,
@@ -1407,6 +1407,10 @@ def fixer_round(ctx: Ctx, mode: str, command: str, current: CheckRun, fixer: Cal
     return run, confirmed
 
 
+# The line a fast check records when the base is not merged in because main is red (#1509).
+MAIN_HELD = "did not merge main in, because main is red"
+
+
 def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int], None]] = None,
           raise_on_fail: bool = True, priority: int = check_queue.PRIORITY_NORMAL,
           tried: Optional[List[str]] = None) -> CheckRun:
@@ -1438,7 +1442,10 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
     if run.reused:
         # F12: the red is keyed by tree, and the base can move with the tree unchanged. A stale branch
         # can fail for that reason alone, so sync the base before spending fixer rounds on a reused red.
-        if _is_clean(wt) and _behind_base(ctx) and sync_base(ctx, red_before=True):
+        held = mode == "fast" and main_red.hold_sync(ctx)
+        if held:
+            tried.append(MAIN_HELD)
+        if not held and _is_clean(wt) and _behind_base(ctx) and sync_base(ctx, red_before=True):
             tried.append("merged the base into the branch")
             rerun = _run_check(ctx, mode, command, priority)
             if rerun.ok:
@@ -1459,7 +1466,10 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
 
         # A branch that fell behind the base can fail for that reason alone (some repos' checks refuse a
         # stale branch outright). Bring the base in once before spending re-runs or fixer calls on it.
-        synced = bool(_is_clean(wt) and _behind_base(ctx) and sync_base(ctx, red_before=True))
+        held = mode == "fast" and main_red.hold_sync(ctx)
+        if held:
+            tried.append(MAIN_HELD)
+        synced = bool(not held and _is_clean(wt) and _behind_base(ctx) and sync_base(ctx, red_before=True))
         if synced:
             tried.append("merged the base into the branch")
         if synced or checks.confirm_red(ctx.flow, ctx.cfg.check_confirm_red, current, mode):
@@ -1477,6 +1487,9 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
                     return _passed(ctx, current)
         _record_red(ctx, current)
 
+    if mode == "fast":
+        # #1509: while main is red, a failure main already has pauses this flow before any fixer runs.
+        main_red.pause_if_affected(ctx, current, tried)
     if fixer is not None:
         for rnd in (1, 2):
             current, confirmed = fixer_round(ctx, mode, command, current, fixer, rnd, tried, priority, installed,

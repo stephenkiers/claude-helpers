@@ -13,7 +13,7 @@ no step is open, by closing its issue.
 import time
 from typing import Any, Dict, List, Optional, Tuple, cast
 
-from scripts.flow3 import gitops, heal, human_steps, questions, record, suitability
+from scripts.flow3 import gitops, heal, human_steps, main_red, questions, record, suitability
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import Issue, ProviderError
 from scripts.flow3.steps import common
@@ -273,7 +273,7 @@ def _steps_gate(ctx: Ctx, issue: Issue, text_sha: str) -> Optional[StageResult]:
 def run(ctx: Ctx) -> StageResult:
     """Prepare the ticket worktree. Safe to re-enter: a finished stage returns at once."""
     done = ctx.flow.data("worktree")
-    if done.get("base_check") in ("passed", "skipped") and ctx.flow.get("worktree"):
+    if done.get("base_check") in ("passed", "skipped", "red") and ctx.flow.get("worktree"):
         return StageResult("done", {})
 
     fetched_at = time.time()  # taken before the issue is read, so a stale read cannot overwrite a newer sync
@@ -318,18 +318,25 @@ def run(ctx: Ctx) -> StageResult:
 
     # The base is assumed green. Only a repo that sets `check.base: true` pays for a check here.
     base_line = "- Check on the untouched base: not run (the base is assumed green)."
+    base_check = "passed" if ctx.cfg.check_base else "skipped"
     if ctx.cfg.check_base:
         check = heal.check(ctx, "fast", fixer=None, raise_on_fail=False)
-        if not check.ok:
-            raise FlowStop("base-red", "%s fails its own check before any change" % base,
+        if check.ok:
+            base_line = "- Fast check on the untouched base: passed%s." % (
+                " (reused a recorded pass)" if check.reused and check.ok else "")
+        elif main_red.is_fix_ticket(ctx):
+            # #1509: the fix ticket is the one flow that builds on a red main, to repair it.
+            base_check = "red"
+            base_line = ("- Fast check on the untouched base: failed. The base is red, and this ticket is fixing it "
+                         "(main is frozen until it is green).")
+        else:
+            frozen = main_red.frozen_line(ctx)
+            raise FlowStop("base-red", "%s fails its own check before any change%s" % (base, " " + frozen if frozen else ""),
                            evidence=check.output_path or None,
                            tried=["ran `%s` on the untouched base" % check.command]
                            + (["ran the install command first"] if installed else []))
-        base_line = "- Fast check on the untouched base: passed%s." % (
-            " (reused a recorded pass)" if check.reused and check.ok else "")
 
-    value: Dict[str, Any] = {"base_sha": base_sha, "installed": installed,
-                             "base_check": "passed" if ctx.cfg.check_base else "skipped"}
+    value: Dict[str, Any] = {"base_sha": base_sha, "installed": installed, "base_check": base_check}
     ctx.flow.set_data("worktree", value)
     sections = [
         ("Given", "Issue #%d: %s" % (ctx.issue, ctx.flow.get("title"))),
