@@ -379,12 +379,12 @@ test("an arrow key picks and focuses the next swatch, and aria-checked follows t
     snap({ repo_meta: { alpha: { color: "red", issue_url_base: null } } }),
   );
   let release: (v: unknown) => void = () => {};
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
   fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
     if (String(url) === "/api/snapshot") return reply(current);
-    if (init?.method === "POST")
-      return new Promise((resolve) => {
-        release = resolve;
-      });
+    if (init?.method === "POST") return held;
     return reply({});
   });
   const alphaPicker = screen.getByRole("radiogroup", {
@@ -400,16 +400,18 @@ test("an arrow key picks and focuses the next swatch, and aria-checked follows t
   await waitFor(() => {
     expect(orange).toHaveFocus();
   });
-  // The POST is held open; the server has not yet stored the new colour.
-  expect(red).toHaveAttribute("aria-checked", "true");
-  // Finish the POST, then the server's snapshot reflects the pick.
+  // The POST is held open: the picker shows the pending orange, and the server's red still has the check mark.
+  expect(orange).toHaveAttribute("aria-checked", "true");
+  expect(red).toHaveAttribute("aria-checked", "false");
+  expect(red).toHaveTextContent("✓");
+  // Let the server store the pick, then release the POST.
   current = snap({ repo_meta: { alpha: { color: "orange", issue_url_base: null } } });
   release(reply({}));
   await waitFor(() => {
-    expect(orange).toHaveAttribute("aria-checked", "true");
+    expect(orange).toHaveTextContent("✓");
   });
+  expect(orange).toHaveAttribute("aria-checked", "true");
   expect(red).toHaveAttribute("aria-checked", "false");
-  expect(orange).toHaveTextContent("✓");
   expect(red).not.toHaveTextContent("✓");
 });
 
