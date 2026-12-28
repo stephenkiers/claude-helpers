@@ -118,21 +118,30 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   const serverShownKeys = serverShown.map(keyOf);
 
   // Sticky order: rows on screen keep their place; new rows append in server order. Re-sort adopts the server order.
-  // A ticket you sent something for that left and came back is inserted at its server rank instead.
+  // A ticket you sent something for that left and came back is inserted at its server rank instead, but never
+  // above the ticket you are reading, so it cannot push that one away.
   // New keys are added during render (adjust-state-while-rendering), not in an effect, so a refetch never
   // paints a frame with the stale order.
   const [storedOrder, setStoredOrder] = useState<string[]>(() => serverKeys);
   const returning = useRef<Set<string>>(new Set());
-  // Tickets asking about the words the reader typed: they go to the top when they come back.
+  const activeKey = useRef<string | undefined>(undefined);
+  // Tickets asking about the words the reader typed: they come back right below the one being read.
   const sentBack = new Set(
     serverList
       .filter((e) => e.cards.some((c) => c.open_reason || c.followup_of))
       .map(keyOf),
   );
-  const comeBack = (list: string[], key: string) =>
-    sentBack.has(key)
-      ? [key, ...list.filter((k) => k !== key)]
-      : insertAtRank(list, key, serverKeys);
+  const comeBack = (list: string[], key: string) => {
+    const rest = list.filter((k) => k !== key);
+    // Second place, or just below the active row when that one is further down.
+    const reading = rest.indexOf(activeKey.current ?? "");
+    const floor = Math.max(reading, 0) + 1;
+    const at = sentBack.has(key)
+      ? floor
+      : Math.max(floor, insertAtRank(rest, key, serverKeys).indexOf(key));
+    rest.splice(at, 0, key);
+    return rest;
+  };
   const fresh = serverKeys.filter((k) => !storedOrder.includes(k));
   let order = storedOrder;
   for (const k of fresh) {
@@ -160,7 +169,6 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   // Sent, but the command settled with the entry unchanged (a lagging snapshot): still owed a place when it returns.
   const lapsed = useRef<Set<string>>(new Set());
   const receipts = useRef<Map<string, Receipt>>(new Map());
-  const activeKey = useRef<string | undefined>(undefined);
   const keepReceipt = useCallback((key: string, receipt?: Receipt) => {
     if (receipt) receipts.current.set(key, receipt);
     else receipts.current.delete(key);
@@ -169,6 +177,7 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   useLayoutEffect(() => {
     const drop: string[] = [];
     const rerank: string[] = [];
+    let demote: string | undefined;
     for (const key of order) {
       const flight = flights.get(key);
       const live = serverSet.has(key);
@@ -189,10 +198,12 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
           rerank.push(key);
         } else {
           lapsed.current.add(key);
+          // It keeps its place, except that it does not take the top back.
+          if (sent && key === order[0] && order.length > 1) demote = key;
         }
       }
     }
-    if (drop.length === 0 && rerank.length === 0) return;
+    if (drop.length === 0 && rerank.length === 0 && !demote) return;
     for (const key of drop) {
       const sent = wasSent.current.delete(key);
       if (lapsed.current.delete(key) || sent) returning.current.add(key);
@@ -202,6 +213,10 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
     }
     let next = order.filter((k) => !drop.includes(k));
     for (const key of rerank) next = comeBack(next, key);
+    if (demote) {
+      const at = next.indexOf(demote);
+      if (at === 0) next.splice(1, 0, ...next.splice(0, 1));
+    }
     setStoredOrder(next);
   });
 

@@ -512,7 +512,8 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   **Restore**. Rejecting is only a view filter in this browser and is never sent. A row you send something from (reply, merge decision or resume) moves at once to an **In progress**
   list at the bottom. It comes back where it was if the command fails, or if the ticket is still waiting 30
   seconds after the command finished; a new question or gate brings it back at its ranked place. A ticket
-  that comes back with a card about words you typed (a follow-up or check card) goes to the top instead. A row that
+  that comes back with a card about words you typed (a follow-up or check card) goes second instead. A returning
+  ticket never takes the top place, and never goes above the ticket you are reading. A row that
   leaves for another reason is removed, unless you opened it, typed in it or picked an answer: then it stays,
   greyed, until Re-sort. A Re-sort button appears when the order changes. Re-sort orders by score, highest first
   (`scripts/flow3/score.py`): the ticket's effective priority (inherited from tickets that require it), plus an
