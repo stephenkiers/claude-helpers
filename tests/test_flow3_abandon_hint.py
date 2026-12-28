@@ -72,7 +72,7 @@ h.test_result("T12 an existing branch gets its 'git branch -D' line",
 # ---- T12: neither exists -------------------------------------------------------------------------
 rc, text = abandon("neither", "flow3/1-absent", GONE)
 h.test_result("T12 with no worktree and no branch there is no 'Left in place' paragraph",
-              rc == 0 and "Abandoned" in text and "Left in place: the worktree and branch" not in text
+              rc == 0 and "Abandoned" in text and "Left in place" not in text
               and "git branch -D" not in text and "git worktree remove" not in text, text)
 
 # ---- T12: git cannot answer ----------------------------------------------------------------------

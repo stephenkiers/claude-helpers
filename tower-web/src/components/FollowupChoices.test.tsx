@@ -225,7 +225,6 @@ test("Put away shows the waiting tickets, and stays off until the choices are sa
   await click("Confirm put away");
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0]?.kind).toBe("abandon");
-  expect(posts[0]?.payload).toMatchObject({ issue: 12, yes: true });
 });
 
 test("a put away read from typed words follows the same rules", async () => {
@@ -273,10 +272,10 @@ test("a stop card shows one list, also after Put away is opened", async () => {
   ).toHaveLength(1);
 });
 
-test("a merge gate can be put away, and still lists the issues waiting for a choice", () => {
+test("a flow that cannot be put away still lists the issues waiting for a choice", () => {
   const finished = entry({
     followups: [item("f1")],
-    put_away: { can: true, why: "", command: "flow3 abandon 12" },
+    put_away: { can: false, why: "At the merge gate.", command: "flow3 x" },
   });
   const snapshot = { view: { repos: {} } } as unknown as Parameters<
     typeof SetAsideList

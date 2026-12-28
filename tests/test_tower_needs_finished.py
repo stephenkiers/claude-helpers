@@ -56,17 +56,13 @@ def run(s):
     return needs.queue({"alpha": s}, {}, {}, NOW, top=3, with_entries=True)
 
 
-# A put-away summary as flow3 reports it (put_away.summary): what putting the flow away drops.
-INFO = {"status": "waiting_human", "questions": [], "pr": None, "steps": [], "panel_waiting": False,
-        "agents": [], "unknown": [], "merged_hint": False, "token": "0a1b2c3d4e5f"}
-
 closed_stop = item(1, cls="check", reason="the check failed")
 open_stop = item(2, cls="check", reason="the check failed")
 merged_stop = item(3, cls="merge", reason="the pull request #9 for 3-x is already merged")
 unknown_stop = item(4, cls="check", reason="the check failed")
-question = item(5, cards=[{"id": "q1", "status": "open"}], put_away_info=INFO)
-gate = item(6, put_away_info=INFO)
-dead = item(7, cls="driver-died", reason="the driver died", put_away_info=INFO)
+question = item(5, cards=[{"id": "q1", "status": "open"}])
+gate = item(6)
+dead = item(7, cls="driver-died", reason="the driver died")
 
 s = snap(stops=[closed_stop, open_stop, merged_stop, unknown_stop, dead], questions=[question], gates=[gate],
          states={1: "closed", 2: "open", 5: "closed", 6: "closed", 7: "closed"})
@@ -93,9 +89,9 @@ h.test_result("a finished stop can be put away with flow3 abandon",
               str(finished[1]["put_away"]))
 for issue, word in ((5, "question"), (6, "merge gate"), (7, "driver died")):
     pa = finished[issue]["put_away"]
-    h.test_result("a finished %s can be put away with flow3 abandon, and says what it drops" % word,
-                  pa["can"] is True and pa["command"] == "python3 -m scripts.flow3 abandon %d --repo alpha" % issue
-                  and pa["drops"] is not None and pa["drops"]["token"] == INFO["token"], str(pa))
+    h.test_result("a finished %s cannot be put away; it says why and gives a command" % word,
+                  pa["can"] is False and word in pa["why"]
+                  and pa["command"] == "python3 -m scripts.flow3 merged-elsewhere %d --repo alpha" % issue, str(pa))
 h.test_result("a merge stop that is not about an already-merged PR stays listed",
               [e["issue"] for e in run(snap(stops=[item(8, cls="merge", reason="the merge was refused")]))
                ["entries"]] == [8])
@@ -117,7 +113,7 @@ class FakeGateway:
     def __init__(self):
         self.calls = []
 
-    def abandon(self, repo, issue, *, yes=False, expect="", drop_steps=False):
+    def abandon(self, repo, issue):
         self.calls.append(("abandon", repo, issue))
         return {"argv": ["abandon", str(issue), "--repo", repo], "exit": 0, "stdout": "Abandoned.", "stderr": "",
                 "dry_run": False, "timed_out": False}
