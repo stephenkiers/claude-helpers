@@ -5,7 +5,11 @@ and the driver ran {{measured}}: it is red. Nobody has tried to fix anything yet
 look. Read the tests, the behaviour spec, the code and the failure, and decide which of four things
 is wrong:
 
-- `code_wrong`: the test states the behaviour correctly and the code does not do it.
+- `code_wrong`: the test states the behaviour correctly and the code does not do it. Also use it when
+  the command stopped before reaching the tests because of a formatting, lint, type or compile error
+  in the files: the files need that error fixed, not another command. This holds even when the only
+  errors shown are formatting differences. If every such error is in a test file listed below, use
+  `test_wrong` instead, since only that verdict edits the tests; fixing it weakens nothing.
 - `test_wrong`: the code does what the spec says, and the test asserts something the spec does not
   say (or asserts it incorrectly), or the test's own setup is wrong so the behaviour is never reached:
   a payload, fixture or mock that the project's real types, schemas or validators reject. Check the
@@ -15,11 +19,11 @@ is wrong:
   `edit_weakens` to true if that change removes or loosens an assertion, so the test would prove less
   than it did; false if it only corrects or tightens.
 - `spec_wrong`: the spec itself contradicts the ticket or cannot be satisfied as written.
-- `tests_cannot_run`: the failure says nothing about behaviour, because the command never ran these
-  tests: the runner found no tests in the files it was given, the runner is for another language than
-  these test files, or the command itself is malformed. Use it only when no test in these files
-  started. A test that started and then failed, or a test file that does not compile because of the
-  code under test, is one of the three above. Say in `reason` what the output shows and what kind of
+- `tests_cannot_run`: the command could never run these tests, even with clean code: the runner found
+  no tests in the files it was given, the runner is for another language than these test files, or the
+  command itself is malformed. Use it only when no test in these files started. A test that started
+  and then failed, a check that stopped on an error in the files, or a test file that does not compile
+  because of the code under test, is one of the three above. Say in `reason` what the output shows and what kind of
   command these files need.
 
 The failure output is only a hint to where to look. Open the test files and the code yourself.
