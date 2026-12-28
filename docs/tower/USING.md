@@ -66,7 +66,7 @@ fails with one line naming the lock.
 Without `--live`, Tower runs in **dry run**. It reads flows, builds the needs-you list, and accepts
 your commands, but the flow3 gateway only records the command it would have run; no flow3 process
 starts and no flow in `$FLOW3_HOME` changes (the ticket registry still records the tickets you add,
-and the start-up migration does not run). The orchestrator card shows a dry-run notice. Use dry run to check
+and the start-up migration does not run). The page shows a dry-run banner. Use dry run to check
 that Tower sees your flows correctly before you let it act.
 
 With `--live`, every command you give runs the real flow3 command, and queued tickets are launched
@@ -481,15 +481,16 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
 
 The console icon beside the gear opens Monitor. Its sub-tabs are Disk, Running, Lineup and Timings, at
 `/monitor/disk`, `/monitor/running`, `/monitor/lineup` and `/monitor/timings`. `/monitor` opens Disk.
-Each sub-tab loads its data only when it is opened, except that timings still arrive with the snapshot.
+Disk sizes are measured only when Disk is opened. Running and Timings use the snapshot that every page already loads, and the check queue shown on Lineup is also read by the Board's Queue link.
 
 - **Disk.** The size of each flow's worktree and state, so you can see what to clean up. Sizes are
   measured with du and kept for ten minutes in disk-cache.json. Gone rows are collapsed behind a count,
   which also says how many are not finished.
 - **Running.** Flows with status running in the shown repos, not those waiting on you or at the merge
-  gate, so its number can differ from the live flows count on an orchestrator card. An orchestrator with
+  gate, so its number can differ from the live flows count on an orchestrator card. A running flow with
   no live process is marked "no live process". Flows that could not be read are listed separately. The
-  orchestrator list gives each repo an "Open orchestrator" link to its card.
+  orchestrator list shows each repo's orchestrator as running, running (with an error), errored or
+  stopped, with its last tick and last error, and an "Open orchestrator" link to its card.
 - **Lineup.** Shows the per-repo check queue: running checks
   first, then waiting checks in the order they will be granted (a merge-gate check, badged `gate`,
   goes ahead of older normal ones). Inside a class, moved checks come first, then the rest by score,
@@ -795,7 +796,7 @@ build. Records go to `$TOWER_HOME/<repo>/timings.jsonl`, one JSON line each, wit
 `read_ms`, the total time spent reading flows in one tick (the tick reads twice, so this is both reads
 summed).
 
-**Footer.** These lines are on the Timings sub-tab: `Snapshot: {n} ms` for the last snapshot build (or `Snapshot: not
+**Read times.** The Timings sub-tab shows these lines: `Snapshot: {n} ms` for the last snapshot build (or `Snapshot: not
 yet measured`), and for each repo `{repo}: tick {n} ms, reads {n} ms`, with `not yet measured` for
 any value not yet recorded.
 
