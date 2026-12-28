@@ -24,10 +24,10 @@ from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from scripts.flow3 import awake, detach, driver as driver_mod, engine, epic, hold, human_steps, inbox, record, repoconfig, voice
 from scripts.flow3 import mainsweep, mustdo, principles, questions, scratch, ticket_metrics, tickets, tower_view, watch
-from scripts.flow3 import agents, budget_raise, gitops, recheck, shutdown, signoff, stop_note, suitability
+from scripts.flow3 import agents, budget_raise, gitops, put_away, recheck, shutdown, signoff, stop_note, suitability
 from scripts.flow3 import profile as profile_mod
 from scripts.flow3 import stages as stages_mod
-from scripts.flow3.engine import FlowBusy
+from scripts.flow3.engine import FlowBusy, MERGE_COMMAND_ROLES
 from scripts.flow3.gitops import GitError
 from scripts.flow3.inbox import DRIVER
 from scripts.flow3.provider import ProviderError
@@ -403,8 +403,12 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--from-suggestion", action="store_true",
                    help="the words started as the card's suggestion: when no action fits, save nothing")
     _common(p)
-    p = sub.add_parser("abandon", help="put a stopped flow away so it leaves status and the inbox")
+    p = sub.add_parser("abandon", help="put a flow with no live driver away so it leaves status and the inbox")
     p.add_argument("issue", type=int)
+    p.add_argument("--yes", action="store_true", help="confirm without a prompt")
+    p.add_argument("--expect", default="", metavar="TOKEN", help="the token of the summary that was reviewed")
+    p.add_argument("--drop-steps", dest="drop_steps", action="store_true",
+                   help="also record the ticket's open human steps as dropped")
     _common(p)
     p = sub.add_parser("signoff", help="show or answer the issues flow3 wants to file and has no yes for; never "
                                        "resumes the flow")
@@ -2484,44 +2488,97 @@ def cmd_read_note(args: Any) -> int:
 
 def cmd_abandon(args: Any) -> int:
     """
-    Put a stopped flow away. Its directory is moved, whole, to `<flow home>/_abandoned/<repo>/`, so it
-    leaves `status` and the inbox. Nothing is deleted: the record stays readable there, and the ticket's
-    worktree and branch are left as they are. A new `run` for the issue reuses that worktree and branch,
-    so the output says how to remove them for a fresh start. The hint lists only what still exists: the
-    worktree if its directory exists, the branch if `refs/heads/<branch>` exists in the flow's repo root
-    (or git cannot say). For a flow merged by hand, use `merged-elsewhere` instead. The ticket's registry row is
-    marked removed, as `remove` does, so Tower does not launch the ticket again; if that
-    cannot be done, the flow is moved back and CliError is raised.
-    Only a stopped flow can be abandoned; one that is waiting, running or at the merge gate still has a
-    decision open. The status is checked again under the run lock, so a resume cannot slip in between.
+    Put a flow away: its directory is moved, whole, to `<flow home>/_abandoned/<repo>/`, so it leaves `status`
+    and the inbox. Nothing is deleted; the worktree and branch stay as they are, and the output says how to
+    remove them for a fresh start. The ticket's registry row is marked removed, so Tower does not launch it again.
+
+    Accepted in every status where no driver is live: stopped, waiting for the person, at the merge gate, or
+    running with a dead driver. Refused in any status while a driver is live or still starting, and while
+    signoff items wait for a yes. Before the move the open questions, the pull request that stays open and the
+    open human steps are shown. A flow that is not stopped needs a confirmation: --yes, or a y at the prompt on a
+    terminal; without one nothing is moved. --expect TOKEN must match the summary shown; under the run locks the
+    summary is read again and a changed flow is refused. Open human steps on a flow that is not stopped refuse the
+    put away unless --drop-steps records them as dropped; a Claude session or a flow3 role may not do that, and
+    nothing here starts a driver. Agents left running by a dead driver are stopped before the move; a running
+    merge command, or an agent that cannot be verified or stopped, refuses it. If the ticket row cannot be marked
+    removed, the flow is moved back, as with `remove`.
     """
     flow = _find(args, args.issue)
     try:
-        _refuse_unless_stopped(flow)
+        _refuse_unless_put_away(flow)
+        _refuse_unsigned(flow, args.issue)
+        warning = _dependents_warning(flow, args.issue)
+        info = put_away.summary(flow)
     except FileNotFoundError:
         # Another abandon moved the directory between the lookup and this first read.
         raise CliError("no flow for issue %d" % args.issue) from None
-    _refuse_unsigned(flow, args.issue)
-    warning = _dependents_warning(flow, args.issue)
+    expect = str(getattr(args, "expect", "") or "")
+    if expect and expect != info["token"]:
+        raise CliError(put_away.CHANGED_TEXT)
+    drop_steps = bool(getattr(args, "drop_steps", False))
+    via: Optional[human_steps.Via] = None
+    if drop_steps:
+        via = _via(args, "drop")
+    elif put_away.needs_step_choice(info):
+        steps = "; ".join(human_steps.plain(s["text"] or s["id"]) for s in info["steps"]) or "(could not be read)"
+        raise CliError("%s has open human steps: %s. Nothing was moved. To record them as dropped and put the flow "
+                       "away, run `%s`." % (flow.name, steps, _abandon_command(flow, args.issue, ["--drop-steps"])))
+    for line in put_away.lines(info):
+        print(line)
+    if warning:
+        print(warning)
+    if info["merged_hint"]:
+        print("If its pull request was merged, close the flow with `%s` instead." % _merged_command(flow, args.issue))
+    flags = ["--expect", str(info["token"]), "--yes"] + (["--drop-steps"] if drop_steps else [])
+    if put_away.needs_yes(info) and not args.yes:
+        if not sys.stdin.isatty():
+            raise CliError("Nothing was moved. Putting this flow away needs a yes: run `%s` to confirm."
+                           % _abandon_command(flow, args.issue, flags))
+        # No lock is held while asking.
+        try:
+            answer = input("Put this flow away? [y/N] ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            print("Nothing was moved.")
+            return 1
     name = flow.name
     worktree = flow.get("worktree")
     worktree_path = str(worktree) if worktree and Path(str(worktree)).exists() else None
     branch = flow.get("branch")
     repo_root = flow.get("repo_root")
     branch_state = _branch_state(repo_root, str(branch)) if branch else "absent"
+    stopped_names: List[str] = []
+    dropped: Tuple[str, ...] = ()
     try:
-        with nonblocking_flock(flow.path / ".run.lock"):
-            # The lock file moves with the directory: flock follows the open file, so the held lock
-            # stays valid through the rename. The status is read again here, under the lock, because a
-            # resume may have started between the first check and taking the lock.
-            _refuse_unless_stopped(flow)
+        with _put_away_locks(flow):
+            # The lock files move with the directory: flock follows the open file, so the held locks stay valid
+            # through the rename. Everything is read again here, under the locks, because a resume or a driver may
+            # have changed the flow since it was shown.
+            _refuse_unless_put_away(flow)
             _refuse_unsigned(flow, args.issue)
+            if put_away.summary(flow)["token"] != info["token"]:
+                raise CliError(put_away.CHANGED_TEXT)
+            agents_dir = flow.path / "agents"
+            try:
+                verified, unverified = agents.scan(agents_dir)
+            except OSError as e:
+                raise CliError("could not read the agents of %s, so the flow was not moved: %s" % (name, e)) from None
+            if unverified or any(r.role in MERGE_COMMAND_ROLES for r in verified + unverified):
+                raise CliError(agents.leftover_note(agents_dir)
+                               or "an agent of %s is still running, so the flow was not moved" % name)
+            if verified:
+                stopped, failures = agents.stop_all(agents_dir)
+                if failures:
+                    raise CliError("could not stop these agents, so %s was not moved: %s"
+                                   % (name, "; ".join(failures)))
+                stopped_names = ["%s (pid %d)" % (r.role, r.pid) for r in stopped]
             was_not_fit = _is_not_fit(flow)
             dest = _move_aside(flow)
             # The ticket leaves the queue too: a row left as launched is relaunched by Tower once it has no flow.
             _mark_removed(flow, dest, dest.parent.name, args.issue, warn_missing=was_not_fit)
-    except LockHeld:
-        raise FlowBusy("another process is already running %s" % name) from None
+            if drop_steps:
+                dropped = _drop_steps_after_move(dest, via, name)
     except FileNotFoundError:
         # Another abandon moved the directory after this process looked it up.
         raise CliError("no flow for issue %d" % args.issue) from None
@@ -2530,8 +2587,6 @@ def cmd_abandon(args: Any) -> int:
                        % (flow.path, e, flow.path)) from None
     _forget_parked(dest.parent.name, args.issue)
     print("Abandoned %s. Its record was moved to %s." % (name, dest))
-    if warning:
-        print(warning)
     show_branch = branch_state in ("exists", "unknown")
     if worktree_path or show_branch:
         print("Left in place: the worktree and branch. Running `%s run %d` again reuses them and starts on the "
@@ -2540,6 +2595,13 @@ def cmd_abandon(args: Any) -> int:
             print("  git worktree remove %s" % shlex.quote(worktree_path))
         if show_branch:
             print("  git branch -D %s" % shlex.quote(str(branch)))
+    if stopped_names:
+        print("Agents stopped: %s." % ", ".join(stopped_names))
+    if dropped:
+        texts = [human_steps.plain(s["text"] or s["id"]) for s in info["steps"] if s["id"] in dropped]
+        print("Steps dropped: %s." % "; ".join(texts))
+    if info["pr"] is not None:
+        print("Pull request #%d stays open." % int(info["pr"]))
     return 0
 
 
@@ -2881,10 +2943,59 @@ def cmd_merged_elsewhere(args: Any, build_ctx: BuildCtx) -> int:
     return 0
 
 
-def _refuse_unless_stopped(flow: Any) -> None:
-    status = flow.flow_state().status
-    if status != "stopped":
-        raise CliError("%s is %s; only a stopped flow can be abandoned" % (flow.name, status))
+DROP_REASON = "The ticket was put away"
+
+
+def _refuse_unless_put_away(flow: FlowDir) -> None:
+    """Raise CliError with put_away.refusal's reason when the flow may not be put away. Reads only; the caller holds
+    the run locks when it needs them. flow_state raises FileNotFoundError when the flow directory has moved away."""
+    why = put_away.refusal(flow, launching=watch.launch_pending(flow), now=datetime.now(timezone.utc))
+    if why:
+        raise CliError(why)
+
+
+@contextlib.contextmanager
+def _put_away_locks(flow: FlowDir) -> Iterator[None]:
+    """Hold `.run-anyway.lock` then `.run.lock` for the body, as `remove` does. Each try takes both or neither; a
+    try that finds one held waits LOCK_RETRY_SECS and tries again, LOCK_TRIES times in all. Raises FlowBusy when
+    a driver or another command still holds one after the last try."""
+    for attempt in range(LOCK_TRIES):
+        with contextlib.ExitStack() as stack:
+            try:
+                stack.enter_context(nonblocking_flock(flow.path / ".run-anyway.lock"))
+                stack.enter_context(nonblocking_flock(flow.path / ".run.lock"))
+            except LockHeld:
+                pass
+            else:
+                yield
+                return
+        if attempt + 1 < LOCK_TRIES:
+            time.sleep(LOCK_RETRY_SECS)
+    raise FlowBusy("another process is already running %s" % flow.name)
+
+
+def _abandon_command(flow: FlowDir, issue: int, flags: List[str]) -> str:
+    """The `abandon` command for this flow, with its repo named, and the given flags."""
+    return " ".join(["%s abandon %d --repo %s" % (DRIVER, issue, shlex.quote(str(flow.get("repo"))))] + flags)
+
+
+def _merged_command(flow: FlowDir, issue: int) -> str:
+    """The `merged-elsewhere` command for this flow, written out in full."""
+    return "%s merged-elsewhere %d --repo %s" % (DRIVER, issue, shlex.quote(str(flow.get("repo"))))
+
+
+def _drop_steps_after_move(moved: Path, via: Optional[human_steps.Via], name: str) -> Tuple[str, ...]:
+    """Record the moved flow's open human steps as dropped, for `abandon --drop-steps`. Called under the run locks,
+    after the move. It never starts or resumes anything. A failure is printed and does not undo the put away."""
+    flow = FlowDir(moved)
+    try:
+        dropped = human_steps.drop_all(flow, DROP_REASON, now=_step_now(), via=via or "person")
+        for sid in dropped:
+            _journal_step(flow, "dropped", sid, via or "person", DROP_REASON)
+        return dropped
+    except (human_steps.StepError, OSError) as exc:
+        print("%s was put away, but its steps could not be recorded as dropped: %s" % (name, exc))
+        return ()
 
 
 def _free_path(path: Path) -> Path:
