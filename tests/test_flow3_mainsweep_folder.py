@@ -63,7 +63,7 @@ sys.exit(1 if "driver" in here and not os.path.exists(d + "/pass") else 0)
 
 
 class Repo:
-    def __init__(self, repo: str, install: Optional[str] = None) -> None:
+    def __init__(self, repo: str, install: Optional[str] = None, seed: bool = True) -> None:
         self.ctl = TMP / (repo + "-ctl")
         self.ctl.mkdir()
         (self.ctl / "check.py").write_text(CHECK_PY)
@@ -77,7 +77,8 @@ class Repo:
         self.cfg = SimpleNamespace(base="main", install=install, check_timeout_secs=120, check_sweep_every=1,
                                    check_full="python3 %s/check.py %s" % (self.ctl, self.ctl))
         self.land("init")
-        self.sweep()  # records the starting point
+        if seed:
+            self.sweep()  # records the starting point
 
     def land(self, subject: str) -> None:
         (self.clone / (subject + ".txt")).write_text("m\n")
@@ -92,9 +93,9 @@ class Repo:
         p = self.ctl / "runs"
         return p.read_text().splitlines() if p.exists() else []
 
-    def sweep(self) -> Any:
+    def sweep(self, force: bool = False) -> Any:
         out, err = io.StringIO(), io.StringIO()
-        code = mainsweep.run(self.clone, self.cfg, out=out, err=err)
+        code = mainsweep.run(self.clone, self.cfg, force=force, out=out, err=err)
         return code, out.getvalue(), err.getvalue()
 
 
@@ -129,6 +130,36 @@ r.record_pass("folder")
 code, out, err = r.sweep()
 h.test_result("not red with a recorded pass: green with no run",
               code == 0 and len(r.runs()) == 2 and "nothing run" in out, repr(r.runs()) + out + err)
+
+# A red with no recorded green sweep: only a run may clear it, and no path may treat it as a starting point.
+nog = Repo("nogreen", seed=False)
+nog.land("one")
+code, out, err = nog.sweep(force=True)
+st = mainsweep.read_state(nog.clone)
+h.test_result("forced first sweep with no green recorded: a failing check records red and no last_green",
+              code == 1 and "red" in st and not st.get("last_green") and len(nog.runs()) == 1,
+              repr(nog.runs()) + out + err)
+code, out, err = nog.sweep()
+h.test_result("plain sweep after that red runs the check again and stays red on failure",
+              code == 1 and len(nog.runs()) == 2 and "red" in mainsweep.read_state(nog.clone),
+              repr(nog.runs()) + out + err)
+(nog.ctl / "pass").write_text("")
+code, out, err = nog.sweep()
+st = mainsweep.read_state(nog.clone)
+h.test_result("plain sweep after that red clears it only on a passing run",
+              code == 0 and len(nog.runs()) == 3 and "red" not in st and bool(st.get("last_green")),
+              repr(nog.runs()) + out + err)
+
+nos = Repo("nostart", seed=False)
+nos.land("one")
+(nos.ctl / "pass").unlink(missing_ok=True)
+nos.sweep(force=True)
+spawned: List[Any] = []
+res = mainsweep.start_if_due_at(nos.clone, nos.cfg, spawner=lambda args, log: spawned.append(args) or 0)
+st = mainsweep.read_state(nos.clone)
+h.test_result("start_if_due on a red with no green recorded: starts a sweep, keeps the red, writes no last_green",
+              res.outcome == mainsweep.STARTED and len(spawned) == 1 and "red" in st and not st.get("last_green"),
+              repr(res))
 
 inst = Repo("inst", install="python3 -c 'import sys; sys.exit(3)'")
 inst.land("one")

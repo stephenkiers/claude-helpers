@@ -37,7 +37,8 @@ _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _CLOEXEC = getattr(os, "O_CLOEXEC", 0)
 # The checkout folder the main-check sweep creates. The name looks like a ticket worktree and holds words tests
 # search for, so it is kept distinct. It uses only lowercase letters, digits and hyphens, and is kept short because
-# of the 104-byte socket path limit on macOS: only about 5 characters are left for a socket file.
+# of the 104-byte socket path limit on macOS. The resolved macOS path (through /private/var) can already exceed that
+# limit, so a check must not bind a socket by absolute path under this folder.
 SWEEP_CHECKOUT = "0000-driver-merge-test"
 # The old main-check checkout name. It stays so folders left by older versions are still cleaned up.
 LEGACY_SWEEP_CHECKOUT = "tip"

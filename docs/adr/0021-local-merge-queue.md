@@ -909,7 +909,7 @@ turns it off; set in `flow.yaml`). The human decisions:
   starts `python3 -m scripts.flow3 main-check` as a detached process and journals one line. It never waits and never
   fails the merge stage. With no sweep recorded, the merged tip is recorded as the starting point (main is assumed green).
 - **Runner.** `main-check` takes a non-blocking per-repo lock (a second sweep exits 0), fetches the base, and counts.
-  A recorded pass for the tip's tree is reused only while the sweep is not red; while red, the check always runs. Otherwise it
+  A recorded pass for the tip's tree is reused only while the sweep is not red; while red, a due or forced sweep always runs the check. Otherwise it
   checks the tip in a throwaway detached worktree at the fixed folder name `0000-driver-merge-test`: the install, then the full check in mode `sweep` through the
   check queue's main lane at normal priority. A green sweep records the pass and moves `last_green`. A red sweep
   (or a timeout) records `red` with the tip, the suspects and the log, prints the report to stderr and exits 1.

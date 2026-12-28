@@ -272,7 +272,9 @@ def _position(repo_root: Path, state: Dict[str, Any], tip: str, every: int, forc
         base = gitops.git(["merge-base", last, tip], repo_root, check=False)
         if base:
             merges, suspects = _since(repo_root, base, tip)
-    return decide(last, ancestor, merges, every, force), merges, suspects
+    # A red with no recorded green sweep is due, not a starting point: FIRST would clear the red with no run.
+    red_without_green = not last and isinstance(state.get("red"), dict)
+    return decide(last, ancestor, merges, every, force or red_without_green), merges, suspects
 
 
 def _identity(repo_root: Path, base: str) -> Dict[str, Any]:
@@ -338,8 +340,12 @@ def start_if_due_at(repo_root: Path, cfg: Any, spawner: Optional[Spawner] = None
             return StartResult(RUNNING, every, merges)
         log = spawn_log(root, cfg.base)
         (spawner or _spawn)(["main-check", "--repo-root", str(root)], log)
-        why = ("the last green sweep %s is no longer in its history" % str(state.get("last_green"))[:12]
-               if decision == LOST else "%d merges since the last green sweep" % (merges or 0))
+        if decision == LOST:
+            why = "the last green sweep %s is no longer in its history" % str(state.get("last_green"))[:12]
+        elif not state.get("last_green"):
+            why = "the newest sweep is red and no green sweep is recorded"
+        else:
+            why = "%d merges since the last green sweep" % (merges or 0)
         return StartResult(STARTED, every, merges, log=log, why=why)
     except Exception as exc:  # the caller's merge already happened; a sweep fault must never fail it
         return StartResult(FAULT, every, detail=str(exc) or type(exc).__name__)
