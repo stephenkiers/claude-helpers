@@ -5,10 +5,12 @@ import {
   isPlacedHold,
   type Priority,
   type RequirementLink,
+  type SplitCard,
 } from "../types";
 import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
 import { HoldControl } from "./HoldControl";
+import { SplitParts } from "./SplitParts";
 
 export interface BoardItem {
   key: string;
@@ -35,6 +37,8 @@ export interface BoardItem {
   shutdownSkip?: string;
   /** A stopped flow's stop class; "held" means it parked on a hold. */
   stopCls?: string;
+  /** A split parent's card: its parts and whether Start is offered. */
+  split?: SplitCard | null;
 }
 
 /**
@@ -48,6 +52,7 @@ export function isHeld(item: BoardItem): boolean {
     item.status === "merge_gate" ||
     item.status === "waiting_human" ||
     item.status === "ready_to_close" ||
+    item.status === "split" ||
     (item.status === "stopped" && item.stopCls !== "held");
   return heldBy.length > 0 && !onHuman;
 }
@@ -193,6 +198,7 @@ export function TicketCard({
       }}
     >
       {card}
+      {item.split ? <SplitParts repo={item.repo} card={item.split} /> : null}
       {badge}
       {ready ? <CloseEpic repo={item.repo} issue={item.issue} /> : null}
       {done ? null : (

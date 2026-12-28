@@ -35,6 +35,7 @@ const NEEDS_ME = new Set([
   "merge_gate",
   "stopped",
   "ready_to_close",
+  "split",
 ]);
 
 /** A held ticket is not waiting on the human: it waits on the hold, so it is not pinned or counted. */
@@ -53,6 +54,8 @@ function epicNumber(label: string): number | null {
 function buildItems(snap: Snapshot): BoardItem[] {
   const items: BoardItem[] = [];
   const running = new Set<string>();
+  // Split parents that got a card: their ticket rows are skipped so each parent has one card.
+  const splitParents = new Set<string>();
   // Links come from the ticket rows; a flow card borrows its ticket's.
   const links = (repo: string, issue: number) => {
     const rows = snap.tickets?.[repo] ?? [];
@@ -74,9 +77,40 @@ function buildItems(snap: Snapshot): BoardItem[] {
     for (const r of rows) {
       if (!isReadable(r)) continue;
       const rrepo = r.repo || repo;
+      // A split flow is finished: its parts carry the work. Its card is the split card, and a
+      // split flow with no card (no split, or a closed parent) hides nothing by itself.
+      if (r.split_into && r.split_into.length > 0) {
+        const split = r.split;
+        if (!split || split.closed) continue;
+        splitParents.add(`${rrepo}-${r.issue}`);
+        const parentRow = (snap.tickets?.[rrepo] ?? []).find(
+          (t) => t.issue === r.issue && t.state !== "removed",
+        );
+        items.push({
+          key: `${rrepo}/${r.name}`,
+          repo: rrepo,
+          issue: r.issue,
+          title: r.title,
+          epic: r.epic ?? null,
+          priority: toPriority(r.priority),
+          created: typeof r.created === "string" ? r.created : "",
+          status: split.can_start
+            ? "split"
+            : parentRow?.state === "ready_to_close"
+              ? "ready_to_close"
+              : null,
+          isEpic: split.started,
+          stage: "queued",
+          flow: r.name,
+          stale: false,
+          baseSecs: null,
+          split,
+          held: r.held_by ?? [],
+          ...links(rrepo, r.issue),
+        });
+        continue;
+      }
       running.add(`${rrepo}-${r.issue}`);
-      // A split flow is finished: its sub-tickets carry the work, so it is no card on the board.
-      if (r.split_into && r.split_into.length > 0) continue;
       items.push({
         // One issue can have several flow dirs (a redo, a relaunch): key on the flow name.
         key: `${rrepo}/${r.name}`,
@@ -93,13 +127,15 @@ function buildItems(snap: Snapshot): BoardItem[] {
         baseSecs: r.in_state_secs ?? 0,
         held: r.held_by ?? [],
         shutdownSkip: r.shutdown_skip,
-        stopCls: (r as { stop_cls?: string }).stop_cls,
+        stopCls: r.stop_cls,
         ...links(rrepo, r.issue),
       });
     }
   }
   for (const [repo, rows] of Object.entries(snap.tickets ?? {})) {
     for (const t of rows) {
+      // A split parent's card (above) stands for its ticket row.
+      if (splitParents.has(`${repo}-${t.issue}`)) continue;
       const ready = t.kind === "epic" && t.state === "ready_to_close";
       if (!ready && (t.state !== "queued" || running.has(`${repo}-${t.issue}`)))
         continue;
