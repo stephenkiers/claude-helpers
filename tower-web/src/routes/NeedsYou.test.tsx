@@ -1782,26 +1782,26 @@ describe("a ticket you sent for that comes back about your words", () => {
       } as Partial<Snapshot>),
     );
   };
-  const TOP = ["ticket-alpha-12", "ticket-alpha-1", "ticket-alpha-2"];
+  const SECOND = ["ticket-alpha-1", "ticket-alpha-12", "ticket-alpha-2"];
   const RANKED = ["ticket-alpha-1", "ticket-alpha-2", "ticket-alpha-12"];
 
   test.each(Object.entries(followed))(
-    "%s moves it to the top, whether or not it left the list",
+    "%s moves it to second, whether or not it left the list",
     (_, over) => {
       const back = entry({ cards: [card("q1-words-1", over)] });
       const left = render(step(entry(), "running"));
       left.rerender(step(null));
       left.rerender(step(back));
-      expect(rowOrder()).toEqual(TOP);
+      expect(rowOrder()).toEqual(SECOND);
       left.unmount();
 
       const stayed = render(step(entry(), "running"));
       stayed.rerender(step(back));
-      expect(rowOrder()).toEqual(TOP);
+      expect(rowOrder()).toEqual(SECOND);
     },
   );
 
-  test("a row you have typed in stays active when a returned ticket moves above it", async () => {
+  test("a row you have typed in stays active when a returned ticket moves up", async () => {
     const back = entry({
       cards: [card("q1-words-1", followed["a follow-up card"])],
     });
@@ -1814,12 +1814,12 @@ describe("a ticket you sent for that comes back about your words", () => {
       "half a thought",
     );
     rerender(step(back));
-    expect(rowOrder()).toEqual(TOP);
+    expect(rowOrder()).toEqual(SECOND);
     expect(expandedOf(1)).toBe("true");
     expect(expandedOf(12)).toBe("false");
   });
 
-  test("it still moves to the top when the old entry lingers past the settle time", () => {
+  test("it still moves to second when the old entry lingers past the settle time", () => {
     const { rerender } = render(step(entry(), "running"));
     // The command finished long ago and the old entry is still listed.
     const long = "2000-01-01T00:00:00Z";
@@ -1829,7 +1829,34 @@ describe("a ticket you sent for that comes back about your words", () => {
     rerender(step(entry(), "ok", long));
     rerender(step(null, "ok", long));
     rerender(step(back, "ok", long));
-    expect(rowOrder()).toEqual(TOP);
+    expect(rowOrder()).toEqual(SECOND);
+  });
+
+  test("it goes below the ticket being read when that one is not first", async () => {
+    const back = entry({
+      cards: [card("q1-words-1", followed["a follow-up card"])],
+    });
+    const { rerender } = render(step(entry(), "running"));
+    rerender(step(null));
+    await userEvent.click(rowToggle(screen.getByTestId("ticket-alpha-1")));
+    expect(expandedOf(2)).toBe("true");
+    rerender(step(back));
+    expect(rowOrder()).toEqual(RANKED);
+    expect(expandedOf(2)).toBe("true");
+  });
+
+  test("an unchanged ticket that was first comes back second", () => {
+    const list = [entry(), entry({ issue: 1 }), entry({ issue: 2 })];
+    const at = (status: string, finished_at: string | null) =>
+      ui(
+        snap(list, {
+          needs: { top: list, rest: {}, entries: list },
+          commands: { alpha: [record({ status, finished_at })] },
+        } as Partial<Snapshot>),
+      );
+    const { rerender } = render(at("running", null));
+    rerender(at("ok", "2000-01-01T00:00:00Z"));
+    expect(rowOrder()).toEqual(SECOND);
   });
 
   test("an ordinary new question brings it back at its ranked place", () => {
