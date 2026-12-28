@@ -113,6 +113,20 @@ to North Star Nick).
   Proposed; a shutdown record separate from holds, parking only between stages, a manual `flow3 startup`, resume by
   a live Tower, and no process is ever killed; tracks parking within a stage as a follow-up; amends ADR-0027 (Tower
   writes the shutdown record) and ADR-0029 (shutdown-parked `held` stops resume without a release)
+- [ADR-0031: flow3 suitability check — `not_fit` as a deliberate non-failure stop](0031-flow3-suitability-check.md) —
+  Status Proposed; a model check at flow start returns fit, not_fit, has_human_steps or unsure; `not_fit` is a
+  person-bucket stop (never healed, like `held` and `split`); human-only check cards apply only to the judged text
+  hash; declined tickets stay as rows until removed; `run-anyway` is bound to the judged text hash
+- [ADR-0032: flow3 human steps — errands a person does before the build or the merge](0032-flow3-human-steps.md) —
+  Status Proposed; a step is a real-world errand that is done only when the person brings back the result; blocked
+  is `waiting_human` with its own kind; results stay local and fenced; steps-only closes the issue and waits for
+  every step; edits never release a gate; only the person or a confirmed Claude session marks a step done, never a
+  model call; amends ADR-0031 (errand tickets offer steps, and the `has_human_steps` card is replaced)
+- [ADR-0033: flow3 human steps — when the panel is asked, and who may mark a step done](0033-flow3-human-steps-panel-and-confirmation.md) —
+  Status Proposed; refines ADR-0032: a checklist-only body is decided in code and always asks the panel, a listed
+  checklist asks it only when the check calls it an errand or cannot tell, and the answer holds for the ticket text
+  it was given for; only the person or a confirmed Claude session (`--confirmed`) may mark a step done, never a model
+  call; flow3 cannot verify the yes, and this is not a security boundary
 
 ## Format
 

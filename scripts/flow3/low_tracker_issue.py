@@ -23,11 +23,15 @@ from scripts.flow3.provider import Provider, ProviderError
 from scripts.workflow import repo_identity
 from scripts.workflow.fsutil import atomic_write_text, read_json_object
 
-__all__ = ["Added", "TrackerError", "add", "state_path"]
+__all__ = ["Added", "TrackerError", "TrackerMissing", "add", "state_path"]
 
 
 class TrackerError(Exception):
     """The tracker could not be updated for a reason other than a provider failure."""
+
+
+class TrackerMissing(TrackerError):
+    """The repo has no tracker issue and the caller did not allow creating one."""
 
 
 @dataclass(frozen=True)
@@ -58,8 +62,9 @@ def _record(path: Path, number: int) -> None:
     atomic_write_text(path, json.dumps({"number": number}, sort_keys=True) + "\n")
 
 
-def _resolve(provider: Provider, path: Path) -> Tuple[int, str]:
-    """The tracker's number and body: the recorded one, else one found by search, else a new one."""
+def _resolve(provider: Provider, path: Path, create: bool) -> Tuple[int, str]:
+    """The tracker's number and body: the recorded one, else one found by search, else a new one (TrackerMissing
+    when `create` is off)."""
     rec = read_json_object(path) or {}
     number = rec.get("number")
     if type(number) is int and number > 0:
@@ -73,14 +78,17 @@ def _resolve(provider: Provider, path: Path) -> Tuple[int, str]:
     if found is not None:
         _record(path, found.number)
         return found.number, found.body
+    if not create:
+        raise TrackerMissing("the repo has no low-severity tracker issue")
     body = low_tracker.new_body()
     number = provider.create_issue(low_tracker.TRACKER_TITLE, body)
     _record(path, number)
     return number, body
 
 
-def add(provider: Provider, repo_root: Path, lines: List[str]) -> Added:
-    """Add the entry lines (low_tracker.entry_line) to the repo's tracker; a key already there is not added again."""
+def add(provider: Provider, repo_root: Path, lines: List[str], create: bool = True) -> Added:
+    """Add the entry lines (low_tracker.entry_line) to the repo's tracker; a key already there is not added again.
+    With `create` off a missing tracker raises TrackerMissing and nothing is written (#1290)."""
     path = state_path(repo_root)
     if path is None:
         raise TrackerError("the repo has no origin, so it has no tracker record")
@@ -88,7 +96,7 @@ def add(provider: Provider, repo_root: Path, lines: List[str]) -> Added:
     for ln in lines:
         want |= low_tracker.keys_in(ln)
     with _locked(path.with_name(path.name[:-len(".json")] + ".lock")):
-        number, body = _resolve(provider, path)
+        number, body = _resolve(provider, path, create)
         for attempt in range(2):
             if attempt:
                 body = provider.get_issue(number).body

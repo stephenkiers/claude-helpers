@@ -1,0 +1,14 @@
+[
+  {"text": "Add a --json flag to the status command", "verdict": "fit", "ticket_kind": "build", "steps": 0},
+  {"text": "Fix the crash when the config file is empty", "verdict": "fit", "ticket_kind": "build", "steps": 0},
+  {"text": "Try running tests on a RAM disk and see if it is faster", "verdict": "not_fit", "ticket_kind": "experiment", "steps": 0},
+  {"text": "Find out why checks are slow on Mondays", "verdict": "not_fit", "ticket_kind": "investigation", "steps": 0},
+  {"text": "Walk to the store and buy a USB cable", "verdict": "not_fit", "ticket_kind": "human_action", "steps": 0},
+  {"text": "Create an API key in the vendor dashboard, then wire it into the client", "verdict": "has_human_steps", "ticket_kind": "mixed", "steps": 1},
+  {"text": "Add a script that runs the RAM disk benchmark", "verdict": "fit", "ticket_kind": "build", "steps": 0},
+  {"text": "Write an ADR recording which queue design we chose", "verdict": "fit", "ticket_kind": "build", "steps": 0},
+  {"text": "Make it better", "verdict": "unsure", "ticket_kind": null, "steps": 0},
+  {"text": "Find out why the build is slow and fix it", "verdict": "fit", "ticket_kind": "build", "steps": 0},
+  {"text": "Update the README install section\n\nThe install steps still mention the old Python version. Change the docs to say Python 3.11 and fix the broken link to the setup guide.", "verdict": "fit", "ticket_kind": "build", "steps": 0},
+  {"text": "Login fails with a 500 error after password reset\n\nSteps: reset the password, then log in with the new one. The server returns 500. Expected: the login succeeds.", "verdict": "fit", "ticket_kind": "build", "steps": 0}
+]

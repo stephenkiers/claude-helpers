@@ -378,6 +378,15 @@ test("an arrow key picks and focuses the next swatch, and aria-checked follows t
   await show(
     snap({ repo_meta: { alpha: { color: "red", issue_url_base: null } } }),
   );
+  let release: (v: unknown) => void = () => {};
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (String(url) === "/api/snapshot") return reply(current);
+    if (init?.method === "POST") return held;
+    return reply({});
+  });
   const alphaPicker = screen.getByRole("radiogroup", {
     name: /Colour for alpha/i,
   });
@@ -391,11 +400,21 @@ test("an arrow key picks and focuses the next swatch, and aria-checked follows t
   await waitFor(() => {
     expect(orange).toHaveFocus();
   });
+  // The POST is held open: the picker shows the pending orange, and the server's red still has the check mark.
   expect(orange).toHaveAttribute("aria-checked", "true");
   expect(red).toHaveAttribute("aria-checked", "false");
-  // R6: the check mark stays on the server's colour until the snapshot changes.
   expect(red).toHaveTextContent("✓");
-  expect(orange).not.toHaveTextContent("✓");
+  // Let the server store the pick, then release the POST.
+  current = snap({
+    repo_meta: { alpha: { color: "orange", issue_url_base: null } },
+  });
+  release(reply({}));
+  await waitFor(() => {
+    expect(orange).toHaveTextContent("✓");
+  });
+  expect(orange).toHaveAttribute("aria-checked", "true");
+  expect(red).toHaveAttribute("aria-checked", "false");
+  expect(red).not.toHaveTextContent("✓");
 });
 
 test("a second pick while a colour POST is in flight sends nothing", async () => {
@@ -439,5 +458,29 @@ test("Remove is only enabled for an idle repo and posts after a confirm", async 
   };
   fireEvent.click(button("Confirm removing beta"));
   await screen.findByText("Removed beta. Its files are in /x/_removed/beta");
+  expect(posts("/api/repo/remove")).toEqual([{ repo: "beta" }]);
+});
+
+test("the removed message still shows when the snapshot refetched after removal drops the repo", async () => {
+  await show(snap());
+  const withoutBeta = snap({ repos: ["alpha"] });
+  // The server moves the files aside and the next snapshot no longer lists beta,
+  // so the beta Card unmounts before the POST's promise settles.
+  fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (String(url) === "/api/snapshot") return reply(current);
+    if (init?.method === "POST" && String(url) === "/api/repo/remove") {
+      current = withoutBeta;
+      return reply({ ok: true, moved_to: "/x/_removed/beta" });
+    }
+    if (init?.method === "POST")
+      return reply(postResult.body, postResult.status);
+    return reply({});
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Remove beta" }));
+  fireEvent.click(
+    screen.getByRole("button", { name: "Confirm removing beta" }),
+  );
+  await screen.findByText("Removed beta. Its files are in /x/_removed/beta");
+  expect(screen.queryByTestId("orchestrator-card-beta")).toBeNull();
   expect(posts("/api/repo/remove")).toEqual([{ repo: "beta" }]);
 });

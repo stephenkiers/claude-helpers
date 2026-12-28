@@ -1,16 +1,12 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import {
-  ApiError,
-  getCheckLimits,
-  getCheckQueue,
-  getCommand,
-  moveCheck,
-  setCheckLimit,
-} from "../api";
+import { ApiError, getCommand, moveCheck, setCheckLimit } from "../api";
+import { flowUrl } from "../links";
+import { qk, useCheckLimits, useCheckQueue } from "../queries";
 import { formatDuration } from "../time";
 import type { CheckLimit, CommandRecord, LineupTicket, MoveTo } from "../types";
 import { COMMAND_POLL_MS, isTerminal } from "../useCommand";
+import { TicketTitle } from "./TicketTitle";
 
 const SOURCE_TEXT: Record<string, string> = {
   env: "environment variable",
@@ -19,27 +15,6 @@ const SOURCE_TEXT: Record<string, string> = {
   default: "default",
   override: "override",
 };
-
-function isLimit(x: unknown): x is CheckLimit {
-  if (!x || typeof x !== "object") return false;
-  const o = x as Record<string, unknown>;
-  return (
-    typeof o.repo === "string" &&
-    typeof o.value === "number" &&
-    typeof o.source === "string" &&
-    typeof o.editable === "boolean" &&
-    typeof o.min === "number" &&
-    typeof o.max === "number"
-  );
-}
-
-export function useCheckLimits() {
-  return useQuery({
-    queryKey: ["check-limits"],
-    queryFn: async () => (await getCheckLimits()).filter(isLimit),
-    refetchInterval: 5000,
-  });
-}
 
 /** Poll one command until it settles (or about two minutes pass); null when it never settled. */
 async function follow(repo: string, id: string): Promise<CommandRecord | null> {
@@ -63,15 +38,6 @@ function outcomeText(rec: CommandRecord | null): string | null {
   if (rec.status === "ok") return null;
   if (rec.status === "dry_run") return "Dry run: recorded, not applied";
   return rec.detail || `Command ${rec.status}`;
-}
-
-/** One shared query: the panel and every open flow drawer read the same cached answer. */
-export function useCheckQueue() {
-  return useQuery({
-    queryKey: ["check-queue"],
-    queryFn: getCheckQueue,
-    refetchInterval: 5000,
-  });
 }
 
 function basename(path: string | null): string {
@@ -185,7 +151,7 @@ function MoveControls({ t, all }: { t: LineupTicket; all: LineupTicket[] }) {
       setMessage(errMsg(err));
     } finally {
       setBusy(false);
-      void qc.invalidateQueries({ queryKey: ["check-queue"] });
+      void qc.invalidateQueries({ queryKey: qk.checkQueue });
     }
   }
 
@@ -273,7 +239,7 @@ function LimitControl({ limit }: { limit: CheckLimit }) {
       setMessage(errMsg(err));
     } finally {
       setBusy(false);
-      void qc.invalidateQueries({ queryKey: ["check-limits"] });
+      void qc.invalidateQueries({ queryKey: qk.checkLimits });
     }
   }
 
@@ -413,13 +379,13 @@ export function CheckLineup({
                   {t.state === "running" ? "running" : `#${t.position}`}
                 </span>
                 {t.flow ? (
-                  <a
-                    className="text-blue-700 underline"
-                    href={`/flow/${encodeURIComponent(t.flow.repo)}/${encodeURIComponent(t.flow.name)}`}
-                  >
-                    {t.flow.issue !== null ? `#${t.flow.issue}` : t.flow.name}
-                    {t.flow.title ? ` ${t.flow.title}` : ""}
-                  </a>
+                  <TicketTitle
+                    variant="lineup"
+                    issue={t.flow.issue}
+                    name={t.flow.name}
+                    title={t.flow.title}
+                    href={flowUrl(t.flow.repo, t.flow.name)}
+                  />
                 ) : (
                   <span>
                     {t.label || "check"}{" "}

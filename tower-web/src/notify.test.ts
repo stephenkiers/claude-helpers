@@ -138,6 +138,7 @@ test("allNeeds takes priority from the ticket, then the flow row", () => {
         requires: [],
         required_by: [],
         related: [],
+        waits_on_steps: [],
         epic: null,
         added: "",
         state: "launched",

@@ -7,9 +7,12 @@ CALLER_PWD="$PWD"
 
 # Usage: ./install.sh [--with-zsh-keybindings] [--with-telemetry] [--check] [--from-worktree]
 #                     [--profile PATH] [--create-profile PATH] [--profile-remote] [--skip-profile]
+#   Every install run also writes an empty .metadata_never_index into each <repos-root>/*/worktrees
+#   folder that lacks one, so Spotlight skips worktrees. A failed write makes install exit 1.
 #   --check                  Read-only drift report: repo files not linked into ~/.claude, wrong or
-#                            stale links, and profile-* drift (flow3 profile check). Exit 0 = no
-#                            drift, 1 = drift. Changes nothing and makes no network calls.
+#                            stale links, worktrees/ folders without the Spotlight marker
+#                            (missing-marker:), and profile-* drift (flow3 profile check). Exit 0 =
+#                            no drift, 1 = drift. Changes nothing and makes no network calls.
 #   --with-zsh-keybindings   Also add Option+Arrow word jumping to ~/.zshrc (opt-in).
 #   --with-telemetry         Register telemetry hooks in ~/.claude/settings.json (opt-in).
 #   --from-worktree          Allow installing from a linked git worktree (refused by default).
@@ -202,6 +205,21 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
             done < <(find "$target_dir" -type l)
         fi
     done
+    # worktrees/ folders without the Spotlight marker (ADR-0010): read-only, prints missing-marker: lines.
+    # A checkout without the helper is skipped, never drift.
+    if command -v python3 >/dev/null 2>&1 && [ -f "$REPO_DIR/scripts/workflow/spotlight.py" ]; then
+        SPOT_RC=0
+        SPOT_OUT=$(cd "$REPO_DIR" && python3 -m scripts.workflow.spotlight check) || SPOT_RC=$?
+        [ -z "$SPOT_OUT" ] || printf '%s\n' "$SPOT_OUT"
+        if [ "$SPOT_RC" -ne 0 ]; then
+            drift=1
+            # Exit 1 with no missing-marker: line means the helper itself could not run or list.
+            case "$SPOT_OUT" in
+                *missing-marker:*) ;;
+                *) echo "spotlight-check-failed: could not list worktrees/ folders (see the error above)" ;;
+            esac
+        fi
+    fi
     # Profile repo drift (flow3 #700): read-only, no network. Lines start profile-*.
     # With no profile_repo: recorded in preferences.yaml there is nothing to check, so add no lines
     # and do not run python at all (the module may not be present in every checkout).
@@ -331,6 +349,17 @@ done
 if [ ! -e "$CLAUDE_DIR/preferences.yaml" ]; then
     cp "$REPO_DIR/prompts/preferences.yaml.template" "$CLAUDE_DIR/preferences.yaml"
     echo "Created $CLAUDE_DIR/preferences.yaml from template"
+fi
+
+# Keep Spotlight out of every worktrees/ folder under the repos root (ADR-0010). Runs after the
+# preferences bootstrap because repos_root: is read from there. A failed write is reported and install
+# continues, but the script exits 1 at the end.
+MARKER_FAILED=0
+if [ -f "$REPO_DIR/scripts/workflow/spotlight.py" ]; then
+    if ! (cd "$REPO_DIR" && python3 -m scripts.workflow.spotlight ensure); then
+        echo "Error: could not write the Spotlight marker in every worktrees/ folder (see above)." >&2
+        MARKER_FAILED=1
+    fi
 fi
 
 # Profile repo (flow3 #700). Runs after the preferences bootstrap so profile_repo: can be recorded.
@@ -535,7 +564,12 @@ echo "Claude helpers installed!"
 echo ""
 echo "Verify with: ls -la ~/.claude/commands/ ~/.claude/reviewers/ ~/.claude/prompts/ ~/.claude/agents/ ~/.claude/scripts/"
 
+if [ "$MARKER_FAILED" -eq 1 ]; then
+    echo "Install finished, but the Spotlight marker step failed (see the error above)." >&2
+fi
 if [ "$PROFILE_FAILED" -eq 1 ]; then
     echo "Install finished, but the profile repo step failed (see the error above)." >&2
+fi
+if [ "$MARKER_FAILED" -eq 1 ] || [ "$PROFILE_FAILED" -eq 1 ]; then
     exit 1
 fi

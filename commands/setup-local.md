@@ -22,6 +22,9 @@ Runs `./install.sh` from the repo root, which:
 - Prunes stale symlinks that point into this repo (dangling links or non-regular-file targets).
 - Creates `~/.claude/preferences.yaml` from `prompts/preferences.yaml.template` if missing
   (never overwrites an existing file).
+- Writes an empty `.metadata_never_index` into every `<repos-root>/*/worktrees/` folder that lacks one,
+  so Spotlight skips worktrees (ADR-0010). An existing marker is left untouched. If one cannot be
+  written, install names the folder, finishes the rest, and exits 1.
 - Symlinks `prompts/style-guide.json` (the shipped default) into `~/.claude/prompts/style-guide.json`
   like any other file under `prompts/`; note that `~/.claude/style-guide.json` (the personal style
   guide) is never auto-created from a template (unlike preferences.yaml), only via `/generate-style-guide`
@@ -160,7 +163,9 @@ When the argument is `--check`, run `./install.sh --check` from the repo root in
 and report its output verbatim. It creates, removes and moves nothing, makes no network calls, and it
 runs from a linked worktree too (the linked-worktree refusal in step 2 does not apply to `--check`). Lines: `unlinked:` (repo file
 with no link in `~/.claude`), `wrong-link:` (link points elsewhere), `stale:` (link into this repo
-whose target is gone), `not-ours:` (a real user file in the way; informational). Profile lines:
+whose target is gone), `not-ours:` (a real user file in the way; informational), `missing-marker:` (a
+`worktrees/` folder under the repos root has no `.metadata_never_index`; this can be any repo, so exit 1
+does not always mean link drift here). Profile lines:
 `profile-missing:` (the configured profile is unusable: unparseable preferences, a missing path, not a git
 work tree, or a missing, unreadable or newer VERSION; or a planned link is absent),
 `profile-wrong-link:` (a profile link points somewhere else), `profile-dangling:` (a profile link whose

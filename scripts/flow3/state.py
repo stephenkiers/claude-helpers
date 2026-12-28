@@ -22,7 +22,7 @@ import time
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional
 
 from scripts.flow3 import awake, tickets
 from scripts.flow3.paths import flow_home, repo_dir
@@ -164,8 +164,12 @@ class FlowDir:
     # -- construction and lookup ------------------------------------------------------------
 
     @classmethod
-    def create(cls, repo: str, issue: int, title: str, repo_root: Path) -> "FlowDir":
+    def create(cls, repo: str, issue: int, title: str, repo_root: Path,
+               data: Optional[Mapping[str, Any]] = None) -> "FlowDir":
         """Make a new flow directory. Raises FileExistsError when the issue already has one.
+
+        `data` (optional) is the initial stage data, written in the same atomic state.json write as the flow, so
+        a flow never exists without it. Without it the flow starts with no stage data.
 
         Raises RuntimeError when the create lock is not acquired within CREATE_LOCK_WAIT_SECS (another
         start for this issue is in progress); nothing is created.
@@ -219,7 +223,7 @@ class FlowDir:
                     "base": "",
                     "pr": None,
                     "flow": dataclasses.asdict(FlowState()),
-                    "data": {},
+                    "data": dict(data or {}),
                     "directions": [],
                     "protected": [],
                     "created": _now_iso(),
@@ -286,12 +290,13 @@ class FlowDir:
         """The whole state.json document."""
         return self._read()
 
-    def update(self, fn: Callable[[Dict[str, Any]], None]) -> Dict[str, Any]:
-        """Under the flow lock: load state.json, apply fn to it in place, save atomically. Returns it."""
+    def update(self, fn: Callable[[Dict[str, Any]], None], *, mode: Optional[int] = None) -> Dict[str, Any]:
+        """Under the flow lock: load state.json, apply fn to it in place, save atomically. Returns it.
+        With mode, the file is written with exactly those permission bits (0o600 keeps a result private)."""
         with self._locked():
             doc = self._read()
             fn(doc)
-            atomic_write_text(self.path / "state.json", json.dumps(doc, indent=2, sort_keys=True) + "\n")
+            atomic_write_text(self.path / "state.json", json.dumps(doc, indent=2, sort_keys=True) + "\n", mode=mode)
             return doc
 
     def get(self, key: str, default: Any = None) -> Any:
