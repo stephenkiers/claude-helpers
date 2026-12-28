@@ -85,6 +85,43 @@ test("T18: each card offers Custom… and saves a hex for its own repo", async (
   expect(posts).toHaveLength(2);
 });
 
+test("T18: while another card action is held, the picker sends no colour POST", async () => {
+  const { alpha, posts, answer } = await show();
+
+  // Set a custom colour on alpha and let it finish, so the card is idle again.
+  await saveHex(alpha, "alpha", "#123456");
+  await waitFor(() => expect(posts).toHaveLength(1));
+  answer(200, {});
+  const hide = screen.getByRole("button", { name: "Hide alpha" });
+  await waitFor(() => expect(hide).toBeEnabled());
+
+  // Hold a Hide POST in flight, then try every colour path.
+  await userEvent.click(hide);
+  await waitFor(() => expect(posts).toHaveLength(2));
+  await waitFor(() =>
+    expect(
+      within(alpha).getByRole("button", { name: "No colour" }),
+    ).toBeDisabled(),
+  );
+  expect(within(alpha).getByRole("button", { name: "Apply" })).toBeDisabled();
+
+  const input = within(alpha).getByRole("textbox", {
+    name: "Hex colour for alpha",
+  });
+  await userEvent.clear(input);
+  await userEvent.type(input, "#654321{Enter}");
+  await userEvent.click(within(alpha).getByRole("radio", { name: "red" }));
+  await userEvent.click(
+    within(alpha).getByRole("button", { name: "No colour" }),
+  );
+
+  // Only the held Hide POST was sent; no colour POST went out.
+  expect(posts).toHaveLength(2);
+  expect(posts.filter((p) => "color" in (p as object))).toHaveLength(1);
+
+  answer(200, {});
+});
+
 test("T18: a held colour save disables only that card, and its failure shows one alert there", async () => {
   const { alpha, posts, answer } = await show();
   const hide = screen.getByRole("button", { name: "Hide alpha" });
