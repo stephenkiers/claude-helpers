@@ -172,6 +172,8 @@ def close_as(flow: Any, key: str, issue: Optional[int], records: Optional[Doc] =
             kind: Any = "likely" if filed and filed.get("matched") == "likely" else True
             item.update(status="done", issue=issue, matched=kind)
             if filed:
+                for k in ("duplicates", "queue", "queue_error"):  # an error from an earlier failed try is not this one's
+                    item.pop(k, None)
                 item.update({k: filed[k] for k in ("duplicates", "queue", "queue_error") if filed.get(k) is not None})
             _write_back(flow, item, records)
             _alert(flow, item, _how(kind))

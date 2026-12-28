@@ -167,4 +167,20 @@ h.test_result("r0-41: the same title in another file is not an exact match of a 
 h.test_result("r0-41: the same finding (same file and title) is still found as exact",
               (same.issue, same.how) == (50, "exact"), repr(same))
 
+# r1-2: an item that failed to queue earlier, then settled by a card whose queueing worked, is not "not queued"
+stale = add("stale-qe")
+signoff._put(flow, dict(item(stale), status="failed", issue=88, queue_error="registry busy"))
+pending_rec = add_rec("stale-qe")
+filed_rec = {"issue": 88, "matched": True, "queue": {"timing": "now", "state": "queued", "requires": [], "message": ""}}
+records = {"filed": {"stale-qe": pending_rec}}
+signoff.close_as(flow, "key-stale-qe", 88, records, filed_rec)
+row = item(stale)
+text = signoff.status_text(row)
+h.test_result("r1-2: a settled item drops the stale queue_error of an earlier failed try",
+              row["status"] == "done" and "queue_error" not in row and row.get("queue") == filed_rec["queue"]
+              and "not queued" not in text, repr((row, text)))
+h.test_result("r1-2: the pending record gets the new queue and no queue_error",
+              "queue_error" not in pending_rec and pending_rec.get("queue") == filed_rec["queue"],
+              repr(pending_rec))
+
 h.summarize_and_exit()
