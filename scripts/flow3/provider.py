@@ -81,6 +81,71 @@ class PullRequest:
     state: str  # "open" | "merged" | "closed"
 
 
+# What closed an issue: a pull request ('pr'), a commit ('commit'), or nothing that can be identified ('unknown').
+CloseOutcome = Literal["closed", "already_closed", "merged"]
+ClosureKind = Literal["pr", "commit", "unknown"]
+_CLOSURE_KINDS = ("pr", "commit", "unknown")
+_FULL_SHA = re.compile(r"[0-9a-f]{7,64}")
+
+
+def _is_int(value: Any) -> bool:
+    return type(value) is int
+
+
+@dataclass(frozen=True)
+class IssueClosure:
+    """The closer of one closed issue. `pr` is set for kind 'pr'; `sha` for kind 'commit' (with `via_pr`
+    when the commit came in through a pull request); all three are None for kind 'unknown'."""
+    issue: int
+    kind: ClosureKind
+    pr: Optional[int] = None
+    sha: Optional[str] = None
+    via_pr: Optional[int] = None
+
+    def __post_init__(self) -> None:
+        if not _is_int(self.issue) or self.issue < 1:
+            raise ValueError("issue closure: issue must be a positive int, got %r" % (self.issue,))
+        if self.kind not in _CLOSURE_KINDS:
+            raise ValueError("issue closure: kind must be one of %s, got %r" % (_CLOSURE_KINDS, self.kind))
+        if self.via_pr is not None and (not _is_int(self.via_pr) or self.via_pr < 1):
+            raise ValueError("issue closure: via_pr must be a positive int, got %r" % (self.via_pr,))
+        if self.kind == "pr":
+            if not _is_int(self.pr) or self.pr < 1:
+                raise ValueError("issue closure: a 'pr' closure needs a positive pr")
+            if self.sha is not None or self.via_pr is not None:
+                raise ValueError("issue closure: a 'pr' closure takes no sha or via_pr")
+        elif self.kind == "commit":
+            if not isinstance(self.sha, str) or not _FULL_SHA.fullmatch(self.sha):
+                raise ValueError("issue closure: a 'commit' closure needs a hex sha of 7 to 64 digits")
+            if self.pr is not None:
+                raise ValueError("issue closure: a 'commit' closure takes no pr")
+        else:
+            if self.pr is not None or self.sha is not None or self.via_pr is not None:
+                raise ValueError("issue closure: an 'unknown' closure has no pr, sha or via_pr")
+
+    def to_json(self) -> Dict[str, Any]:
+        return {"version": 1, "issue": self.issue, "kind": self.kind, "pr": self.pr, "sha": self.sha,
+                "via_pr": self.via_pr}
+
+    @classmethod
+    def from_json(cls, obj: Any) -> "IssueClosure":
+        """Read a closure written by to_json. ValueError on anything malformed."""
+        if not isinstance(obj, dict) or obj.get("version") != 1 or type(obj.get("version")) is not int:
+            raise ValueError("issue closure: expected an object with version 1")
+        issue, kind, pr, sha, via_pr = (obj.get(k) for k in ("issue", "kind", "pr", "sha", "via_pr"))
+        if not _is_int(issue):
+            raise ValueError("issue closure: issue must be an int")
+        if not isinstance(kind, str):
+            raise ValueError("issue closure: kind must be a string")
+        if pr is not None and not _is_int(pr):
+            raise ValueError("issue closure: pr must be null or an int")
+        if via_pr is not None and not _is_int(via_pr):
+            raise ValueError("issue closure: via_pr must be null or an int")
+        if sha is not None and not isinstance(sha, str):
+            raise ValueError("issue closure: sha must be null or a string")
+        return cls(issue=issue, kind=kind, pr=pr, sha=sha, via_pr=via_pr)  # type: ignore[arg-type]
+
+
 @dataclass(frozen=True)
 class OpenItem:
     number: int
@@ -212,6 +277,23 @@ class Provider:
 
     def blocked_by(self, number: int) -> List[int]:
         """The issue's native blocked-by links (same repo only). Raises ProviderError when the lookup fails."""
+        raise NotImplementedError
+
+    def issue_closures(self, numbers: Sequence[int]) -> Dict[int, Optional[IssueClosure]]:
+        """One lookup for the given issues. A value of None means the issue is open; a closed issue always maps
+        to an IssueClosure (kind 'unknown' when the closer cannot be identified). A number it cannot find is
+        left out. Raises ProviderError when the lookup fails; a failure is never an empty result."""
+        raise NotImplementedError
+
+    def record_closure(self, closure: IssueClosure) -> bool:
+        """Record the closer of a closed issue. A closer is written once and never overwritten.
+        Returns True when this call wrote it, False when one was already there."""
+        raise NotImplementedError
+
+    def close_pr(self, number: int) -> CloseOutcome:
+        """Close the pull request. It never closes a merged PR: 'merged' is returned for one. 'closed' means the
+        PR is closed now; GitHub may return 'closed' for a PR that was already closed. 'already_closed' is
+        returned when the PR was closed before this call and the provider can tell."""
         raise NotImplementedError
 
 
