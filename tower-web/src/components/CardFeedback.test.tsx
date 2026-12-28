@@ -128,6 +128,34 @@ test("This card isn't helping posts one line with the card snapshot", async () =
   ).toBe("tok");
 });
 
+test("a note on a human-steps card is filed under human_steps, not stop", async () => {
+  render(
+    ui([
+      entry({
+        kind: "your_steps",
+        status: "human_steps",
+        issue: 21,
+        cls: null,
+        reason: null,
+      }),
+    ]),
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "This card isn't helping" }),
+  );
+  await userEvent.type(
+    screen.getByLabelText("What would have helped?"),
+    "Steps were unclear",
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Save note" }));
+  await waitFor(() => expect(feedbackPosts()).toHaveLength(1));
+  expect(feedbackPosts()[0]).toMatchObject({
+    repo: "alpha",
+    issue: 21,
+    kind: "human_steps",
+  });
+});
+
 test("a question card offers feedback too, and Cancel posts nothing", async () => {
   render(ui([entry({ kind: "decision", cls: null, reason: null, issue: 9 })]));
   await userEvent.click(

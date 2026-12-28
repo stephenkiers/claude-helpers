@@ -14,9 +14,10 @@ from typing import Any, Literal, Mapping, Optional, TypedDict
 
 from scripts.flow3.tickets import plain_requires, priority_origins, read_priority
 
+from .needs import NeedsYouKind
+
 
 TicketState = Literal["not_started", "running", "done", "ready_to_close"]
-NeedsYouKind = Literal["decision", "problem", "merge", "information", "your_steps"]
 
 
 class PriorityReason(TypedDict):

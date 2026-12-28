@@ -1,6 +1,16 @@
 import { useState } from "react";
 import { postCardFeedback } from "../api";
-import type { NeedsEntry } from "../types";
+import type { FeedbackKind, NeedsEntry, NeedsStatus } from "../types";
+
+/** The card's real type, so a note is filed under what the card is (never a catch-all "stop"). */
+const FEEDBACK_KIND: Record<NeedsStatus, FeedbackKind> = {
+  waiting_human: "question",
+  merge_gate: "merge_gate",
+  stopped: "stop",
+  launch_failed: "launch_failed",
+  ready_to_close: "ready_to_close",
+  human_steps: "human_steps",
+};
 
 /**
  * "This card isn't helping" (#1395): one line of free text, kept with a snapshot of the card in a local
@@ -39,11 +49,7 @@ export function CardFeedback(props: { entry: NeedsEntry; disabled?: boolean }) {
       await postCardFeedback(
         entry.repo,
         entry.issue,
-        entry.kind === "merge"
-          ? "merge_gate"
-          : entry.kind === "decision"
-            ? "question"
-            : "stop",
+        FEEDBACK_KIND[entry.status],
         text.trim(),
         entry,
       );

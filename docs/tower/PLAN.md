@@ -142,8 +142,9 @@ and the Board card.
 assigned to each repo and the issue_url_base (the GitHub issues URL prefix, derived from flow.yaml in the config home).
 Needs has a top list (capped at 3), a rest count per repo, and entries (every waiting ticket, sorted). Every entry
 comes from one definition in `scripts/tower/needs.py`, which the tickets' `needs_you` flags, the Board, the Needs you
-page, the tab count and the macOS alert all use. Each entry has a `kind` (`decision`, `merge`, `problem` or
-`information`) and a `status` (`waiting_human`, `merge_gate`, `stopped`, `launch_failed` or `ready_to_close`). Card and option
+page, the tab count and the macOS alert all use. Each entry has a `kind` (`decision`, `merge`, `problem`,
+`information` or `your_steps`) and a `status` (`waiting_human`, `merge_gate`, `stopped`, `launch_failed`,
+`ready_to_close` or `human_steps`). Card and option
 shapes the app reads are assumed, all optional and rendered defensively: `Expert.criticisms` (`[{option, problem}]`,
 the opposers of an option) and `Expert.stance`, from lane A's `questions.py`; card-level `impact` (#676); option
 `impact` (#639); option `affects` (`[{issue, how}]`, #679). Re-check these when #676, #639 and #679 merge.

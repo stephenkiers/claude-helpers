@@ -475,7 +475,8 @@ class TowerApp:
         # Ticket read model (readmodel.ticket_read_model): the fields each ticket row carries for the board and the
         # Needs you page (registry_state, ticket_state, needs_you, held, blocked, blocking, priority_reason, ...).
         # needs.waiting_items is the one definition of what waits on the human (statuses waiting_human, merge_gate,
-        # stopped, launch_failed, ready_to_close; kinds decision, merge, problem, information). Each repo's model is
+        # stopped, launch_failed, ready_to_close, human_steps; kinds decision, merge, problem, information, your_steps).
+        # Each repo's model is
         # computed whole from the same healed snapshot needs.queue reads (one rule, one input), and only then copied
         # onto its rows; a failing repo keeps today's keys. Hidden repos (`view`) still get values.
         for repo in repos:
@@ -878,8 +879,10 @@ class TowerApp:
         issue, kind = data.get("issue"), data.get("kind")
         if type(issue) is not int or issue <= 0:
             raise ApiError(400, "issue must be a positive integer")
-        if kind not in ("question", "merge_gate", "stop"):
-            raise ApiError(400, "kind must be question, merge_gate or stop")
+        # question, merge_gate and stop are the older names, kept so saved notes read the same. The other three are the
+        # card's real type (the client sends it as its entry status), so they are never filed as a stop.
+        if kind not in ("question", "merge_gate", "stop", "human_steps", "launch_failed", "ready_to_close"):
+            raise ApiError(400, "kind must be question, merge_gate, stop, human_steps, launch_failed or ready_to_close")
         try:
             feedback.append(repo, issue, kind, data.get("text"), data.get("entry"), home=self.home)
         except ValueError as exc:

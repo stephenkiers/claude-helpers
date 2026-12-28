@@ -847,8 +847,9 @@ class Orchestrator:
     def _lookup_states(self, rows: list[dict[str, Any]], flows: list[dict[str, Any]],
                        now: datetime) -> dict[int, str]:
         """One batched issue-state lookup for the requirements of live tickets no done flow meets, the epics,
-        and the issue of every flow that waits on the human (stopped, waiting or at the merge gate), so Needs
-        you can set finished work aside without a GitHub call of its own (#1394).
+        the issue of every flow that waits on the human (stopped, waiting or at the merge gate), and the issue of
+        every ticket in launch_failed, so Needs you can set finished work aside without a GitHub call of its own
+        (#1394). A failed launch whose issue is closed is finished work, not a launch to requeue.
 
         No call when there are none. A raised lookup is logged and returns cached result briefly (back off,
         do not demote). The result, or the error, is saved for the server when it differs from what is saved.
@@ -860,8 +861,8 @@ class Orchestrator:
                 continue
             wanted.update(n for n in tk.get("requires") or []
                           if isinstance(n, int) and not isinstance(n, bool) and n not in merged)
-            if tk.get("kind") == "epic":
-                wanted.add(tk["issue"])  # an epic closed elsewhere is done
+            if tk.get("kind") == "epic" or tk.get("state") == "launch_failed":
+                wanted.add(tk["issue"])  # an epic closed elsewhere is done; a failed launch closed elsewhere is too
         wanted.update(f["issue"] for f in flows if f.get("status") in WAITING_STATUSES
                       and isinstance(f.get("issue"), int) and not isinstance(f.get("issue"), bool))
         states: dict[int, str] = {}

@@ -198,6 +198,12 @@ for label, bad_body in [("an unknown repo", dict(ok_body, repo="nope")),
     h.test_result("%s is a 400 and writes nothing" % label,
                   s == 400 and len(feedback.feedback_path(TOWER).read_text().splitlines()) == 1)
 
+for real_kind in ("human_steps", "launch_failed", "ready_to_close"):
+    s, _ = post(dict(ok_body, kind=real_kind))
+    saved_kinds = [json.loads(x)["kind"] for x in feedback.feedback_path(TOWER).read_text().splitlines()]
+    h.test_result("a note on a %s card is saved under that kind" % real_kind,
+                  s == 200 and saved_kinds[-1] == real_kind)
+
 # --- the CLI --------------------------------------------------------------------------------------------
 buf = io.StringIO()
 rc = tower_cli.main(["feedback"], stdout=buf)

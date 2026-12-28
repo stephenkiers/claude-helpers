@@ -782,7 +782,7 @@ flow waiting on steps or at `merge_gate`, with or without steps, at most once pe
 Server (`scripts/tower/server.py`): `GET /api/step-prompt?repo=<repo>&issue=<n>&step=<id>` returns `{"prompt": string}`,
 with the same token check as the other `/api` reads.
 
-Web (`tower-web/src/types.ts`, `tower-web/src/components/HumanSteps.tsx`): `NeedsEntry.kind` accepts `human_steps`;
+Web (`tower-web/src/types.ts`, `tower-web/src/components/HumanSteps.tsx`): a human-steps entry has `kind: your_steps` and `status: human_steps`;
 `NeedsEntry.steps?: HumanStepsView | null`; `HumanSteps(props: {repo, issue, view})`.
 
 ## Stages

@@ -38,15 +38,16 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Literal, Optional
 
 from scripts.flow3 import score, stop_copy
 from scripts.flow3.tickets import plain_requires
 
-from .readmodel import NeedsYouKind
 from .tickets import PRIORITY_DEFAULT, effective_priorities, epic_labels, read_priority
 from .util import parse_iso
 
+# The needs-you kinds: the one closed vocabulary (readmodel.py and the web client read it from here).
+NeedsYouKind = Literal["decision", "problem", "merge", "information", "your_steps"]
 # status -> (needs-you kind, score kind). Looked up with [], so an unknown status raises KeyError.
 _STATUS: dict[str, tuple[NeedsYouKind, str]] = {
     "merge_gate": ("merge", "merge_gate"),
@@ -180,7 +181,9 @@ def parked_items(snap: dict[str, Any], rows: Iterable[dict[str, Any]] = ()) -> \
             item = {"issue": issue, "title": trow.get("title"), "flow": None, "stage": None,
                     "since": None, "reason": "every requirement is met"}
         elif state == "launch_failed" and all(f.get("status") == "unreadable" for f in flows
-                                              if f.get("issue") == issue):
+                                              if f.get("issue") == issue) \
+                and (snap.get("issue_states") or {}).get(issue) != "closed":
+            # A failed launch whose issue is closed (done by hand) is finished work, not a launch to requeue.
             status = "launch_failed"
             item = {"issue": issue, "title": trow.get("title"), "flow": None, "stage": None,
                     "since": trow.get("next_attempt_at"), "reason": trow.get("last_error") or "the launch failed",
@@ -194,7 +197,7 @@ def parked_items(snap: dict[str, Any], rows: Iterable[dict[str, Any]] = ()) -> \
 
 
 def waiting_issues(snap: dict[str, Any], rows: Iterable[dict[str, Any]] = ()) -> dict[int, NeedsYouKind]:
-    """Issue -> needs-you kind (decision, merge, problem or information) for each waiting item of one repo."""
+    """Issue -> needs-you kind (decision, merge, problem, information or your_steps) for each waiting item of one repo."""
     out: dict[int, NeedsYouKind] = {}
     for status, item, _row in waiting_items(snap, rows):
         issue = item.get("issue")

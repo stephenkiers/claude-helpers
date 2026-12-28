@@ -271,13 +271,14 @@ omits them, so every reader must treat them as optional.
 - `stage`: the stage of the newest matching flow (a done flow for a done ticket, otherwise a readable,
   unfinished one), or null when there is none.
 - `needs_you` and `needs_you_kind`: whether a human is needed, and why. The kinds are `decision` (a
-  question card), `problem` (a stop), `merge` (a merge gate) and `information`. A dead run counts as a
-  stop. A stop that Tower is still retrying does not count. A ready-to-close epic counts as `information`.
-  A ticket whose launch failed (registry `launch_failed`) with no live flow counts as `problem`, because
-  Tower does not launch it again until a human requeues it.
+  question card), `problem` (a stop), `merge` (a merge gate), `information` and `your_steps` (human steps
+  for you to do). A dead run counts as a stop. A stop that Tower is still retrying does not count. A ready-to-close
+  epic counts as `information`. A ticket whose launch failed (registry `launch_failed`) with no live flow counts
+  as `problem`, because Tower does not launch it again until a human requeues it, unless its issue is closed.
   These fields, `needs.entries`, the Board, the Needs you page, the tab count and the macOS alert all use one
   definition, `scripts/tower/needs.py`, so they agree. Each entry carries the same `kind` plus a `status`:
-  `waiting_human`, `merge_gate`, `stopped`, `launch_failed` or `ready_to_close`.
+  `waiting_human`, `merge_gate`, `stopped`, `launch_failed`, `ready_to_close` or `human_steps` (the status of a
+  `your_steps` entry).
 - `held`: true when a placed hold (ticket, epic or repo) covers the ticket. A shutdown hold does not count,
   including the wait to be restarted, although it appears in `held_by`.
 - `blocked` and `blocking`: a not-done ticket is `blocked` when one of its requirements is unmet; a done or
@@ -638,8 +639,10 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
 **Search syntax (Needs you and Board):**
 - `#12` or `12` matches issue numbers by prefix (`#123` matches, `#112` does not); digits never match titles.
 - `status:`, `stage:`, `repo:`, `epic:` and `kind:` match inside that one field (substring, case-insensitive). The Board's "Needs action" column is found with `status:`, not by its label.
-  Needs you `status:` values are `waiting_human` (questions), `merge_gate`, `stopped` (stops), `launch_failed` and
-  `ready_to_close`. Needs you `kind:` values are `decision`, `merge`, `problem` and `information`. Board has no `kind` field.
+  Needs you `status:` values are `waiting_human` (questions), `merge_gate`, `stopped` (stops), `launch_failed`,
+  `ready_to_close` and `human_steps`. Needs you `kind:` values are `decision`, `merge`, `problem`, `information` and
+  `your_steps`. A human-steps entry has status `human_steps` and kind `your_steps`, and it matches `status:waiting_human`
+  too, because that is the status the Needs you page uses for it. Board has no `kind` field.
 - `requires:N` finds tickets that require #N; `required-by:N` finds tickets that #N requires. The number
   is exact (`#N` also works). Board only.
 - Priority is not searched (`priority:` has no field); filter the Board by band instead.
@@ -707,9 +710,10 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   measures again (with `du`), and the last result is kept in `disk-cache.json`.
 
 **macOS alert.** The only notifier is a macOS alert, and it is sent only by a Tower started with the `up`
-command, on the Mac that runs it. It covers all four kinds of needs-you item (decision, merge, problem and
-information), and the first poll sends one summary of what already needs you. After that, each new item is
-announced once, up to one poll late. Items in a hidden repo never alert. The browser shows only the count in the
+command, on the Mac that runs it. It covers all five kinds of needs-you item (decision, merge, problem, information and your steps, which
+say "has steps for you"), and the first poll sends one summary of what already needs you. After that, each new item is
+announced once, up to one poll late. Items in a hidden repo never alert. A "not for flow3" stop is listed in Needs you
+and counted in the tab title, but it never alerts. The browser shows only the count in the
 tab title (`(N) Tower`); browser notifications are gone. The browser polls `/api/snapshot` every 5 s, with no
 WebSocket or SSE.
 
