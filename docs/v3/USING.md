@@ -973,12 +973,26 @@ python3 -m scripts.flow3 main-check --status   last green sweep, merges since, d
 python3 -m scripts.flow3 main-check --start-if-due   start a due sweep in the background; one line, exit 0
 ```
 
-The sweep is often free: if a full check already passed on the tip's tree (a flow3 merge gate checks the tree it
-merges), the sweep is green without running anything. Otherwise it checks the tip in a throwaway worktree (the
-install, then the full check), waiting in the check queue's main lane like any full check. Only one sweep of a repo
-runs at a time. Its log is under `~/.claude/flow3/<repo>/main-check/`.
+The check runs in a folder always named `0000-driver-merge-test`. The name looks like a ticket worktree and holds words
+that tests search for, so a test that matches a bare word against a path fails here and not at one unlucky ticket's
+merge. The name is kept short because of the 104-byte macOS socket path limit, but with the usual macOS temp folder
+the path resolved through `/private/var` can already be over that limit, so a check must not bind a socket by absolute
+path under this folder.
+
+A sweep is skipped when it can be. If the same code already has a recorded full-check pass (a flow3 merge gate checks
+the tree it merges) and the sweep is not red, nothing runs and the green does not test the folder name. `--force`
+skips only the merge count: unless the sweep is red, a recorded pass is still reused. To test the folder name on a
+green tree, use the recipe under "Run the check from the sweep's folder name". While red, a sweep that is due or
+forced always runs the check again, and only a passing run clears the red. If the red sweep is not due yet, use
+`main-check --force`. Otherwise it checks the tip in a throwaway
+worktree at that folder name (the install, then the full check), waiting in the check queue's main lane like any full
+check. Only one sweep of a repo runs at a time. Its log is under `~/.claude/flow3/<repo>/main-check/`.
+
+The first sweep after upgrading may go red because of the folder name. That holds merges the same way any red does;
+the existing `--while-red` option lets one merge through.
 
 A red sweep exits 1 and prints the tip, the merges since the last green sweep as suspects, and the log path. The
+report has a `Folder:` line naming the sweep's folder (a red saved by an older version has none). The
 flow3 inbox shows a `DEFAULT BRANCH RED` block with one line, `main is red since the sweep at <tip>: N suspect
 merge(s)`, until a later sweep is green. A red sweep stops no running flow and no check, but it holds flow3's merge
 decision: `merge <issue> --merge` is refused until a sweep is green, unless you pass `--while-red` for that one merge
@@ -986,7 +1000,7 @@ decision: `merge <issue> --merge` is refused until a sweep is green, unless you 
 state file that cannot be read never holds a merge (one stderr line). Merges made outside flow3 (`gh pr merge`,
 `/merge-and-cleanup`, `/queued-merge`) are not held. If the last green commit
 is no longer in the history (main was rewritten), the next merge starts a sweep, and the suspects are the merges
-since the commit both histories share. A git or install fault exits 2 with one line and changes nothing.
+since the commit both histories share. A git or install fault exits 2 with one line and changes nothing; an install fault's message names the sweep's folder.
 
 The state is one file per repo, `<config home>/<owner>.<name>.sweep.json`, beside the check queue's per-repo file. It
 holds `last_green`, `checked_at`, and `red` only while red. No merge count is stored; it is always read from git.
@@ -999,6 +1013,20 @@ branch. That starts a due sweep in the background and returns at once with one l
 running`). It always exits 0, prints nothing for a repo with no flow3 config, and prints a fault as one line on
 stderr; `/cleanup` never waits for the sweep and never fails because of it. `--start-if-due` cannot be combined with
 `--force` or `--status`.
+
+### Run the check from the sweep's folder name
+
+Use this to reproduce a red, and before merging a change to the folder name. Pick the commit to check:
+
+```
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/repro-flow3-main-check-XXXXXXXX")
+git worktree add --detach "$tmp/0000-driver-merge-test" <commit>
+(cd "$tmp/0000-driver-merge-test" && <install command> && just check)   # omit the install command if the repo has none
+git worktree remove "$tmp/0000-driver-merge-test" && rmdir "$tmp"
+```
+
+Run the `git worktree` lines from the repo, and `just check` is this repo's full check. If git refuses to remove the
+worktree, the folder has changes: save them first, or pass `--force` to discard them.
 
 ## When a flow stops
 
