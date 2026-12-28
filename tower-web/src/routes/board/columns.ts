@@ -1,13 +1,21 @@
-// The Board's column rules: which cards exist, which column each is in, and their order.
-import type { BoardItem } from "../../components/TicketCard";
-import { stepsOfFlow, waitsOnHuman as waitsOnHumanRule } from "../../needsRule";
-import { toPriority } from "../../priority";
+// The Board's column rules: one card per ticket, which column each is in, and their order.
+import type { BoardItem, SetAside } from "../../components/TicketCard";
+import { stepsOfFlow, stepsOnCard } from "../../needsRule";
+import { boardNeedsYou } from "../../needsYouView";
+import { effectivePriority, toPriority } from "../../priority";
 import type { SearchFields } from "../../search";
 import { ticketIndex, ticketKey } from "../../ticketRef";
-import { needsYouKind } from "../../ticketStatus";
+import {
+  isLaunchFailed,
+  type Marker,
+  markerOf,
+  needsYouKind,
+  ticketStateOf,
+} from "../../ticketStatus";
 import {
   isNotFit,
   isReadable,
+  type NeedsEntry,
   type ReadableFlowRow,
   type Snapshot,
   type TicketRow,
@@ -15,8 +23,8 @@ import {
 } from "../../types";
 
 export const COLUMNS = [
-  "needs_action",
-  "queued",
+  "not_started",
+  "error",
   "worktree",
   "plan",
   "spec_tests",
@@ -28,20 +36,67 @@ export const COLUMNS = [
   "merge",
   "done",
 ] as const;
-export const COLUMN_LABEL: Record<string, string> = {
-  needs_action: "Needs action",
-};
-/** Whether the ticket waits on the human ("Needs me only"): the one rule in needsRule.ts. */
-export const waitsOnHuman = (i: BoardItem) =>
-  waitsOnHumanRule({
-    needsYou: i.needsYou,
-    steps: i.steps,
-    held: (i.held?.length ?? 0) > 0,
-  });
+export type ColumnKey = (typeof COLUMNS)[number];
 
-/** The pinned column: every ticket waiting on the human (question, merge gate, steps or stop). */
-export const columnOf = (i: BoardItem) =>
-  waitsOnHuman(i) ? "needs_action" : i.stage;
+const COLUMN_LABEL: Partial<Record<ColumnKey, string>> = {
+  not_started: "Not started",
+  error: "Error",
+};
+
+export function columnLabel(col: ColumnKey): string {
+  return COLUMN_LABEL[col] ?? col.replace("_", " ");
+}
+
+/** A column's testid. Not started keeps the name it had as the queued column. */
+export function columnTestId(col: ColumnKey): string {
+  return col === "not_started" ? "column-queued" : `column-${col}`;
+}
+
+/** The columns a flow's own stage can put it in; not_started and error are never a stage. */
+function stageColumn(stage: string): ColumnKey {
+  const col = COLUMNS.find((c) => c === stage);
+  return col === undefined || col === "not_started" || col === "error"
+    ? "worktree"
+    : col;
+}
+
+function isReadyEpic(row: TicketRow | undefined): boolean {
+  return row?.kind === "epic" && ticketStateOf(row) === "ready_to_close";
+}
+
+/** What decides a card's column. */
+export interface ColumnFacts {
+  row?: TicketRow;
+  /** The card's flow (see currentFlow). */
+  flow?: ReadableFlowRow;
+  /** The ticket is finished. */
+  done: boolean;
+  /** Some readable flow of the ticket is unfinished, whether or not it is the card's. */
+  hasLiveFlow: boolean;
+}
+
+/**
+ * The column a ticket's card is in; the first match wins. Only a failed launch and a ticket flow3 should not
+ * run go to Error. Any other stop stays in the column of the stage it stopped in and carries the Problem
+ * marker, so the reader sees how far the run got. An unknown stage falls back to worktree: no card is dropped.
+ */
+export function columnOf({
+  row,
+  flow,
+  done,
+  hasLiveFlow,
+}: ColumnFacts): ColumnKey {
+  if (isReadyEpic(row)) return "merge_gate";
+  const liveFlow = flow !== undefined && flow.status !== "done";
+  if (flow ? liveFlow && isNotFit(flow) : !done && isNotFit(row)) {
+    return "error";
+  }
+  if (row && isLaunchFailed(row) && !done && !hasLiveFlow) return "error";
+  if (flow && liveFlow) return stageColumn(flow.stage);
+  if (done || flow) return "done";
+  if (row && ticketStateOf(row) === "not_started") return "not_started";
+  return "worktree";
+}
 
 /** The epic issue an epic label names ("#100 Walls"), or null when it names none. */
 export function epicNumber(label: string): number | null {
@@ -49,163 +104,236 @@ export function epicNumber(label: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
-/**
- * For each issue whose row says needs_you, the one flow card that owns the waiting item, as a card key
- * (`repo/flow`). The server's needs_you is per issue, so only this card takes the kind.
- */
-export function needsOwners(
-  snap: Snapshot,
-  index: ReadonlyMap<string, TicketRow>,
-): Map<string, string> {
-  const groups = new Map<
-    string,
-    { repo: string; issue: number; flows: ReadableFlowRow[] }
-  >();
-  for (const [repo, rows] of Object.entries(snap.flows)) {
-    for (const r of rows) {
-      if (!isReadable(r)) continue;
-      if (r.split_into && r.split_into.length > 0) continue;
-      if (r.status === "done") continue;
-      const rrepo = r.repo || repo;
-      const k = ticketKey(rrepo, r.issue);
-      const g = groups.get(k) ?? { repo: rrepo, issue: r.issue, flows: [] };
-      g.flows.push(r);
-      groups.set(k, g);
-    }
-  }
-  const newest = (a: ReadableFlowRow, b: ReadableFlowRow) => {
-    const ca = typeof a.created === "string" ? a.created : "";
-    const cb = typeof b.created === "string" ? b.created : "";
-    if (ca !== cb) return ca < cb ? 1 : -1;
-    return a.name < b.name ? 1 : a.name > b.name ? -1 : 0;
-  };
-  const owners = new Map<string, string>();
-  for (const [k, g] of groups) {
-    const row = index.get(k);
-    if (row?.needs_you !== true) continue;
-    const sorted = [...g.flows].sort(newest);
-    const named = (snap.needs?.entries ?? []).find(
-      (e) =>
-        e.repo === g.repo &&
-        e.issue === g.issue &&
-        g.flows.some((f) => f.name === e.flow),
-    );
-    const owner =
-      sorted.find((f) => f.name === named?.flow) ??
-      sorted.find(
-        (f) => needsYouKind(undefined, f) === (row.needs_you_kind ?? null),
-      ) ??
-      sorted[0];
-    if (!owner) continue;
-    owners.set(k, `${g.repo}/${owner.name}`);
-  }
-  return owners;
+const createdOf = (f: ReadableFlowRow) =>
+  typeof f.created === "string" ? f.created : "";
+
+function newestFirst(a: ReadableFlowRow, b: ReadableFlowRow): number {
+  const ca = createdOf(a);
+  const cb = createdOf(b);
+  if (ca !== cb) return ca < cb ? 1 : -1;
+  return a.name < b.name ? 1 : a.name > b.name ? -1 : 0;
 }
 
-export function buildItems(snap: Snapshot): BoardItem[] {
-  const items: BoardItem[] = [];
-  const running = new Set<string>();
-  // Links come from the ticket rows; a flow card borrows its ticket's.
-  const index = ticketIndex(snap);
-  const owners = needsOwners(snap, index);
-  const links = (repo: string, issue: number) => {
-    const rows = snap.tickets?.[repo] ?? [];
-    const own = index.get(ticketKey(repo, issue));
-    return {
-      requires: own?.requires ?? [],
-      requiredBy:
-        own?.required_by ??
-        rows
-          .filter(
-            (t) =>
-              t.state !== "removed" &&
-              t.requires?.some((r) => r.issue === issue),
-          )
-          .map((t) => t.issue),
-    };
+/** Whether the ticket is finished: the server's word, else (no row, or an old server) a finished flow. */
+function isDone(row: TicketRow | undefined, flows: ReadableFlowRow[]): boolean {
+  if (row && ticketStateOf(row) === "done") return true;
+  if (row?.ticket_state !== undefined) return false;
+  const queued = (row?.registry_state ?? row?.state) === "queued";
+  return !queued && flows.some((f) => f.status === "done");
+}
+
+/**
+ * The flow a card shows, from the ticket's flows newest first: the newest unfinished one, unless the ticket is
+ * finished and a finished flow is newer; else the newest finished one. A ticket that has not started has no
+ * current flow, so an old finished run gives it no stage or time.
+ */
+function currentFlow(
+  row: TicketRow | undefined,
+  flows: ReadableFlowRow[],
+  done: boolean,
+): ReadableFlowRow | undefined {
+  const live = flows.find((f) => f.status !== "done");
+  if (live && (!done || flows[0] === live)) return live;
+  if (!done && row && ticketStateOf(row) === "not_started") return undefined;
+  return flows.find((f) => f.status === "done");
+}
+
+interface Ticket {
+  repo: string;
+  issue: number;
+  row?: TicketRow;
+  /** Readable flows, newest first, without split parents. */
+  flows: ReadableFlowRow[];
+  /** A run of this ticket was split: its sub-tickets carry the work. */
+  split: boolean;
+}
+
+/** Every ticket of the shown repos: the live rows, plus the flows whose ticket has no live row. */
+function ticketsOf(
+  snap: Snapshot,
+  index: ReadonlyMap<string, TicketRow>,
+): Ticket[] {
+  const found = new Map<string, Ticket>();
+  const at = (repo: string, issue: number) => {
+    const key = ticketKey(repo, issue);
+    let t = found.get(key);
+    if (!t) {
+      t = { repo, issue, row: index.get(key), flows: [], split: false };
+      found.set(key, t);
+    }
+    return t;
   };
-  // The live ticket row for an issue (the index skips removed rows).
-  const liveRow = (repo: string, issue: number) =>
-    index.get(ticketKey(repo, issue));
   for (const [repo, rows] of Object.entries(snap.flows)) {
     for (const r of rows) {
       if (!isReadable(r)) continue;
-      const rrepo = r.repo || repo;
-      running.add(`${rrepo}-${r.issue}`);
-      // A split flow is finished: its sub-tickets carry the work, so it is no card on the board.
-      if (r.split_into && r.split_into.length > 0) continue;
-      const stopCls = (r as { stop_cls?: string }).stop_cls;
-      items.push({
-        // One issue can have several flow dirs (a redo, a relaunch): key on the flow name.
-        key: `${rrepo}/${r.name}`,
-        repo: rrepo,
-        issue: r.issue,
-        title: r.title,
-        epic: r.epic ?? null,
-        priority: toPriority(r.priority),
-        priorityReason: liveRow(rrepo, r.issue)?.priority_reason,
-        created: typeof r.created === "string" ? r.created : "",
-        status: r.status,
-        stage: r.stage,
-        flow: r.name,
-        stale: r.stale === true,
-        baseSecs: r.in_state_secs ?? 0,
-        held: r.held_by ?? [],
-        shutdownSkip: r.shutdown_skip,
-        stopCls,
-        suitability: r.suitability ?? null,
-        steps: stepsOfFlow(snap, rrepo, r.issue, r.name),
-        // Only the owner card of an issue the row flags takes the row's kind; its sibling flows do not.
-        needsYou:
-          owners.has(ticketKey(rrepo, r.issue)) &&
-          owners.get(ticketKey(rrepo, r.issue)) !== `${rrepo}/${r.name}`
-            ? null
-            : needsYouKind(liveRow(rrepo, r.issue), {
-                status: r.status,
-                held_by: r.held_by,
-                shutdown_skip: r.shutdown_skip,
-                stop_cls: stopCls,
-              }),
-        ...links(rrepo, r.issue),
-      });
+      const t = at(r.repo || repo, r.issue);
+      if (r.split_into && r.split_into.length > 0) t.split = true;
+      else t.flows.push(r);
     }
   }
   for (const [repo, rows] of Object.entries(snap.tickets ?? {})) {
-    for (const t of rows) {
-      const ready = t.kind === "epic" && t.state === "ready_to_close";
-      const notRunning = !running.has(`${repo}-${t.issue}`);
-      const queued = t.state === "queued" && notRunning;
-      // A ticket the server says needs a human, with no flow in `running` (a launch failure), also gets a card.
-      const needsCard = t.needs_you === true && notRunning;
-      if (!ready && !queued && !needsCard) continue;
-      items.push({
-        key: `${repo}-queued-${t.issue}`,
-        repo,
-        issue: t.issue,
-        title: t.title,
-        epic: t.epic,
-        priority: toPriority(t.priority),
-        priorityReason: t.priority_reason,
-        created: t.added,
-        status: ready
-          ? "ready_to_close"
-          : queued
-            ? null
-            : (t.registry_state ?? null),
-        isEpic: t.kind === "epic",
-        stage: "queued",
-        flow: null,
-        stale: false,
-        baseSecs: null,
-        requires: t.requires ?? [],
-        requiredBy: t.required_by ?? [],
-        held: t.held_by ?? [],
-        shutdownSkip: t.shutdown_skip,
-        needsYou: needsYouKind(t),
-      });
+    for (const r of rows) {
+      if (index.has(ticketKey(repo, r.issue))) at(repo, r.issue);
     }
   }
-  return items;
+  for (const t of found.values()) t.flows.sort(newestFirst);
+  return [...found.values()].filter(
+    (t) => snap.view?.repos?.[t.repo]?.shown !== false,
+  );
+}
+
+/** Whether a ticket gets a card. An epic runs no flow, so it shows only when it can be closed. */
+function hasCard(t: Ticket): boolean {
+  if (t.row?.kind === "epic") return isReadyEpic(t.row);
+  return t.flows.length > 0 || !t.split;
+}
+
+const entryKey = (e: NeedsEntry) => ticketKey(e.repo, e.issue);
+
+/** The tickets whose stop needs nobody, by ticket key, with the flow that stopped. */
+function setAsideOf(
+  snap: Snapshot,
+): Map<string, { flow: string; note: SetAside }> {
+  const out = new Map<string, { flow: string; note: SetAside }>();
+  for (const e of snap.needs?.finished ?? []) {
+    out.set(entryKey(e), { flow: e.flow, note: { kind: "finished" } });
+  }
+  for (const e of snap.needs?.waiting ?? []) {
+    out.set(entryKey(e), {
+      flow: e.flow,
+      note: { kind: "waiting", on: e.waiting_on ?? null },
+    });
+  }
+  for (const e of snap.needs?.entries ?? []) out.delete(entryKey(e));
+  return out;
+}
+
+/** The Board's cards: one per ticket (`repo#issue`) of the shown repos. */
+export function boardCards(snap: Snapshot): BoardItem[] {
+  const index = ticketIndex(snap);
+  const aside = setAsideOf(snap);
+  // With the server's entries the Needs you page's list decides. A snapshot without them has only the cards.
+  const listed =
+    snap.needs?.entries === undefined
+      ? null
+      : new Set(boardNeedsYou(snap).map((t) => ticketKey(t.repo, t.issue)));
+  return ticketsOf(snap, index)
+    .filter(hasCard)
+    .map((t) => {
+      const { repo, issue, row } = t;
+      const key = ticketKey(repo, issue);
+      const ready = isReadyEpic(row);
+      const done = !ready && isDone(row, t.flows);
+      const flow = ready ? undefined : currentFlow(row, t.flows, done);
+      const column = columnOf({
+        row,
+        flow,
+        done,
+        hasLiveFlow: t.flows.some((f) => f.status !== "done"),
+      });
+      // A note about an older run says nothing about the newer one the card shows.
+      const stop = aside.get(key);
+      const setAside =
+        stop && (done || !flow || flow.name === stop.flow)
+          ? stop.note
+          : undefined;
+      const held = (flow ? flow.held_by : row?.held_by) ?? [];
+      const steps = stepsOnCard({
+        needsYou: needsYouKind(row, flow),
+        steps: flow ? stepsOfFlow(snap, repo, issue, flow.name) : null,
+        held: held.length > 0,
+      });
+      const marker = cardMarker(row, flow, {
+        finished: column === "done",
+        setAside: setAside !== undefined,
+        openSteps: steps !== null,
+      });
+      const own = toPriority(flow?.priority ?? row?.priority);
+      return {
+        key,
+        repo,
+        issue,
+        title: flow?.title ?? row?.title ?? "",
+        epic: flow?.epic ?? row?.epic ?? null,
+        ownPriority: own,
+        priority: effectivePriority(row, own),
+        priorityReason: row?.priority_reason,
+        created: (flow && createdOf(flow)) || row?.added || "",
+        column,
+        status: flow?.status ?? statusWithoutFlow(row),
+        flow: flow?.name ?? null,
+        stale: flow?.stale === true,
+        baseSecs: flow ? (flow.in_state_secs ?? 0) : null,
+        isEpic: row?.kind === "epic",
+        requires: row?.requires ?? [],
+        requiredBy: row?.required_by ?? requiredByRows(snap, repo, issue),
+        held,
+        shutdownSkip: flow ? flow.shutdown_skip : row?.shutdown_skip,
+        suitability:
+          column === "done"
+            ? null
+            : ((flow ? flow.suitability : row?.suitability) ?? null),
+        steps,
+        marker,
+        launchFailed:
+          column === "error" && row !== undefined && isLaunchFailed(row),
+        needsYou: listed ? listed.has(key) : marker.tag === "needs",
+        blocked: row?.blocked === true,
+        blocking: row?.blocking === true,
+        blocks: row?.blocks ?? [],
+        setAside,
+      };
+    });
+}
+
+/** The card's one marker. Open human steps wait on the person even when the server gives no kind. */
+function cardMarker(
+  row: TicketRow | undefined,
+  flow: ReadableFlowRow | undefined,
+  on: { finished: boolean; setAside: boolean; openSteps: boolean },
+): Marker {
+  // A finished ticket needs nobody, unless the server says it does (a stop its last run left behind).
+  const asks = on.finished && row?.needs_you === true;
+  const marker = markerOf(
+    row,
+    asks ? undefined : flow,
+    on.setAside || (on.finished && !asks),
+  );
+  return marker.tag === "none" && on.openSteps && !on.setAside && !on.finished
+    ? { tag: "needs", kind: "your_steps" }
+    : marker;
+}
+
+/** A ticket with no current flow: its registry word, or null when it simply has not started. */
+function statusWithoutFlow(row: TicketRow | undefined): string | null {
+  const state = row?.registry_state ?? row?.state ?? null;
+  return state === "queued" ? null : state;
+}
+
+/** The issues whose rows require this one, for a ticket with no row of its own. */
+function requiredByRows(snap: Snapshot, repo: string, issue: number): number[] {
+  return (snap.tickets?.[repo] ?? [])
+    .filter(
+      (t) =>
+        t.state !== "removed" && t.requires?.some((r) => r.issue === issue),
+    )
+    .map((t) => t.issue);
+}
+
+/** Shown repos whose ticket rows all lack `needs_you`: the server could not work out who needs the human. */
+export function reposWithoutReadModel(snap: Snapshot): string[] {
+  return Object.entries(snap.tickets ?? {})
+    .filter(([repo, rows]) => {
+      const live = rows.filter(
+        (t) => (t.registry_state ?? t.state) !== "removed",
+      );
+      return (
+        snap.view?.repos?.[repo]?.shown !== false &&
+        live.length > 0 &&
+        !live.some((t) => typeof t.needs_you === "boolean")
+      );
+    })
+    .map(([repo]) => repo);
 }
 
 export function unreadableRows(snap: Snapshot): UnreadableFlowRow[] {
@@ -218,12 +346,10 @@ export function unreadableRows(snap: Snapshot): UnreadableFlowRow[] {
   return out;
 }
 
-export function sortItems(items: BoardItem[], order: string): BoardItem[] {
+/** Highest effective priority first, as the launcher picks them; ties oldest first. */
+export function sortItems(items: BoardItem[]): BoardItem[] {
   return [...items].sort((a, b) => {
-    // Higher priority first.
-    if (order === "priority" && a.priority !== b.priority) {
-      return b.priority - a.priority;
-    }
+    if (a.priority !== b.priority) return b.priority - a.priority;
     return a.created < b.created ? -1 : a.created > b.created ? 1 : 0;
   });
 }
@@ -232,7 +358,8 @@ export function boardFields(i: BoardItem): SearchFields {
   return {
     issue: i.issue,
     title: i.title,
-    stage: i.stage,
+    // `stage:queued` is the older name of Not started, and still works.
+    stage: i.column === "not_started" ? "queued not_started" : i.column,
     repo: i.repo,
     status: i.status,
     epic: i.epic,
