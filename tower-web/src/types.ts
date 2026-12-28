@@ -401,10 +401,27 @@ export interface NoteProposal {
 
 export type NeedsGroup = "needs" | "finished" | "waiting";
 
+/** What Put away would drop or stop, from flow3 put_away.summary (#1513). */
+export interface PutAwayDrops {
+  status: string;
+  questions: { id: string; text: string }[];
+  pr: number | null;
+  steps: { id: string; text: string }[];
+  panel_waiting: boolean;
+  agents: { role: string; pid: number; verified: boolean }[];
+  unknown: ("questions" | "pr" | "steps" | "agents")[];
+  merged_hint: boolean;
+  /** 12 lowercase hex characters; the confirmation must send it back as `expect`. */
+  token: string;
+}
+
+/** Put away (`flow3 abandon`) for any flow; `drops` is set when a confirmation is needed (#1513). */
 export interface PutAway {
   can: boolean;
   why: string;
   command: string;
+  drops?: PutAwayDrops | null;
+  merged_command?: string;
 }
 
 /** GET /api/merge-gate, from scripts/tower/mergecard.py `build`. */
@@ -563,7 +580,13 @@ export interface CommandPayloads {
   release_resume: { issue: number };
   commit_resume: { issue: number };
   commit_release_resume: { issue: number };
-  abandon: { issue: number };
+  abandon: {
+    issue: number;
+    yes?: boolean;
+    /** 12 lowercase hex characters from the summary the person reviewed. */
+    expect?: string;
+    drop_steps?: boolean;
+  };
   /** Run a stopped flow's fast check again; no model call, never resumes (#1398). */
   recheck: { issue: number };
   /** Save a direction (`flow3 say`), then resume (#1398). */
