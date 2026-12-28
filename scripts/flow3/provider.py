@@ -113,7 +113,7 @@ class IssueClosure:
         if self.via_pr is not None and (not _is_int(self.via_pr) or self.via_pr < 1):
             raise ValueError("issue closure: via_pr must be a positive int, got %r" % (self.via_pr,))
         if self.kind == "pr":
-            if not _is_int(self.pr) or self.pr < 1:
+            if self.pr is None or not _is_int(self.pr) or self.pr < 1:
                 raise ValueError("issue closure: a 'pr' closure needs a positive pr")
             if self.sha is not None or self.via_pr is not None:
                 raise ValueError("issue closure: a 'pr' closure takes no sha or via_pr")
