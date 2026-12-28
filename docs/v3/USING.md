@@ -139,7 +139,7 @@ in your own words and the plan is revised and shown again. Set it with `init --s
 `plan.split_over_units` takes a whole number, 5 by default; `0` turns it off. When a valid plan has more units than
 this, the synthesis proposes a split into smaller tickets and a card asks `split` or `continue`, before the
 `plan-confirm` card. At `split` the flow files each part as a new ticket, links it as a sub-issue of the original, and
-writes a `Depends on:` line for each part it must follow; then the flow stops, and you run the parts from Tower.
+writes a `Depends on:` line for each part it must follow; then the flow stops, and you start the parts from the parent's card on the Board (Start queues every open part).
 At `continue` the flow goes on as one ticket and does not offer the split again. If the synthesis cannot propose a
 split that passes the check (every unit in one part, no part over the limit, dependencies in order), no card is
 shown: the journal says why and the flow goes on as one ticket.
@@ -176,7 +176,7 @@ exists inherits nothing, and that is not remembered, so it looks again on its ne
 The same rulings also go to the split group's ledger: the parent's own epic group when a live epic owns the parent,
 otherwise `epic-<parent>`. A resumed split does not write them twice. The matcher reads them like any group ruling, so
 they can be suggested on a child's card, or, with `questions.epic_answers: apply`, answer a child question of the same
-kind. Siblings share that group. Tower's sweep does not re-check split siblings until #1145 registers the parent.
+kind. Siblings share that group. Once Start on the parent's card has made the parent an epic, Tower's sweep re-checks split siblings like any other epic group.
 See PROGRESS.md decision 75, which also says how this relates to decisions 57 and 58.
 
 **The edited-section card.** When an inherited answer section is edited by hand before the child plan runs, the card

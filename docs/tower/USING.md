@@ -169,6 +169,20 @@ A ticket's `epic` field is the epics that require it (`#100 Title`), so the `epi
 match by number or title. The tickets an epic requires share answers (see
 [Epic groups](#epic-groups-shared-answers-and-rules)). The earlier free-text epic label is gone.
 
+### Split parents
+
+A flow that finished as a split (it stopped with `split` and filed its parts) does not count as a running
+flow. Its card on the Board is a split-parent card. It lists each part with its state (`not_queued`,
+`waiting`, `queued`, `running`, `needs_you`, `stopped`, `split`, `launch_failed` or `done`) and what it waits
+for. **Start** queues every open part at once; closed parts are skipped and listed as skipped. Before it
+queues anything, Tower reads the parent and its parts from GitHub. If something cannot be read, Start refuses
+and queues nothing, so the order is never guessed. When the order is read at Start, the card says so.
+
+Pressing Start makes the parent a queued epic, so the parent then goes through the same epic handling as
+above: it waits for its parts and shows **Close** when they are all met. Close then works as for any epic.
+`python3 -m scripts.tower add <parent> --repo alpha --epic` also works on a finished split, without
+`flow3 abandon`. While any part is still missing from the card, Start stays on the card.
+
 ### Requires and related
 
 `--requires` lists the issues that must be finished before this one launches. A requirement is met
