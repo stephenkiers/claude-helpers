@@ -85,9 +85,11 @@ class Box:
             limit.unlink()
 
     def launches(self) -> List[Dict[str, Any]]:
+        """The step's own model calls; reading a typed answer (`reply_triage`) is not one of them."""
         if not self._log.exists():
             return []
-        return [json.loads(x) for x in self._log.read_text().splitlines() if x.strip()]
+        rows = [json.loads(x) for x in self._log.read_text().splitlines() if x.strip()]
+        return [r for r in rows if r["role"] != "reply_triage"]
 
 
 def question(qid: str, text: str) -> Dict[str, Any]:

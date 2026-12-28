@@ -895,7 +895,7 @@ res = fix.run(b.ctx)
 cards = gate_cards(b)
 h.test_result("typed words at the fix gate grant nothing: no item changes and no fix round runs",
               res.kind == "needs_human" and mustdo.items(b.flow) == before_open
-              and [x["role"] for x in b.launches()] == ["free_text_reader"], "%s %s" % (res, b.launches()))
+              and [x["role"] for x in b.launches()] == ["reply_triage", "free_text_reader"], "%s %s" % (res, b.launches()))
 h.test_result("the follow-up quotes the words, says what will be done instead, and offers go_ahead plus the originals",
               [c["id"] for c in cards] == [gate_id + "-words-1"]
               and '"put the old helper name back first"' in cards[0]["why"]

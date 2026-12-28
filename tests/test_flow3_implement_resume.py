@@ -246,7 +246,7 @@ h.test_result("typed 'yes, release it' on a blocked card releases nothing and ra
               res.kind == "needs_human" and work.released_paths(b.flow) == [] and not b.flow.data("card_release")
               and card["id"] == "blocked-spec-files-words-1"
               and [o["id"] for o in card["options"]] == ["go_ahead", "release", "fixed", "stop"]
-              and [x["role"] for x in b.launches()] == ["free_text_reader"], "%s %s" % (res, card))
+              and [x["role"] for x in b.launches()] == ["reply_triage", "free_text_reader"], "%s %s" % (res, card))
 b.results("pass")
 b.script([w("unit-u1", "src/a.py", "x = 3\n")])
 questions.apply_reply(b.ctx, "blocked-spec-files-words-1: go_ahead")
@@ -270,7 +270,7 @@ h.test_result("typed words on a judge card edit no test, run no fixer and raise 
               res.kind == "needs_human" and b.read("tests/test_a.py") == spec_before
               and card["id"] == "judge-u1-words-1" and card["options"][0]["id"] == "go_ahead"
               and {"apply", "keep"} <= {o["id"] for o in card["options"]}
-              and [x["role"] for x in b.launches()] == ["free_text_reader"], "%s %s" % (res, card))
+              and [x["role"] for x in b.launches()] == ["reply_triage", "free_text_reader"], "%s %s" % (res, card))
 b.spec_results("pass")
 b.script([w("fix-judged-u1-r1", "src/a.py", "x = 2\n", role="fixer")])
 questions.apply_reply(b.ctx, "judge-u1-words-1: go_ahead")
