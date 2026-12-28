@@ -13,6 +13,7 @@ from typing import Any, Dict, FrozenSet, List, Literal, Mapping, Optional, Tuple
 # The stages a flow moves through, in order. "merge_gate" is the human gate; "done" is terminal.
 STAGES: Tuple[str, ...] = (
     "worktree", "plan", "spec_tests", "implement", "review", "fix", "ship", "merge_gate", "merge", "done",
+    "merge_repair",
 )
 
 # Failure classes: the rows of the table in PLAN.md section 5.

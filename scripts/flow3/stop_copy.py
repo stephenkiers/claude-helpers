@@ -78,9 +78,9 @@ _COPY: Dict[str, Dict[str, Any]] = {
     },
     "base-red": {
         "headline": "Main is failing its own check",
-        "what_happened": "Before any change was made, the default branch already failed the check, so this "
-                         "ticket's work could not be judged.",
-        "recommended": "Get main green first, then resume this ticket.",
+        "what_happened": "The default branch fails its own check, not this ticket's changes. flow3 has paused this "
+                         "ticket, and it stays paused until main is green.",
+        "recommended": "Get main green first. A resume after that goes on.",
         "choices": ["Fix main, then resume", PUT_AWAY],
     },
     "budget": {

@@ -986,6 +986,8 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
         # gate, or while the merge stage runs, is then shipped again and asked about instead of merged unseen.
         expect = event.expect_head or record.merge_reference(flow)
         flow.set_data("merge_expect", {"head": expect} if expect else {})
+        # An approval covers only the head it names: a repair made before it is not approved, so its record is cleared.
+        flow.set_data("merge_repair", {})
     if event.kind == "resume" and not event.commit and not event.release and _steps_ready(flow):
         # A flow parked on human steps whose blocking steps are all done: a plain resume acts as the answer. A resume
         # that asks for --commit or --release is not plain: it keeps its flags and goes through the resume refusals,

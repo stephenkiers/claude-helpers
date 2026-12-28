@@ -92,11 +92,24 @@ def step(state: FlowState, event: Event, resume_command: str) -> Tuple[FlowState
         if stage == "ship":
             new = dataclasses.replace(state, stage="merge_gate", status="merge_gate")
             return new, Action("merge_gate")
+        if stage == "merge_repair":
+            if event.info.get("merged"):
+                # The PR was merged by hand, or the repair left it ready: the merge stage does the post-merge work.
+                return _run(state, "merge")
+            if event.info.get("again"):
+                # One round done and more left: the repair runs again, so holds and shutdowns apply between rounds.
+                return _run(state, "merge_repair")
+            # Anything else: the branch is green, so the merge gate asks again for the repaired head.
+            new = dataclasses.replace(state, stage="merge_gate", status="merge_gate")
+            return new, Action("merge_gate")
         if stage == "merge":
             if event.info.get("human_steps"):
                 # A step still open before the merge: back to the merge gate, which refuses merge until it is done.
                 new = dataclasses.replace(state, stage="merge_gate", status="merge_gate")
                 return new, Action("merge_gate")
+            if event.info.get("repair"):
+                # The full check failed at merge: the repair step works on the branch before the gate asks again.
+                return _run(state, "merge_repair")
             if event.info.get("reship"):
                 # The branch left the approved commit: ship it again so the merge gate asks about the new head.
                 return _run(state, "ship")
@@ -143,6 +156,10 @@ def step(state: FlowState, event: Event, resume_command: str) -> Tuple[FlowState
         raise ValueError(f"unknown merge decision: {event.decision!r}")
 
     if kind == "resume":
+        if event.commit and state.stage == "merge_repair" and state.status in ("stopped", "merge_gate", "running"):
+            # A commit made in the repair step: the repair runs again and judges it. Never merge directly; the step
+            # reads the PR state itself and finishes a PR that was merged by hand.
+            return _run(state, "merge_repair")
         if event.commit and state.stage in ("merge", "merge_gate") and state.status in ("stopped", "merge_gate", "running"):
             # A commit made at the merge stage goes back through ship, whatever the status, and the merge gate asks again.
             # --commit is allowed on stopped, merge_gate and running flows (done and waiting_human are refused by
