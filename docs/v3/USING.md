@@ -195,7 +195,7 @@ exists inherits nothing, and that is not remembered, so it looks again on its ne
 The same rulings also go to the split group's ledger: the parent's own epic group when a live epic owns the parent,
 otherwise `epic-<parent>`. A resumed split does not write them twice. The matcher reads them like any group ruling, so
 they can be suggested on a child's card, or, with `questions.epic_answers: apply`, answer a child question of the same
-kind. Siblings share that group. Once Start on the parent's card has made the parent an epic, Tower's sweep re-checks split siblings like any other epic group.
+kind. Siblings share that group. Once Start on the parent's card has made the parent an epic, Tower's sweep re-checks split siblings like any other epic group. When another live epic requires the parent, the group is the outermost such epic's, and its members include the parts at any depth (finished ones left out), so its sweep re-checks them too.
 See PROGRESS.md decision 75, which also says how this relates to decisions 57 and 58.
 
 **The edited-section card.** When an inherited answer section is edited by hand before the child plan runs, the card

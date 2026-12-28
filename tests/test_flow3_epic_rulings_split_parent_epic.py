@@ -5,6 +5,7 @@ through nested splits, both before and after the parent requires its parts.
 """
 
 import _test_harness  # noqa: F401  (isolates direct runs)
+import json
 import os
 import sys
 from pathlib import Path
@@ -21,6 +22,8 @@ os.environ["HOME"] = str(TMP / "userhome")
 from _test_harness import Harness  # noqa: E402
 
 from scripts.flow3 import epic_matcher, epic_rulings as er, split_record, tickets  # noqa: E402
+from scripts.flow3.state import FlowDir  # noqa: E402
+from scripts.flow3.types import FlowState  # noqa: E402
 
 h = Harness("Flow v3 epic groups for split parents that become epics")
 
@@ -135,5 +138,23 @@ record_split(repo, PARENT, [KID_A, KID_B])
 become_epic(repo, PARENT, [KID_A, KID_B, X])
 h.test_result("a non-part requirement of a split epic parent stays in the parent's group",
               (er.group_of(repo, X) or {}).get("id") == "epic-%d" % PARENT, str(er.group_of(repo, X)))
+
+# The sweep sees a parked card in a split part once the outer epic's ledger has a ruling it has not seen.
+repo = "split-parent-sweep"
+tickets.add(repo, OUTER, "Outer", requires=[PARENT], kind="epic")
+record_split(repo, PARENT, [KID_A, KID_B])
+record_split(repo, KID_A, [SUB_A, SUB_B])
+become_epic(repo, PARENT, [KID_A, KID_B])
+for n in (KID_B, SUB_A):
+    flow = FlowDir.create(repo, n, "Part %d" % n, TMP)
+    flow.set_flow_state(FlowState(status="waiting_human"))
+    (flow.path / "questions.json").write_text(json.dumps(
+        {"status": "open", "cards": [{"id": "q1", "status": "open", "decision": "Which?"}]}))
+doc = er.group_doc(repo, OUTER) or {}
+h.test_result("with no ruling no split part is unchecked", epic_matcher.unchecked(doc) == [],
+              str(epic_matcher.unchecked(doc)))
+er.state_rule(doc, "Keep it small")
+h.test_result("a new outer ruling leaves the parked split parts unchecked",
+              epic_matcher.unchecked(doc) == [KID_B, SUB_A], str(epic_matcher.unchecked(doc)))
 
 h.summarize_and_exit()
