@@ -181,7 +181,7 @@ the opposers of an option) and `Expert.stance`, from lane A's `questions.py`; ca
 - **Copy command.** Each ticket has the shell line that opens Claude in its worktree.
 - **Notifications.** One notifier: a macOS alert, sent by a Tower started with `up` on the Mac that runs it. It reads
   `needs.entries` for shown repos (every needs-you kind, human steps included; one summary at start, each new item
-  once; a `not_fit` stop never alerts). Hidden repos never notify, whatever the priority. The browser shows only
+  once, or one summary when more than 3 arrive in one poll; a `not_fit` stop never alerts). Hidden repos never notify, whatever the priority. The browser shows only
   the count in the tab title. Browser notifications are removed. The browser keeps polling every 5 s; no WebSocket or SSE.
 
 ## Building it safely

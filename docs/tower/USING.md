@@ -712,7 +712,7 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
 **macOS alert.** The only notifier is a macOS alert, and it is sent only by a Tower started with the `up`
 command, on the Mac that runs it. It covers all five kinds of needs-you item (decision, merge, problem, information and your steps, which
 say "has steps for you"), and the first poll sends one summary of what already needs you. After that, each new item is
-announced once, up to one poll late. Items in a hidden repo never alert. A "not for flow3" stop is listed in Needs you
+announced once, up to one poll late. When more than 3 new items arrive in one poll, one summary with the count is sent instead. Items in a hidden repo never alert. A "not for flow3" stop is listed in Needs you
 and counted in the tab title, but it never alerts. The browser shows only the count in the
 tab title (`(N) Tower`); browser notifications are gone. The browser polls `/api/snapshot` every 5 s, with no
 WebSocket or SSE.

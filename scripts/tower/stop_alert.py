@@ -5,7 +5,7 @@
 counts: a question, a merge gate, a stop, a failed launch, a ready-to-close epic and human steps (a not_fit
 stop is the one exception). The first poll
 announces one summary for every item already waiting (a restart must not fire a burst); later polls
-announce each new item once. An item that clears and returns (a new ``since``) is announced again. No
+announce each new item once, except that more than 3 new items (BURST_LIMIT) in one poll get one summary. An item that clears and returns (a new ``since``) is announced again. No
 re-alert while it waits. A ``held`` stop that a hold still covers is not announced; a question, merge gate
 or other stop on a held ticket still is.
 """
