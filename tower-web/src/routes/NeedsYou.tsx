@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { EpicCloseCard } from "../components/EpicCloseCard";
 import { OrchestratorNotice } from "../components/OrchestratorNotice";
 import { OtherNeedsYou } from "../components/OtherNeedsYou";
 import { SearchBox } from "../components/SearchBox";
@@ -107,6 +108,27 @@ function needsFields(e: NeedsEntry): SearchFields {
     status: entryStatus(e.kind),
     reason: e.reason,
   };
+}
+
+/**
+ * Puts each epic card before the first entry that scores below it. An epic has no flow, so its score is its
+ * effective priority alone (no age or kind points); on a tie the entry stays first.
+ */
+function withEpics<T>(
+  entries: readonly T[],
+  scoreOf: (item: T) => number,
+  epics: readonly { item: T; score: number }[],
+): T[] {
+  const out = [...entries];
+  for (const epic of [...epics].sort((a, b) => b.score - a.score)) {
+    const at = out.findIndex((x) => scoreOf(x) < epic.score);
+    out.splice(at === -1 ? out.length : at, 0, epic.item);
+  }
+  return out;
+}
+
+function priorityOf(row: TicketRowData): number {
+  return row.priority_reason?.effective ?? row.priority;
 }
 
 export function NeedsYou(props: { snapshot: Snapshot }) {
@@ -271,10 +293,15 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
     ...flights.keys(),
   ]);
   const others = otherTickets(snapshot, taken);
+  // A ready epic gets a card in the ranked list; the rest stay in the plain list.
+  const isReadyEpic = (r: TicketRowData) =>
+    r.kind === "epic" && needsYouKind(r) === "information";
+  const epics = others.filter(({ row }) => isReadyEpic(row));
+  const matches = ({ repo, row }: (typeof others)[number]) =>
+    matchesQuery(otherFields(repo, row), query);
+  const epicsShown = epics.filter(matches);
   // Filtered by the search, but not counted in the search totals.
-  const othersShown = others.filter(({ repo, row }) =>
-    matchesQuery(otherFields(repo, row), query),
-  );
+  const othersShown = others.filter((o) => !isReadyEpic(o.row) && matches(o));
 
   const row = ({ key, entry, readOnly }: (typeof matching)[number]) => (
     <div
@@ -321,6 +348,32 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
     </div>
   );
 
+  const allUrgentHidden =
+    urgentHidden +
+    epics.filter((o) => priorityOf(o.row) >= PRIORITY_URGENT && !matches(o))
+      .length;
+
+  const ranked = withEpics(
+    matchingOrSent.map((d) => ({
+      score: d.entry.score ?? effectiveOf(d.entry),
+      epic: d.entry.epic,
+      sent: flights.has(d.key),
+      node: row(d),
+    })),
+    (item) => item.score,
+    epicsShown.map(({ repo, row }) => {
+      const item = {
+        score: priorityOf(row),
+        epic: row.epic,
+        sent: false,
+        node: (
+          <EpicCloseCard key={`${repo}#${row.issue}`} repo={repo} row={row} />
+        ),
+      };
+      return { item, score: item.score };
+    }),
+  );
+
   return (
     <div className="space-y-4">
       {repoNotices.map((repo) => (
@@ -333,9 +386,9 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
       <SearchBox
         query={query}
         onChange={setQuery}
-        shown={shown.length}
-        total={waiting.length}
-        urgentHidden={urgentHidden > 0 ? urgentHidden : undefined}
+        shown={shown.length + epicsShown.length}
+        total={waiting.length + epics.length}
+        urgentHidden={allUrgentHidden > 0 ? allUrgentHidden : undefined}
       />
       <label className="flex items-center gap-1 text-sm">
         <input
@@ -349,20 +402,18 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
         <p className="text-slate-500">Nothing is waiting on you.</p>
       )}
       {byEpic
-        ? groupByEpic(matchingOrSent, (d) => d.entry.epic).flatMap(
-            (g, groupIdx) => [
-              <h2
-                hidden={g.items.every((d) => flights.has(d.key))}
-                key={`epic-heading-${groupIdx}`}
-                className="text-xs font-semibold uppercase text-slate-500 mt-2"
-                data-testid="epic-heading"
-              >
-                {g.label}
-              </h2>,
-              ...g.items.map((item) => row(item)),
-            ],
-          )
-        : matchingOrSent.map(row)}
+        ? groupByEpic(ranked, (d) => d.epic).flatMap((g, groupIdx) => [
+            <h2
+              hidden={g.items.every((d) => d.sent)}
+              key={`epic-heading-${groupIdx}`}
+              className="text-xs font-semibold uppercase text-slate-500 mt-2"
+              data-testid="epic-heading"
+            >
+              {g.label}
+            </h2>,
+            ...g.items.map((item) => item.node),
+          ])
+        : ranked.map((item) => item.node)}
       <OtherNeedsYou tickets={othersShown} />
       <SetAsideList
         snapshot={snapshot}
