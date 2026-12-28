@@ -1,4 +1,9 @@
-import { isReadable, type ReadableFlowRow, type Snapshot, type UnreadableFlowRow } from "./types";
+import {
+  isReadable,
+  type ReadableFlowRow,
+  type Snapshot,
+  type UnreadableFlowRow,
+} from "./types";
 
 /** Repos the view has not hidden, in snapshot order. */
 function shownRepos(snapshot: Snapshot): string[] {

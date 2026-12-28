@@ -72,9 +72,7 @@ export function Timings() {
         );
       })}
       {slow.length === 0 && (
-        <p>
-          {summarySentence(rows.map((r) => r.status))}
-        </p>
+        <p>{summarySentence(rows.map((r) => r.status))}</p>
       )}
       <ul className="space-y-1 text-sm">
         {rows.map(({ repo, row, status }) => (

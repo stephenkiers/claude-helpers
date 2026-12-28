@@ -15,7 +15,10 @@ export function Monitor() {
   return (
     <section className="space-y-4">
       <h2 className="text-lg font-bold">Monitor</h2>
-      <nav aria-label="Monitor sections" className="flex gap-4 border-b border-slate-300">
+      <nav
+        aria-label="Monitor sections"
+        className="flex gap-4 border-b border-slate-300"
+      >
         {MONITOR_TABS.map((t) => (
           <Link
             key={t.to}

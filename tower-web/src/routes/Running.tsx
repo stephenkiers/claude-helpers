@@ -29,7 +29,10 @@ export function Running() {
         ) : (
           <ul className="space-y-1 text-sm">
             {flows.map((row) => (
-              <li key={`${row.repo}/${row.name}`} className="flex flex-wrap gap-3">
+              <li
+                key={`${row.repo}/${row.name}`}
+                className="flex flex-wrap gap-3"
+              >
                 <TicketTitle
                   variant="flow"
                   repo={row.repo}
@@ -83,7 +86,8 @@ export function Running() {
                   <span className="font-semibold">{repo}</span>
                   <span>{stateLabel(state)}</span>
                   <span>
-                    Last tick: {formatAgoFrom(state?.last_tick ?? null, Date.now())}
+                    Last tick:{" "}
+                    {formatAgoFrom(state?.last_tick ?? null, Date.now())}
                   </span>
                   {state?.last_error && (
                     <span className="text-red-700">
