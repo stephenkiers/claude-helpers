@@ -724,9 +724,17 @@ while stop is None and rounds < 6:
     if res.kind != "needs_human":
         break
     questions.apply_reply(b.ctx, "edit-q1: a")
-h.test_result("#1397: an implementer that keeps asking is still the old stop after %d rounds" % implement.MAX_QUESTION_ROUNDS,
-              stop is not None and stop.cls == "implement" and "editing existing tests" in stop.reason
+h.test_result("#1397: an implementer that keeps asking stops after %d rounds and names the open question"
+              % implement.MAX_QUESTION_ROUNDS,
+              stop is not None and stop.cls == "implement" and stop.resumable
+              and "kept asking questions while editing existing tests" in stop.reason
               and rounds == implement.MAX_QUESTION_ROUNDS, "%s rounds=%d" % (stop, rounds))
+made = len(b.launches())
+res = implement.run(b.ctx)
+card = card_of(b) if res.kind == "needs_human" else {}
+h.test_result("a resume after that stop asks the saved question as a card, with no new agent call",
+              res.kind == "needs_human" and str(card.get("id", "")).startswith("edit-q1")
+              and len(b.launches()) == made, "%s %s %s" % (res.kind, str(card)[:200], labels(b)))
 
 # A resume that stops before it returns keeps the answers: they were already taken from the card.
 b = mkbox("e-answers-kept", mkplan(two=False, edits=EDITS), files={"tests/test_old.py": OLD})

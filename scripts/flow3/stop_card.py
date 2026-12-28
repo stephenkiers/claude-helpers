@@ -178,14 +178,14 @@ _CARDS: Dict[str, _Text] = {
         {"resume": "This ticket goes back to the merge gate as it is.",
          "resume_note": "Say what should change before the merge."}),
     "test-edit-questions": _Text(
-        "claude_prompt", "The implementer has questions about changing tests",
+        "resume", "The implementer has questions about changing tests",
         "While changing existing tests, the agent asked questions instead of finishing. Changing tests needs a "
         "person's say.",
         "{ticket} cannot get past {stage} until the test change is decided. A wrong change could hide a real fault.",
         "Should the existing tests change, and how?",
-        "Read the questions in Details. If you agree with the test change, make it by hand with the prompt's help, "
-        "commit it, then resume.",
-        {"resume": "With nothing changed, the agent is likely to ask the same questions again.",
+        "A resume runs the test changes again and puts any questions to you as cards. Nothing has to be changed by "
+        "hand.",
+        {"resume": "flow3 runs the test changes again and asks you any questions as cards.",
          "resume_note": "Say how the tests should change, or that they must stay as they are."}),
     "kept-asking": _Text(
         "resume", "The agent kept asking questions",

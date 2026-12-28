@@ -199,8 +199,8 @@ _SPECIAL = (
         "headline": "The implementer has questions about changing tests",
         "what_happened": "While changing existing tests, the agent asked questions instead of finishing. Changing "
                          "tests needs a person's say.",
-        "recommended": "Read the questions in Details and decide; make the test change by hand if you agree, "
-                       "then resume.",
+        "recommended": "Resume; flow3 runs the test changes again and asks you any questions as cards.",
+        "choices": ["Resume", PUT_AWAY],
     }, "test-edit-questions"),
     ("implement", _KEPT_ASKING_RE, _KEPT_ASKING, "kept-asking"),
     ("conflict", _KEPT_ASKING_RE, _KEPT_ASKING, "kept-asking"),
