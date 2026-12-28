@@ -97,7 +97,10 @@ def status_text(item: Mapping[str, Any]) -> str:
     status = item.get("status")
     if status == "done":
         from scripts.flow3.followups import NOT_QUEUED  # lazy: followups imports this module
-        words = ("already tracked as #%s" if item.get("matched") else "filed as #%s") % item.get("issue")
+        if item.get("matched") == "likely":
+            words = "likely already tracked as #%s (title match)" % item.get("issue")
+        else:
+            words = ("already tracked as #%s" if item.get("matched") else "filed as #%s") % item.get("issue")
         queued = item.get("queue") or {}
         if queued.get("state") in NOT_QUEUED:
             words += "; not queued: %s" % queued.get("message")
@@ -133,16 +136,22 @@ def refresh(flow: Any, text: str) -> str:
     return text
 
 
-def close_as(flow: Any, key: str, issue: Optional[int], records: Optional[Doc] = None) -> None:
+def close_as(flow: Any, key: str, issue: Optional[int], records: Optional[Doc] = None,
+             filed: Optional[Doc] = None) -> None:
     """The person had the same problem filed on a card, so an item waiting for that yes is settled as that issue.
-    `records` is the caller's unsaved copy of its stage data: it gets the outcome too, so saving it later keeps it."""
+    `records` is the caller's unsaved copy of its stage data: it gets the outcome too, so saving it later keeps it.
+    `filed` is the card's own filed record: its match kind (a title match stays "likely"), duplicates and queue carry
+    over, so a queueing Tower refused still says so."""
     if issue is None:
         return
     for item in unanswered(flow):
         if item.get("key") == key and item.get("source") != LOW_TRACKER:
-            item.update(status="done", issue=issue, matched=True)
+            kind: Any = "likely" if filed and filed.get("matched") == "likely" else True
+            item.update(status="done", issue=issue, matched=kind)
+            if filed:
+                item.update({k: filed[k] for k in ("duplicates", "queue") if filed.get(k) is not None})
             _write_back(flow, item, records)
-            _alert(flow, item, "matched")
+            _alert(flow, item, "likely" if kind == "likely" else "matched")
             _put(flow, item)  # last: until it is saved the item is still unanswered, so a stop here is redone
 
 
@@ -316,7 +325,9 @@ def add(ctx: Any, rec: Doc, finding: Any, save: Callable[[], None], *, source: s
     rec.setdefault("title", finding.title)
     rec.pop("intent", None)
     if item.get("status") == "done":
-        rec.update(issue=item.get("issue"), matched=True)
+        rec.update(issue=item.get("issue"), matched="likely" if item.get("matched") == "likely" else True)
+        if item.get("duplicates"):
+            rec["duplicates"] = item["duplicates"]
     save()
     return _words(item)
 
@@ -456,6 +467,10 @@ def _file(ctx: Any, item: Doc) -> Applied:
             pass  # cannot tell: keep the match
         if stale:
             item.pop("match")
+    if item.get("match"):
+        item["shown"] = True  # the person was shown this match, so a title-only or duplicate match may be queued
+    else:
+        item.pop("shown", None)
 
     def find() -> "followups.Match":
         """The match judged when the item was listed, else an open follow-up with this finding's marker, else (when that
@@ -471,11 +486,14 @@ def _file(ctx: Any, item: Doc) -> Applied:
                 hits.append(c.number)
             elif parsed is not None:
                 others.add(c.number)  # tracks another finding, whatever its title says
+        how = "exact"
         if not hits and stale:
             title = normal_title(str(item["title"]))
             hits = [i.number for i in review_route.open_issues(ctx)
                     if normal_title(i.title) == title and i.number not in others]
-        return followups.Match(min(hits) if hits else None, "exact" if hits else "", look_alikes=alikes, unseen=stale and bool(hits))
+            how = "likely"  # matched by title only
+        return followups.Match(min(hits) if hits else None, how if hits else "", look_alikes=alikes,
+                               unseen=stale and bool(hits))
 
     if (item.get("match") or {}).get("seen") is not None:
         item["seen"] = item["match"]["seen"]  # already counted when it was listed
