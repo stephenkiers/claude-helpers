@@ -892,7 +892,7 @@ h.test_result("typed words on a beyond-ticket card file nothing, decide nothing 
               and [o["id"] for o in cards[0]["options"]] == ["go_ahead", "fix", "file_start", "file_blocked", "file_it", "leave"]
               and len(list((ctx.provider.data / "issues").glob("*.md"))) == n_issues
               and "b1" not in ctx.flow.data("plan")["beyond_out"]
-              and [r["role"] for r in invocations()] == ["free_text_reader"], repr((res, cards))[:600])
+              and [r["role"] for r in invocations()] == ["reply_triage", "free_text_reader"], repr((res, cards))[:600])
 questions.apply_reply(ctx, "beyond-b1-words-1: go_ahead")
 script([synth_done(), AUDIT_PASS])
 res = plan.run(ctx)

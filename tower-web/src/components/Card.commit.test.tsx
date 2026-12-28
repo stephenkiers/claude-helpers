@@ -1,6 +1,6 @@
 // Commit and draft behaviour of Card: a plain option click commits, typed words draft as you type,
-// "Use my answer" commits the words, a sent-but-open card keeps its words, and a folded picked card
-// still shows its question and the Hard to undo marker.
+// the words have no button of their own, a sent-but-open card keeps its words, and a folded picked
+// card still shows its question and the Hard to undo marker.
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
@@ -52,17 +52,11 @@ test("typing an own answer drafts the words as you type and does not commit", as
   expect(onDone).not.toHaveBeenCalled();
 });
 
-test("Use my answer commits the typed words through onDone", async () => {
-  const onDraft = vi.fn();
-  const onDone = vi.fn();
-  render(<Card card={card} onDraft={onDraft} onDone={onDone} />);
-  await userEvent.type(
-    screen.getByRole("textbox", { name: "Write my own answer" }),
-    "my words",
-  );
-  await userEvent.click(screen.getByRole("button", { name: "Use my answer" }));
-  expect(onDone).toHaveBeenCalledTimes(1);
-  expect(onDraft).toHaveBeenLastCalledWith({ text: "my words" });
+test("the own answer box has no button of its own", () => {
+  render(<Card card={card} onDraft={() => {}} />);
+  expect(
+    screen.queryByRole("button", { name: /Use my answer|Ask again/ }),
+  ).not.toBeInTheDocument();
 });
 
 test("a sent card left open shows that it was sent and keeps its words in the own answer box", () => {
