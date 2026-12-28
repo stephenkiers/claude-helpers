@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import List, Literal, Optional, Sequence, Set, Tuple
+from typing import IO, List, Literal, Optional, Sequence, Set, Tuple
 
 from scripts.flow3.repoconfig import ConfigError, RepoConfig, fill_tests_command
 
@@ -113,7 +113,7 @@ def _kill_group(proc: "subprocess.Popen[bytes]") -> None:
         proc.wait(timeout=_REAP_SECS)
 
 
-def _last_line(sink) -> str:
+def _last_line(sink: IO[bytes]) -> str:
     """The last non-empty line in the last 4 KB of the output file. pread leaves the offset the child shares alone."""
     fd = sink.fileno()
     size = os.fstat(fd).st_size
