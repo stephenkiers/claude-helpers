@@ -14,7 +14,7 @@ import {
   RouterProvider,
   useParams,
 } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useEffect } from "react";
 import {
   controlOrchestrator,
   getSnapshot,
@@ -24,11 +24,7 @@ import {
 import { RepoChips } from "./components/RepoChips";
 import { SlowNotice } from "./components/SlowNotice";
 import { TimingsFooter } from "./components/TimingsFooter";
-import {
-  createNotifier,
-  notificationPermission,
-  requestNotificationPermission,
-} from "./notify";
+import { updateTitle } from "./notify";
 import { Board } from "./routes/Board";
 import { Disk } from "./routes/Disk";
 import { FlowPage } from "./routes/FlowPage";
@@ -76,10 +72,8 @@ function Layout() {
     onSuccess: refresh,
   });
   const data = snap.data;
-  const [permission, setPermission] = useState(notificationPermission);
-  const notifier = useRef(createNotifier());
   useEffect(() => {
-    if (data) notifier.current.update(data);
+    if (data) updateTitle(data);
   }, [data]);
   return (
     <div className="space-y-4 p-6">
@@ -127,17 +121,6 @@ function Layout() {
             />
           )}
         </div>
-        {permission === "default" && (
-          <button
-            type="button"
-            className="shrink-0 rounded border border-slate-400 px-3 py-1 text-sm"
-            onClick={async () =>
-              setPermission(await requestNotificationPermission())
-            }
-          >
-            Enable notifications
-          </button>
-        )}
       </div>
       <div className="space-y-4">
         {shown.isError && (
