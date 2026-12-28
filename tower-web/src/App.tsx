@@ -5,10 +5,12 @@ import {
   createRouter,
   Link,
   Outlet,
+  redirect,
   RouterProvider,
   useParams,
 } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
+import { MonitorLink } from "./components/MonitorLink";
 import { RepoChips } from "./components/RepoChips";
 import { SlowNotice } from "./components/SlowNotice";
 import { TimingsFooter } from "./components/TimingsFooter";
@@ -20,6 +22,7 @@ import {
 import { Board } from "./routes/Board";
 import { Disk } from "./routes/Disk";
 import { FlowPage } from "./routes/FlowPage";
+import { Monitor } from "./routes/Monitor";
 import { NeedsYou } from "./routes/NeedsYou";
 import { Orchestrators } from "./routes/Orchestrators";
 import { Precedents } from "./routes/Precedents";
@@ -76,6 +79,7 @@ function Layout() {
             <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
           </svg>
         </Link>
+        <MonitorLink />
         <div className="min-w-0 flex-1">
           {data && (
             <RepoChips
@@ -156,6 +160,11 @@ function FlowRoute() {
 }
 
 const rootRoute = createRootRoute({ component: Layout });
+const monitorRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/monitor",
+  component: Monitor,
+});
 const routeTree = rootRoute.addChildren([
   createRoute({
     getParentRoute: () => rootRoute,
@@ -186,6 +195,22 @@ const routeTree = rootRoute.addChildren([
     getParentRoute: () => rootRoute,
     path: "/orchestrators",
     component: Orchestrators,
+  }),
+  monitorRoute,
+]);
+
+monitorRoute.addChildren([
+  createRoute({
+    getParentRoute: () => monitorRoute,
+    path: "/",
+    beforeLoad: () => {
+      throw redirect({ to: "/monitor/disk", replace: true });
+    },
+  }),
+  createRoute({
+    getParentRoute: () => monitorRoute,
+    path: "/disk",
+    component: Disk,
   }),
 ]);
 
