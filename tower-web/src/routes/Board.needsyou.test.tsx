@@ -1,24 +1,13 @@
-// Board pinning follows the server's needs_you, not the flow status alone.
+// The Board pins a flow or ticket card only when the server's needs.entries names it.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { Hold, ReadableFlowRow, Snapshot, TicketRow } from "../types";
+import { TOKEN_KEY } from "../api";
+import type { NeedsEntry, ReadableFlowRow, Snapshot } from "../types";
 import { Board } from "./Board";
 
-const ticketHold: Hold = {
-  id: "ticket-12",
-  repo: "alpha",
-  scope: "ticket",
-  target: 12,
-  reason: "waiting on a design call",
-  placed_at: "2026-12-15T10:00:00Z",
-  placed_by: "human",
-};
-
-function flow(
-  issue: number,
-  over: Partial<ReadableFlowRow> = {},
-): ReadableFlowRow {
+function flow(over: Partial<ReadableFlowRow> = {}): ReadableFlowRow {
+  const issue = over.issue ?? 12;
   return {
     name: `${issue}-thing-aaaa`,
     repo: "alpha",
@@ -36,7 +25,25 @@ function flow(
   };
 }
 
-function ticket(issue: number, over: Partial<TicketRow> = {}): TicketRow {
+function entry(issue: number, over: Partial<NeedsEntry> = {}): NeedsEntry {
+  return {
+    repo: "alpha",
+    issue,
+    kind: "problem",
+    status: "stopped",
+    priority: 30,
+    cards: [],
+    waiting_secs: 60,
+    title: `Ticket ${issue}`,
+    flow: `${issue}-thing-aaaa`,
+    stage: "implement",
+    since: "2026-12-04T11:59:00+00:00",
+    reason: "it stopped",
+    ...over,
+  } as NeedsEntry;
+}
+
+function ticket(issue: number, over: Record<string, unknown> = {}) {
   return {
     issue,
     title: `Ticket ${issue}`,
@@ -44,60 +51,33 @@ function ticket(issue: number, over: Partial<TicketRow> = {}): TicketRow {
     requires: [],
     required_by: [],
     related: [],
-    waits_on_steps: [],
     epic: null,
-    added: "2026-12-02T00:00:00+00:00",
-    state: "launched",
-    needs_you: false,
-    needs_you_kind: null,
+    added: "2026-12-01T10:00:00+00:00",
+    state: "queued",
     ...over,
   };
 }
 
-// 11: failed launch, no flow. 12: held, needs a human. 13: stopped, does not.
-// 14: running. 15: queued.
-const snapshot = {
-  repos: ["alpha"],
-  view: { repos: {} },
-  flows: {
-    alpha: [
-      flow(12, { status: "waiting_human", held_by: [ticketHold] }),
-      flow(13, { status: "stopped" }),
-      flow(14),
-    ],
-  },
-  needs: { top: [], rest: {} },
-  counts: {},
-  tickets: {
-    alpha: [
-      ticket(11, {
-        state: "launch_failed",
-        registry_state: "launch_failed",
-        ticket_state: "not_started",
-        needs_you: true,
-        needs_you_kind: "problem",
-      }),
-      ticket(12, {
-        needs_you: true,
-        needs_you_kind: "decision",
-        held: true,
-        held_by: [ticketHold],
-      }),
-      ticket(13),
-      ticket(14),
-      ticket(15, { state: "queued" }),
-    ],
-  },
-} as unknown as Snapshot;
-
-async function show() {
+async function show(
+  flows: ReadableFlowRow[],
+  entries: NeedsEntry[],
+  tickets: unknown[] = [],
+) {
+  const snapshot = {
+    repos: ["alpha"],
+    view: { repos: {} },
+    flows: { alpha: flows },
+    needs: { top: [], rest: {}, entries },
+    counts: {},
+    tickets: { alpha: tickets },
+  } as unknown as Snapshot;
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (url: unknown) => ({
+    vi.fn(async () => ({
       ok: true,
       status: 200,
       statusText: "OK",
-      json: async () => (String(url) === "/api/snapshot" ? snapshot : {}),
+      json: async () => snapshot,
     })),
   );
   const client = new QueryClient({
@@ -108,50 +88,108 @@ async function show() {
       <Board />
     </QueryClientProvider>,
   );
-  await screen.findByTestId("column-queued");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10);
+  });
 }
 
-const column = (name: string) => within(screen.getByTestId(`column-${name}`));
+function cardsIn(col: string): string[] {
+  return within(screen.getByTestId(`column-${col}`))
+    .queryAllByTestId(/^card-/)
+    .map((e) => e.getAttribute("data-testid") ?? "")
+    .sort();
+}
 
 beforeEach(() => {
-  sessionStorage.clear();
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-04T12:00:00Z"));
+  sessionStorage.setItem(TOKEN_KEY, "tok");
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
+  sessionStorage.clear();
 });
 
-test("a failed launch with no flow is pinned with a launch failed badge", async () => {
-  await show();
-  const card = column("needs_action").getByTestId("card-alpha-11");
-  expect(within(card).getByTestId("need-alpha-11")).toHaveTextContent(
+test("only the flow named by a needs entry is pinned and counted as needing me", async () => {
+  await show(
+    [
+      // Stopped, but no entry.
+      flow({ issue: 1, stage: "plan", status: "stopped" }),
+      // Running, but the entry says stopped.
+      flow({ issue: 2, stage: "review" }),
+      // Two flows for one issue; the entry names the second.
+      flow({ issue: 3, stage: "spec_tests", status: "stopped" }),
+      flow({
+        issue: 3,
+        name: "3-thing-bbbb",
+        stage: "fix",
+        status: "stopped",
+      }),
+    ],
+    [
+      entry(2, { stage: "review" }),
+      entry(3, { flow: "3-thing-bbbb", stage: "fix" }),
+    ],
+  );
+
+  expect(cardsIn("needs_action")).toEqual(["card-alpha-2", "card-alpha-3"]);
+  expect(cardsIn("plan")).toEqual(["card-alpha-1"]);
+  expect(cardsIn("spec_tests")).toEqual(["card-alpha-3"]);
+  expect(cardsIn("fix")).toEqual([]);
+
+  fireEvent.click(screen.getByLabelText("Needs me only"));
+  expect(cardsIn("needs_action")).toEqual(["card-alpha-2", "card-alpha-3"]);
+  expect(screen.queryAllByTestId(/^card-/)).toHaveLength(2);
+});
+
+test("failed launches and ready epics with an entry are pinned, a held question is not", async () => {
+  const noFlow = { flow: null, stage: null };
+  await show(
+    [
+      flow({
+        issue: 42,
+        stage: "plan",
+        status: "waiting_human",
+        held_by: [
+          {
+            id: "h1",
+            repo: "alpha",
+            scope: "ticket",
+            target: 42,
+            reason: "later",
+            placed_at: "2026-12-04T11:00:00+00:00",
+            placed_by: "human",
+          },
+        ],
+      }),
+    ],
+    [
+      entry(40, {
+        ...noFlow,
+        status: "launch_failed",
+        cls: "launch_failed",
+        reason: "the launch failed",
+      }),
+      entry(41, {
+        ...noFlow,
+        since: null,
+        kind: "information",
+        status: "ready_to_close",
+        reason: "every requirement is met",
+      }),
+      entry(42, { kind: "decision", status: "waiting_human", stage: "plan" }),
+    ],
+    [
+      ticket(40, { state: "launch_failed", last_error: "the launch failed" }),
+      ticket(41, { state: "ready_to_close", kind: "epic" }),
+    ],
+  );
+
+  expect(cardsIn("needs_action")).toEqual(["card-alpha-40", "card-alpha-41"]);
+  expect(screen.getByTestId("need-alpha-40")).toHaveTextContent(
     "launch failed",
   );
-});
-
-test("a held flow whose row needs a human is pinned", async () => {
-  await show();
-  expect(
-    column("needs_action").getByTestId("card-alpha-12"),
-  ).toBeInTheDocument();
-});
-
-test("a stopped flow whose row needs no human stays in its stage column", async () => {
-  await show();
-  expect(column("implement").getByTestId("card-alpha-13")).toBeInTheDocument();
-  expect(screen.queryByTestId("need-alpha-13")).not.toBeInTheDocument();
-});
-
-test("Needs me only keeps exactly the pinned cards", async () => {
-  await show();
-  fireEvent.click(screen.getByLabelText("Needs me only"));
-  const cards = () =>
-    screen
-      .queryAllByTestId(/^card-alpha-\d+$/)
-      .map((el) => el.dataset.testid)
-      .sort();
-  expect(cards()).toEqual(["card-alpha-11", "card-alpha-12"]);
-  expect(
-    column("needs_action").getAllByTestId(/^card-alpha-\d+$/),
-  ).toHaveLength(2);
+  expect(cardsIn("plan")).toEqual(["card-alpha-42"]);
 });
