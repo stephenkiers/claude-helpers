@@ -112,8 +112,8 @@ def resume_is_limited():
 
 def put_away_says_why():
     got = needs.put_away("human_steps", {"issue": 1}, "r")
-    check("a flow waiting on steps says why it can't be put away",
-          got["can"] is False and "waiting on steps" in got["why"], got)
+    check("a flow waiting on steps with no put-away summary cannot be put away, and says why",
+          got["can"] is False and bool(got["why"]) and got.get("drops") is None, got)
 
 
 def corrupt_record_is_named_not_hidden():

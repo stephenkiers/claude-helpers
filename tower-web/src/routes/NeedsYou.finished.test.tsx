@@ -114,10 +114,10 @@ test("Put away asks to confirm and only then sends abandon", async () => {
     within(group).getByRole("button", { name: "Confirm put away" }),
   );
   await waitFor(() => expect(posted()).toHaveLength(1));
-  expect(posted()[0]).toEqual({
+  expect(posted()[0]).toMatchObject({
     repo: "alpha",
     kind: "abandon",
-    payload: { issue: 40 },
+    payload: { issue: 40, yes: true },
   });
 });
 
@@ -134,27 +134,34 @@ test("Cancel leaves the flow alone", async () => {
   ).toBeInTheDocument();
 });
 
-test("a finished question offers no Put away; it says why and gives the command to copy", () => {
+test("a finished question offers Put away, and the confirm view lists the question it drops", async () => {
   const question = entry({
     issue: 41,
     kind: "question",
     group: "finished",
     group_why: "Its issue is closed.",
     put_away: {
-      can: false,
-      why: "It has a question open, so it cannot be put away from here.",
-      command: "python3 -m scripts.flow3 merged-elsewhere 41 --repo alpha",
+      can: true,
+      why: "",
+      command: "python3 -m scripts.flow3 abandon 41 --repo alpha",
+      drops: {
+        status: "waiting_human",
+        questions: [{ id: "q1", text: "Which store should hold it?" }],
+        pr: null,
+        steps: [],
+        panel_waiting: false,
+        agents: [],
+        unknown: [],
+        merged_hint: false,
+        token: "0a1b2c3d4e5f",
+      },
     },
   });
   render(ui(snap([], [question])));
   const group = screen.getByTestId("needs-finished");
-  expect(within(group).queryByRole("button", { name: "Put away" })).toBeNull();
-  expect(within(group).getByText(/has a question open/)).toBeInTheDocument();
-  expect(
-    within(group).getByText(
-      "python3 -m scripts.flow3 merged-elsewhere 41 --repo alpha",
-    ),
-  ).toBeInTheDocument();
+  await userEvent.click(within(group).getByText("Finished (1)"));
+  await userEvent.click(within(group).getByRole("button", { name: "Put away" }));
+  expect(within(group).getByText("Which store should hold it?")).toBeInTheDocument();
 });
 
 test("a finished entry of a hidden repo is not shown", () => {

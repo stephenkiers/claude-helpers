@@ -460,8 +460,8 @@ h.test_result("tests-command '*' over a one-command check.tests is a replace, wi
 
 # ---- abandon ------------------------------------------------------------------------------------------
 rc, out, err = call(["abandon", "6", "--repo", REPO])
-h.test_result("abandon refuses a flow that is not stopped", rc == 1 and "only a stopped flow" in err
-              and flow_of(REPO, 6) is not None, out + err)
+h.test_result("abandon without --yes refuses a flow that is not stopped and names --yes, moving nothing",
+              rc == 1 and "--yes" in out + err and flow_of(REPO, 6) is not None, out + err)
 call(["merge", "6", "--repo", REPO, "--stop", "wrong ticket", "--wait"])
 old_path = flow_of(REPO, 6).path
 # The first, pre-lock status read raises FileNotFoundError when a concurrent abandon has moved the directory:
@@ -503,8 +503,8 @@ try:
     rc, out, err = call(["abandon", "6", "--repo", REPO])
 finally:
     FlowDir.flow_state = real_flow_state
-h.test_result("abandon re-checks 'stopped' under the run lock and refuses a flow that changed since the check",
-              rc == 1 and "only a stopped flow" in err and old_path.exists() and seen_calls["n"] >= 2, out + err)
+h.test_result("abandon re-checks the status under the run lock and refuses a flow that changed since the check",
+              rc == 1 and old_path.exists() and seen_calls["n"] >= 2, out + err)
 rc, out, err = call(["abandon", "6", "--repo", REPO])
 moved = list((old_path.parent.parent / cli.ABANDONED_DIR / old_path.parent.name).glob(old_path.name + "-*"))
 h.test_result("abandon moves a stopped flow's record away, whole",
@@ -559,7 +559,7 @@ try:
 finally:
     cli._find = orig_find
 h.test_result("abandon re-checks under the lock: a flow resumed after the first check is not moved",
-              rc == 1 and "only a stopped flow" in err and flow6.path.exists(), out + err)
+              rc == 1 and flow6.path.exists(), out + err)
 
 # -- #716: resume guard, release and engine-captured stop state (spec-blind round 2) ----------------
 import dataclasses as _dc716  # noqa: E402
