@@ -41,7 +41,7 @@ KEEP = 2000
 HIGH_WATER = 2500
 # RECENT: the window `tower timings` summarises (last N records per repo and kind).
 RECENT = 100
-# SLOW_FRACTION: the share of a poll interval that a tick's flow reads may use before the notice shows.
+# SLOW_FRACTION: the share of a poll interval that a tick's flow reads may use before Tower shows the slow-read badge.
 SLOW_FRACTION = 0.10
 Kind = Literal["tick", "snapshot"]
 KIND_TICK: Kind = "tick"
