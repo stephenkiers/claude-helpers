@@ -16,6 +16,7 @@ from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple, TypedDict
 
 from scripts.flow3 import prompts, questions, record, schemas, stakes
 from scripts.flow3.context import Ctx
+from scripts.flow3.steps import common
 from scripts.flow3.types import CallSpec, FlowStop
 
 Doc = Dict[str, Any]
@@ -41,8 +42,10 @@ def mergeable(f: Doc) -> bool:
 def structure_key(q: Doc, files: List[str]) -> Key:
     """What two cards must share to be merged: kind, option ids and recommended option, plus the file set
     (compared by overlap, see compatible). The recommended option is included, so a group whose members
-    recommend different options is rejected."""
-    options = tuple(sorted(str(o.get("id")) for o in q.get("options") or [] if isinstance(o, dict)))
+    recommend different options is rejected. Start now is left out of the ids: only a finding outside this ticket
+    offers it, and a merged card drops it when a member does not (#1290)."""
+    options = tuple(sorted(str(o.get("id")) for o in q.get("options") or []
+                           if isinstance(o, dict) and o.get("id") != common.FILE_START_OPTION))
     return (str(q.get("kind") or ""), options, str(q.get("recommended") or ""),
             frozenset(x.strip() for x in files if x.strip()))
 
@@ -171,8 +174,15 @@ def merge_question(members: List[Item]) -> Doc:
     merged["context"] = ("%s This answer also covers: %s." % (lead, others)).strip()
     kind = str(first.get("kind") or "")
     options: List[Doc] = []
+    deferral = any(o.get("id") == common.LEAVE_IT_OPTION for o in first.get("options") or [])
+    now_for_all = all(any(o.get("id") == common.FILE_START_OPTION for o in q.get("options") or [])
+                      for q, _, _ in members)
     for o in first.get("options") or []:
         o = dict(o)
+        if o.get("id") == common.FILE_START_OPTION and not now_for_all:
+            continue  # one member is this ticket's own code, which cannot start now
+        if deferral and o.get("id") in common.FILING_OPTIONS:
+            o["label"] = "%s (%d issues)" % (o.get("label"), count)
         if o.get("id") == "fix":
             fixes = " ".join("(%d) %s." % (n, _fix_text(f).rstrip(".;")) for n, f in enumerate(findings, 1))
             tail = ("A checker then reads the change. It can be undone by reverting the commit."
@@ -200,6 +210,9 @@ def merge_question(members: List[Item]) -> Doc:
                         "and a standing rule may settle some of them without asking you." % count),
         "impact": "You spend a little more time now to answer each finding on its own."})
     merged["options"] = options
+    rec = str(first.get("recommended") or "")
+    if rec == common.FILE_START_OPTION and not now_for_all:
+        merged["recommended"] = common.allowed_recommendation(rec, options, own_change=True)
     for field in ("risk", "impact"):
         # Every member's own text, so a merged card never hides a second finding's risk or stakes.
         rows = _dedupe([{"id": str(q["id"]), "text": str(q.get(field) or "").strip()}

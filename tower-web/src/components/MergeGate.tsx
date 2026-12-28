@@ -3,6 +3,12 @@ import { sanitizeId } from "../focus";
 import type { MergeAction, NeedsEntry } from "../types";
 import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
+import {
+  dependentsText,
+  FollowupChoices,
+  missingText,
+  useFollowupChoices,
+} from "./FollowupChoices";
 import { HumanSteps } from "./HumanSteps";
 import { useMergeRecap } from "./MergeRecapPanel";
 
@@ -17,8 +23,16 @@ export function MergeGate(props: {
   const recap = useMergeRecap(entry, props.expanded).data;
   // A known conflict takes Merge away; an unknown one does not.
   const conflicted = (recap?.facts?.conflicts?.length ?? 0) > 0;
+  // The issues that need a yes or a no before the merge (#1290).
+  const followups = entry.followups ?? recap?.followups ?? [];
+  const signoff = useFollowupChoices(`${entry.repo}/${entry.flow}`, followups);
+  const stopWarning = dependentsText(
+    entry.issue,
+    entry.waited_on_by === undefined ? recap?.waited_on_by : entry.waited_on_by,
+  );
   const [notes, setNotes] = useState("");
   const [confirming, setConfirming] = useState(false);
+  const [confirmingStop, setConfirmingStop] = useState(false);
   // The head and flow the human saw when they opened the confirm step.
   const [pinned, setPinned] = useState<{
     head: string | null;
@@ -56,6 +70,11 @@ export function MergeGate(props: {
     }
   }, [confirming, pinned, head, entry.flow]);
 
+  // A stop confirmed against one head or flow does not carry to the next.
+  useEffect(() => {
+    setConfirmingStop(false);
+  }, [head, entry.flow]);
+
   // Once the last decision has settled, a new merge gate (new head or flow) unlocks the card again.
   useEffect(() => {
     const sent = sentFor.current;
@@ -71,6 +90,7 @@ export function MergeGate(props: {
 
   const act = (action: MergeAction) => {
     setConfirming(false);
+    setConfirmingStop(false);
     const pinnedHead = action === "merge" ? (pinned?.head ?? null) : null;
     setPinned(null);
     const trimmed = notes.trim();
@@ -83,6 +103,9 @@ export function MergeGate(props: {
         flow: entry.flow,
         ...(trimmed ? { notes: trimmed } : {}),
         ...(pinnedHead ? { head: pinnedHead } : {}),
+        ...(action === "merge" && followups.length > 0
+          ? { followups: signoff.choices }
+          : {}),
       },
     });
   };
@@ -128,7 +151,13 @@ export function MergeGate(props: {
           {MOVED_TEXT}
         </p>
       )}
-      <div className="flex flex-wrap gap-2">
+      <FollowupChoices rows={followups} state={signoff} disabled={locked} />
+      {followups.length > 0 ? (
+        <p className="text-xs text-slate-500">
+          These choices are applied only when you merge.
+        </p>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-2">
         {conflicted ? (
           <button
             type="button"
@@ -143,11 +172,16 @@ export function MergeGate(props: {
             <button
               type="button"
               className="rounded bg-green-700 px-3 py-1 text-white disabled:opacity-50"
-              disabled={locked}
+              disabled={locked || signoff.missing > 0}
               onClick={() => act("merge")}
             >
               Confirm merge
             </button>
+            {signoff.missing > 0 && (
+              <span className="text-sm text-slate-600">
+                {missingText(signoff.missing)}
+              </span>
+            )}
             <button
               type="button"
               className="rounded border border-slate-400 px-3 py-1"
@@ -196,15 +230,43 @@ export function MergeGate(props: {
         >
           Finish by hand
         </button>
-        <button
-          type="button"
-          className="rounded border border-red-500 px-3 py-1 text-red-700 disabled:opacity-50"
-          disabled={locked}
-          onClick={() => act("stop")}
-        >
-          Stop
-        </button>
+        {!confirmingStop && (
+          <button
+            type="button"
+            className="rounded border border-red-500 px-3 py-1 text-red-700 disabled:opacity-50"
+            disabled={locked}
+            onClick={() =>
+              stopWarning ? setConfirmingStop(true) : act("stop")
+            }
+          >
+            Stop
+          </button>
+        )}
       </div>
+      {confirmingStop && (
+        <div className="space-y-1">
+          <p role="status" className="text-sm text-amber-800">
+            {stopWarning}
+          </p>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="rounded border border-red-500 px-3 py-1 text-red-700 disabled:opacity-50"
+              disabled={locked}
+              onClick={() => act("stop")}
+            >
+              Confirm stop
+            </button>
+            <button
+              type="button"
+              className="rounded border border-slate-400 px-3 py-1"
+              onClick={() => setConfirmingStop(false)}
+            >
+              Keep it open
+            </button>
+          </div>
+        </div>
+      )}
       <CommandState phase={cmd.phase} error={cmd.error} />
       {cmd.phase === "failed" && repeatsMoved(cmd.error) && (
         <p className="text-sm text-amber-700">

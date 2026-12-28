@@ -536,7 +536,8 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   `merge` whose reason says the pull request is already merged, is finished work: it is not a row in Needs
   you and is not counted, but is listed in a collapsed **Finished** group under the list with the reason. An
   issue whose state is unknown stays in the list. A finished stop has a **Put away** button that asks for
-  confirmation and then runs `flow3 abandon` through the orchestrator. Nothing is put away by itself. A
+  confirmation and then runs `flow3 abandon` through the orchestrator. Nothing is put away by itself. It asks first what
+  happens to any issue waiting for your yes, and says which queued tickets wait on this one. A
   finished question, merge gate or dead driver cannot be abandoned; the group says why and shows a
   `merged-elsewhere` command to copy. `GET /api/snapshot` carries these entries in `needs.finished` and their
   count in `counts.needs_finished`.
@@ -776,6 +777,21 @@ Expanding a merge-gate card shows a recap above the buttons:
   it only if it lists every finding exactly once. Without one (an older flow, or a failed call) each finding is
   its own bullet.
 - What changed, the check results, fixed findings, anything deferred or decided, and the files changed.
+
+**Issues waiting for your yes.** flow3 files nothing you did not ask for (#1290). Issues it wants to file are listed
+above the buttons, each with its reason, any open issues with a close title, and the choices: start now, blocked by this
+ticket, for later, or leave. The recommended choice is tagged and nothing is preselected; **Use the recommended choice
+for all** fills the rest. **Confirm merge** stays off until every one has a choice. If filing one fails, the merge does
+not go ahead, and the item shows the error so you can retry or leave it. A flow that stopped early shows the same list
+on its stop card with **Save these choices**, and **Put away** stays off until they are saved.
+
+"Start now" puts the issue in this queue and Tower starts it when a slot is free. "Blocked by this ticket" queues it with
+this ticket in its `requires`, so it waits until this ticket is done or closed. An issue that is already queued keeps
+what it waits for and gains this ticket.
+
+**Stopping a ticket others wait on.** A ticket is released only when what it requires is done or closed on GitHub, so
+stopping or putting away a ticket leaves the ones that require it waiting. **Stop** and **Put away** name them before
+the confirming click.
 
 **Conflicts.** A card whose branch conflicts with its base has no Merge button; Send back and Stop stay, and
 **Update from main** (the button names the base) takes Merge's place. It merges the base into the branch, runs the

@@ -193,8 +193,10 @@ def mark_fixed(flow: Any, ids: Iterable[str]) -> None:
     _settle_sendback(flow)
 
 
-def dispose(flow: Any, ids: Iterable[str], disposition: str, reason: str, issue: Optional[int] = None) -> None:
-    """Record the human's disposition on open items, then settle the send-back."""
+def dispose(flow: Any, ids: Iterable[str], disposition: str, reason: str, issue: Optional[int] = None,
+            unfiled: bool = False) -> None:
+    """Record the human's disposition on open items, then settle the send-back. `unfiled` marks a follow-up that is
+    on the sign-off list and has no issue yet (#1290)."""
     if disposition not in DISPOSITIONS:
         raise ValueError("unknown disposition %r" % disposition)
     wanted = {str(i) for i in ids}
@@ -202,8 +204,22 @@ def dispose(flow: Any, ids: Iterable[str], disposition: str, reason: str, issue:
     for row in rows:
         if row["id"] in wanted and row.get("status") == "open":
             row.update({"status": "dispositioned", "disposition": disposition, "reason": reason, "issue": issue})
+            if unfiled:
+                row["unfiled"] = True
     _save(flow, rows)
     _settle_sendback(flow)
+
+
+def redispose(flow: Any, ids: Iterable[str], disposition: str, reason: str, issue: Optional[int] = None) -> None:
+    """Bring items recorded as a follow-up up to date once the person has answered the sign-off list (#1290)."""
+    if disposition not in DISPOSITIONS:
+        raise ValueError("unknown disposition %r" % disposition)
+    wanted = {str(i) for i in ids}
+    rows = items(flow)
+    for row in rows:
+        if row["id"] in wanted and row.get("disposition") == "followup" and not row.get("issue"):
+            row.update({"disposition": disposition, "reason": reason, "issue": issue})
+    _save(flow, rows)
 
 
 _SOURCE_WORDS = {"answer": "you asked for this fix", "sendback": "your send-back note",
@@ -223,6 +239,8 @@ def state_text(item: Doc) -> str:
     if status != "dispositioned":
         return status
     how = _DISPOSITION_WORDS.get(str(item.get("disposition")), str(item.get("disposition") or ""))
+    if item.get("disposition") == "followup" and not item.get("issue") and item.get("unfiled"):
+        how = "to be filed as a follow-up"
     if item.get("issue"):
         how += " #%s" % item["issue"]
     if item.get("reason"):

@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, NoReturn, Optional, Sequence, Tuple, cast
 
 from scripts.flow3 import (epic_rulings, heal, human_steps, paths, plan_split, prompts, principles, record, schemas,
-                           split_record)
+                           signoff, split_record)
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import ProviderError
 from scripts.flow3.steps import common
@@ -674,6 +674,13 @@ def take_answer(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer], save: S
         return True
     # A grouped approval's reason is the system's text, so only the human's own reason is kept.
     reason = "" if a is None or a.in_group else (a.reason.strip() or a.words.strip())
+    if a is not None and a.option_id == "split" and a.source != "human" and signoff.enabled(ctx.cfg):
+        # Splitting files issues, and flow3 files nothing without the person's own yes (#1290).
+        st["choice"] = "continue"
+        st["why"] = "the split was not your own answer, and nothing is filed without your yes"
+        save(d)
+        record.journal(ctx.flow, "Plan: the plan goes on as one ticket: %s." % st["why"])
+        return False
     if a is not None and a.option_id == "split":
         st["choice"] = "split"
         if reason:

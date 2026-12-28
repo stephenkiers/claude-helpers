@@ -5,6 +5,7 @@ import type { NeedsEntry, NoteProposal, StopAction } from "../types";
 import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
 import { CopyFlowCommand } from "./CopyFlowCommand";
+import { dependentsText } from "./FollowupChoices";
 import { RaiseLimit, ResumeWithNote } from "./StopActionForms";
 import { claudePrompt, resumeBlocker } from "./WaysForward";
 
@@ -37,12 +38,22 @@ function ConfirmButton(props: {
 }) {
   const { entry, kind, label, disabled } = props;
   const cmd = useCommand(entry.repo);
+  // Putting a flow away here follows the Put away button's rules (#1290).
+  const putAway = kind === "abandon";
+  const warning = putAway
+    ? dependentsText(entry.issue, entry.waited_on_by)
+    : "";
+  const unsigned = putAway && (entry.followups ?? []).length > 0;
   return (
     <div className="space-y-1">
+      {warning ? <p className="text-amber-800">{warning}</p> : null}
+      {unsigned ? (
+        <p>Save what happens to the issues on this card first.</p>
+      ) : null}
       <button
         type="button"
         className={BUTTON}
-        disabled={disabled || cmd.busy || cmd.sent}
+        disabled={disabled || unsigned || cmd.busy || cmd.sent}
         onClick={() => cmd.send({ kind, payload: { issue: entry.issue } })}
       >
         Yes: {label}

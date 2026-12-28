@@ -1,7 +1,7 @@
 """Small read-only helpers shared by the stages."""
 
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Literal, Optional
 
 import yaml  # type: ignore[import-untyped]
 
@@ -24,7 +24,74 @@ FINAL_FAILURE_MARKERS = (API_ERROR_MARKER, OUT_OF_TURNS_MARKER)
 FIX_OPTION = "fix"
 FILE_OPTION = "file_it"
 FILE_START_OPTION = "file_start"
+FILE_BLOCKED_OPTION = "file_blocked"
 LEAVE_OPTION = "leave"
+# The review deferral card's own id for leaving a finding (its triage value is LEAVE_OPTION).
+LEAVE_IT_OPTION = "leave_it"
+# Every option id that files an issue (#1290).
+FILING_OPTIONS = (FILE_START_OPTION, FILE_BLOCKED_OPTION, FILE_OPTION)
+
+# When a filed issue runs: started now (queued in Tower), queued behind this ticket, or only filed.
+Timing = Literal["now", "blocked", "later"]
+_TIMINGS: Dict[str, Timing] = {FILE_START_OPTION: "now", FILE_BLOCKED_OPTION: "blocked", FILE_OPTION: "later"}
+_OPTION_FOR: Dict[str, str] = {timing: option for option, timing in _TIMINGS.items()}
+TOWER_OFF_NOTE = "Tower is not running, so it waits in the queue until Tower runs"
+
+
+def timing_of(option_id: str) -> Optional[Timing]:
+    """When the issue filed by this option runs; None for an option that files nothing."""
+    return _TIMINGS.get(option_id)
+
+
+def option_for(timing: str) -> str:
+    """The card option id that files with `timing`."""
+    return _OPTION_FOR[timing]
+
+
+def safe_timing(option_id: str, own_change: bool) -> str:
+    """`option_id`, with start now turned into blocked for a finding in this ticket's own change: that code is not
+    on the default branch yet, so its follow-up cannot start (saved older cards and model recommendations)."""
+    return FILE_BLOCKED_OPTION if own_change and option_id == FILE_START_OPTION else option_id
+
+
+def filing_options(issue: int, own_change: bool = False, count: int = 1, allow_now: bool = True,
+                   allow_fix: bool = True, allow_leave: bool = True, tower_live: bool = True,
+                   overlap: str = "", leave_id: str = LEAVE_OPTION) -> List[Dict[str, str]]:
+    """
+    The choices every card that can file an issue offers, in one order: fix, start now, blocked, later, leave.
+
+    Each is {"id", "label", "consequence"}. `count` is how many issues the filing options file. `overlap` is a
+    sentence about files this ticket also changes, shown on start now. Start now is left out for `own_change`.
+    """
+    many = " (%d issues)" % count if count > 1 else ""
+    them, it, runs = ("issues", "they", "wait") if count > 1 else ("an issue", "it", "waits")
+    note = "" if tower_live else " %s." % (TOWER_OFF_NOTE if count == 1 else TOWER_OFF_NOTE.replace(
+        "it waits", "they wait"))
+    out: List[Dict[str, str]] = []
+    if allow_fix:
+        out.append({"id": FIX_OPTION, "label": "Fix it in this ticket",
+                    "consequence": "The fix is made here, and this ticket's change grows by it."})
+    if allow_now and not own_change:
+        out.append({"id": FILE_START_OPTION, "label": "File it and start it now" + many,
+                    "consequence": "Files %s and puts %s in Tower's queue to run beside this ticket.%s%s" % (
+                        them, "them" if count > 1 else "it", note, " " + overlap if overlap else "")})
+    out.append({"id": FILE_BLOCKED_OPTION, "label": "File it, blocked by this ticket" + many,
+                "consequence": "Files %s and queues %s behind this ticket: %s %s once #%d is done or its issue is "
+                               "closed, even if unmerged.%s" % (
+                                   them, "them" if count > 1 else "it", it, "start" if count > 1 else "starts",
+                                   issue, note)})
+    out.append({"id": FILE_OPTION, "label": "File it for later" + many,
+                "consequence": "Files %s and queues nothing: %s %s until someone starts %s." % (
+                    them, it, runs, "them" if count > 1 else "it")})
+    if allow_leave:
+        out.append({"id": leave_id, "label": "Leave it", "consequence": "Nothing is changed and nothing is filed."})
+    return out
+
+
+def allowed_recommendation(option_id: str, options: List[Dict[str, Any]], own_change: bool = False) -> str:
+    """`option_id` after safe_timing when it is one of `options`, else ""."""
+    wanted = safe_timing(option_id, own_change)
+    return wanted if any(o.get("id") == wanted for o in options) else ""
 
 
 def is_final_failure(reason: str) -> bool:

@@ -76,6 +76,11 @@ def ensure(repo: str, issue: int, title: str, *, state: str, source: str, priori
 def add(repo: str, issue: int, title: str = "", priority: Optional[int | str] = None, requires: Iterable[int] = (), now: Optional[str] = None) -> Ticket
 def set_priority(repo: str, issue: int, priority: int | str) -> Ticket   # parse_priority; ValueError on bad input
 def set_requires(repo: str, issue: int, requires: Iterable[int]) -> Ticket   # total replace; [] clears; ValueError on refusal
+def queue_followup(repo: str, issue: int, title: str, blocker: Optional[int] = None) -> QueueResult
+    # One locked change: put an issue flow3 filed or matched into Tower's queue. `blocker` is added to `requires`,
+    # never replacing it; a loop is refused with nothing written. Repeating the call writes nothing.
+    # QueueResult: state (queued | blocked | already_queued | already_running | epic | done | cannot_block),
+    # requires, message (a sentence for the human). RegistryBusy and RegistryCorrupt propagate.
 def set_state(repo: str, issue: int, state: str, **extra) -> Ticket
 def mark_launched(repo: str, issue: int, now: datetime) -> Ticket
 def launch_failed(repo: str, issue: int, error: str, now: datetime) -> Ticket
@@ -617,7 +622,10 @@ def render(name: str, **values: str) -> str     # prompts/flow3/<name>.md with {
   `why`). The action is a proposal from the closed table; its label is the table's. Nothing is run. With
   `--from-suggestion` (the words started as the model's suggestion on the card), words that name no action are not
   saved as a direction: `saved` is false and `why` says so.
-- `abandon <issue>` marks the ticket's registry row `removed` for any stop class, so Tower does not relaunch it.
+- `signoff <issue> [--followup ID=CHOICE]... [--followups recommended|leave]` shows the `data.signoff` list, or answers
+  it (some or all of it). It never resumes the flow. `merge --merge` takes the same flags. Tower's `signoff` command and
+  the `followups` map (`{id: choice}`) of its `merge` command run them.
+- `abandon <issue>` is refused while a sign-off item has no choice. It marks the ticket's registry row `removed` for any stop class, so Tower does not relaunch it.
 
 ### A stop's own card (`stop_card.py`, #1420)
 
@@ -845,8 +853,19 @@ Review routing, low stakes and the open list (#981, #1117, #1118):
 - **`filed[<finding id>]`** on a review round: `{"issue": n, "title", "key", "matched": false | true | "likely",
   "score"?: float, "alerted"?: true}`, or `{"error": str, "draft": path, ...}` when filing failed (the draft is kept and listed as
   not filed). `matched: true` is an exact match on the follow-up key; `"likely"` is a likely title match against an
-  open issue (`followup_match.likely_match`, with its `score`). A match files nothing and writes nothing to the
-  matched issue.
+  open issue (`followup_match.likely_match`, with its `score`). A match files nothing; a note that the
+  problem came up again is added to the matched issue. Also `look_alikes` (`[{"issue", "title"}]`: close titles that are
+  not the same problem), `timing` (`now`, `blocked` or `later`), `queue` and `queue_error` (what `queue_followup` said),
+  `intent` (`"file"` while a filing is under way, so a resume looks for the issue by its marker), and `pending` (the id
+  of its `data.signoff` item while it waits for a yes).
+- **`data.signoff`** (`scripts/flow3/signoff.py`, its only writer): `{"items": [item]}`, the issues flow3 wants to file
+  and has no yes for. An item has `id` (`f1`, ...), `key` (the follow-up key), `source` (`plan`, `review`, `settled` or
+  `low_tracker`), `finding_ids`, `title`, `body`, `severity`, `files`, `own_change`, `why`, `recommended`, `look_alikes`,
+  `match`, `tracker_lines`, `status`, `choice`, `issue`, `queue`, `error` and `draft`; keys with no value may be absent. Choices are `now`, `blocked`,
+  `later` and `leave` (`now` is not allowed when `own_change`; `low_tracker` allows only `later` and `leave`). Status goes
+  `pending` -> `filing` -> `done`, or to `declined`, `failed` (still unanswered: retry or leave) or `dropped` (the
+  finding was fixed). `choice` is saved, with status `filing`, before anything is filed. Merge and `abandon` are refused
+  while an item is `pending` or `failed`. Items stay in the list after they are settled.
 - **`private_security`.** A security finding (`stakes.is_security`: the lens names security, the `security` flag is
   set, or `category` is `security`) routed to file on a repo whose visibility is not `private` is not filed. Its
   deferred item gets `private_security: true` and `visibility`, and it becomes a `must_ask`, `no_merge` card of kind

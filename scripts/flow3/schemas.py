@@ -406,7 +406,7 @@ REVIEW_CARL: Schema = _obj(
 )
 
 DEFER_KINDS = ("beyond_ticket", "non_goal", "not_worth_it")
-DEFER_OPTIONS = ("fix", "file_start", "file_it")
+DEFER_OPTIONS = ("fix", "file_start", "file_blocked", "file_it", "leave")
 
 VERIFIER: Schema = _obj(
     {

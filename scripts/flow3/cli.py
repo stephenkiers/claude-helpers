@@ -24,7 +24,7 @@ from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from scripts.flow3 import awake, detach, driver as driver_mod, engine, epic, hold, human_steps, inbox, record, repoconfig, voice
 from scripts.flow3 import mainsweep, mustdo, principles, questions, scratch, ticket_metrics, tickets, tower_view, watch
-from scripts.flow3 import agents, budget_raise, recheck, shutdown, stop_note, suitability
+from scripts.flow3 import agents, budget_raise, gitops, recheck, shutdown, signoff, stop_note, suitability
 from scripts.flow3 import profile as profile_mod
 from scripts.flow3 import stages as stages_mod
 from scripts.flow3.engine import FlowBusy
@@ -34,6 +34,7 @@ from scripts.flow3.provider import ProviderError
 from scripts.flow3.paths import flow_home
 from scripts.flow3.repoconfig import ConfigError
 from scripts.flow3.state import FlowDir
+from scripts.flow3.tower_live import age_secs, tower_live
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock, read_json_object
 from scripts.flow3.types import Event, FlowStop
 
@@ -43,7 +44,6 @@ MERGED_ELSEWHERE_LEFT = 3
 LOCK_TRIES = 3
 LOCK_RETRY_SECS = 0.5
 RELEASE_WAIT_TRIES = 20  # about 10s for a driver that is just parking a held flow
-TOWER_TICK_STALE_SECS = 600.0  # a Tower that has not ticked for this long is not taken as live
 SHUTDOWN_POLL_SECS = 5.0
 SHUTDOWN_REPEAT_SECS = 60.0  # reprint an unchanged shutdown report this often, so the times stay current
 
@@ -95,6 +95,15 @@ def _flow_priority(flow: FlowDir) -> Iterator[None]:
 class _Parser(argparse.ArgumentParser):
     def error(self, message: str) -> Any:  # argparse would print usage and exit 2; we map to exit 1
         raise CliError("%s (try `%s --help`)" % (message, DRIVER))
+
+
+def _followup_flags(p: argparse.ArgumentParser, when: str = "") -> None:
+    """The two flags that answer the sign-off list."""
+    p.add_argument("--followup", action="append", metavar="ID=CHOICE", default=None,
+                   help=when + "what to do with one issue waiting for your yes: f1=now, f1=blocked, f1=later or "
+                               "f1=leave (repeatable)")
+    p.add_argument("--followups", choices=("recommended", "leave"), default=None,
+                   help=when + "the same choice for every waiting issue not named by --followup")
 
 
 def _common(p: argparse.ArgumentParser, root: bool = True) -> None:
@@ -358,6 +367,7 @@ def _parser() -> argparse.ArgumentParser:
                    help="with --merge: merge only if the branch is still at this commit, else ship it again")
     p.add_argument("--while-red", dest="while_red", action="store_true",
                    help="with --merge: merge this one even though the newest default-branch sweep is red")
+    _followup_flags(p, "with --merge: ")
     p.add_argument("--wait", action="store_true")
     p = sub.add_parser("overrule", help="record that you overrule an earlier answer")
     p.add_argument("issue", type=int)
@@ -395,6 +405,11 @@ def _parser() -> argparse.ArgumentParser:
     _common(p)
     p = sub.add_parser("abandon", help="put a stopped flow away so it leaves status and the inbox")
     p.add_argument("issue", type=int)
+    _common(p)
+    p = sub.add_parser("signoff", help="show or answer the issues flow3 wants to file and has no yes for; never "
+                                       "resumes the flow")
+    p.add_argument("issue", type=int)
+    _followup_flags(p)
     _common(p)
     p = sub.add_parser("run-anyway", help="run a ticket flow3 stopped as not for flow3, once the person says so")
     p.add_argument("issue", type=int)
@@ -527,7 +542,7 @@ _INT_KEYS = ("check.timeout_secs",)
 _FLOAT_KEYS = ("budget.soft_usd", "budget.hard_usd")
 _STR_KEYS = ("base", "provider", "install", "principles", "check.fast", "check.full", "merge.method",
              "merge.command", "check.tests", "questions.trust", "questions.epic_answers", "questions.consensus")
-_BOOL_KEYS = ("questions.confirm_plan", "questions.panel_stances", "comments.trust_org_members")
+_BOOL_KEYS = ("questions.confirm_plan", "questions.file_signoff", "questions.panel_stances", "comments.trust_org_members")
 
 
 def _apply_set(values: Dict[str, Any], item: str) -> None:
@@ -1444,32 +1459,6 @@ def _watch_shutdown() -> int:
         return 1
 
 
-def _tower_live(repo: str) -> bool:
-    """True when a Tower that really sends commands (not a dry run) runs for the repo and has ticked lately: its
-    status file can outlive it, and its pid can be reused."""
-    try:
-        from scripts.tower import orchestrator  # lazy: flow3 needs Tower only to ask this
-        found = orchestrator.liveness(repo)
-    except Exception as exc:
-        print("warning: could not tell whether Tower is running for %s: %s" % (repo, exc), file=sys.stderr)
-        return False
-    if not found.get("alive") or found.get("dry_run"):
-        return False
-    age = _age_secs(found.get("last_tick"))
-    return age is not None and age <= TOWER_TICK_STALE_SECS
-
-
-def _age_secs(stamp: Any) -> Optional[float]:
-    """Seconds since an ISO 8601 timestamp (naive is UTC), or None when it is not one."""
-    try:
-        when = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if when.tzinfo is None:
-        when = when.replace(tzinfo=timezone.utc)
-    return (datetime.now(timezone.utc) - when).total_seconds()
-
-
 def _leftover_agents(repo: str, issue: int) -> str:
     """'' unless the flow has no live driver but still has agents running: resuming it would run beside them."""
     flow = FlowDir.find(repo, issue)
@@ -1513,7 +1502,7 @@ def _report_parked(entries: Any) -> None:
             print("  %s could not be read: %s: %s" % (name, type(exc).__name__, exc))
             continue
         if entry.repo not in live:
-            live[entry.repo] = _tower_live(entry.repo)
+            live[entry.repo] = tower_live(entry.repo)
         if live[entry.repo]:
             print("  %s: waiting for Tower to resume it." % name)
         else:
@@ -1603,7 +1592,7 @@ def _startup_verdict(entry: shutdown.Entry, build_ctx: BuildCtx) -> Tuple[str, s
         return "resumed", "", ""
     holds = [h for h in hold.holds_for(entry.repo, entry.issue) if h.scope != hold.SHUTDOWN_SCOPE]
     held_by = hold.reason_text(holds) if holds else ""
-    sent_age = _age_secs(entry.sent_at) if entry.status == "sent" else None
+    sent_age = age_secs(entry.sent_at) if entry.status == "sent" else None
     sent_lately = sent_age is not None and sent_age <= watch.LAUNCH_GRACE_SECS
     if live or sent_lately:  # its driver is still parking, or Tower has only just sent the resume
         return entry.status, entry.reason, held_by
@@ -1758,7 +1747,7 @@ def cmd_startup(args: Any, build_ctx: BuildCtx, tower_starting: bool = False) ->
             print("  %s #%d" % (entry.repo, entry.issue))
         print("Record them, so Tower resumes them, with `%s startup --recover`." % DRIVER)
     for repo in sorted({e.repo for e in waiting}):
-        if tower_starting or _tower_live(repo):
+        if tower_starting or tower_live(repo):
             continue
         print("warning: Tower for %s is not running live, so nothing there is resumed. Start it with "
               "`tower up --live`, or run:" % repo)
@@ -2194,7 +2183,7 @@ def cmd_release(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: Buil
         print("#%d: a resume was started moments ago. If it does not run: python3 -m scripts.flow3 resume %s %d"
               % (issue, repo, issue))
     if for_tower:
-        live = _tower_live(repo)
+        live = tower_live(repo)
         for issue in for_tower:
             if live:
                 print("#%d: left to Tower, which resumes it after the shutdown." % issue)
@@ -2240,6 +2229,137 @@ def _merge_hold(flow: FlowDir) -> Optional[str]:
     return mainsweep.current_hold(root, every, sys.stderr)
 
 
+def _choices(flow: FlowDir, args: Any) -> Dict[str, str]:
+    """The follow-up choices on the command line, checked against the flow's list; CliError before anything happens."""
+    try:
+        return signoff.parse_choices(flow, args.followup or [], args.followups)
+    except ValueError as exc:
+        raise CliError(str(exc)) from None
+
+
+def _signoff_missing(flow: FlowDir, choices: Mapping[str, str], command: str) -> Optional[str]:
+    """The refusal when an item has no choice yet: the list, and `command` with the flags that answer it."""
+    left = [str(i["id"]) for i in signoff.unanswered(flow) if str(i["id"]) not in choices]
+    if not left:
+        return None
+    return ("%d issue(s) wait for your yes and have no choice yet: %s. Nothing was filed or merged.\n%s\n"
+            "Say what happens to each one, for example with the recommended choices:\n  %s\n"
+            "or answer every one you do not name with `--followups recommended` or `--followups leave`."
+            % (len(left), ", ".join(left), "\n".join("  " + ln for ln in signoff.summary_lines(flow)),
+               signoff.command_hint(flow, command)))
+
+
+def _apply_signoff(flow: FlowDir, choices: Mapping[str, str], build_ctx: BuildCtx) -> List[signoff.Applied]:
+    """File, queue or leave by the choices, print a line for each, and return the items that failed. The caller holds
+    the run lock."""
+    results = signoff.apply(build_ctx(flow), choices)
+    for res in results:
+        print("%s: %s" % (res.id, res.line))
+    return [res for res in results if not res.ok]
+
+
+def _signoff_before_merge(flow: FlowDir, args: Any, expect: str, build_ctx: BuildCtx) -> None:
+    """
+    Settle the sign-off list before a merge: refuse while an item has no choice, then file what was chosen, all under
+    the run lock. The flow is read again under it, so nothing is filed for a merge that would not happen: the flow must
+    still be at its gate and the worktree at the commit the gate showed. A failed filing stops the merge; items already
+    settled are passed over when the command is run again. The lock is released on return, because the driver takes it.
+    """
+    _choices(flow, args)
+    if not signoff.open_items(flow):
+        return
+    command = "%s merge %d --merge%s%s" % (DRIVER, args.issue, " --expect-head %s" % expect if expect else "",
+                                           " --while-red" if args.while_red else "")
+    try:
+        with nonblocking_flock(flow.path / ".run.lock"):
+            status = flow.flow_state().status
+            if status != "merge_gate":
+                raise CliError("%s is %s, not at the merge gate; nothing was filed or merged" % (flow.name, status))
+            signoff.drop_fixed(flow, mustdo.fixed_finding_ids(flow))
+            choices = _choices(flow, args)
+            missing = _signoff_missing(flow, choices, command)
+            if missing:
+                raise CliError(missing)
+            judged = expect or record.merge_reference(flow)
+            if judged:
+                try:
+                    head = gitops.head_sha(Path(str(flow.get("worktree") or "")))
+                except (GitError, OSError) as exc:
+                    raise CliError("the worktree's commit could not be read (%s); nothing was filed or merged"
+                                   % exc) from None
+                if not head.startswith(judged):
+                    raise CliError("the branch is at %s, not at %s, the commit this merge was decided on; nothing was "
+                                   "filed or merged. Run `%s resume %d` to ship it again, then decide."
+                                   % (head[:12], judged[:12], DRIVER, args.issue))
+            failed = _apply_signoff(flow, choices, build_ctx)
+    except LockHeld:
+        raise FlowBusy("another process is already running %s" % flow.name) from None
+    if failed:
+        raise CliError("%s; not merged. Run the same command again to retry, or leave %s with `--followup %s=leave`. "
+                       "What was already filed is not filed again."
+                       % ("; ".join("%s failed: %s" % (r.id, r.line) for r in failed),
+                          "it" if len(failed) == 1 else "one", failed[0].id))
+
+
+def cmd_signoff(args: Any, build_ctx: BuildCtx) -> int:
+    """
+    Show the issues flow3 wants to file for a ticket and has no yes for, or answer them. With no follow-up flag it only
+    prints the list. Otherwise it takes the run lock without waiting (FlowBusy when a driver holds it) and files, queues
+    or leaves by the choices. It works for a flow in any status, also a finished one or one whose worktree is gone, and
+    never resumes the flow. Items not named stay on the list. Exit 1 when a filing failed.
+    """
+    flow = _find(args, args.issue)
+    if not (args.followup or args.followups):
+        lines = signoff.summary_lines(flow)
+        if not lines:
+            print("%s: no issue waits for your yes." % flow.name)
+            return 0
+        print("%s: %d issue(s) wait for your yes:" % (flow.name, len(signoff.open_items(flow))))
+        print("\n".join("  " + ln for ln in lines))
+        command = "%s signoff %d" % (DRIVER, args.issue)
+        print("Answer with, for example:\n  %s" % (signoff.command_hint(flow, command) if signoff.unanswered(flow)
+                                                   else command + " --followups recommended"))
+        return 0
+    _choices(flow, args)
+    try:
+        with nonblocking_flock(flow.path / ".run.lock"):
+            signoff.drop_fixed(flow, mustdo.fixed_finding_ids(flow))
+            choices = _choices(flow, args)
+            if choices:
+                record.human_answer(flow, "signoff")
+            failed = _apply_signoff(flow, choices, build_ctx)
+    except LockHeld:
+        raise FlowBusy("another process is already running %s" % flow.name) from None
+    except FileNotFoundError:
+        raise CliError("no flow for issue %d" % args.issue) from None
+    left = signoff.unanswered(flow)
+    if failed:
+        raise CliError("%s. Run the same command again to retry, or leave it with `--followup %s=leave`."
+                       % ("; ".join("%s failed: %s" % (r.id, r.line) for r in failed), failed[0].id))
+    print("%s: %s" % (flow.name, "%d issue(s) still wait for your yes: %s." % (
+        len(left), ", ".join(str(i["id"]) for i in left)) if left else "no issue waits for your yes."))
+    return 0
+
+
+def _refuse_unsigned(flow: FlowDir, issue: int) -> None:
+    """Raise CliError while issues wait for a yes: putting the flow away would lose them."""
+    n = len(signoff.open_items(flow))
+    if n:
+        raise CliError("%d issue(s) flow3 found still wait for your yes on %s. Answer them first with `%s signoff %d` "
+                       "(add `--followups leave` to file none), then run this again."
+                       % (n, flow.name, DRIVER, issue))
+
+
+def _dependents_warning(flow: FlowDir, issue: int) -> str:
+    """One line naming the queued tickets that wait on this one (read before a command that may change its row), or
+    "" when none do. Only ever a warning."""
+    try:
+        waiting = tickets.waiting_on(str(flow.get("repo")), issue)
+    except Exception:
+        return "Could not check which tickets wait on this one."
+    return tickets.waiting_text(issue, waiting)
+
+
 def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildCtx) -> int:
     flow = _find(args, args.issue)
     status = flow.flow_state().status
@@ -2250,6 +2370,9 @@ def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
         raise CliError("--expect-head goes with --merge and needs a hex commit sha")
     if args.while_red and not args.do_merge:
         raise CliError("--while-red goes with --merge")
+    if (args.followup or args.followups) and not args.do_merge:
+        raise CliError("--followup and --followups go with --merge; to answer the list without merging, run "
+                       "`%s signoff %d`" % (DRIVER, args.issue))
     if args.do_merge:
         _refuse_open_steps(flow)  # not bypassed by --while-red
         _refuse_if_held(str(flow.get("repo")), int(flow.get("issue") or 0))
@@ -2260,6 +2383,7 @@ def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
                            % (red, DRIVER, shlex.quote(str(flow.get("repo_root")))))
         # The head is carried on the event and written by the driver under its run lock (see engine._run_flow).
         _refuse_if_busy(flow)
+        _signoff_before_merge(flow, args, expect, build_ctx)
         if red:
             record.journal(flow, "The human merged while the default branch was red (--while-red): %s" % red)
         event = Event("merge_decision", decision="merge", expect_head=expect)
@@ -2289,6 +2413,9 @@ def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
         record.journal(flow, "The human asked at the merge gate to update the branch from the base.")
         event = Event("merge_decision", decision="update")
     else:
+        warning = _dependents_warning(flow, args.issue)
+        if warning:
+            print(warning)
         event = Event("merge_decision", decision="stop", notes=(args.stop or ""))
     return _drive(flow, event, not args.wait, stages, build_ctx)
 
@@ -2374,6 +2501,8 @@ def cmd_abandon(args: Any) -> int:
     except FileNotFoundError:
         # Another abandon moved the directory between the lookup and this first read.
         raise CliError("no flow for issue %d" % args.issue) from None
+    _refuse_unsigned(flow, args.issue)
+    warning = _dependents_warning(flow, args.issue)
     name = flow.name
     worktree = flow.get("worktree")
     worktree_path = str(worktree) if worktree and Path(str(worktree)).exists() else None
@@ -2386,6 +2515,7 @@ def cmd_abandon(args: Any) -> int:
             # stays valid through the rename. The status is read again here, under the lock, because a
             # resume may have started between the first check and taking the lock.
             _refuse_unless_stopped(flow)
+            _refuse_unsigned(flow, args.issue)
             was_not_fit = _is_not_fit(flow)
             dest = _move_aside(flow)
             # The ticket leaves the queue too: a row left as launched is relaunched by Tower once it has no flow.
@@ -2400,6 +2530,8 @@ def cmd_abandon(args: Any) -> int:
                        % (flow.path, e, flow.path)) from None
     _forget_parked(dest.parent.name, args.issue)
     print("Abandoned %s. Its record was moved to %s." % (name, dest))
+    if warning:
+        print(warning)
     show_branch = branch_state in ("exists", "unknown")
     if worktree_path or show_branch:
         print("Left in place: the worktree and branch. Running `%s run %d` again reuses them and starts on the "
@@ -2510,6 +2642,7 @@ def cmd_remove(args: Any) -> int:
     shutdown entry is only a warning.
     """
     flow = _find(args, args.issue)
+    warning = _dependents_warning(flow, args.issue)
     try:
         repo = str(flow.get("repo"))
         with nonblocking_flock(flow.path / ".run-anyway.lock"):
@@ -2532,6 +2665,8 @@ def cmd_remove(args: Any) -> int:
         raise CliError("no flow for issue %d" % args.issue) from None
     _forget_parked(repo, args.issue)
     print("Removed #%d from the queue. Its record was moved to %s." % (args.issue, dest))
+    if warning:
+        print(warning)
     print("The GitHub issue stays open. Adding it again (`%s run %d`) starts a fresh check."
           % (DRIVER, args.issue))
     return 0
@@ -2597,7 +2732,8 @@ def cmd_merged_elsewhere(args: Any, build_ctx: BuildCtx) -> int:
          Running it again after a close changes nothing.
       3  left in place, with the reason and the command to run later: no PR is known (pass --pr); the PR
          is not merged (open, closed, ...); the provider could not say (any error); the flow records a
-         branch other than --branch; or a driver holds the run lock after LOCK_TRIES tries.
+         branch other than --branch; issues flow3 found still wait for a yes (answer them with `signoff`
+         first); or a driver holds the run lock after LOCK_TRIES tries.
     A different --branch is accepted only when the flow recorded no PR and --pr is given (a ticket taken
     over and finished on the caller's own branch). Refused for a recorded PR, a mismatch prints no command.
     The printed command keeps --branch.
@@ -2653,6 +2789,18 @@ def cmd_merged_elsewhere(args: Any, build_ctx: BuildCtx) -> int:
     if pr == 0:
         return left("no pull request is known; pass --pr")
 
+    def unsigned() -> Optional[int]:
+        """The exit code while issues wait for a yes; else None. Closing the flow would hide them."""
+        n = len(signoff.open_items(flow))
+        if not n:
+            return None
+        return left("%d issue(s) flow3 found still wait for your yes; first run `%s signoff %d --repo %s` and answer "
+                    "them" % (n, DRIVER, args.issue, repo))
+
+    refused = unsigned()
+    if refused is not None:
+        return refused
+
     ctx = build_ctx(flow)
     try:
         state = ctx.provider.pr_state(pr)
@@ -2690,6 +2838,8 @@ def cmd_merged_elsewhere(args: Any, build_ctx: BuildCtx) -> int:
             fresh_branch = str(flow.get("branch") or "")
             recorded_pr = int(flow.get("pr") or flow.data("ship").get("pr") or 0)
             refused = wrong_branch(fresh_branch, recorded_pr)
+            if refused is None:
+                refused = unsigned()
             if refused is not None:
                 return refused
             if args.pr is None and recorded_pr != pr:
@@ -3288,6 +3438,8 @@ def main(argv: Optional[List[str]] = None,
             return cmd_merged_elsewhere(args, ctx_fn)
         if cmd == "overrule":
             return cmd_overrule(args)
+        if cmd == "signoff":
+            return cmd_signoff(args, ctx_fn)
         if cmd == "abandon":
             return cmd_abandon(args)
         if cmd == "run-anyway":

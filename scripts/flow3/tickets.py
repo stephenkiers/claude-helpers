@@ -40,7 +40,7 @@ import logging
 import os
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Literal, NewType, Optional, TypedDict, get_args
+from typing import Any, Callable, Iterable, Iterator, Literal, NewType, Optional, Sequence, TypedDict, get_args
 
 from scripts.workflow.fsutil import atomic_write_text
 
@@ -850,6 +850,86 @@ def requeue(repo: str, issue: int) -> Ticket:
     return row
 
 
+QueueState = Literal["queued", "blocked", "already_queued", "already_running", "epic", "done", "cannot_block"]
+
+
+@dataclasses.dataclass(frozen=True)
+class QueueResult:
+    """What queue_followup did: the state, what the ticket now requires, and a sentence for the human."""
+    state: QueueState
+    requires: tuple[int, ...] = ()
+    message: str = ""
+
+
+def queue_followup(repo: str, issue: int, title: str, blocker: Optional[int] = None) -> QueueResult:
+    """
+    Put an issue flow3 just filed (or matched) into Tower's queue, in one locked change (#1290).
+
+    With ``blocker`` the issue also requires that ticket: the blocker is added to what the row already requires,
+    never replacing it, and a loop is refused with nothing written. An existing row keeps its title. A repeat of
+    the same call writes nothing. RegistryBusy and RegistryCorrupt propagate.
+    """
+    if blocker == issue:
+        return QueueResult("cannot_block", (), f"#{issue} cannot be blocked by itself")
+    with _locked(repo, _mutator_retries()):
+        rows = _load_strict(repo)
+        row = next((r for r in rows if r["issue"] == issue), None)
+        state = row.get("state") if row is not None else None
+        requires = _int_list(row.get("requires")) if row is not None else []
+        kept = tuple(requires)
+
+        def refused(state_now: QueueState, words: str) -> QueueResult:
+            if blocker is None:
+                return QueueResult(state_now, kept, f"#{issue} {words}")
+            return QueueResult("cannot_block", kept, f"#{issue} {words}, so it could not be blocked by #{blocker}")
+
+        epic = row is not None and row.get("kind") == "epic" and state != "removed"
+        if row is not None and state == "done":
+            return refused("done", "is already done")
+        if epic and blocker is None:
+            return QueueResult("epic", kept, f"#{issue} is an epic; it does not run by itself")
+        if not epic:
+            flow = _flow_status(repo, issue)
+            if flow is not None and flow[0] == "done":
+                return refused("done", "is already done")
+            own_row = row is not None and source_of(row) == "tower"
+            if flow is not None or (own_row and state == "launched"):
+                return refused("already_running", "is already running")
+        fresh = row is None or state == "removed"
+        if fresh:
+            requires = []
+        if blocker is not None and blocker not in requires:
+            loop = _cycle_path(rows, issue, [blocker])
+            if loop is not None:
+                return QueueResult("cannot_block", kept, cycle_message(loop))
+            requires = requires + [blocker]
+        if fresh:
+            new = _new_row(issue, title, state="queued", source="tower", priority=None, requires=requires,
+                           related=[], stamp=_now_iso())
+            if row is None:
+                rows.append(new)
+            else:
+                rows[rows.index(row)] = new
+            changed = True
+        else:
+            assert row is not None
+            requeue_it = state != "queued" or source_of(row) != "tower"
+            changed = requeue_it or tuple(requires) != kept
+            row["requires"] = requires
+            if requeue_it:
+                row.update(state="queued", source="tower", attempts=0, last_error=None, next_attempt_at=None,
+                           launched_at=None)
+        if changed:
+            _save(repo, rows)
+        waits = ", ".join("#%d" % n for n in requires)
+        if blocker is not None:
+            return QueueResult("blocked", tuple(requires), f"queued, waiting for {waits}")
+        if not changed:
+            return QueueResult("already_queued", tuple(requires),
+                               "already queued" + (f", waiting for {waits}" if waits else ""))
+        return QueueResult("queued", tuple(requires), "queued" + (f", waiting for {waits}" if waits else ""))
+
+
 def remove(repo: str, issue: int) -> Ticket:
     """Mark a ticket removed (it stays in load()). KeyError for an unknown issue."""
     return set_state(repo, issue, "removed")
@@ -1050,6 +1130,24 @@ def requirement_status(
     return out
 
 
+def waiting_on(repo: str, issue: int) -> list[int]:
+    """The queued tickets of ``repo`` that require ``issue``, sorted. Reads strictly: RegistryCorrupt (or OSError) when
+    the registry cannot be read, so a caller can say it does not know rather than say nobody waits."""
+    rows = [r for r in _load_strict(repo) if r.get("state") == "queued"]
+    return required_by(rows).get(issue, [])
+
+
+def waiting_text(issue: int, waiting: Sequence[int]) -> str:
+    """What stopping ``issue`` means for the tickets waiting on it; "" when none do."""
+    if not waiting:
+        return ""
+    names = ["#%d" % n for n in waiting]
+    who = names[0] if len(names) == 1 else "%s and %s" % (", ".join(names[:-1]), names[-1])
+    one = len(names) == 1
+    return ("%s %s on #%d. %s blocked until #%d is done or its issue is closed, even if unmerged."
+            % (who, "waits" if one else "wait", issue, "It stays" if one else "They stay", issue))
+
+
 def required_by(rows: Iterable[Ticket]) -> dict[int, list[int]]:
     """The reverse of ``requires`` over rows that are not removed: issue -> sorted issues requiring it.
 
@@ -1228,6 +1326,9 @@ __all__ = [
     "mark_launched",
     "launch_failed",
     "requeue",
+    "QueueResult",
+    "QueueState",
+    "queue_followup",
     "remove",
     "priority_of",
     "effective_priorities",
@@ -1238,6 +1339,8 @@ __all__ = [
     "requirement_status",
     "epic_labels",
     "required_by",
+    "waiting_on",
+    "waiting_text",
     "backfill",
     "source_of",
 ]

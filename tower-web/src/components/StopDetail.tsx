@@ -262,7 +262,7 @@ export function StopSummary(props: {
 }
 
 /** Refresh the flow queries of one repo and the snapshot after a recovery command settles. */
-function useRefreshAfter(repo: string) {
+export function useRefreshAfter(repo: string) {
   const qc = useQueryClient();
   const invalidateSnapshot = useInvalidateSnapshot();
   return () => {
