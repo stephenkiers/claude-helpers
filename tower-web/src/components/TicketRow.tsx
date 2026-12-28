@@ -163,8 +163,13 @@ function ReplyBox(props: {
   );
 }
 
-function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
-  const { entry, disabled } = props;
+function StopBox(props: {
+  entry: NeedsEntry;
+  disabled?: boolean;
+  /** The page around the row already links to the flow. */
+  hideFlowLink?: boolean;
+}) {
+  const { entry, disabled, hideFlowLink } = props;
   return (
     <div className="space-y-2">
       <StaleNote stale={entry.stale} commitsSince={entry.commits_since} />
@@ -182,7 +187,7 @@ function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
         card={entry.card ?? null}
         actions={entry.actions ?? null}
       />
-      {entry.flow ? (
+      {entry.flow && !hideFlowLink ? (
         <AppLink
           className="text-sm text-blue-700 underline"
           href={flowUrl(entry.repo, entry.flow)}
@@ -318,11 +323,15 @@ export function TicketRow(props: {
   keptReceipt?: ReceiptData;
   /** Keep this ticket's receipt for a later mount; undefined forgets it. */
   onReceipt?: (receipt: ReceiptData | undefined) => void;
+  /**
+   * The row sits on a page whose header has the title, priority, hold and flow link, so it leaves them
+   * out. With no toggle it is always open, whatever `expanded` says.
+   */
+  embedded?: boolean;
 }) {
   const {
     entry,
     worktree,
-    expanded,
     onToggle,
     color,
     issueUrlBase,
@@ -331,7 +340,9 @@ export function TicketRow(props: {
     held,
     keptReceipt,
     onReceipt,
+    embedded,
   } = props;
+  const expanded = props.expanded || embedded === true;
   const reply = useReplyFlow(entry);
   const { drafts, setDraft, discardFor, markSent, keepOnly } = useDrafts(
     entry.repo,
@@ -478,13 +489,16 @@ export function TicketRow(props: {
         readOnly={readOnly}
         unsent={inFlight ? 0 : picked}
         setAside={setAside}
+        embedded={embedded}
       />
-      <HoldControl
-        repo={entry.repo}
-        scope={covering?.scope ?? "ticket"}
-        target={covering ? covering.target : entry.issue}
-        held={covering}
-      />
+      {embedded ? null : (
+        <HoldControl
+          repo={entry.repo}
+          scope={covering?.scope ?? "ticket"}
+          target={covering ? covering.target : entry.issue}
+          held={covering}
+        />
+      )}
       {stopping ? (
         <p className="text-sm text-slate-600">{stopping.reason}</p>
       ) : null}
@@ -498,7 +512,8 @@ export function TicketRow(props: {
       ) : null}
       <section
         id={bodyId}
-        aria-labelledby={titleId}
+        aria-labelledby={embedded ? undefined : titleId}
+        aria-label={embedded ? "Needs you" : undefined}
         hidden={!expanded}
         className="space-y-3"
       >
@@ -523,7 +538,7 @@ export function TicketRow(props: {
                   key={draftKey(c)}
                   id={cardDomId(c.id)}
                   tabIndex={-1}
-                  className="scroll-mt-4"
+                  className="scroll-mt-4 break-inside-avoid"
                 >
                   <Card
                     card={{
@@ -615,7 +630,11 @@ export function TicketRow(props: {
               disabled={readOnly}
             />
           ) : (
-            <StopBox entry={entry} disabled={readOnly} />
+            <StopBox
+              entry={entry}
+              disabled={readOnly}
+              hideFlowLink={embedded}
+            />
           ))}
         {expanded && !readOnly ? <CardFeedback entry={entry} /> : null}
       </section>
