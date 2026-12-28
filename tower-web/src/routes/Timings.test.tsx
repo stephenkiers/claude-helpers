@@ -76,7 +76,9 @@ test("a slow repo is explained with its numbers and the command, and a healthy o
   );
   expect(container).toHaveTextContent("python3 -m scripts.tower timings");
   expect(container).toHaveTextContent("alpha: slow");
-  expect(container).toHaveTextContent("beta: within the limit (41 ms of 500 ms)");
+  expect(container).toHaveTextContent(
+    "beta: within the limit (41 ms of 500 ms)",
+  );
   expect(screen.queryByRole("heading", { name: /beta/ })).toBeNull();
   expect(container).not.toHaveTextContent(
     /beta: slow|Reading flow status for beta/,

@@ -106,7 +106,7 @@ export function useRepoColorFailure(
   });
   const mine = saves.filter((s) => s.repo === repo);
   const last = mine[mine.length - 1];
-  if (!last || last.status !== "error") return undefined;
+  if (last?.status !== "error") return undefined;
   const err = last.error;
   return {
     id: last.id,

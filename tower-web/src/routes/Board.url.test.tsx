@@ -135,11 +135,11 @@ test("a filter set while the text waits keeps both", async () => {
 test("leaving before the pause ends does not come back to the Board", async () => {
   const { history } = await open("/board");
   type("walls");
-  fireEvent.click(screen.getByRole("link", { name: "Disk" }));
+  fireEvent.click(screen.getByRole("link", { name: /monitor/i }));
   await flush(20);
-  expect(history.location.pathname).toBe("/disk");
+  expect(history.location.pathname).toBe("/monitor/disk");
   await flush(TEXT_DEBOUNCE_MS * 2);
-  expect(history.location.href).toBe("/disk");
+  expect(history.location.href).toBe("/monitor/disk");
 });
 
 test("search text changed from outside replaces the box, even back to an earlier text", async () => {

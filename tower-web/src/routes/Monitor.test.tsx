@@ -116,9 +116,7 @@ test("the Timings link has no badge when no repo is slow", async () => {
 
 test("the timings text appears on /monitor/timings", async () => {
   await open("/monitor/timings", SLOW);
-  await waitFor(() =>
-    expect(document.body).toHaveTextContent(SLOW_SENTENCE),
-  );
+  await waitFor(() => expect(document.body).toHaveTextContent(SLOW_SENTENCE));
 });
 
 test.each([
