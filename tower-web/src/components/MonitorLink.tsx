@@ -1,14 +1,15 @@
 import { Link, useRouterState } from "@tanstack/react-router";
+import { SlowBadge } from "./SlowBadge";
 
 const gearClasses =
   "shrink-0 rounded border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100";
 
-export function MonitorLink() {
+export function MonitorLink({ slow }: { slow: boolean }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const current = pathname === "/monitor" || pathname.startsWith("/monitor/");
   return (
     <Link
-      to="/monitor/disk"
+      to={slow ? "/monitor/timings" : "/monitor/disk"}
       title="Monitor"
       aria-current={current ? "page" : undefined}
       className={
@@ -32,6 +33,7 @@ export function MonitorLink() {
         <path d="M13 15h4" />
       </svg>
       Monitor
+      {slow && <SlowBadge />}
     </Link>
   );
 }

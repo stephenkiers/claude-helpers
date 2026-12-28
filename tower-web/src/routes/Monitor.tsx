@@ -1,4 +1,7 @@
 import { Link, Outlet } from "@tanstack/react-router";
+import { SlowBadge } from "../components/SlowBadge";
+import { useSnapshot } from "../queries";
+import { slowRepos } from "../slowReads";
 
 export const MONITOR_TABS = [
   { to: "/monitor/disk", label: "Disk" },
@@ -8,6 +11,7 @@ export const MONITOR_TABS = [
 ] as const;
 
 export function Monitor() {
+  const slow = slowRepos(useSnapshot().data?.timings).length > 0;
   return (
     <section className="space-y-4">
       <h2 className="text-lg font-bold">Monitor</h2>
@@ -23,6 +27,7 @@ export function Monitor() {
             activeOptions={{ exact: true }}
           >
             {t.label}
+            {t.to === "/monitor/timings" && slow && <SlowBadge />}
           </Link>
         ))}
       </nav>

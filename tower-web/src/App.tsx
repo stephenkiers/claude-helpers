@@ -12,12 +12,12 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { MonitorLink } from "./components/MonitorLink";
 import { RepoChips } from "./components/RepoChips";
-import { SlowNotice } from "./components/SlowNotice";
 import {
   createNotifier,
   notificationPermission,
   requestNotificationPermission,
 } from "./notify";
+import { slowRepos } from "./slowReads";
 import { Board } from "./routes/Board";
 import { Disk } from "./routes/Disk";
 import { FlowPage } from "./routes/FlowPage";
@@ -43,6 +43,7 @@ function Layout() {
   const snap = useLiveSnapshot();
   const { control, pause, shown } = useRepoControls();
   const data = snap.data;
+  const slow = slowRepos(data?.timings).length > 0;
   const [permission, setPermission] = useState(notificationPermission);
   const notifier = useRef(createNotifier());
   useEffect(() => {
@@ -58,7 +59,6 @@ function Layout() {
           DRY RUN: commands are recorded but nothing is executed
         </div>
       )}
-      <SlowNotice timings={data?.timings} />
       <div data-testid="top-bar" className="flex items-start gap-3">
         <Link
           to="/orchestrators"
@@ -80,7 +80,7 @@ function Layout() {
             <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
           </svg>
         </Link>
-        <MonitorLink />
+        <MonitorLink slow={slow} />
         <div className="min-w-0 flex-1">
           {data && (
             <RepoChips
