@@ -992,6 +992,16 @@ h.test_result("unit-shortfall: status partial retries once on the stronger model
               r.ok and len(lines) == 2 and lines[1]["model"] == "sonnet" and "finish the parser" in lines[1]["prompt"]
               and u3.log_subjects()[:2] == ["unit 3", "unit 3 (partial)"])
 
+u3n = Box("short3n")  # out of bounds, then partial: the stronger model starts fresh, so it needs the rule again
+u3n.script([{"output": DONE, "write_files": {"other/x.py": "x\n"}},
+            {"output": {"status": "partial", "summary": "half"}, "write_files": {"src/a.py": "half\n"}},
+            {"output": DONE, "write_files": {"src/b.py": "done\n"}}])
+r = heal.write_call(u3n.ctx, work_spec(u3n), ["src/"], [], "unit 3n")
+lines = u3n.launches()
+h.test_result("unit-shortfall: an escalated retry keeps the rule note from the reverted attempt",
+              r.ok and [x["model"] for x in lines] == ["haiku", "haiku", "sonnet"] and lines[2]["resume"] is None
+              and "These changes were reverted" in lines[2]["prompt"] and "other/x.py" in lines[2]["prompt"], str(lines))
+
 u3b = Box("short3b")
 u3b.script([{"output": {"status": "partial", "summary": "half"}}, {"output": {"status": "partial", "summary": "h"}}])
 stop = expect_stop(lambda: heal.write_call(u3b.ctx, work_spec(u3b), [], [], "unit"), "implement")

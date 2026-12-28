@@ -12,19 +12,19 @@ import { useEffect, useRef, useState } from "react";
 import { RepoChips } from "./components/RepoChips";
 import { SlowNotice } from "./components/SlowNotice";
 import { TimingsFooter } from "./components/TimingsFooter";
+import { useRepoControls } from "./mutations";
 import {
   createNotifier,
   notificationPermission,
   requestNotificationPermission,
 } from "./notify";
+import { useLiveSnapshot, useSnapshot } from "./queries";
 import { Board } from "./routes/Board";
 import { Disk } from "./routes/Disk";
 import { FlowPage } from "./routes/FlowPage";
 import { NeedsYou } from "./routes/NeedsYou";
 import { Orchestrators } from "./routes/Orchestrators";
 import { Precedents } from "./routes/Precedents";
-import { useLiveSnapshot, useSnapshot } from "./queries";
-import { useRepoControls } from "./mutations";
 
 const queryClient = new QueryClient();
 

@@ -50,7 +50,14 @@ export function SetAsideList(props: {
             ) : (
               <>
                 {putAway ? (
-                  <PutAway repo={e.repo} issue={e.issue} info={e.put_away} />
+                  <PutAway
+                    repo={e.repo}
+                    issue={e.issue}
+                    info={e.put_away}
+                    flow={e.flow}
+                    followups={e.followups}
+                    waitedOnBy={e.waited_on_by}
+                  />
                 ) : null}
                 <CardNote entry={{ ...e, group: "finished" }} />
               </>

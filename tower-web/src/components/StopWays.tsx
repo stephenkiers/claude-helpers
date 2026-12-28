@@ -1,5 +1,6 @@
 import type { NeedsEntry } from "../types";
 import { CardNote } from "./CardNote";
+import { SaveFollowups } from "./FollowupChoices";
 import { StopActions } from "./StopDetail";
 import { WaysForward } from "./WaysForward";
 
@@ -9,6 +10,13 @@ export function StopWays(props: { entry: NeedsEntry; disabled?: boolean }) {
   return (
     // Keyed by the stop: a new one starts with its own note, amount and proposal, not the last one's.
     <div key={`${entry.flow}-${entry.since}`} className="space-y-3">
+      <SaveFollowups
+        repo={entry.repo}
+        issue={entry.issue}
+        flow={entry.flow}
+        rows={entry.followups}
+        disabled={disabled}
+      />
       <WaysForward
         entry={entry}
         disabled={disabled}

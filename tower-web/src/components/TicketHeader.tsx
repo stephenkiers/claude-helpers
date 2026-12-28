@@ -1,4 +1,5 @@
 import { cardPrompt, claudeCommand } from "../claudePrompts";
+import { stepsSummary } from "../needsRule";
 import { PRIORITY_URGENT } from "../priority";
 import { useTicketRef } from "../ticketRef";
 import { formatWaited } from "../time";
@@ -64,6 +65,11 @@ export function TicketHeader(props: {
     summary = `${n} question${n === 1 ? "" : "s"} · ${waiting}`;
   } else if (entry.kind === "merge_gate") {
     summary = `merge gate · ${waiting}`;
+  } else if (entry.kind === "human_steps") {
+    // The steps' own wording: "your turn", not the question wording.
+    const s = entry.steps;
+    const left = s ? stepsSummary(s) : "";
+    summary = `your turn${left ? ` · ${left}` : ""} · ${waiting}`;
   } else if (entry.kind === "stop") {
     summary = `stopped · ${waiting}`;
   }

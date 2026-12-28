@@ -13,15 +13,14 @@ import {
   getFlowLog,
   getMergeRecap,
   getPrecedents,
-  getRef,
   getReceipt,
+  getRef,
   getSnapshot,
   getTimeline,
   holdPreview,
 } from "./api";
 import type {
   CheckLimit,
-  CommandRecord,
   HoldScope,
   LineupTicket,
   Receipt,
@@ -54,10 +53,24 @@ export const qk = {
     target: string | number | null,
   ) => ["hold-preview", repo, scope, target],
   mergeRecap: (repo: string, flow: string) => ["merge-recap", repo, flow],
-  ref: (repo: string, target: string, number: number) =>
-    ["ref", repo, target, number],
-  flowLog: (repo: string, flow: string, name: string) =>
-    ["flow-log", repo, flow, name],
+  stepPrompt: (repo: string, issue: number, step: string) => [
+    "step-prompt",
+    repo,
+    issue,
+    step,
+  ],
+  ref: (repo: string, target: string, number: number) => [
+    "ref",
+    repo,
+    target,
+    number,
+  ],
+  flowLog: (repo: string, flow: string, name: string) => [
+    "flow-log",
+    repo,
+    flow,
+    name,
+  ],
   heldStop: (repo: string, issue: number) => ["held-stop", repo, issue],
   disk: (repo: string) => ["disk", repo],
   precedents: (repo: string) => ["precedents", repo],

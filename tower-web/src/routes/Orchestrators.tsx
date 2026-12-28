@@ -98,7 +98,9 @@ function Card(props: {
         </div>
         <div>
           <dt className="inline text-slate-500">Last tick: </dt>
-          <dd className="inline">{formatAgoFrom(state?.last_tick ?? null, Date.now())}</dd>
+          <dd className="inline">
+            {formatAgoFrom(state?.last_tick ?? null, Date.now())}
+          </dd>
         </div>
         {state?.last_error && (
           <div className="text-red-700">Last error: {state.last_error}</div>

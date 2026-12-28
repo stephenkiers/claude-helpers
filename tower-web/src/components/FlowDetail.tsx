@@ -1,12 +1,8 @@
 import { type ReactNode, useState } from "react";
-import { useCheckQueue, useFlow } from "../queries";
 import { issueUrlFromPr, prUrl, ticketHref } from "../links";
+import { useCheckQueue, useFlow } from "../queries";
 import { useTicketRef } from "../ticketRef";
-import {
-  formatAgo,
-  formatExact,
-  formatOptionalDuration,
-} from "../time";
+import { formatAgo, formatExact, formatOptionalDuration } from "../time";
 import type {
   FlowDetail as Detail,
   FlowCall,
@@ -15,6 +11,7 @@ import type {
 } from "../types";
 import { flowTestsLine } from "./CheckLineup";
 import { isReused, MakeRuleButton, ReusedAnswers } from "./EpicRules";
+import { SaveFollowups } from "./FollowupChoices";
 import { PriorityBadge } from "./PriorityBadge";
 import { CheckLogView, StopActions, StopSummary } from "./StopDetail";
 import { NotFitBlock } from "./TicketRow";
@@ -150,7 +147,10 @@ function Checks({
                 </span>
                 <span>{c.mode}</span>
                 <span className="text-slate-500">
-                  {formatOptionalDuration(c.duration_secs, c.duration_estimated)}
+                  {formatOptionalDuration(
+                    c.duration_secs,
+                    c.duration_estimated,
+                  )}
                 </span>
                 {c.waited ? (
                   <span className="text-xs text-slate-500">
@@ -269,7 +269,10 @@ function FlowHeader({
         </p>
       ) : null}
       {d.shutdown_skip && d.status !== "done" ? (
-        <p data-testid="detail-shutdown-skip" className="text-sm text-amber-800">
+        <p
+          data-testid="detail-shutdown-skip"
+          className="text-sm text-amber-800"
+        >
           Not restarted after shutdown: {d.shutdown_skip}
         </p>
       ) : null}
@@ -373,7 +376,21 @@ export function FlowDetail({
               blocked={stop.blocked}
               lastRefusal={stop.last_refusal ?? null}
               copy={stop.copy ?? null}
+              card={stop.card ?? null}
+              actions={stop.actions ?? null}
             />
+          ) : null}
+          {stop?.card && !stop.suitability && stop.actions?.length ? (
+            <ul
+              className="list-disc pl-5 text-sm text-slate-700"
+              data-testid="stop-options"
+            >
+              {stop.actions.map((a) => (
+                <li key={a.kind}>
+                  <strong>{a.label}</strong>: {a.effect}
+                </li>
+              ))}
+            </ul>
           ) : null}
           {stop?.suitability ? (
             <NotFitBlock
@@ -382,6 +399,12 @@ export function FlowDetail({
               suitability={stop.suitability}
             />
           ) : null}
+          <SaveFollowups
+            repo={d.repo || repo}
+            issue={d.issue}
+            flow={flow}
+            rows={stop?.followups}
+          />
           {stop && stop.cls !== "split" && !stop.suitability ? (
             <StopActions
               repo={d.repo || repo}

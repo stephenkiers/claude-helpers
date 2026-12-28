@@ -12,13 +12,12 @@ The stage keeps its progress in data.implement and is safe to re-enter. It parks
 card is open and picks up from the saved phase when the answers arrive.
 """
 
-import json
 import re
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
-from scripts.flow3 import (config, entries, gitops, heal, plan_interfaces, prompts, questions, record, repoconfig,
-                           schemas, spec_weaken, voice)
+from scripts.flow3 import (config, entries, gitops, heal, human_steps, plan_interfaces, prompts, questions, record,
+                           repoconfig, schemas, spec_weaken, voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import work
 from scripts.flow3.types import Answer, CallResult, CallSpec, CheckRun, FlowStop, StageResult
@@ -96,7 +95,8 @@ def _unit_prompt(ctx: Ctx, plan: Dict[str, Any], unit: Dict[str, Any],
         steps="\n".join("%d. %s" % (n, s) for n, s in enumerate(unit.get("steps") or [], 1)) or "(none)",
         acceptance=_acceptance_text(plan, unit), interfaces=plan_interfaces.interfaces_text(plan),
         protected=work.list_text(work.protected_paths(ctx, role="implementer")), directions=voice.directions_text(ctx.flow),
-        handoffs=_handoffs_text(handoffs or [], str(unit["id"])))
+        handoffs=_handoffs_text(handoffs or [], str(unit["id"])),
+        human_results=human_steps.results_block(ctx.flow))
 
 
 def _heal_count(ctx: Ctx) -> int:
@@ -390,7 +390,14 @@ class _Stage:
         if "edit_range" not in d:
             unit = {"id": EDITS_UNIT, "title": "Edit existing tests as the plan says", "files": files,
                     "steps": ["%s: %s" % (e["file"], e.get("why")) for e in wanted], "acceptance": []}
-            if d.get("edit_questions"):
+            held = d.get("edit_questions") or {}
+            if held.get("questions"):
+                # The last run stopped at the question-round cap with these still open: ask them, on a fresh budget.
+                held["asked"] = 0
+                if self._edit_cards(files, str(held.get("prompt") or ""),
+                                    work.held_result("implementer", held.get("session"), held["questions"])):
+                    return True
+            elif held:
                 # #1397: the implementer's questions were put to the human as cards; resume it with the answers.
                 if self._edit_answers(files):
                     return True
@@ -616,18 +623,18 @@ class _Stage:
         """
         #1397: the implementer asked questions while editing existing tests. Each becomes an ordinary card
         (its own options, recommendation and consequences); a question settled without a human is answered at
-        once. True when the stage parked for the human. More than MAX_QUESTION_ROUNDS rounds is the old stop.
+        once. True when the stage parked for the human. More than MAX_QUESTION_ROUNDS rounds stops, with the open
+        questions saved for the next resume to ask.
         """
         ctx, d = self.ctx, self.d
         while work.needs_answers(result):
             pend = d.setdefault("edit_questions", {"asked": 0})
             pend["asked"] = int(pend.get("asked") or 0) + 1
             if pend["asked"] > MAX_QUESTION_ROUNDS:
-                d.pop("edit_questions", None)
+                pend.update(session=result.session_id, prompt=prompt, questions=work.asked_questions(result))
                 self.save()
-                raise FlowStop("implement", "the implementer asked questions while editing existing tests",
-                               evidence=json.dumps((result.output or {}).get("questions"))[:500],
-                               tried=["answered %d rounds of questions" % (pend["asked"] - 1)])
+                raise work.question_cap_stop("implement", "the implementer kept asking questions while editing "
+                                             "existing tests", pend["questions"], pend["asked"] - 1)
             pend["session"] = result.session_id
             pend["prompt"] = prompt
             self.save()
@@ -639,6 +646,7 @@ class _Stage:
                 propose=True,
                 repair=worker_repair(ctx, "implementer", result.session_id, prompt, list(files), message,
                                      "implement-edits-repair"))
+            pend.pop("questions", None)
             if cards:
                 self.park("waiting_edit_questions")
                 return True

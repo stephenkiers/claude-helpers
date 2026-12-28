@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from scripts.flow3 import gate_open, gitops, state
+from scripts.flow3 import gate_open, gitops, human_steps, state
 from scripts.flow3.paths import is_test_path
 from scripts.flow3.types import not_driver_activity
 # Kept importable here: not_driver_activity builds on it, and the engine must share the same predicate.
@@ -457,6 +457,9 @@ class TicketRow:
     followup_majors: Optional[int] = None
     regressions_at_gate: Optional[int] = None
     asleep_secs: Optional[float] = None
+    # A steps-only finish: no build and no pull request. It is a finished ticket, not a failed or unbuilt run, and
+    # its build figures are left out of the medians.
+    steps_only: bool = False
 
 
 def _is_int(value: Any) -> bool:
@@ -551,6 +554,15 @@ class _Flow:
     doc: Optional[Dict[str, Any]]
     events: List[Dict[str, Any]]
     error: Optional[str]
+    steps_only: bool = False
+
+
+def _steps_only(flow_dir: Path) -> bool:
+    """True when the flow's human-steps record says it finished steps-only. A corrupt record reads as False."""
+    try:
+        return human_steps.load(state.FlowDir(flow_dir)).steps_only
+    except human_steps.StepError:
+        return False
 
 
 def _issue_prefix(name: str) -> int:
@@ -568,7 +580,8 @@ def _load_flow(repo: str, flow_dir: Path, abandoned: bool) -> _Flow:
         return _Flow(repo, flow_dir.name, issue, abandoned, None, [], str(exc) or type(exc).__name__)
     if _is_int(doc.get('issue')):
         issue = int(doc['issue'])
-    return _Flow(repo, flow_dir.name, issue, abandoned, doc, _read_events(flow_dir), None)
+    return _Flow(repo, flow_dir.name, issue, abandoned, doc, _read_events(flow_dir), None,
+                 steps_only=_steps_only(flow_dir))
 
 
 def _flow_dirs(home: Path, repo: Optional[str]) -> List[Tuple[str, Path, bool]]:
@@ -658,6 +671,7 @@ def _finished_row(key: Tuple[str, int], flows: List[_Flow], since: Optional[str]
         followup_majors=later_majors,
         regressions_at_gate=at_gate,
         asleep_secs=_sum([t.asleep_secs for t in times]),
+        steps_only=fin.steps_only,
     )
 
 
@@ -801,6 +815,8 @@ def render(rows: List[TicketRow], sort: str = 'lines') -> str:
         return 'No finished flows found.\n'
     ok = sorted((r for r in rows if r.unreadable is None), key=_order_key(sort))
     bad = [r for r in rows if r.unreadable is not None]
+    # A steps-only finish has no build, so it stays in the table but not in the build medians.
+    built = [r for r in ok if not r.steps_only]
     table = [list(_HEADERS)] + [_cells(r) for r in ok + bad]
     last = len(_HEADERS) - 1
     widths = [max(len(row[i]) for row in table) for i in range(last)]
@@ -809,16 +825,16 @@ def render(rows: List[TicketRow], sort: str = 'lines') -> str:
         parts = [row[i].ljust(widths[i]) for i in range(last)] + [row[last]]
         out.append('  '.join(parts).rstrip())
     out.append('medians: spend$ %s  plan$ %s  active_h %s  you_h %s  idle_h %s  check_min %s  queue_min %s' % (
-        _median_text([r.cost_usd for r in ok], 1, '%.2f'),
-        _median_text([r.plan_cost_usd for r in ok], 1, '%.2f'),
-        _median_text([r.active_secs for r in ok], 3600, '%.1f'),
-        _median_text([r.person_wait_secs for r in ok], 3600, '%.1f'),
-        _median_text([r.idle_secs for r in ok], 3600, '%.1f'),
-        _median_text([r.check_secs for r in ok], 60, '%.1f'),
-        _median_text([r.queue_wait_secs for r in ok], 60, '%.1f'),
+        _median_text([r.cost_usd for r in built], 1, '%.2f'),
+        _median_text([r.plan_cost_usd for r in built], 1, '%.2f'),
+        _median_text([r.active_secs for r in built], 3600, '%.1f'),
+        _median_text([r.person_wait_secs for r in built], 3600, '%.1f'),
+        _median_text([r.idle_secs for r in built], 3600, '%.1f'),
+        _median_text([r.check_secs for r in built], 60, '%.1f'),
+        _median_text([r.queue_wait_secs for r in built], 60, '%.1f'),
     ))
-    out.append(_group_median_line('light', [r for r in ok if r.light is True]))
-    out.append(_group_median_line('non-light', [r for r in ok if r.light is False]))
+    out.append(_group_median_line('light', [r for r in built if r.light is True]))
+    out.append(_group_median_line('non-light', [r for r in built if r.light is False]))
     out.append('%d finished ticket(s)' % len(ok))
     return '\n'.join(out) + '\n'
 

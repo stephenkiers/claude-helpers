@@ -492,3 +492,49 @@ test("a running recheck and a pass the worktree has moved past are both said", (
   expect(screen.getByText(/Recheck running/)).toBeInTheDocument();
   expect(screen.getByTestId("recheck-result").className).toContain("amber");
 });
+
+const card = {
+  source: "model" as const,
+  why_blocked: "The test compares local time with UTC.",
+  why_matters: "The ticket cannot be reviewed while it is red.",
+  decision: "Pin the zone or convert the date?",
+  recommended_why: "Only the test assumes a zone.",
+  suggestion: "Pin the zone to <b>UTC</b>.",
+};
+
+test("a suggestion only fills the box; sending it says where the words came from", async () => {
+  serve({ action: null, heard: "", saved: false, why: "unclear" });
+  render(ui([entry({ card })]));
+  // Shown as text, never as markup.
+  expect(screen.getByTestId("stop-suggestion-text")).toHaveTextContent(
+    "Pin the zone to <b>UTC</b>.",
+  );
+  const box = screen.getByLabelText(/Or say what to do/);
+  await userEvent.type(box, "Keep the old test.");
+  await userEvent.click(
+    screen.getByRole("button", { name: "Use as a starting text" }),
+  );
+  expect(box).toHaveValue(`Keep the old test.\n\n${card.suggestion}`);
+  expect(commandPosts()).toHaveLength(0);
+  await userEvent.click(
+    screen.getByRole("button", { name: "Suggest an action" }),
+  );
+  await waitFor(() => expect(commandPosts()).toHaveLength(1));
+  expect(commandPosts()[0]).toMatchObject({
+    kind: "read_note",
+    payload: { from_suggestion: true },
+  });
+});
+
+test("a stop with no suggestion offers none", () => {
+  render(ui([entry({ card: { ...card, suggestion: undefined } })]));
+  expect(screen.queryByTestId("stop-suggestion")).not.toBeInTheDocument();
+});
+
+test("only a card a model wrote says so", () => {
+  const { unmount } = render(ui([entry({ card })]));
+  expect(screen.getByTestId("stop-written-by")).toBeInTheDocument();
+  unmount();
+  render(ui([entry({ card: { ...card, source: "code" } })]));
+  expect(screen.queryByTestId("stop-written-by")).not.toBeInTheDocument();
+});

@@ -44,6 +44,7 @@ function ticket(issue: number, over: Partial<TicketRow> = {}): TicketRow {
     requires: [],
     required_by: [],
     related: [],
+    waits_on_steps: [],
     epic: null,
     added: "2026-12-02T00:00:00+00:00",
     state: "launched",
@@ -110,8 +111,7 @@ async function show() {
   await screen.findByTestId("column-queued");
 }
 
-const column = (name: string) =>
-  within(screen.getByTestId(`column-${name}`));
+const column = (name: string) => within(screen.getByTestId(`column-${name}`));
 
 beforeEach(() => {
   sessionStorage.clear();
@@ -151,7 +151,7 @@ test("Needs me only keeps exactly the pinned cards", async () => {
       .map((el) => el.dataset.testid)
       .sort();
   expect(cards()).toEqual(["card-alpha-11", "card-alpha-12"]);
-  expect(column("needs_action").getAllByTestId(/^card-alpha-\d+$/)).toHaveLength(
-    2,
-  );
+  expect(
+    column("needs_action").getAllByTestId(/^card-alpha-\d+$/),
+  ).toHaveLength(2);
 });

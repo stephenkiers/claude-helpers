@@ -45,7 +45,8 @@ def journal(flow: FlowDir, text: str) -> None:
 
 # -- human answers ---------------------------------------------------------------------------
 
-HUMAN_ANSWER_VIA = ("reply", "resume", "release", "commit_resume", "merge", "send_back", "run_anyway")
+HUMAN_ANSWER_VIA = ("reply", "resume", "release", "commit_resume", "merge", "send_back", "run_anyway",
+                    "signoff")
 
 
 def human_answer(flow: FlowDir, via: str) -> None:
@@ -65,13 +66,18 @@ def human_answer(flow: FlowDir, via: str) -> None:
 # -- step records ----------------------------------------------------------------------------
 
 FOLLOWUP_ALERT = "followup_alert"
-_ALERT_HOW = {"filed": "filed", "matched": "already tracked", "likely": "likely already tracked", "failed": "NOT FILED"}
+_ALERT_HOW = {"filed": "filed", "matched": "already tracked", "likely": "likely already tracked", "failed": "NOT FILED",
+              "pending": "waiting for your yes, not filed yet", "declined": "you chose to leave it"}
 
 
 def followup_alerts(events: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The `followup_alert` events of one flow (#1117): a high or critical review finding filed as a follow-up issue,
-    matched to an open one, or that could not be filed."""
-    return [ev for ev in events if ev.get("kind") == FOLLOWUP_ALERT]
+    matched to an open one, waiting for a yes (#1290), or that could not be filed. Once a waiting one is settled only
+    its outcome is listed, and nothing when the finding was fixed after all."""
+    alerts = [ev for ev in events if ev.get("kind") == FOLLOWUP_ALERT]
+    last = {str(ev.get("finding")): n for n, ev in enumerate(alerts)}
+    return [ev for n, ev in enumerate(alerts) if ev.get("how") != "dropped"
+            and (ev.get("how") != "pending" or last[str(ev.get("finding"))] == n)]
 
 
 def alert_line(flow_issue: Any, flow_name: str, ev: Dict[str, Any]) -> str:
@@ -192,6 +198,37 @@ def note_free_text_outcome(flow: FlowDir, key: str, outcome: str,
     _append_free_text(flow, doc)
 
 
+# -- human steps ----------------------------------------------------------------------------
+
+def human_steps_section(flow: FlowDir) -> str:
+    """The human-steps part of the audit record: each step's text, status, time, drop reason and who finished it
+    (via). A pasted result is never written here; it stays in the flow's own store. '' when there are no steps."""
+    from scripts.flow3 import human_steps  # lazy: human_steps loads the flow store, which this module need not
+    try:
+        steps = human_steps.load(flow).steps
+    except human_steps.StepError:
+        return ""
+    if not steps:
+        return ""
+    lines = ["## Human steps", ""]
+    for step in steps:
+        bits: List[str] = [step.status]
+        if step.at:
+            bits.append(step.at)
+        if step.via:
+            bits.append("via %s" % step.via)
+        if step.status == "dropped" and step.reason:
+            bits.append("dropped: %s" % step.reason)
+        lines.append("- %s (%s)" % (step.text, ", ".join(bits)))
+    return "\n".join(lines) + "\n"
+
+
+def human_steps_sections(flow: FlowDir) -> List[Tuple[str, str]]:
+    """human_steps_section as write_step_record sections (it writes the heading itself); [] when no steps."""
+    text = human_steps_section(flow)
+    return [("Human steps", text.split("\n", 2)[2].rstrip("\n"))] if text else []
+
+
 # -- decisions -------------------------------------------------------------------------------
 
 def _decision_path(flow: FlowDir, question_id: str) -> Path:
@@ -259,6 +296,19 @@ def check_output_path(flow: FlowDir, mode: str, tree: str) -> Path:
 
 def write_stop(flow: FlowDir, stop: StopInfo) -> None:
     atomic_write_text(flow.path / "stop.json", json.dumps(dataclasses.asdict(stop), indent=2, sort_keys=True) + "\n")
+
+
+def attach_stop_card(flow: FlowDir, stop: StopInfo, card: Mapping[str, Any]) -> bool:
+    """Add a card's `headline`, `actions` and `card` to the stop on disk (see stop_card.py for the shape).
+
+    False, with nothing written, when the file is missing or holds another stop. `write_stop` replaces the whole
+    file, so the next stop drops the card."""
+    raw = read_stop(flow)
+    if raw is None or any(raw.get(k) != getattr(stop, k) for k in ("cls", "reason", "stage")):
+        return False
+    raw.update({k: card[k] for k in ("headline", "actions", "card")})
+    atomic_write_text(flow.path / "stop.json", json.dumps(raw, indent=2, sort_keys=True) + "\n")
+    return True
 
 
 def read_stop(flow: FlowDir) -> Optional[Dict[str, Any]]:

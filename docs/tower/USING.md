@@ -412,6 +412,10 @@ of the `max_running` slots, and nothing is sent while the repo is paused.
 | A stop of class `merge-contended` | `resume` once the stop is 2 min old | once per stop, twice per ticket for the class |
 | Every card of a parked ticket is answered but no driver picked it up | send `answered` after a 60 second grace | twice per batch of questions |
 | The answered heal is used up and the ticket is still parked | shown in Needs you as a stop, `answered but not resumed` | - |
+| Every blocking human step is done or dropped but no driver picked the ticket up | send `answered`; once the tries are used up, show it in Needs you as stalled | twice per ticket while it waits on those steps |
+
+Tower also refreshes the human-step checklists of waiting tickets; if one refresh times out, that run stops and
+the rest wait for the next one.
 
 A resume you make by hand is not counted and does not reset the count. A send counts only when flow3
 reports success (a dry run sends nothing). A `limit` stop records when the limit resets (`resets_at` in its
@@ -508,7 +512,8 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   **Restore**. Rejecting is only a view filter in this browser and is never sent. A row you send something from (reply, merge decision or resume) moves at once to an **In progress**
   list at the bottom. It comes back where it was if the command fails, or if the ticket is still waiting 30
   seconds after the command finished; a new question or gate brings it back at its ranked place. A ticket
-  that comes back with a card about words you typed (a follow-up or check card) goes to the top instead. A row that
+  that comes back with a card about words you typed (a follow-up or check card) goes second instead. A returning
+  ticket never takes the top place, and never goes above the ticket you are reading. A row that
   leaves for another reason is removed, unless you opened it, typed in it or picked an answer: then it stays,
   greyed, until Re-sort. A Re-sort button appears when the order changes. Re-sort orders by score, highest first
   (`scripts/flow3/score.py`): the ticket's effective priority (inherited from tickets that require it), plus an
@@ -532,7 +537,8 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   `merge` whose reason says the pull request is already merged, is finished work: it is not a row in Needs
   you and is not counted, but is listed in a collapsed **Finished** group under the list with the reason. An
   issue whose state is unknown stays in the list. A finished stop has a **Put away** button that asks for
-  confirmation and then runs `flow3 abandon` through the orchestrator. Nothing is put away by itself. A
+  confirmation and then runs `flow3 abandon` through the orchestrator. Nothing is put away by itself. It asks first what
+  happens to any issue waiting for your yes, and says which queued tickets wait on this one. A
   finished question, merge gate or dead driver cannot be abandoned; the group says why and shows a
   `merged-elsewhere` command to copy. `GET /api/snapshot` carries these entries in `needs.finished` and their
   count in `counts.needs_finished`.
@@ -542,12 +548,17 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   same confirmed **Put away**. `GET /api/snapshot` carries these entries in `needs.waiting` (each with
   `waiting_on`, the blocking issue or null) and their count in `counts.needs_waiting`.
 - **Readable stops.** A stop card (in Needs you and on the flow page) leads with plain wording: a headline,
-  what happened, a recommended next step and the choices you have (#1396). The wording comes from
+  what happened, a recommended next step and the choices you have (#1396). The class wording comes from
   `scripts/flow3/stop_copy.py`, one entry per stop class plus `driver-died`, worked out when the stop is read, so
-  stops already on disk get it too; no model call. It never quotes the raw reason, a log or a path. The raw
+  stops already on disk get it too; reading a stop never makes a model call. It never quotes the raw reason, a log
+  or a path. The raw
   reason, worktree, last refused attempt and evidence are under a collapsed **Details**. A class with no wording
   gets the generic headline "This ticket stopped". The field is `copy` on the stop's Needs you entry and on
-  `stop` in the flow detail.
+  `stop` in the flow detail. A stop may instead carry a card of its own (#1420), which flow3 writes when the ticket
+  stops: **Why it stopped**, **Why it matters**, **Your decision** and **Recommended**, with the reason. flow3 writes
+  most of these from fixed text; for a stop it has no wording for, one small model call writes it (see "When a flow
+  stops" in `docs/v3/USING.md`). A card written by a model can quote the stop's facts. The field is `card` beside
+  `copy`, null when there is none.
 - **Ways forward.** A stop card in Needs you shows one row per action the stop carries, each with what it does, and
   marks the recommended one (#1398). The actions come from one closed table, `scripts/flow3/stop_actions.py`, by
   stop class; a stop may add its own entries from the same table, and what a button does is always the table's to
@@ -571,7 +582,10 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   nothing runs until you confirm it. **No, just save my words** keeps them instead. Words that name no action, or
   that could not be read (a dead driver, the usage limit, a spent budget), are saved with `flow3 say`, and the next
   step gets them when the ticket resumes. On a merge gate or a finished card the box only saves the words, and says
-  so: typed text never merges and never sends a ticket back.
+  so: typed text never merges and never sends a ticket back. When the stop's card has a suggestion, **The model
+  suggests** shows it, and **Use as a starting text** puts it in the box after anything you typed; it sends nothing.
+  Words that started from a suggestion are never saved on their own: if they name no action or cannot be read, the
+  card says that nothing was saved.
 - **Out of date.** A stop whose worktree has commits after the HEAD recorded when it stopped says so at the top
   of its card: "The code has changed since this stopped: N new commits" (#1395). The count is
   `git rev-list --count <stopped head>..HEAD` in the flow's worktree; when stop.json has no usable head, it
@@ -708,9 +722,51 @@ A row stays until you remove it. Tower never removes it automatically, even when
 When the check cannot tell, the row asks "Should flow3 build this?" with **Build it**, **Don't build it**, or your
 own answer. Your answer applies only to the text the check judged; if the ticket changes, the check runs again.
 
+## Human steps rows
+
+A ticket whose issue has a `## Human steps` checklist (see [the flow3 guide](../v3/USING.md#human-steps)) shows
+the steps on its row and card. The row says **your turn (n/m)** on the board, where n is the steps done or
+dropped and m the total (plain **your turn** while only the panel waits), and the collapsed row says "3 things for you to do, 1 done" (3 is the total). Expanding it shows
+one count line, "1 of 3 done". A step dropped as no longer needed counts as finished and is named:
+"2 of 3 done (1 dropped)". The row, the card label and the checklist use the same count. A stopped card shows
+the checklist too when expanded.
+
+Each step shows what to do, what to bring back (**Bring back:**), and its timing: **before the build** (the
+default) or **before the merge**. Each open step has:
+
+- **Done**: a step that asks for something shows a "paste result here" box with "Paste the result to finish",
+  and **Done** works once there is text in it. A result is kept on this machine only. The box says "Don't paste secrets. This stays on this machine. It goes to this ticket's plan and build, and nowhere else. On a steps-only ticket the box says nothing will use the result."
+  A private key or a GitHub token is refused. Tower does not show a stored result again.
+- **Do it with Claude**: copies a prompt with the step and the ticket. Claude shows you what it will record and
+  waits for a clear yes. It then records the step with one command, which you can also run yourself.
+- **Drop...**: asks for a reason. On a steps-only ticket, dropping the last step also asks whether the ticket is
+  **Finished** or **Not happening**.
+
+A box ticked on GitHub shows "ticked in the issue". The step stays open until you click **Done** once.
+A step removed from the issue stays, marked "no longer in the issue", until you drop it. A done step can be
+**Reopen**ed while its gate has not passed.
+
+While a ticket waits on its steps or at the merge gate, the checklist refreshes from the issue about every two
+minutes. `step list` refreshes it at once.
+An edit to the issue adds steps and never completes or removes one, even while the ticket waits for you before
+the build or at the merge gate.
+
+**The steps panel.** It is asked when the check found steps the checklist does not list (on a `mixed` ticket
+too), or when a ticket with listed steps is an errand, or the check cannot tell, or the body is only the
+checklist. The panel asks **Is there also something to build?** with **Build it**, **Only these steps**, and **Don't build**, and
+**Confirm**. The check's extra steps appear in "The check found these steps", which you can keep or remove. A
+checklist-only ticket skips the check and goes straight to the panel. The answer applies only to the ticket
+text it was asked about.
+
 ## Merge gates
 
 Expanding a merge-gate card shows a recap above the buttons:
+
+- **Merge checklist.** A ticket with human steps shows the steps before the Merge button. While a step is
+  open, Merge is off: "Merge is off: 1 step left for you". Steps done here appear with their timing.
+- **Changed-code warning.** A step done before the merge is kept. If the code changed since you did it, it shows
+  "The code changed since you did this". It is only a reminder: you can merge anyway, or use **Reopen** and do
+  the step again, which means pasting the result again. Nothing is sent by this warning.
 
 - A verdict. Red: the base branch already has a commit naming the issue, or the branch conflicts with it.
   Amber: review findings left unfixed, a failed check, a branch that moved since ship, or something that
@@ -722,6 +778,21 @@ Expanding a merge-gate card shows a recap above the buttons:
   it only if it lists every finding exactly once. Without one (an older flow, or a failed call) each finding is
   its own bullet.
 - What changed, the check results, fixed findings, anything deferred or decided, and the files changed.
+
+**Issues waiting for your yes.** flow3 files nothing you did not ask for (#1290). Issues it wants to file are listed
+above the buttons, each with its reason, any open issues with a close title, and the choices: start now, blocked by this
+ticket, for later, or leave. The recommended choice is tagged and nothing is preselected; **Use the recommended choice
+for all** fills the rest. **Confirm merge** stays off until every one has a choice. If filing one fails, the merge does
+not go ahead, and the item shows the error so you can retry or leave it. A flow that stopped early shows the same list
+on its stop card with **Save these choices**, and **Put away** stays off until they are saved.
+
+"Start now" puts the issue in this queue and Tower starts it when a slot is free. "Blocked by this ticket" queues it with
+this ticket in its `requires`, so it waits until this ticket is done or closed. An issue that is already queued keeps
+what it waits for and gains this ticket.
+
+**Stopping a ticket others wait on.** A ticket is released only when what it requires is done or closed on GitHub, so
+stopping or putting away a ticket leaves the ones that require it waiting. **Stop** and **Put away** name them before
+the confirming click.
 
 **Conflicts.** A card whose branch conflicts with its base has no Merge button; Send back and Stop stay, and
 **Update from main** (the button names the base) takes Merge's place. It merges the base into the branch, runs the

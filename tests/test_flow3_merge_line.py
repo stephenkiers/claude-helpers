@@ -93,6 +93,9 @@ class Box:
         sh(["git", "commit", "-q", "-m", "init"], self.clone)
         sh(["git", "push", "-q", "origin", "main"], self.clone)
         sh(["git", "remote", "set-head", "origin", "main"], self.clone)
+        # The merge gate reads the issue again for its checklist, so the issue has to exist.
+        (self.origin / "flow3" / "issues").mkdir(parents=True, exist_ok=True)
+        (self.origin / "flow3" / "issues" / "1.md").write_text("# Add feature X\n\nbody\n")
         self.flow = FlowDir.create(name, 1, "Add feature X", self.clone)
         self.branch = "flow3/1-add-feature-x"
         self.wt = TMP / (name + "-wt")

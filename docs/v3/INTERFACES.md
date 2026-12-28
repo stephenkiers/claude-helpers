@@ -76,6 +76,11 @@ def ensure(repo: str, issue: int, title: str, *, state: str, source: str, priori
 def add(repo: str, issue: int, title: str = "", priority: Optional[int | str] = None, requires: Iterable[int] = (), now: Optional[str] = None) -> Ticket
 def set_priority(repo: str, issue: int, priority: int | str) -> Ticket   # parse_priority; ValueError on bad input
 def set_requires(repo: str, issue: int, requires: Iterable[int]) -> Ticket   # total replace; [] clears; ValueError on refusal
+def queue_followup(repo: str, issue: int, title: str, blocker: Optional[int] = None) -> QueueResult
+    # One locked change: put an issue flow3 filed or matched into Tower's queue. `blocker` is added to `requires`,
+    # never replacing it; a loop is refused with nothing written. Repeating the call writes nothing.
+    # QueueResult: state (queued | blocked | already_queued | already_running | epic | done | cannot_block),
+    # requires, message (a sentence for the human). RegistryBusy and RegistryCorrupt propagate.
 def set_state(repo: str, issue: int, state: str, **extra) -> Ticket
 def mark_launched(repo: str, issue: int, now: datetime) -> Ticket
 def launch_failed(repo: str, issue: int, error: str, now: datetime) -> Ticket
@@ -281,7 +286,8 @@ def why(flow: FlowDir, query: str) -> str                            # decision 
 ## runner.py
 
 ```python
-def run(spec: CallSpec, flow: Optional[FlowDir] = None, overrides: Optional[Mapping[str, str]] = None) -> CallResult
+def run(spec: CallSpec, flow: Optional[FlowDir] = None, overrides: Optional[Mapping[str, str]] = None,
+        max_wait_secs: Optional[float] = None) -> CallResult
 def build_argv(spec: CallSpec, model: str) -> List[str]
 def parse_events(stdout: str) -> Optional[Dict[str, Any]]            # the last "result" event, or None
 def rate_limit_info(stdout: str) -> Optional[Dict[str, Any]]
@@ -297,6 +303,9 @@ with `schemas.validate`, writes `calls/<nnn>-<role>/` (`prompt.md`, `argv.json`,
 `raw.txt`, `output.json`, `stderr.txt`, `meta.json`) when `flow` is given, and appends a `call` event
 (`role`, `label`, `model`, `cost_usd`, `duration_ms`, `num_turns`, `ok`, `subtype`, `session_id`,
 `call_dir`). The child gets `FLOW3_ROLE` and `FLOW3_LABEL` in its environment.
+
+`max_wait_secs` bounds the wait before the launch (#1420): during a usage-limit back-off, or when no slot is free in
+that time, `run` launches and records nothing and returns `ok=False` with subtype `no_slot`.
 
 **Slot order (every model call, every flow3 process on the machine).** Who tries a free slot next is
 ordered across processes by score (#1131), the same score the check queue uses:
@@ -610,8 +619,38 @@ def render(name: str, **values: str) -> str     # prompts/flow3/<name>.md with {
   (`budget_raise.effective`, used by `heal.admit_stage` and the per-call budget check). Written under `.run.lock`,
   only for a flow stopped on `budget`.
 - `read-note <issue>` (`stop_note.py`): words on stdin, one JSON object on stdout (`action`, `heard`, `saved`,
-  `why`). The action is a proposal from the closed table; its label is the table's. Nothing is run.
-- `abandon <issue>` marks the ticket's registry row `removed` for any stop class, so Tower does not relaunch it.
+  `why`). The action is a proposal from the closed table; its label is the table's. Nothing is run. With
+  `--from-suggestion` (the words started as the model's suggestion on the card), words that name no action are not
+  saved as a direction: `saved` is false and `why` says so.
+- `signoff <issue> [--followup ID=CHOICE]... [--followups recommended|leave]` shows the `data.signoff` list, or answers
+  it (some or all of it). It never resumes the flow. `merge --merge` takes the same flags. Tower's `signoff` command and
+  the `followups` map (`{id: choice}`) of its `merge` command run them.
+- `abandon <issue>` is refused while a sign-off item has no choice. It marks the ticket's registry row `removed` for any stop class, so Tower does not relaunch it.
+
+### A stop's own card (`stop_card.py`, #1420)
+
+A stop may carry its own `headline`, `actions` and `card` in `stop.json`. `StopInfo`, `FlowStop` and the `stop` event
+do not have these fields; read them from `record.read_stop`.
+
+- **Who writes it.** Only `stop_card.write(flow, stop, build_ctx)`, which the engine calls once the stop is recorded,
+  through `record.attach_stop_card`. That refuses (returns False) when the stop on disk is missing or has another
+  class, reason or stage. `write_stop` replaces the whole file, so a new stop drops the old card. `write` never raises
+  an `Exception` and never changes the stop's class, reason or stage. Each attempt leaves one `stop_card` event with
+  `outcome` (`attached`, `skipped`, `failed` or `rejected`) and `reason`.
+- **Which stops.** `planned(cls, reason, stage, blocked)` returns `"fixed"` (the class wording is enough, no card), the
+  id of a card composed from fixed sentences and the stop's facts, or None for a stop nobody planned for. Only None
+  makes a model call. To give a new kind of stop a written card, add it to `planned` and `_CARDS`.
+- **Shape.** `headline` is one line of at most 120 characters. `card` is `source` (`code` or `model`), `why_blocked`,
+  `why_matters`, `decision`, `recommended_why` (each at most 600) and an optional `suggestion` (at most 2000, may have
+  several lines). `actions` has 2 to 8 entries of exactly `kind`, `label`, `effect` (at most 300) and `recommended`.
+- **Checks.** `problems()` runs before the card is stored. It allows only kinds offered for that stop, each once,
+  with the table's label, and exactly one recommended; no control or format characters; no recommended resume while
+  one would be refused; and a model may not recommend `abandon` or `raise_budget`. `view(stop)` runs the same checks
+  on every read, as far as the stop record alone can show, and returns None for a card that fails. Readers then use
+  the class wording and actions.
+- **The call.** `draft` calls `runner.run` directly, a deliberate exception to the model-call rule under Stage
+  contracts: `heal.call` may retry, escalate or raise a stop, and none of those may happen while a stop is being
+  recorded. It makes one launch with no tools, waits at most 15 seconds for a slot and does not retry.
 
 Tower's API appends `$TOWER_HOME/card-feedback.jsonl` (`scripts/tower/feedback.py`), the one file under
 `$TOWER_HOME` besides `commands/` that the orchestrator does not write.
@@ -658,6 +697,94 @@ Snapshot (`scripts/tower/needs.py`): `entry["suitability"] = record.not_fit_view
 and Needs You entries, `{}` when the flow has no check record; fields `state, verdict, ticket_kind, looks_like,
 reason, suggestion, copy_prompt, text_sha` (`looks_like` and `suggestion` null when declined).
 
+## human_steps.py, the step commands, and driver results (ADR-0032)
+
+Human steps are errands a person does before the build or the merge. The module is
+`scripts/flow3/human_steps.py`. Every function is pure unless it takes a `FlowDir`; each `FlowDir` call is one
+locked update.
+
+- `Step`: `@dataclass(frozen=True)` with `id, text, asks, when` (`before_build` | `before_merge`), `source`
+  (`issue` | `check`), `status` (`open` | `done` | `dropped`), `at, result, reason, ticked_in_issue, in_issue,
+  head, via` (`person` | `claude_session`).
+- `StepError(ValueError)`: the message is shown to the user and never contains a result.
+- `split_body(body) -> (body_without_section, section_text_or_'')`; `checklist_only(body) -> bool`: true when the
+  section has at least one step and nothing else but blank lines, headings, HTML comments and `Depends on #N`.
+- `parse(body) -> (steps, notes)`: steps in order, plus notes about lines it could not read.
+- `step_id(text, asks, when) -> str`: short hash of the whitespace- and case-normalised values.
+- `merge_parsed(existing, parsed)`: adds only. Never completes, reopens or removes a step.
+- `blocking(steps, gate, *, steps_only=False)`: `before_build` gives open before-build steps, or every open step
+  when steps_only; `before_merge` gives every open step.
+- `needs_panel(verdict, ticket_kind, *, listed, found, checklist_only) -> bool`: true when `found > 0`, or when
+  `listed > 0` and any of `checklist_only`, `ticket_kind == 'human_action'`, `verdict == 'unsure'`.
+- `is_stale(step, ship_head) -> bool`: true for a done before-merge step when `ship_head` is non-empty and
+  `step.head` differs (including `None`).
+- `mark_done(steps, id, result, *, now, head=None, via='person')`, `mark_dropped(steps, id, reason, *, now)`,
+  `mark_open(steps, id)`: pure. Raise `StepError` for an unknown id, a missing required result, an oversize or
+  secret-shaped result, or an empty reason. Done on a done step returns it unchanged.
+- `secret_shape(text) -> Optional[str]`: a plain name such as "a private key" or "a GitHub token", else `None`.
+  Never returns the text.
+- `Book`: `@dataclass(frozen=True)` with `steps, proposal, build` (`build` | `steps_only` | `dont_build`),
+  `asked_sha, removed, parked, passed, outcome, notes, inherited`; property `steps_only` is `build == 'steps_only'`.
+  `proposal` is `{'found': [...], 'preselect_build': bool, 'more': bool}` while the panel waits. `inherited` holds a
+  split child's parent results, each `{'parent', 'step', 'text', 'result'}`.
+- `load(flow) -> Book`: empty when nothing is stored; `StepError` when the record is corrupt, which every gate
+  treats as blocked.
+- `sync(flow, issue) -> Book`: reads `issue.title` and `issue.body`; adds new steps only. A `None` or empty body
+  leaves the store untouched.
+- `propose(flow, found, *, preselect_build, text_sha, more=False) -> Book`: `found` items are
+  `{'do', 'bring_back', 'when'}`. No change when `text_sha == asked_sha` and the panel is waiting or answered;
+  a new `text_sha` stores a new proposal and clears `build`. Found steps already present or in `removed` are left out.
+- `confirm(flow, keep, build) -> Book`: stores `build`, moves kept steps in with `source: check`, adds the rest to
+  `removed`, clears the proposal. `StepError` when no panel is waiting, for an unknown id, or for `steps_only`
+  when no step would be open or done.
+- `complete / drop / reopen(flow, ...) -> Book`: one locked update each. `drop` raises `StepError` while a panel
+  waits and takes `outcome` (`finished` | `not_happening`). `reopen` raises once the step's gate has passed.
+- `enter_gate(flow, gate) -> blocking steps`: under one lock, with `steps_only=book.steps_only`. Blocking steps or a
+  waiting panel set `parked=gate`; otherwise it clears `parked` and records the gate as passed.
+- `ready(flow) -> bool`: parked on `before_build`, no panel waiting, and no blocking `before_build` step.
+- `view(flow) -> Optional[dict]`: `None` when there are no steps and no proposal. Else `gate, total, done, dropped,
+  open, steps_only, notes, proposal, steps` (each with `id, text, asks, when, source, status, reason, via,
+  ticked_in_issue, in_issue, has_result, can_reopen, stale`). Never contains a result.
+- `results_block(flow) -> str`: `''` with no results; else a random-tag fenced block that says its content is data.
+  It includes the inherited results.
+- `private_hits(flow, text) -> ids`: steps, whatever their status, whose stored result (12 or more characters,
+  whitespace-normalised) occurs in `text`; an inherited result is reported as `inherited-<parent>-<i>`. Used by
+  `guard_issue_text` before an issue or PR write.
+- `claude_prompt(flow, step_id) -> str`: the step, bring-back text and the fenced ticket, with the instruction to get
+  a clear yes first. Ends with `step done <issue> <step id> --confirmed`.
+- `check_actor(env, action, *, confirmed=False) -> 'person' | 'claude_session'`: `StepError` when `FLOW3_ROLE` is set,
+  for any action. When `CLAUDECODE` is set, `'claude_session'` only for `done` with `confirmed=True`, else `StepError`.
+  Otherwise `'person'`. No model call, heal or resume may call `done`.
+
+The flow3 step command (`scripts/flow3/cli.py`):
+`python3 -m scripts.flow3 step list|sync|done|drop|reopen|confirm|prompt <issue> [<step id>] [--confirmed] [--reason TEXT] [--outcome finished|not_happening] [--keep ID ...] [--build build|steps_only|dont_build]`.
+`done` reads the result from stdin. `list` and `sync` read the issue again first and add new steps. A refusal is a
+non-zero exit and a plain message.
+
+Driver (`scripts/flow3/driver.py`): `stage_done` on `worktree` with `{'steps_only': True}` gives status `done` and
+`Action('finish')`. `stage_done` on `merge` with `{'human_steps': True}` gives stage and status `merge_gate` and
+`Action('merge_gate')`.
+
+`requirement_status` (`scripts/flow3/tickets.py`): unchanged, except that a done flow row with `steps_only: True`
+is met, with `why` `closed`.
+
+Tower commands (`scripts/tower/commands.py`): `step_done {repo, issue, step, result?}`, `step_drop {repo, issue, step,
+reason, outcome?}`, `step_reopen {repo, issue, step}`, `step_confirm {repo, issue, keep: string[], build}`.
+
+Gateway (`scripts/tower/flow3cli.py`): `step_done(repo, issue, step, result=None)`, `step_drop(repo, issue, step,
+reason, outcome=None)`, `step_reopen(repo, issue, step)`, `step_confirm(repo, issue, keep, build)`,
+`step_prompt(repo, issue, step)`, `step_sync(repo, issue)`; each returns a dict. The result goes on stdin, never as
+an argument.
+
+Heals (`scripts/tower/heals.py`): `STEP_SYNC_SECS = 120`. `heals.run` calls `gateway.step_sync(repo, issue)` for each
+flow waiting on steps or at `merge_gate`, with or without steps, at most once per `STEP_SYNC_SECS` per issue.
+
+Server (`scripts/tower/server.py`): `GET /api/step-prompt?repo=<repo>&issue=<n>&step=<id>` returns `{"prompt": string}`,
+with the same token check as the other `/api` reads.
+
+Web (`tower-web/src/types.ts`, `tower-web/src/components/HumanSteps.tsx`): `NeedsEntry.kind` accepts `human_steps`;
+`NeedsEntry.steps?: HumanStepsView | null`; `HumanSteps(props: {repo, issue, view})`.
+
 ## Stages
 
 `steps/<stage>.py` exposes `run(ctx: Ctx) -> StageResult` for `worktree`, `plan`, `spec_tests`,
@@ -672,8 +799,8 @@ Every stage is `run(ctx: Ctx) -> StageResult` in `scripts/flow3/steps/<stage>.py
 - **Model calls** go through `heal.call(ctx, spec)` (read-only) or
   `heal.write_call(ctx, spec, allowed, protected, message, done_when=None)` (edits files; reverts
   out-of-bounds paths, keeps partial work, continues on a turn-cap stop that made progress, escalates
-  once otherwise, stops verifying when `done_when()` is true, commits; see PROGRESS decision 60). Never `runner.run` directly, never `subprocess` to
-  `claude`. Parallel read-only calls use a `ThreadPoolExecutor` (max 6); writing calls are sequential.
+  once otherwise, stops verifying when `done_when()` is true, commits; see PROGRESS decision 60). Never `runner.run` directly (the one exception is
+  `stop_card.draft`, see "A stop's own card"), never `subprocess` to `claude`. Parallel read-only calls use a `ThreadPoolExecutor` (max 6); writing calls are sequential.
 - **Checks** go through `heal.check(ctx, mode, fixer, raise_on_fail)`; base syncing through
   `heal.sync_base(ctx)`. Git through `gitops`. The PR and issue through `ctx.provider`.
 - **Prompts** live in `prompts/flow3/<name>.md` and are rendered with `prompts.render(name, **values)`
@@ -726,8 +853,19 @@ Review routing, low stakes and the open list (#981, #1117, #1118):
 - **`filed[<finding id>]`** on a review round: `{"issue": n, "title", "key", "matched": false | true | "likely",
   "score"?: float, "alerted"?: true}`, or `{"error": str, "draft": path, ...}` when filing failed (the draft is kept and listed as
   not filed). `matched: true` is an exact match on the follow-up key; `"likely"` is a likely title match against an
-  open issue (`followup_match.likely_match`, with its `score`). A match files nothing and writes nothing to the
-  matched issue.
+  open issue (`followup_match.likely_match`, with its `score`). A match files nothing; a note that the
+  problem came up again is added to the matched issue. Also `look_alikes` (`[{"issue", "title"}]`: close titles that are
+  not the same problem), `timing` (`now`, `blocked` or `later`), `queue` and `queue_error` (what `queue_followup` said),
+  `intent` (`"file"` while a filing is under way, so a resume looks for the issue by its marker), and `pending` (the id
+  of its `data.signoff` item while it waits for a yes).
+- **`data.signoff`** (`scripts/flow3/signoff.py`, its only writer): `{"items": [item]}`, the issues flow3 wants to file
+  and has no yes for. An item has `id` (`f1`, ...), `key` (the follow-up key), `source` (`plan`, `review`, `settled` or
+  `low_tracker`), `finding_ids`, `title`, `body`, `severity`, `files`, `own_change`, `why`, `recommended`, `look_alikes`,
+  `match`, `tracker_lines`, `status`, `choice`, `issue`, `queue`, `error` and `draft`; keys with no value may be absent. Choices are `now`, `blocked`,
+  `later` and `leave` (`now` is not allowed when `own_change`; `low_tracker` allows only `later` and `leave`). Status goes
+  `pending` -> `filing` -> `done`, or to `declined`, `failed` (still unanswered: retry or leave) or `dropped` (the
+  finding was fixed). `choice` is saved, with status `filing`, before anything is filed. Merge and `abandon` are refused
+  while an item is `pending` or `failed`. Items stay in the list after they are settled.
 - **`private_security`.** A security finding (`stakes.is_security`: the lens names security, the `security` flag is
   set, or `category` is `security`) routed to file on a repo whose visibility is not `private` is not filed. Its
   deferred item gets `private_security: true` and `visibility`, and it becomes a `must_ask`, `no_merge` card of kind

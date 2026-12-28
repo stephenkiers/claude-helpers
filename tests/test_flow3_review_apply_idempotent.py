@@ -16,6 +16,7 @@ os.environ["FLOW3_HOME"] = str(TMP / "home")
 os.environ["HOME"] = str(TMP / "userhome")
 
 from _test_harness import Harness  # noqa: E402
+from scripts.flow3 import tickets as review_tickets  # noqa: E402
 from scripts.flow3.steps import review  # noqa: E402
 from scripts.flow3.types import Answer  # noqa: E402
 
@@ -23,7 +24,8 @@ h = Harness("Flow v3 review apply-answers idempotence")
 
 review._save = lambda flow, cur, phase: None  # type: ignore[assignment]
 filed = []
-review._file_deferral = lambda ctx, cur, item, f: filed.append(item["finding_id"]) or "filed #9"  # type: ignore[assignment]
+real_file = review._file_deferral
+review._file_deferral = lambda ctx, cur, item, f, timing: filed.append(item["finding_id"]) or "filed #9"  # type: ignore[assignment]
 
 
 class _Ctx:
@@ -48,18 +50,16 @@ h.test_result("a resumed item is not added to deferred twice, and its issue is n
               [x["finding_id"] for x in triage["deferred"]] == ["f2"] and filed == [], repr((triage["deferred"], filed)))
 h.test_result("the move is finished: needs_you is empty", triage["needs_you"] == [], repr(triage["needs_you"]))
 
-# file_start files the issue and queues it; only a finding about this ticket's own code waits for this ticket.
+# file_start files the issue and queues it in Tower (#1290); a finding about this ticket's own code waits for it.
 review.record.journal = lambda flow, line: None  # type: ignore[assignment]
-
-
-launched: list = []
-review.detach.launch_detached = lambda args, log: launched.append(args) or 1  # type: ignore[assignment]
+review._file_deferral = real_file  # type: ignore[assignment]
 
 
 class _StartCtx(_Ctx):
     repo, issue = "demo", 7
     repo_root = TMP
-    flow = type("F", (), {"path": TMP})()
+    flow = type("F", (), {"path": TMP, "get": lambda self, key: None, "data": lambda self, name: {}})()
+    provider = None  # an issue already on record is not filed or looked up again
 
 
 def start(fid, number, scope):
@@ -71,15 +71,53 @@ def start(fid, number, scope):
 
 
 outside, own = start("f3", 11, "beyond"), start("f4", 12, "own_change")
-rows = {r["issue"]: r for r in review.tickets.load("demo")}
-h.test_result("a finding outside the ticket starts a flow right away, and is not queued",
-              [a[:2] for a in launched] == [["run", "11"]] and 11 not in rows, repr((launched, rows)))
+rows = {r["issue"]: r for r in review_tickets.load("demo")}
+h.test_result("a finding outside the ticket is queued in Tower with nothing to wait for",
+              rows.get(11, {}).get("state") == "queued" and not rows[11].get("requires"), repr(rows))
 h.test_result("a finding about this ticket's own code is queued, blocked by this ticket",
               rows.get(12, {}).get("state") == "queued" and rows[12].get("requires") == [7], repr(rows))
-h.test_result("the reason says what happened", "#11 is starting now" in outside and "blocked by this ticket" in own,
+h.test_result("the reason says what happened", "#11" in outside and "queued" in outside and "waiting for #7" in own,
               repr((outside, own)))
-h.test_result("an issue Tower already has is not started again",
-              "was not started" in start("f5", 12, "beyond") and len(launched) == 1)
-h.test_result("nothing is started when no issue was filed", "nothing was started" in start("f6", None, "beyond"))
+again = start("f5", 12, "beyond")
+h.test_result("an issue Tower already has keeps its one row and what it waits for",
+              "#12" in again and [r["requires"] for r in review_tickets.load("demo") if r["issue"] == 12] == [[7]], again)
+
+# An option the card never offered decides nothing (#1290).
+odd = {"needs_you": [{"finding_id": "f6", "deferral": {"scope": "beyond", "options": [{"id": "fix"}, {"id": "file_it"}]}}],
+       "doing_it": [], "deferred": []}
+stored, again = review._apply_answers(_StartCtx(), {}, odd, {"f6": Answer("f6", "file_soon", "Soon", "human")},
+                                      {"f6": finding("f6")})
+h.test_result("an unknown option files nothing and the card is asked again",
+              again == ["f6"] and stored == {} and len(odd["needs_you"]) == 1 and odd["deferred"] == [], repr((again, odd)))
+
+# go_ahead (the plan agreed after a typed answer) is accepted on every kind of card and files nothing.
+for label, item in (("private security", {"finding_id": "g1", "deferral": {"private_security": True}}),
+                    ("deferral", {"finding_id": "g1", "deferral": {"scope": "beyond"}}),
+                    ("optioned question", {"finding_id": "g1", "question": {"options": [{"id": "fix"}]}})):
+    agreed = {"needs_you": [item], "doing_it": [], "deferred": []}
+    stored, again = review._apply_answers(
+        _StartCtx(), {}, agreed, {"g1": Answer("g1", "go_ahead", "my own words", "human")}, {"g1": finding("g1")})
+    h.test_result("go_ahead on a %s card defers with the words, and is not asked again" % label,
+                  again == [] and agreed["needs_you"] == [] and agreed["doing_it"] == []
+                  and agreed["deferred"][0]["reason"] == "you answered: my own words"
+                  and 9 not in [r["issue"] for r in review_tickets.load("demo")], repr((again, agreed)))
+
+# A stop while acting on answers keeps them until every one is applied.
+cur = {}
+real_apply = review._apply_answers
+
+
+def die(*args, **kwargs):
+    raise KeyboardInterrupt()
+
+
+review._apply_answers = die  # type: ignore[assignment]
+try:
+    review._settle_answers(_StartCtx(), cur, {}, {"f7": Answer("f7", "file_it", "File it", "human")}, {}, {"f7": ["f7"]})
+except KeyboardInterrupt:
+    pass
+review._apply_answers = real_apply  # type: ignore[assignment]
+h.test_result("answers being applied are saved, so a stop part way loses none",
+              review._saved_answer(cur["applying"]["f7"]) == Answer("f7", "file_it", "File it", "human"), repr(cur))
 
 h.summarize_and_exit()

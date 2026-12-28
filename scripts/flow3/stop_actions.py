@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from . import stop_copy
@@ -41,8 +42,6 @@ MAX_ACTIONS = 8
 MAX_USD = 1000.0  # a raise above this is more likely a typing slip than a decision
 
 _KIND_RE = re.compile(r"[a-z][a-z0-9_]{0,39}")
-_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
-_NOTE_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")  # a note may have tabs and new lines
 _SPENT_RE = re.compile(r"\bspend (\d+(?:\.\d+)?) USD")
 _LIMIT_RE = re.compile(r"\bhard ceiling of (\d+(?:\.\d+)?) USD")
 
@@ -86,7 +85,14 @@ def known_classes() -> List[str]:
 def _kinds(cls: str, reason: str) -> Tuple[str, ...]:
     if cls == "merge" and stop_copy.already_merged(reason):
         return _ALREADY_MERGED
+    if stop_copy.special_id(cls, reason) in ("kept-asking", "test-edit-questions"):
+        return _AGAIN  # a plain resume asks the questions: saved ones, or those of a fresh test-edit call
     return _DEFAULTS.get(cls, _GENERIC)
+
+
+def kinds_for(cls: Optional[str], reason: Optional[str] = "") -> Tuple[str, ...]:
+    """The kinds a stop of this class may offer, in the order shown; the first is the default recommendation."""
+    return _kinds(str(cls or ""), str(reason or ""))
 
 
 def _entry(kind: str, recommended: bool) -> Dict[str, Any]:
@@ -123,12 +129,32 @@ def _with_budget(entry: Dict[str, Any], reason: str, raised: Optional[float]) ->
     return out
 
 
-def _text(value: Any, limit: int, control: "re.Pattern[str]" = _CONTROL_RE) -> Optional[str]:
-    """`value` trimmed when it is a non-empty string within `limit` and free of control characters; else None."""
+def hidden_chars(text: str, multiline: bool = False) -> bool:
+    """True when `text` holds a control or format character (Unicode Cc and Cf, so C1 and bidi marks too): it could
+    hide or reorder what a person reads. `multiline` allows tabs and new lines."""
+    return any(unicodedata.category(c) in ("Cc", "Cf") and not (multiline and c in "\t\n") for c in text)
+
+
+def _text(value: Any, limit: int, multiline: bool = False) -> Optional[str]:
+    """`value` trimmed when it is a non-empty string within `limit` and free of hidden characters; else None."""
     if not isinstance(value, str):
         return None
     text = value.strip()
-    return text if text and len(text) <= limit and not control.search(text) else None
+    return text if text and len(text) <= limit and not hidden_chars(text, multiline) else None
+
+
+def _own_values(stop: Optional[Mapping[str, Any]]) -> Mapping[str, Any]:
+    """The stop when its own `headline` and `actions` may be used, else nothing.
+
+    The three card fields are written together, so a `card` that is not valid means the other two are not to be
+    trusted either. A stop with no `card` key is judged value by value."""
+    if not stop:
+        return {}
+    if "card" in stop:
+        from . import stop_card  # stop_card imports this module
+        if stop_card.view(stop) is None:
+            return {}
+    return stop
 
 
 def _own_entry(raw: Any, allowed: Tuple[str, ...]) -> Optional[Dict[str, Any]]:
@@ -152,7 +178,7 @@ def _own_entry(raw: Any, allowed: Tuple[str, ...]) -> Optional[Dict[str, Any]]:
     out: Dict[str, Any] = {"kind": kind, "label": label, "effect": "%s %s" % (fixed, effect) if effect else fixed,
                            "recommended": raw.get("recommended") is True}
     if "note" in raw:
-        note = _text(raw["note"], NOTE_MAX, _NOTE_CONTROL_RE)
+        note = _text(raw["note"], NOTE_MAX, multiline=True)
         if kind != "resume_note" or note is None:
             return None
         out["note"] = note
@@ -188,7 +214,7 @@ def actions_for(cls: Optional[str], reason: Optional[str] = "", stop: Optional[M
     once there is one, a budget stop recommends resuming."""
     key, text = str(cls or ""), str(reason or "")
     kinds = _kinds(key, text)
-    own = _own_actions(stop or {}, kinds)
+    own = _own_actions(_own_values(stop), kinds)
     limit = _amount(_LIMIT_RE, text)
     if key == "budget" and raised_usd is not None and raised_usd > (limit or 0.0):
         kinds = ("resume",) + tuple(k for k in kinds if k != "resume")
@@ -204,4 +230,4 @@ def actions_for(cls: Optional[str], reason: Optional[str] = "", stop: Optional[M
 
 def headline_for(stop: Optional[Mapping[str, Any]]) -> Optional[str]:
     """The stop's own headline when it is one valid line; None keeps the class's wording."""
-    return _text((stop or {}).get("headline"), HEADLINE_MAX)
+    return _text(_own_values(stop).get("headline"), HEADLINE_MAX)

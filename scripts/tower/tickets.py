@@ -35,6 +35,8 @@ from scripts.flow3.tickets import (
     next_to_launch,
     requirement_status,
     required_by,
+    waiting_on,
+    waiting_text,
     backfill,
     source_of,
 )
@@ -75,6 +77,8 @@ __all__ = [
     "next_to_launch",
     "requirement_status",
     "required_by",
+    "waiting_on",
+    "waiting_text",
     "backfill",
     "source_of",
 ]

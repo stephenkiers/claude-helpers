@@ -1,17 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { AddTicket } from "../components/AddTicket";
-import { useAgeSecs } from "../useNow";
 import { CheckLineup } from "../components/CheckLineup";
 import { FlowDetail } from "../components/FlowDetail";
 import { HoldControl } from "../components/HoldControl";
 import { PrioritySelect } from "../components/PrioritySelect";
-import { TicketTitle } from "../components/TicketTitle";
-import { flowUrl } from "../links";
-import { useLiveSnapshot } from "../queries";
 import { SearchBox } from "../components/SearchBox";
 import { type BoardItem, TicketCard } from "../components/TicketCard";
+import { TicketTitle } from "../components/TicketTitle";
 import { Timeline } from "../components/Timeline";
+import { flowUrl } from "../links";
+import { stepsOfFlow, waitsOnHuman as waitsOnHumanRule } from "../needsRule";
 import { BANDS, band, toPriority } from "../priority";
+import { useLiveSnapshot } from "../queries";
 import { matchesQuery, type SearchFields } from "../search";
 import { ticketIndex, ticketKey } from "../ticketRef";
 import { needsYouKind } from "../ticketStatus";
@@ -23,6 +23,7 @@ import {
   type TicketRow,
   type UnreadableFlowRow,
 } from "../types";
+import { useAgeSecs } from "../useNow";
 
 const COLUMNS = [
   "needs_action",
@@ -40,10 +41,15 @@ const COLUMNS = [
 ] as const;
 const COLUMN_LABEL: Record<string, string> = { needs_action: "Needs action" };
 const DAY = 86400;
-/** Whether the ticket waits on the human, by the server's needs_you ("Needs me only"). */
-const waitsOnHuman = (i: BoardItem) => i.needsYou !== null;
+/** Whether the ticket waits on the human ("Needs me only"): the one rule in needsRule.ts. */
+const waitsOnHuman = (i: BoardItem) =>
+  waitsOnHumanRule({
+    needsYou: i.needsYou,
+    steps: i.steps,
+    held: (i.held?.length ?? 0) > 0,
+  });
 
-/** The pinned column: every ticket waiting on the human (question, merge gate or stop). */
+/** The pinned column: every ticket waiting on the human (question, merge gate, steps or stop). */
 const columnOf = (i: BoardItem) => (waitsOnHuman(i) ? "needs_action" : i.stage);
 
 /** The epic issue an epic label names ("#100 Walls"), or null when it names none. */
@@ -157,6 +163,7 @@ function buildItems(snap: Snapshot): BoardItem[] {
         shutdownSkip: r.shutdown_skip,
         stopCls,
         suitability: r.suitability ?? null,
+        steps: stepsOfFlow(snap, rrepo, r.issue, r.name),
         // Only the owner card of an issue the row flags takes the row's kind; its sibling flows do not.
         needsYou:
           owners.has(ticketKey(rrepo, r.issue)) &&

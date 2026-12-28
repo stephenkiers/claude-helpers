@@ -344,11 +344,16 @@ try:
     h.test_result("#1210: a failed call is no match, not a stop", rr.judge_borderline(_ctx, _bf, _near, set()) is None)
     _answer.pop("boom")
     n = len(_calls)
-    h.test_result("#1210: no borderline title means no call; this flow's own filing is skipped",
-                  rr.judge_borderline(_ctx, _bf, [_near[1]], set()) is None
-                  and rr.judge_borderline(_ctx, _bf, _near, {20}) is None and len(_calls) == n)
-    h.test_result("#1210: a high-scoring title needs no call", rr.likely_or_judged(_ctx, _bf, _near, set())[0] == 22
+    h.test_result("#1210: no near title means no call; this flow's own filing is skipped",
+                  rr.judge_borderline(_ctx, _bf, [], set()) is None
+                  and rr.judge_borderline(_ctx, _bf, _near[:1], {20}) is None and len(_calls) == n)
+    h.test_result("#1210: an exact title needs no call", rr.likely_or_judged(_ctx, _bf, _near, set()) == (22, 1.0)
                   and len(_calls) == n)
+    _answer.update(issue=0)
+    _high = [OpenItem(23, "The cache key ignores the locale setting", "issue")]
+    h.test_result("#1290: a high-scoring title alone is no match: the judge is asked and its no stands",
+                  rr.likely_match("src/cache.py", _bf["title"], _high) is not None
+                  and rr.likely_or_judged(_ctx, _bf, _high, set()) is None and len(_calls) == n + 1)
 finally:
     rr.questions.model_call, rr.record.journal = _orig_call, _orig_journal
 

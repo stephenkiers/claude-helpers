@@ -1,5 +1,5 @@
-import type { NeedsEntry } from "../types";
 import { flowUrl } from "../links";
+import type { NeedsEntry } from "../types";
 import { StopActions, StopSummary } from "./StopDetail";
 
 export function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {

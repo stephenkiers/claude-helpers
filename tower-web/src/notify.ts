@@ -1,7 +1,8 @@
 import { ticketTitleText } from "./components/TicketTitle";
+import { hasOpenSteps, needKey, stepsOfFlow } from "./needsRule";
 import { PRIORITY_DEFAULT } from "./priority";
 import { ticketIndex, ticketKey } from "./ticketRef";
-import { KEY_OF_KIND, needsYouKind } from "./ticketStatus";
+import { needsYouKind } from "./ticketStatus";
 import {
   isReadable,
   type NeedsKind,
@@ -23,6 +24,7 @@ export interface NeedItem {
 const KIND_RANK: Record<NeedItem["kind"], number> = {
   merge_gate: 0,
   question: 1,
+  human_steps: 1,
   stop: 2,
   information: 3,
 };
@@ -61,7 +63,7 @@ export function allNeeds(snapshot: Snapshot): NeedItem[] {
       put({
         repo,
         issue: t.issue,
-        kind: KEY_OF_KIND[kind],
+        kind: needKey(kind),
         priority: t.priority,
         title: t.title,
       });
@@ -78,18 +80,44 @@ export function allNeeds(snapshot: Snapshot): NeedItem[] {
       title: e.title,
     });
   }
+  // A ticket whose waiting is its human steps keeps the kind human_steps, so saving a step is no new need.
+  const stepIssues = new Set(
+    (snapshot.needs.entries ?? snapshot.needs.top)
+      .filter((e) => e.kind === "human_steps")
+      .map((e) => `${e.repo}#${e.issue}`),
+  );
   const index = ticketIndex(snapshot);
   for (const [repo, rows] of Object.entries(snapshot.flows)) {
     for (const r of rows) {
       if (!isReadable(r)) continue;
+      const ticket = index.get(ticketKey(repo, r.issue));
+      // Open human steps wait on the person even when the row says nothing is needed, as the board pins them
+      // (needsRule.ts); a hold covering the flow means it waits on the hold.
+      if (
+        hasOpenSteps({
+          steps: stepsOfFlow(snapshot, repo, r.issue, r.name),
+          held: (r.held_by?.length ?? 0) > 0,
+        })
+      ) {
+        put({
+          repo,
+          issue: r.issue,
+          kind: "human_steps",
+          priority: ticket?.priority ?? r.priority ?? PRIORITY_DEFAULT,
+          title: r.title,
+        });
+      }
       if (decided.has(ticketKey(repo, r.issue))) continue;
       const kind = needsYouKind(undefined, r);
       if (!kind) continue;
-      const ticket = index.get(ticketKey(repo, r.issue));
+      const stepsWait =
+        r.status === "waiting_human" &&
+        (ticket?.needs_you_kind === "your_steps" ||
+          stepIssues.has(`${repo}#${r.issue}`));
       put({
         repo,
         issue: r.issue,
-        kind: KEY_OF_KIND[kind],
+        kind: stepsWait ? "human_steps" : needKey(kind),
         priority: ticket?.priority ?? r.priority ?? PRIORITY_DEFAULT,
         title: r.title,
       });
@@ -176,9 +204,7 @@ export function createNotifier(): { update(snapshot: Snapshot): void } {
         const items = allNeeds(snapshot);
         for (const k of newNeedsKeys(prev, snapshot)) {
           const e = items.find((x) => keyOf(x) === k);
-          const text = e
-            ? ticketTitleText(e)
-            : { title: k, label: " #" };
+          const text = e ? ticketTitleText(e) : { title: k, label: " #" };
           new Notification(`Tower: ${text.title}`, {
             tag: k,
             body: `${text.label} needs you`,

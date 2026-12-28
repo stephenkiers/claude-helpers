@@ -294,6 +294,16 @@ export function setCheckLimit(body: {
   return post<{ id: string }>("/api/check-queue/limit", body);
 }
 
+/** GET /api/step-prompt: the prompt that copies a human step into Claude (no result is sent). */
+export function stepPrompt(
+  repo: string,
+  issue: number,
+  step: string,
+): Promise<{ prompt: string }> {
+  const q = new URLSearchParams({ repo, issue: String(issue), step });
+  return request<{ prompt: string }>(`/api/step-prompt?${q.toString()}`);
+}
+
 export function getDisk(repo: string): Promise<DiskRow[]> {
   const q = new URLSearchParams({ repo });
   return request<DiskRow[]>(`/api/disk?${q.toString()}`);

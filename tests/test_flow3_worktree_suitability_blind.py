@@ -29,7 +29,7 @@ os.environ.pop("FLOW3_STAGES", None)
 from _test_harness import Harness  # noqa: E402
 from _template_repo import seeded_repo  # noqa: E402
 
-from scripts.flow3 import cli, context, detach, heal, questions, repoconfig, runner, tickets  # noqa: E402
+from scripts.flow3 import cli, context, detach, heal, human_steps, questions, repoconfig, runner, tickets  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.steps import worktree  # noqa: E402
 from scripts.flow3.types import StageResult  # noqa: E402
@@ -238,12 +238,18 @@ def test_cards_and_failures():
     h.test_result("T6 Build it continues with no second call",
                   built(first) and roles() == ["suitability"] and state_of(first) == "overridden",
                   "%s %s" % (roles(), state_of(first)))
-    script(says("mixed", ["ROTATE-THE-KEY"]), default={"role": "epic_matcher", "output": {
-        "ruling_id": "R1", "option_id": "build", "confidence": "high", "reason": "same"}})
+    script(says("mixed", [{"do": "ROTATE-THE-KEY", "bring_back": "the new key id", "when": "before_build"}]),
+           default={"role": "epic_matcher", "output": {
+               "ruling_id": "R1", "option_id": "build", "confidence": "high", "reason": "same"}})
     run(second)
-    h.test_result("T6 mixed parks on a card listing the step, not answered by the epic",
-                  is_check_card(second) and "ROTATE-THE-KEY" in json.dumps(card(second)), str(card(second)))
-    answer(second, "dont_build")
+    proposal = (human_steps.load(flow(second)).proposal or {})
+    h.test_result("T6 mixed shows the steps panel listing the step, not answered by the epic",
+                  flow(second).flow_state().status == "waiting_human"
+                  and [(f["text"], f["asks"], f["when"]) for f in proposal.get("found", [])]
+                  == [("ROTATE-THE-KEY", "the new key id", "before_build")],
+                  str(proposal))
+    human_steps.confirm(flow(second), keep=[s["id"] for s in proposal.get("found", [])], build="dont_build")
+    resume(second)  # the panel's answer is only recorded; the flow carries on when it is resumed
     h.test_result("T6 Don't build it stops as not_fit, declined, with no worktree",
                   stop_class(second) == "not_fit" and state_of(second) == "declined"
                   and not flow(second).get("worktree"), "%s %s" % (stop_class(second), state_of(second)))

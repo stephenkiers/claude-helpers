@@ -1,7 +1,6 @@
 // The Needs you page also lists tickets that need you but have no entry (a failed launch, a ready epic).
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { screen, within } from "@testing-library/react";
-import { fireEvent } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { qk } from "../queries";
 import { renderInRouter } from "../test-router";
@@ -16,6 +15,7 @@ function ticket(issue: number, over: Partial<TicketRow> = {}): TicketRow {
     requires: [],
     required_by: [],
     related: [],
+    waits_on_steps: [],
     epic: null,
     added: "2026-12-02T00:00:00+00:00",
     state: "launched",
@@ -154,9 +154,13 @@ function search(text: string) {
 test("status:stopped and kind:stop keep a launch-failed row, kind:question hides it", async () => {
   await show({ alpha: [launchFailed(11, "Broken launch")] });
   search("status:stopped");
-  expect(screen.getByTestId("other-needs-you")).toHaveTextContent("Broken launch");
+  expect(screen.getByTestId("other-needs-you")).toHaveTextContent(
+    "Broken launch",
+  );
   search("kind:stop");
-  expect(screen.getByTestId("other-needs-you")).toHaveTextContent("Broken launch");
+  expect(screen.getByTestId("other-needs-you")).toHaveTextContent(
+    "Broken launch",
+  );
   search("kind:question");
   expect(screen.queryByTestId("other-needs-you")).toBeNull();
 });
