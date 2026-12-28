@@ -1,5 +1,6 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
+  useDismissRepoColorFailure,
   usePendingRepoColor,
   useRepoColorFailure,
   useRepoControls,
@@ -30,6 +31,7 @@ export function RepoColorPicker(props: {
   const { color } = useRepoControls();
   const pending = usePendingRepoColor(repo);
   const failure = useRepoColorFailure(repo);
+  const dismissRepoFailure = useDismissRepoColorFailure(repo);
   const shown: StoredColor | null = pending !== undefined ? pending.color : current;
 
   const colorRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -37,8 +39,6 @@ export function RepoColorPicker(props: {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const [invalid, setInvalid] = useState<string | null>(null);
-  // The id of a failed save the user has moved past by typing or toggling Custom…, so its error is hidden.
-  const [dismissedId, setDismissedId] = useState<number | null>(null);
 
   useEffect(() => {
     if (open) inputRef.current?.focus();
@@ -56,12 +56,11 @@ export function RepoColorPicker(props: {
   const activeIndex = isRepoColor(shown) ? REPO_COLORS.indexOf(shown) : 0;
   const parsed = parseHexInput(draft);
   const saving = pending !== undefined;
-  const serverError =
-    failure !== undefined && failure.id !== dismissedId ? failure.message : null;
+  const serverError = failure?.message ?? null;
   const alertText = invalid ?? serverError;
 
   function dismissFailure() {
-    if (failure !== undefined) setDismissedId(failure.id);
+    if (failure !== undefined) dismissRepoFailure();
   }
 
   function toggleCustom() {

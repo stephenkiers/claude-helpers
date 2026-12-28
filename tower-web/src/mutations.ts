@@ -1,4 +1,9 @@
-import { useMutation, useMutationState } from "@tanstack/react-query";
+import {
+  type QueryClient,
+  useMutation,
+  useMutationState,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   controlOrchestrator,
   postCommand,
@@ -17,6 +22,7 @@ import type { StoredColor } from "./components/repoColors";
  */
 export function useRepoControls() {
   const invalidate = useInvalidateSnapshot();
+  const queryClient = useQueryClient();
   const control = useMutation({
     mutationFn: (v: {
       repo: string;
@@ -39,6 +45,8 @@ export function useRepoControls() {
     mutationKey: ["repo-color"],
     mutationFn: (v: { repo: string; color: StoredColor | null }) =>
       setView(v.repo, { color: v.color }),
+    // The new save is already pending here, so it is kept; older settled saves for the repo go.
+    onMutate: (v) => clearSettledRepoColorSaves(queryClient, v.repo),
     onSuccess: () => invalidate(),
   });
   const remove = useMutation({
@@ -65,6 +73,15 @@ export function usePendingRepoColor(
   return last ? { color: last.color } : undefined;
 }
 
+/** Removes every settled (not pending) colour save for one repo from the mutation cache. Pending saves stay. */
+function clearSettledRepoColorSaves(queryClient: QueryClient, repo: string) {
+  const cache = queryClient.getMutationCache();
+  for (const m of cache.findAll({ mutationKey: ["repo-color"] })) {
+    const v = m.state.variables as { repo: string } | undefined;
+    if (m.state.status !== "pending" && v?.repo === repo) cache.remove(m);
+  }
+}
+
 /**
  * The latest colour save for one repo, if it failed. Read from the mutation cache, so a failure still shows
  * after the picker that made the save has unmounted. A later save for the repo, from any picker, clears it.
@@ -74,18 +91,27 @@ export function useRepoColorFailure(
 ): { id: number; message: string } | undefined {
   const saves = useMutationState({
     filters: { mutationKey: ["repo-color"] },
-    select: (m) => m,
+    select: (m) => ({
+      id: m.mutationId,
+      repo: (m.state.variables as { repo: string } | undefined)?.repo,
+      status: m.state.status,
+      error: m.state.error,
+    }),
   });
-  const mine = saves.filter(
-    (m) => (m.state.variables as { repo: string } | undefined)?.repo === repo,
-  );
+  const mine = saves.filter((s) => s.repo === repo);
   const last = mine[mine.length - 1];
-  if (!last || last.state.status !== "error") return undefined;
-  const err = last.state.error;
+  if (!last || last.status !== "error") return undefined;
+  const err = last.error;
   return {
-    id: last.mutationId,
+    id: last.id,
     message: err instanceof Error ? err.message : "The colour could not be saved",
   };
+}
+
+/** Dismisses the shown save failure for one repo by clearing its settled saves from the cache. */
+export function useDismissRepoColorFailure(repo: string): () => void {
+  const queryClient = useQueryClient();
+  return () => clearSettledRepoColorSaves(queryClient, repo);
 }
 
 /** Sends set_priority for one ticket; wraps useCommand so the caller keeps its send state. */
