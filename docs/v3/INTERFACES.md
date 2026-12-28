@@ -550,7 +550,9 @@ def for_repo(repo_root: Path, cfg: RepoConfig) -> Provider
 ```
 
 `close_pr` outcomes: `'closed'` means the PR is closed now; `'already_closed'` means it was closed before;
-`'merged'` means it was left alone. GitHub may return `'closed'` for a PR that was already closed, because
+`'merged'` means it was left alone. On Local, `close_pr` and `merge_pr` of the same PR take the per-PR lock
+`<origin>/flow3/.merge-<n>.lock`, so a merge in progress is either finished first or waited for; a PR never
+reads as both merged and closed. GitHub may return `'closed'` for a PR that was already closed, because
 `gh` is believed to exit 0 in that case, so callers must not read `'closed'` as proof that this call closed it.
 
 The `local` provider keeps its data inside the bare remote that `origin` points at:
@@ -564,14 +566,25 @@ The closer record `<origin>/flow3/issues/<n>.closer.json` says what closed the i
 every issue the PR closes. It is written atomically (via `os.link`) and is never overwritten. The newest closer
 wins, as on GitHub: when an open issue still has a record from an earlier close, recording a different closer or
 calling `close_issue` moves the old record aside to `<n>.closer.<stamp>.stale.json`. A `.closed` with no closer
-file (from `close_issue`, or a merge before this change) reads as kind `unknown`. A corrupt closer file raises
-`ProviderError`.
+file (from `close_issue`, or a merge before this change) reads as kind `unknown`. A merge never claims an issue
+that already has a `.closed` file. Looking up a closed issue whose closer file is corrupt or not UTF-8 raises
+`ProviderError`; recording a closer on an open issue moves a corrupt file aside; recording on a closed issue leaves
+the file alone and returns False. `record_closure` is meant for a closed issue: on Local, a record written while the
+issue is open is moved aside by a later `close_issue`.
 
 Recovery: a Local merge marks the PR record `closes_pending` (a temporary key in `<origin>/flow3/prs/<n>.json`)
-until every issue is closed. If a close fails part way, the next `pr_state` call on that PR finishes the rest.
+until every issue is closed. Two more temporary keys support it: `closes_done` (the issue numbers already closed by
+this merge; a retry skips them, so a reopened issue is not closed again) and `merge_commit` (the squash commit's sha,
+saved before the push; if the push landed but the merge was not recorded, `pr_state` sees the commit on base and
+records the merge). All three are removed together when the closing finishes. If a close fails part way, the next
+`pr_state` call on that PR finishes the rest. The first attempt raises `ProviderError` with a message that says the
+PR is merged and only closing its issues failed, and says not to merge again. A retry from `pr_state` or `close_pr`
+does not raise: it prints one line to stderr and still returns `'merged'`.
 
 GitHub lookup: `issue_closures` reads the last `ClosedEvent` in one graphql query, maps a null or other closer to
-`'unknown'`, and leaves out pull request numbers. It has not been verified against live GitHub.
+`'unknown'`, and maps a pull request or commit from another repository to `'unknown'` (its number would name an
+unrelated item here; an associated pull request from another repository gives `via_pr` null). A node with a missing
+or unexpected state raises `ProviderError`. It has not been verified against live GitHub.
 
 Failure rule: a lookup failure raises `ProviderError` and never reads as not closed, so callers can say
 "could not check". This deliberately differs from the fail-safe in
