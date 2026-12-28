@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import {
   composeReply,
   draftKey,
@@ -7,6 +7,7 @@ import {
   saveSendId,
   useDrafts,
   useRejected,
+  useReplyText,
 } from "../drafts";
 import { sanitizeId, ticketDomId, useJump } from "../focus";
 import { flowUrl } from "../links";
@@ -22,6 +23,7 @@ import {
   type Suitability,
 } from "../types";
 import { isTerminal, useCommand } from "../useCommand";
+import { AppLink } from "./AppLink";
 import { Card } from "./Card";
 import { CardFeedback, StaleNote } from "./CardFeedback";
 import { CardNote } from "./CardNote";
@@ -118,13 +120,13 @@ function ReplyBox(props: {
   onSubmit: (text: string) => void;
 }) {
   const { entry, busy, done, disabled, picked, total, onSubmit } = props;
-  const [text, setText] = useState("");
+  const [text, setText] = useReplyText(entry.repo, entry.issue);
   const fieldId = `reply-${sanitizeId(entry.repo)}-${entry.issue}`;
 
   useEffect(() => {
     // A refused send keeps what was dictated.
     if (done) setText("");
-  }, [done]);
+  }, [done, setText]);
 
   const isDisabled = disabled || busy;
 
@@ -181,12 +183,12 @@ function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
         actions={entry.actions ?? null}
       />
       {entry.flow ? (
-        <a
+        <AppLink
           className="text-sm text-blue-700 underline"
           href={flowUrl(entry.repo, entry.flow)}
         >
           Open flow
-        </a>
+        </AppLink>
       ) : null}
       <StopWays entry={entry} disabled={disabled} />
     </div>
