@@ -413,6 +413,7 @@ of the `max_running` slots, and nothing is sent while the repo is paused.
 |---|---|---|
 | A stop of class `limit` | `resume` once the stop is 15 min old, or 60 s after the limit resets when the stop records a later reset time | once per stop, twice per ticket for the class |
 | A stop of class `merge-contended` | `resume` once the stop is 2 min old | once per stop, twice per ticket for the class |
+| A stop of class `dependency` | `resume` once the issue its reason names is closed (and the stop is a minute old); until then it shows as waiting | once per stop, twice per ticket for the class |
 | Every card of a parked ticket is answered but no driver picked it up | send `answered` after a 60 second grace | twice per batch of questions |
 | The answered heal is used up and the ticket is still parked | shown in Needs you as a stop, `answered but not resumed` | - |
 | Every blocking human step is done or dropped but no driver picked the ticket up | send `answered`; once the tries are used up, show it in Needs you as stalled | twice per ticket while it waits on those steps |
