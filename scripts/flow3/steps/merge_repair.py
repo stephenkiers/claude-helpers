@@ -1,124 +1,343 @@
 """
-The merge repair step. The merge stage hands off here when the full check fails at merge. This step repairs the
-branch, one fixer round per run, and returns to merge with {'merged': True} only when the PR is already merged,
-or {} when the branch is green and the merge gate should take over. It never merges, never approves a head, and
-never changes `merge_expect`. Main-branch reds are not repaired here: they stop the flow as `base-red`.
+The merge repair step (#1509). The merge stage hands off here when the full check fails at merge.
+
+It never takes the merge line, never merges, never approves a head and never changes `merge_expect`. It does at
+most one fixer round per run and returns {'again': True} when more work is left, so holds and shutdowns apply
+between rounds. It returns {'merged': True} when the PR is already merged, and {} when the branch is green and the
+merge gate should ask again. Main's own failures are not repaired here: they stop the flow as `base-red`.
+
+The order on every entry: the PR state, a waiting check-file question, any round not yet judged, then the phase
+(`compare`, `base_red`, or `repair`).
 """
 
-from typing import Any, List
+from pathlib import Path
+from typing import Any, Dict, List
 
-from scripts.flow3 import check_files, failing_files, gitops, heal, mainsweep, repair_record
+from scripts.flow3 import (check_files, failing_files, gitops, heal, main_red, mainsweep, questions, record,
+                           repair_record)
 from scripts.flow3.context import Ctx
-from scripts.flow3.provider import ProviderError
 from scripts.flow3.steps import work
-from scripts.flow3.types import FlowStop, StageResult
+from scripts.flow3.types import CheckRun, FlowStop, StageResult
+from scripts.workflow import check_queue
 
 STAGE = "merge_repair"
+MERGED_EDITS_MESSAGE = "Uncommitted repair edits, kept because the PR was already merged"
+NOT_RECORDED = ("The hold on merges was not recorded, so other tickets can still try to merge. Resume this ticket "
+                "to record it.")
+HOLD_OFF = "This repo does not hold merges for a red main (check.sweep_every is 0)."
 
 
-def _pr_number(ctx: Ctx) -> int:
-    return int(ctx.flow.get("pr") or ctx.flow.data("ship").get("pr") or 0)
-
+# -- the PR -----------------------------------------------------------------------------------
 
 def _pr_merged(ctx: Ctx) -> bool:
-    """True when the PR is already merged. A provider failure stops the flow rather than guessing."""
-    number = _pr_number(ctx)
+    """True when the PR is merged, False when open. A closed PR and an unreadable state stop the flow."""
+    number = int(ctx.flow.get("pr") or ctx.flow.data("ship").get("pr") or 0)
     if not number:
         return False
     try:
-        return ctx.provider.pr_state(number) == "merged"
-    except ProviderError as exc:
-        raise FlowStop("runner", "could not read the PR state before the merge repair went on", evidence=str(exc)[:300])
+        state = ctx.provider.pr_state(number)
+    except Exception as exc:  # noqa: BLE001 - any failure to read it is the same: do not guess
+        raise FlowStop("environment", "could not read the state of PR #%d, so the merge repair did not go on" % number,
+                       evidence=str(exc)[:300], resumable=True)
+    if state == "merged":
+        return True
+    if state == "closed":
+        raise FlowStop("merge", "PR #%d is closed and not merged. Reopen the PR and resume, or put the ticket away."
+                       % number)
+    if state != "open":
+        raise FlowStop("environment", "PR #%d has an unknown state: %s" % (number, state), resumable=True)
+    return False
 
 
-def _keep_uncommitted_if_merged(ctx: Ctx) -> None:
-    """The PR is already merged: keep any uncommitted repair edits in a commit rather than lose them."""
-    if not gitops.changed_files(ctx.worktree):
-        return
-    gitops.commit_all(ctx.worktree, "flow3 #%d: Uncommitted repair edits, kept because the PR was already merged"
-                      % ctx.issue)
+def _merged(ctx: Ctx) -> StageResult:
+    """
+    The PR is already merged: hand to the merge stage for its post-merge work. Uncommitted edits are committed on
+    the branch first, so that stage counts them as never judged and keeps the branch.
+    """
+    wt = ctx.worktree
+    if Path(wt).is_dir():
+        try:
+            if gitops.changed_files(wt):
+                gitops.commit_all(wt, MERGED_EDITS_MESSAGE, hooks=ctx.cfg.commit_hooks)
+        except (gitops.GitError, OSError) as exc:
+            raise FlowStop("merge", "the PR is already merged, and the uncommitted edits in the worktree %s could not "
+                                    "be committed; keep or remove them by hand, then resume" % wt,
+                           evidence=str(exc)[:300])
+    record.journal(ctx.flow, "The PR is already merged; the merge repair stopped working on it.")
+    return StageResult("done", {"merged": True})
 
 
-def _green_end(ctx: Ctx, rec: dict) -> StageResult:
-    """The check is green. Ask a person before a repair may keep a change to a check file, then hand back to merge."""
+# -- checks -----------------------------------------------------------------------------------
+
+def _fresh(ctx: Ctx) -> CheckRun:
+    """Run the full check now, ignoring any recorded result, and record what it said."""
+    run = heal.run_once(ctx, "full", ctx.cfg.check_full)
+    if run.ok:
+        return run if run.reused else heal._passed(ctx, run)
+    heal._record_red(ctx, run)
+    return run
+
+
+def _green_end(ctx: Ctx) -> StageResult:
+    """
+    The check is green. A change to a check file needs a person's approval for this head; then back to the merge
+    gate. A file that only the merged-in main changed is not the repair's, so it is not asked about.
+    """
+    rec = repair_record.load(ctx.flow)
+    wt = ctx.worktree
     approved = rec["approved_head"]
-    head = gitops.head_sha(ctx.worktree)
-    files: List[str] = gitops.diff_names(ctx.worktree, approved, head) if approved and approved != head else []
+    head = gitops.head_sha(wt)
+    files: List[str] = []
+    if approved and approved != head:
+        files = gitops.diff_names(wt, approved, head)
+        base_ref = "origin/" + ctx.cfg.base
+        branch = set(gitops.diff_names(wt, base_ref, head)) | set(gitops.diff_names(wt, base_ref, approved))
+        files = [f for f in files if f in branch]
     touched = check_files.changed(files, ctx.cfg)
-    if touched:
-        if _pr_merged(ctx):
-            _keep_uncommitted_if_merged(ctx)
-            return StageResult("done", {"merged": True})
-        repair_record.save(ctx.flow, phase="repaired")
+    answered = rec["check_files"]
+    if touched and not (answered["state"] == "allowed" and answered["head"] == head):
         return check_files.ask(ctx, touched)
+    if _pr_merged(ctx):
+        return _merged(ctx)
     repair_record.save(ctx.flow, phase="repaired")
     return StageResult("done", {})
 
 
-def _compare_with_main(ctx: Ctx, run: Any) -> Any:
-    """Name the failing test files and compare them with main's failure at the base."""
-    base_sha = str(ctx.flow.data("worktree").get("base_sha") or "")
-    output = failing_files._text(run)
-    named = failing_files.name_files(output, failing_files._truncated(run), ctx.worktree, ctx.cfg)
-    return failing_files.compare(ctx, named.files, base_sha), named
+# -- rounds -----------------------------------------------------------------------------------
+
+def _commit_leftovers(ctx: Ctx, n: int) -> None:
+    """Commit what a round left uncommitted; edits to protected paths are dropped first."""
+    heal._salvage(ctx, [], work.protected_paths(ctx, role="fixer"),
+                  "flow3 #%d: repair the full check (round %d)" % (ctx.issue, n))
+    heal.require_clean(ctx.worktree)  # a commit that failed must not let unjudged edits pass
 
 
-def run(ctx: Ctx) -> StageResult:
-    """One step of the merge repair. Returns {'again': True} after one fixer round, so the next run re-checks."""
-    wt = ctx.worktree
+def _judged(flow: Any, n: int) -> bool:
+    return any(row["n"] == n and row["judged"] for row in repair_record.load(flow)["rounds"])
+
+
+def _judge_round(ctx: Ctx, n: int, pre: str) -> None:
+    """Commit and judge round `n`'s test edits from `pre`. A weakening edit is reverted and stops the flow."""
+    _commit_leftovers(ctx, n)
+    try:
+        work.judge_fixer_test_edits(ctx, pre, "full", n)
+    except FlowStop as stop:
+        if stop.cls == "protected":  # judged: the edit is already reverted
+            repair_record.mark_judged(ctx.flow, n)
+        raise
+    repair_record.mark_judged(ctx.flow, n)
+
+
+def _round(ctx: Ctx, current: CheckRun) -> StageResult:
+    """One fixer round on the red `current`."""
     flow = ctx.flow
-
+    wt = ctx.worktree
     if _pr_merged(ctx):
-        _keep_uncommitted_if_merged(ctx)
-        return StageResult("done", {"merged": True})
-
-    rec = repair_record.load(flow)
-    state = rec.get("check_files", {}).get("state") if isinstance(rec.get("check_files"), dict) else None
-    if state == "waiting":
-        check_files.settle(ctx)
-        rec = repair_record.load(flow)
-        if rec.get("check_files", {}).get("state") == "waiting":
-            return StageResult("needs_human", {})
-    if state == "undone":
-        raise FlowStop("protected", "the person undid the merge repair's change to check files; nothing merges")
-
-    if not rec.get("approved_head"):
-        head = gitops.head_sha(wt)
-        repair_record.start(flow, head, "the full check failed at merge", [], "")
-        rec = repair_record.load(flow)
-
-    tried: List[str] = []
-    run_full = heal.check(ctx, "full", fixer=None, raise_on_fail=False, tried=tried)
-    if run_full.ok:
-        if rec.get("phase") == "repair" and not repair_record.load(flow)["rounds"]:
-            repair_record.save(flow, phase="repaired", rerun_done=True)
-            return StageResult("done", {})
-        return _green_end(ctx, repair_record.load(flow))
-
-    verdict, named = _compare_with_main(ctx, run_full)
-    repair_record.save(flow, phase="compare", comparison=str(verdict.verdict), files=list(named.files),
-                       unnameable=bool(getattr(named, "reason", "") and not named.files))
-
-    if verdict.verdict == "base":
-        base_sha = str(flow.data("worktree").get("base_sha") or "")
-        mainsweep.report_red(ctx.repo_root, base_sha, gitops.head_sha(wt), list(named.files), list(named.names),
-                             run_full.output_path, "merge repair")
-        repair_record.save(flow, phase="base_red", hold_recorded=True)
-        raise FlowStop("base-red", "main is red on the same tests: the branch did not cause this failure and the "
-                                   "merge repair does not fix main",
-                       evidence=run_full.output_path, resumable=True)
-
-    if repair_record.rounds_left(flow) <= 0:
-        repair_record.save(flow, phase="gave_up")
-        raise FlowStop("check", "the full check still fails at merge after %d repair rounds"
-                       % repair_record.MAX_ROUNDS, evidence=run_full.output_path,
-                       tried=list(tried) + ["%d merge repair rounds" % repair_record.MAX_ROUNDS])
-
+        return _merged(ctx)
+    heal.require_clean(wt)  # before the round is counted
+    number = repair_record.MAX_ROUNDS - repair_record.rounds_left(flow) + 1
+    record.journal(flow, "Not merged. Repairing the full check, round %d of %d; merge line released"
+                   % (number, repair_record.MAX_ROUNDS))
     pre = gitops.head_sha(wt)
     n = repair_record.begin_round(flow, pre)
-    fixer = work.check_fixer(ctx, [])
-    fixer(run_full, n)
-    post = gitops.head_sha(wt)
-    repair_record.end_round(flow, n, post, "fixed" if post != pre else "no change")
+    tried = list(repair_record.load(flow)["tried"])
+    try:
+        current, _ = heal.fixer_round(
+            ctx, "full", ctx.cfg.check_full, current, work.check_fixer(ctx, [], judge=False), n, tried,
+            check_queue.PRIORITY_NORMAL, False, False, verify=lambda: _judge_round(ctx, n, pre))
+    except heal.Blocked:
+        # The round stays unjudged: the resume judges its edits before anything else runs on the tree.
+        _commit_leftovers(ctx, n)
+        raise
+    except Exception:
+        if not _judged(flow, n):
+            try:
+                _judge_round(ctx, n, pre)
+            except FlowStop as stop:
+                if stop.cls == "protected":
+                    raise
+                # The judge could not run: the round stays unjudged, and the first error is the one to report.
+        raise
+    finally:
+        repair_record.save(flow, tried=tried)
+    repair_record.end_round(flow, n, gitops.head_sha(wt), "green" if current.ok else "still red")
+    if not current.ok:
+        return StageResult("done", {"again": True})
+    if not current.reused:
+        heal._passed(ctx, current)
+    return _green_end(ctx)
+
+
+def _repair(ctx: Ctx) -> StageResult:
+    """Phase `repair`: green goes on to the gate; a red gets one more round, while one is left."""
+    flow = ctx.flow
+    rec = repair_record.load(flow)
+    unfinished = [row["n"] for row in rec["rounds"] if not row["post"]]
+    if unfinished or rec["phase"] == "gave_up":
+        current = _fresh(ctx)
+        for n in unfinished:
+            repair_record.end_round(flow, n, gitops.head_sha(ctx.worktree), "did not finish")
+    else:
+        current = heal._measure(ctx, "full", ctx.cfg.check_full)
+        if current.ok and not current.reused:
+            heal._passed(ctx, current)
+    if current.ok:
+        return _green_end(ctx)
+    if repair_record.rounds_left(flow) <= 0:
+        repair_record.save(flow, phase="gave_up")
+        raise FlowStop("check", "the full check still fails at merge after %d repair rounds" % repair_record.MAX_ROUNDS,
+                       evidence=current.output_path or None, tried=list(repair_record.load(flow)["tried"]))
     repair_record.save(flow, phase="repair")
-    return StageResult("done", {"again": True})
+    return _round(ctx, current)
+
+
+# -- main's failures --------------------------------------------------------------------------
+
+def _base_red_stop(ctx: Ctx) -> FlowStop:
+    rec = repair_record.load(ctx.flow)
+    found: Dict[str, Any] = rec["comparison"] or {}
+    parts = ["main is red: these fail on main at %s too: %s" % (rec["base_sha"][:12], ", ".join(rec["files"]))]
+    if found.get("own"):
+        parts.append("this ticket's own failures, not on main: %s" % ", ".join(found["own"]))
+    reason = "%s. Nothing was repaired and nothing was merged." % ". ".join(parts)
+    every = int(ctx.cfg.check_sweep_every)
+    if every <= 0:
+        reason += " " + HOLD_OFF
+    elif not rec["hold_recorded"]:
+        reason += " " + NOT_RECORDED
+    red = mainsweep.current_red(Path(ctx.repo_root), every)
+    if red is not None:
+        reason += " " + mainsweep.fix_line(red)
+    reason += " A resume after main is green goes on."
+    return FlowStop("base-red", reason, evidence=rec["output_path"] or None,
+                    tried=list(rec["tried"]) + ["compared the failing files with main"])
+
+
+def _report(ctx: Ctx) -> None:
+    """Record main's red, so merges are held, and remember whether that worked."""
+    rec = repair_record.load(ctx.flow)
+    saved = mainsweep.report_red(Path(ctx.repo_root), ctx.cfg.base, rec["base_sha"], rec["files"],
+                                 (rec["comparison"] or {}).get("names") or {}, rec["output_path"],
+                                 "flow3 #%d" % ctx.issue)
+    repair_record.save(ctx.flow, hold_recorded=saved)
+
+
+def _main_at(ctx: Ctx, sha: str) -> bool:
+    try:
+        gitops.fetch(ctx.worktree)
+        return gitops.git(["rev-parse", "origin/" + ctx.cfg.base], ctx.worktree) == sha
+    except (gitops.GitError, OSError) as exc:
+        raise FlowStop("environment", "could not read the main branch", evidence=str(exc)[:300], resumable=True)
+
+
+def _resume_base_red(ctx: Ctx) -> StageResult:
+    """Resume of a base-red stop: give the same stop while nothing changed, else merge main in and check again."""
+    flow = ctx.flow
+    rec = repair_record.load(flow)
+    unmoved = _main_at(ctx, rec["base_sha"])
+    if not rec["hold_recorded"] and unmoved:
+        _report(ctx)
+        rec = repair_record.load(flow)
+    mainsweep.start_if_due(ctx)
+    every = int(ctx.cfg.check_sweep_every)
+    still_red = mainsweep.current_red(Path(ctx.repo_root), every) is not None and not main_red.is_fix_ticket(ctx)
+    if still_red or (unmoved and (every <= 0 or not rec["hold_recorded"])):
+        raise _base_red_stop(ctx)
+    if _pr_merged(ctx):
+        return _merged(ctx)
+    heal.sync_base(ctx)
+    run = _fresh(ctx)
+    if run.ok:
+        return _green_end(ctx)
+    repair_record.save(flow, phase="compare", comparison=None, output_path=run.output_path, rerun_done=False)
+    return _compare(ctx)
+
+
+def _own_failures(found: Any) -> List[str]:
+    """The ticket's own failures, by test name where known."""
+    out: List[str] = []
+    for f in found.branch_files:
+        names = found.branch_only_names.get(f) or []
+        if names:
+            out.extend(failing_files._key(n) if "::" in n else "%s: %s" % (f, failing_files._key(n)) for n in names)
+        elif f not in found.base_files:
+            out.append(f)
+    return out
+
+
+def _compare(ctx: Ctx) -> StageResult:
+    """Phase `compare`: whose failure is it? Main's stops the flow; everything else is repaired."""
+    flow = ctx.flow
+    wt = ctx.worktree
+    repair_record.save(flow, phase="compare")
+    record.journal(flow, "Not merged. Finding out whose failure it is; merge line released")
+    path = repair_record.load(flow)["output_path"]
+    if not path or not Path(path).is_file():
+        run = _fresh(ctx)
+        if run.ok:
+            return _green_end(ctx)
+        path = run.output_path
+        repair_record.save(flow, output_path=path)
+    saved = CheckRun(ok=False, command=ctx.cfg.check_full, mode="full", exit_code=1, timed_out=False,
+                     duration_secs=0.0, tree="", output_path=path, trimmed="")
+    named = failing_files.name_files(failing_files._text(saved), failing_files._truncated(saved), wt, ctx.cfg)
+    try:
+        gitops.fetch(wt)
+        base_sha = gitops.git(["merge-base", "HEAD", "origin/" + ctx.cfg.base], wt)
+    except (gitops.GitError, OSError) as exc:
+        raise FlowStop("environment", "could not find the main commit the branch holds", evidence=str(exc)[:300],
+                       resumable=True)
+    repair_record.save(flow, base_sha=base_sha, unnameable=[] if named.files else [named.reason])
+
+    if named.reason:
+        verdict, reason = "unknown", named.reason
+        found = None
+    else:
+        found = failing_files.compare(ctx, named.files, base_sha)
+        verdict, reason = found.verdict, found.reason
+    repair_record.save(flow, comparison={"verdict": verdict, "reason": reason}, files=list(named.files))
+
+    if verdict == "not_reproduced" and not repair_record.load(flow)["rerun_done"]:
+        repair_record.save(flow, rerun_done=True)
+        if _fresh(ctx).ok:
+            return _green_end(ctx)
+    elif found is not None and verdict in ("base", "mixed") and not main_red.is_fix_ticket(ctx):
+        repair_record.save(flow, phase="base_red", files=list(found.base_files), hold_recorded=False,
+                           comparison={"verdict": verdict, "reason": reason, "names": found.base_names,
+                                       "own": _own_failures(found) if verdict == "mixed" else []})
+        _report(ctx)
+        raise _base_red_stop(ctx)
+
+    repair_record.save(flow, phase="repair")
+    return _repair(ctx)
+
+
+# -- the step ---------------------------------------------------------------------------------
+
+def run(ctx: Ctx) -> StageResult:
+    """One pass of the merge repair. At most one fixer round."""
+    flow = ctx.flow
+    if _pr_merged(ctx):
+        return _merged(ctx)
+
+    rec = repair_record.load(flow)
+    if not rec["approved_head"]:
+        repair_record.start(flow, gitops.head_sha(ctx.worktree), "the full check failed at merge", [], "")
+        rec = repair_record.load(flow)
+
+    if rec["check_files"]["state"] == "waiting":
+        check_files.settle(ctx)
+        # Still waiting with its card open: nothing goes on. With no card left, the green end asks again.
+        if repair_record.load(flow)["check_files"]["state"] == "waiting" and questions.open_batch(flow) is not None:
+            return StageResult("needs_human", {})
+
+    for row in repair_record.load(flow)["rounds"]:
+        if not row["judged"]:
+            _judge_round(ctx, row["n"], row["pre"])
+
+    rec = repair_record.load(flow)
+    if rec["phase"] == "base_red":
+        return _resume_base_red(ctx)
+    if rec["phase"] == "compare" or rec["comparison"] is None:
+        return _compare(ctx)
+    return _repair(ctx)

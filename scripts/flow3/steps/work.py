@@ -231,11 +231,14 @@ def question_cap_stop(cls: str, reason: str, qs: Sequence[Dict[str, Any]], round
                     tried=["answered %d rounds of questions" % rounds], resumable=True)
 
 
-def check_fixer(ctx: Ctx, allowed: Sequence[str]) -> Callable[[CheckRun, int], None]:
+def check_fixer(ctx: Ctx, allowed: Sequence[str], judge: bool = True) -> Callable[[CheckRun, int], None]:
     """
     The fixer heal.check calls on a red check. Round 1 is one `fixer` call on the role's configured
     model with the trimmed failure; round 2 is the same on the next model up. Both edit only `allowed`
     and never protected paths, and are committed by heal.write_call.
+
+    For the full check, an empty `allowed` means any file except protected ones (the merge repair).
+    With `judge` false the caller judges the test edits itself, with judge_fixer_test_edits.
     """
     allowed_list = allowed_with_released(ctx, allowed, role="fixer")
 
@@ -245,12 +248,16 @@ def check_fixer(ctx: Ctx, allowed: Sequence[str]) -> Callable[[CheckRun, int], N
         task = ("The %s check failed. Fix the code so it passes. This is fixer round %d."
                 "\n\nCheck output (trimmed):\n%s" % (run.mode, rnd, run.trimmed or "(no output was captured)"))
         protected = protected_paths(ctx, role="fixer")
-        prompt = fixer_prompt(ctx, task, allowed_list, protected)
+        shown = allowed_list
+        if run.mode == "full" and not allowed_list:
+            shown = ["any file except the protected ones"]  # an empty list would read as "(none)"
+        prompt = fixer_prompt(ctx, task, shown, protected)
         spec = worker_spec(ctx, "fixer", prompt, "fix-r%d" % rnd, model=model)
         pre = gitops.head_sha(ctx.worktree)
         heal.write_call(ctx, spec, allowed_list, protected,
                         "flow3 #%d: fix the %s check (round %d)" % (ctx.issue, run.mode, rnd))
-        judge_fixer_test_edits(ctx, pre, run.mode, rnd)
+        if judge:
+            judge_fixer_test_edits(ctx, pre, run.mode, rnd)
 
     return fix
 
