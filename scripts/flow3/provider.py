@@ -656,6 +656,9 @@ class LocalProvider(Provider):
         if rec["state"] == "open" and self._landed(str(rec["branch"]), str(rec["base"])):
             # the repo's own merge command pushed the branch's commits to base: that is a merge
             self._mark_merged(rec)
+        elif rec["state"] == "merged" and rec.get("closes_pending"):
+            # an earlier merge recorded the PR as merged but failed before closing every issue; this finishes it
+            self._finish_closes(rec)
         return str(rec["state"])
 
     def _landed(self, branch: str, base: str) -> bool:
@@ -666,12 +669,42 @@ class LocalProvider(Provider):
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return done.returncode == 0
 
+    def close_pr(self, number: int) -> CloseOutcome:
+        rec = self._read_pr(number)
+        if rec["state"] == "open" and self._landed(str(rec["branch"]), str(rec["base"])):
+            self._mark_merged(rec)
+            return "merged"
+        with self._lock("prs"):
+            # re-read under the lock: a concurrent merge may have recorded 'merged' since the check above
+            rec = self._read_pr(number)
+            if rec["state"] == "merged":
+                return "merged"
+            if rec["state"] == "closed":
+                return "already_closed"
+            rec["state"] = "closed"
+            atomic_write_text(self._pr_file(number), json.dumps(rec, indent=1) + "\n")
+            return "closed"
+
     def _mark_merged(self, rec: Dict[str, Any]) -> None:
-        rec["state"] = "merged"
-        atomic_write_text(self._pr_file(int(rec["number"])), json.dumps(rec, indent=1) + "\n")
-        for num in _CLOSES.findall(str(rec.get("body", ""))):
-            if self._issue_file(int(num)).exists():
-                atomic_write_text(self.data / "issues" / ("%s.closed" % int(num)), "")
+        with self._lock("prs"):
+            rec["state"] = "merged"
+            rec["closes_pending"] = True
+            atomic_write_text(self._pr_file(int(rec["number"])), json.dumps(rec, indent=1) + "\n")
+        self._finish_closes(rec)
+
+    def _finish_closes(self, rec: Dict[str, Any]) -> None:
+        """Record a 'pr' closer and the .closed marker for each existing issue the PR's body closes. A failed
+        closer write raises and leaves closes_pending set, so the next pr_state call retries."""
+        nums = list(dict.fromkeys(int(n) for n in _CLOSES.findall(str(rec.get("body", "")))))
+        for num in nums:
+            if not self._issue_file(num).exists():
+                continue
+            with self._lock("closers"):
+                self._write_closer(IssueClosure(issue=num, kind="pr", pr=int(rec["number"])))
+                atomic_write_text(self._closed_file(num), "")
+        with self._lock("prs"):
+            rec.pop("closes_pending", None)
+            atomic_write_text(self._pr_file(int(rec["number"])), json.dumps(rec, indent=1) + "\n")
 
     def merge_pr(self, number: int, head_sha: str, title: str) -> None:
         rec = self._read_pr(number)
