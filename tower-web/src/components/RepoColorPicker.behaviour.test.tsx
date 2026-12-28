@@ -175,3 +175,49 @@ test("T13: pickers for one repo share the save in flight; another repo is unaffe
   expect(radio("green", first)).not.toBeChecked();
   expect(radio("green", second)).not.toBeChecked();
 });
+
+test("T20: while the card is busy, a swatch click and an arrow key send nothing", async () => {
+  const { posts } = server();
+  show(<RepoColorPicker repo="alpha" current={null} disabled />);
+  expect(radio("blue")).toHaveAttribute("aria-disabled", "true");
+  await userEvent.click(radio("blue"));
+  radio("red").focus();
+  await userEvent.keyboard("{ArrowRight}");
+  await waitFor(() => expect(radio("red")).not.toHaveFocus());
+  await settle();
+  expect(posts).toEqual([]);
+});
+
+test("T21: an invalid-hex alert goes once a swatch is picked", async () => {
+  const { posts } = server();
+  show(<RepoColorPicker repo="alpha" current={null} />);
+  await typeDraft("#12{Enter}");
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Enter a hex colour like #1a7f5c",
+  );
+  await userEvent.click(radio("blue"));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("T22: typing after a failed save removes the old server error", async () => {
+  const error = "color must be a palette name, #rrggbb or null";
+  server({ status: 400, body: { error } });
+  show(<RepoColorPicker repo="alpha" current={null} />);
+  const input = await typeDraft("#AABBCC{Enter}");
+  expect(await screen.findByRole("alert")).toHaveTextContent(error);
+  await userEvent.type(input, "1");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("T23: typing while a save is pending does not hide that save's later error", async () => {
+  const error = "color must be a palette name, #rrggbb or null";
+  const { release } = server({ hold: true, status: 400, body: { error } });
+  show(<RepoColorPicker repo="alpha" current={null} />);
+  const input = await openCustom();
+  await userEvent.click(radio("blue"));
+  await waitFor(() => expect(release).toHaveLength(1));
+  await userEvent.type(input, "1");
+  release[0]?.();
+  expect(await screen.findByRole("alert")).toHaveTextContent(error);
+});

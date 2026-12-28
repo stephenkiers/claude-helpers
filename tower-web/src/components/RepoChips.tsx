@@ -146,7 +146,11 @@ export function RepoChips(props: {
                 />
                 <span
                   data-testid={`repo-chip-name-${repo}`}
-                  className={colour ? "rounded px-1.5" : undefined}
+                  className={
+                    colour
+                      ? `rounded px-1.5${shown ? "" : " opacity-50"}`
+                      : undefined
+                  }
                   style={colour ? colorStyle(colour) : undefined}
                 >
                   {repo}

@@ -65,6 +65,29 @@ export function usePendingRepoColor(
   return last ? { color: last.color } : undefined;
 }
 
+/**
+ * The latest colour save for one repo, if it failed. Read from the mutation cache, so a failure still shows
+ * after the picker that made the save has unmounted. A later save for the repo, from any picker, clears it.
+ */
+export function useRepoColorFailure(
+  repo: string,
+): { id: number; message: string } | undefined {
+  const saves = useMutationState({
+    filters: { mutationKey: ["repo-color"] },
+    select: (m) => m,
+  });
+  const mine = saves.filter(
+    (m) => (m.state.variables as { repo: string } | undefined)?.repo === repo,
+  );
+  const last = mine[mine.length - 1];
+  if (!last || last.state.status !== "error") return undefined;
+  const err = last.state.error;
+  return {
+    id: last.mutationId,
+    message: err instanceof Error ? err.message : "The colour could not be saved",
+  };
+}
+
 /** Sends set_priority for one ticket; wraps useCommand so the caller keeps its send state. */
 export function usePriorityMutation(options: {
   onSettled?: (record: CommandRecord) => void;

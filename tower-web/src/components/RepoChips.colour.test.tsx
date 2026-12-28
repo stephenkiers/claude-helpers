@@ -24,11 +24,14 @@ const meta = (color: RepoMeta[string]["color"]) => ({
   issue_url_base: null,
 });
 
-async function setup(repoMeta: RepoMeta) {
+async function setup(
+  repoMeta: RepoMeta,
+  view: { repos: Record<string, { shown?: boolean }> } = { repos: {} },
+) {
   await renderInRouter(
     <RepoChips
       repos={["alpha", "beta"]}
-      view={{ repos: {} }}
+      view={view}
       paused={{}}
       repoMeta={repoMeta}
       onToggleShown={vi.fn()}
@@ -41,6 +44,7 @@ const chipName = (repo: string) =>
   screen.getByTestId(`repo-chip-name-${repo}`);
 const summary = (repo: string) => chipName(repo).closest("summary")!;
 const menu = (repo: string) => chipName(repo).closest("details")!;
+const button = (name: string) => screen.getByRole("button", { name });
 const picker = (repo: string) =>
   screen.queryByTestId(`repo-colour-picker-${repo}`);
 
@@ -86,6 +90,79 @@ test("T15: Escape closes the menu, focuses its summary and discards the typed he
 
   await openMenu("alpha");
   expect(await openCustom()).toHaveValue("#123456");
+});
+
+/** Stub fetch so every POST waits; `releases[n](reply)` answers the n-th POST. */
+function heldPosts() {
+  const releases: ((r: unknown) => void)[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method !== "POST") {
+        return { ok: true, status: 200, statusText: "", json: async () => ({}) };
+      }
+      return new Promise((resolve) => releases.push(resolve));
+    }),
+  );
+  return releases;
+}
+const reply = (status: number, body: unknown) => ({
+  ok: status < 400,
+  status,
+  statusText: "",
+  json: async () => body,
+});
+
+test("T17: a save that fails after the menu closed shows its error when reopened; a later save clears it", async () => {
+  const error = "color must be a palette name, #rrggbb or null";
+  const releases = heldPosts();
+  await setup({ alpha: meta(null), beta: meta(null) });
+  await openMenu("alpha");
+  await userEvent.click(screen.getByRole("radio", { name: "blue" }));
+  await waitFor(() => expect(releases).toHaveLength(1));
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(picker("alpha")).toBeNull());
+
+  releases[0]?.(reply(400, { error }));
+  await openMenu("alpha");
+  expect(await screen.findByRole("alert")).toHaveTextContent(error);
+
+  await userEvent.click(screen.getByRole("radio", { name: "green" }));
+  await waitFor(() => expect(releases).toHaveLength(2));
+  releases[1]?.(reply(200, {}));
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+});
+
+test("T18: a hidden repo with a colour dims its name; a visible one does not", async () => {
+  await setup(
+    { alpha: meta("purple"), beta: meta("purple") },
+    { repos: { alpha: { shown: false }, beta: { shown: true } } },
+  );
+  expect(chipName("alpha")).toHaveClass("opacity-50");
+  expect(chipName("beta")).not.toHaveClass("opacity-50");
+});
+
+test("T19: No colour leaves focus on the first swatch, and Escape returns it to the chip", async () => {
+  await setup({ alpha: meta("purple"), beta: meta(null) });
+  await openMenu("alpha");
+  await userEvent.click(button("No colour"));
+  await waitFor(() =>
+    expect(screen.getAllByRole("radio")[0]).toHaveFocus(),
+  );
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(summary("alpha")).toHaveFocus());
+});
+
+test("T19: Apply leaves focus on the hex input, and Escape returns it to the chip", async () => {
+  await setup({ alpha: meta(null), beta: meta(null) });
+  await openMenu("alpha");
+  await userEvent.click(screen.getByRole("button", { name: "Custom…" }));
+  const input = screen.getByRole("textbox", { name: "Hex colour for alpha" });
+  await userEvent.type(input, "#abcdef");
+  await userEvent.click(button("Apply"));
+  await waitFor(() => expect(input).toHaveFocus());
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(summary("alpha")).toHaveFocus());
 });
 
 test.each([

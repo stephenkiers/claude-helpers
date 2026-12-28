@@ -1,5 +1,9 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { usePendingRepoColor, useRepoControls } from "../mutations";
+import {
+  usePendingRepoColor,
+  useRepoColorFailure,
+  useRepoControls,
+} from "../mutations";
 import { RepoPill } from "./RepoPill";
 import {
   colorStyle,
@@ -25,6 +29,7 @@ export function RepoColorPicker(props: {
   const { repo, current, disabled = false } = props;
   const { color } = useRepoControls();
   const pending = usePendingRepoColor(repo);
+  const failure = useRepoColorFailure(repo);
   const shown: StoredColor | null = pending !== undefined ? pending.color : current;
 
   const colorRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -32,15 +37,18 @@ export function RepoColorPicker(props: {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const [invalid, setInvalid] = useState<string | null>(null);
+  // The id of a failed save the user has moved past by typing or toggling Custom…, so its error is hidden.
+  const [dismissedId, setDismissedId] = useState<number | null>(null);
 
   useEffect(() => {
     if (open) inputRef.current?.focus();
   }, [open]);
 
   // Every save path goes through here. One save per repo is in flight at a time, so a pick made while
-  // one is pending is ignored.
+  // one is pending is ignored, and nothing is saved while the card is busy.
   function pick(value: StoredColor | null) {
-    if (pending !== undefined) return;
+    if (disabled || pending !== undefined) return;
+    setInvalid(null);
     color.mutate({ repo, color: value });
   }
 
@@ -48,10 +56,16 @@ export function RepoColorPicker(props: {
   const activeIndex = isRepoColor(shown) ? REPO_COLORS.indexOf(shown) : 0;
   const parsed = parseHexInput(draft);
   const saving = pending !== undefined;
-  const alertText =
-    invalid ?? (color.isError ? (color.error as Error).message : null);
+  const serverError =
+    failure !== undefined && failure.id !== dismissedId ? failure.message : null;
+  const alertText = invalid ?? serverError;
+
+  function dismissFailure() {
+    if (failure !== undefined) setDismissedId(failure.id);
+  }
 
   function toggleCustom() {
+    dismissFailure();
     if (open) {
       setOpen(false);
       setDraft("");
@@ -73,6 +87,8 @@ export function RepoColorPicker(props: {
     }
     setInvalid(null);
     pick(value);
+    // Apply turns disabled while the save runs, so keep focus on the input.
+    inputRef.current?.focus();
   }
 
   return (
@@ -93,9 +109,10 @@ export function RepoColorPicker(props: {
             role="radio"
             aria-checked={shown === name}
             aria-label={name}
+            aria-disabled={disabled || saving}
             tabIndex={i === activeIndex ? 0 : -1}
             style={colorStyle(name)}
-            className="h-6 w-6 rounded"
+            className="h-6 w-6 rounded aria-disabled:opacity-50"
             onClick={() => pick(name)}
             onKeyDown={(e) => {
               let nextIndex = i;
@@ -109,8 +126,9 @@ export function RepoColorPicker(props: {
               const nextColor = REPO_COLORS[nextIndex];
               if (nextIndex === i || nextColor === undefined) return;
               if (saving) return;
-              if (isHexColor(shown)) {
-                // Focus only: a save here would overwrite a typed colour no swatch can restore.
+              if (disabled || isHexColor(shown)) {
+                // Focus only: while the card is busy, or a save here would overwrite a typed colour
+                // no swatch can restore.
                 setTimeout(() => {
                   colorRefs.current[nextIndex]?.focus();
                 });
@@ -131,7 +149,11 @@ export function RepoColorPicker(props: {
         type="button"
         className={btn}
         disabled={disabled || saving || shown === null}
-        onClick={() => pick(null)}
+        onClick={() => {
+          pick(null);
+          // No colour turns disabled once it saves; move focus to the first swatch, which stays enabled.
+          colorRefs.current[0]?.focus();
+        }}
       >
         No colour
       </button>
@@ -162,6 +184,7 @@ export function RepoColorPicker(props: {
             className="w-28 rounded border border-slate-300 px-2 py-1 text-sm"
             value={draft}
             onChange={(e) => {
+              dismissFailure();
               setDraft(e.target.value);
               setInvalid(null);
             }}
