@@ -16,7 +16,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from scripts.flow3 import gate_open, gitops, state
 from scripts.flow3.paths import is_test_path
-from scripts.flow3.types import not_driver_activity
+from scripts.flow3.types import CLOSING_EVENT_KINDS, TERMINAL_EVENT_KINDS, not_driver_activity
 # Kept importable here: not_driver_activity builds on it, and the engine must share the same predicate.
 from scripts.flow3.types import resume_bookkeeping  # noqa: F401
 
@@ -142,6 +142,7 @@ class FlowTimes:
     check_unmeasured: int
     finished_ts: Optional[str]
     asleep_secs: Optional[float] = None
+    terminal_kind: Optional[str] = None
 
 
 def _parse_ts(value: Any) -> Optional[datetime]:
@@ -194,7 +195,8 @@ def _minus_secs(spans: Sequence[Tuple[datetime, datetime]], cuts: Sequence[Tuple
 def flow_times(events: Sequence[Mapping[str, Any]]) -> FlowTimes:
     """Split one flow's wall time into active, person-wait and idle seconds, plus check and queue time.
 
-    Walks the events in file order and stops at the first finish or merged_elsewhere. Active is all
+    Walks the events in file order and stops at the first event whose kind is in TERMINAL_EVENT_KINDS (finish,
+    merged_elsewhere, superseded), and ignores everything after it. Active is all
     running time (it includes check and queue time); person and idle intervals never count as active.
     """
     buckets: Dict[str, float] = {'running': 0.0, 'person': 0.0, 'idle': 0.0}
@@ -206,6 +208,7 @@ def flow_times(events: Sequence[Mapping[str, Any]]) -> FlowTimes:
     limit_spans: List[Tuple[datetime, datetime]] = []
     call_spans: List[Tuple[datetime, datetime]] = []
     finished_ts: Optional[str] = None
+    terminal_kind: Optional[str] = None
     slept_spans: List[Tuple[datetime, datetime]] = []
     check_sum = 0.0
     queue_sum = 0.0
@@ -306,11 +309,11 @@ def flow_times(events: Sequence[Mapping[str, Any]]) -> FlowTimes:
                 buckets['idle'] += _span(gap_start, dt)
                 since = dt
 
-        elif kind in ('finish', 'merged_elsewhere'):
+        elif kind in TERMINAL_EVENT_KINDS:
             if mode is not None and since is not None:
-                if (kind == 'merged_elsewhere' and mode == 'running' and ev.get('previous_status') == 'running'
+                if (kind in CLOSING_EVENT_KINDS and mode == 'running' and ev.get('previous_status') == 'running'
                         and last_real_ts is not None and last_real_ts >= since):
-                    # A dead driver's flow closed by hand: the gap after its last real event is idle, not active.
+                    # A dead driver's flow closed by hand or superseded: the gap after its last real event is idle, not active.
                     close('running', since, last_real_ts)
                     buckets['idle'] += _span(last_real_ts, dt)
                 else:
@@ -318,6 +321,7 @@ def flow_times(events: Sequence[Mapping[str, Any]]) -> FlowTimes:
             mode = None
             since = None
             finished_ts = ev.get('ts')
+            terminal_kind = kind
             break
 
         elif kind == 'check':
@@ -362,6 +366,7 @@ def flow_times(events: Sequence[Mapping[str, Any]]) -> FlowTimes:
         check_unmeasured=unmeasured,
         finished_ts=finished_ts,
         asleep_secs=asleep_total,
+        terminal_kind=terminal_kind,
     )
 
 
