@@ -511,8 +511,9 @@ def _ensure_locked(
             # A finished split becomes an epic in place: queued as a Tower row, never run as a flow.
             union = _int_list(existing.get("requires"))
             union += [n for n in deps if n not in union]
-            if _has_cycle(rows, issue, union):
-                raise ValueError(f"requirement cycle: issue {issue} cannot require {union}")
+            loop = _cycle_path(rows, issue, union)
+            if loop:
+                raise ValueError(cycle_message(loop))
             also = _int_list(existing.get("related"))
             also += [n for n in links if n not in also]
             existing.update(kind=kind, source="tower", state="queued", attempts=0, last_error=None,
