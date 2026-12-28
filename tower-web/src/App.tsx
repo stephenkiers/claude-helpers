@@ -26,6 +26,7 @@ import { Monitor } from "./routes/Monitor";
 import { NeedsYou } from "./routes/NeedsYou";
 import { Orchestrators } from "./routes/Orchestrators";
 import { Precedents } from "./routes/Precedents";
+import { Running } from "./routes/Running";
 import { useLiveSnapshot, useSnapshot } from "./queries";
 import { useRepoControls } from "./mutations";
 
@@ -205,6 +206,11 @@ monitorRoute.addChildren([
     getParentRoute: () => monitorRoute,
     path: "/disk",
     component: Disk,
+  }),
+  createRoute({
+    getParentRoute: () => monitorRoute,
+    path: "/running",
+    component: Running,
   }),
 ]);
 

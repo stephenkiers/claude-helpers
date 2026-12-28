@@ -1,6 +1,9 @@
 import { Link, Outlet } from "@tanstack/react-router";
 
-export const MONITOR_TABS = [{ to: "/monitor/disk", label: "Disk" }] as const;
+export const MONITOR_TABS = [
+  { to: "/monitor/disk", label: "Disk" },
+  { to: "/monitor/running", label: "Running" },
+] as const;
 
 export function Monitor() {
   return (

@@ -5,11 +5,11 @@ import { OrchestratorControl } from "../components/OrchestratorControl";
 import { REPO_COLORS, type RepoColor } from "../components/repoColors";
 import { useRepoControls } from "../mutations";
 import { useInvalidateSnapshot, useLiveSnapshot } from "../queries";
+import { stateLabel } from "../orchestratorState";
 import { formatAgoFrom } from "../time";
 import {
   type CommandRecord,
   isReadable,
-  type OrchestratorState,
   type Snapshot,
 } from "../types";
 
@@ -27,12 +27,6 @@ function liveFlowCount(snap: Snapshot, repo: string): number {
 function openCommandCount(records: CommandRecord[] | undefined): number {
   return (records ?? []).filter((c) => OPEN_COMMAND_STATUSES.has(c.status))
     .length;
-}
-
-function stateLabel(state: OrchestratorState | undefined): string {
-  const err = state?.last_error ? " (with an error)" : "";
-  if (state?.alive) return `running${err}`;
-  return state?.last_error ? "errored" : "stopped";
 }
 
 function Card(props: {
