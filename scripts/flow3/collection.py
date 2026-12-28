@@ -7,6 +7,7 @@ import contextlib
 import os
 import signal
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import List, Literal, Optional, Sequence, Set, Tuple
@@ -18,6 +19,8 @@ How = Literal["check.collect", "not configured", "no files"]
 
 _SHOWN = 5
 _LAST_LINE_MAX = 200
+_TAIL_BYTES = 4096
+_REAP_SECS = 5
 
 
 @dataclass(frozen=True)
@@ -65,7 +68,7 @@ def _judge_exit(code: int, last_line: str) -> Tuple[Verdict, str]:
     if code in (126, 127):
         return "unknown", "program not found or not executable (exit %d)" % code
     if code > 128:
-        # Comment: the command runs under a shell, which reports a child killed by signal N as exit 128+N, so a run
+        # The command runs under a shell, which reports a child killed by signal N as exit 128+N, so a run
         # that was killed (for example out of memory, 137) must not read as 'uncollected'.
         n = code - 128
         if n <= 64:
@@ -85,13 +88,14 @@ def _list(items: Sequence[str]) -> str:
 
 
 def _summary(cmd: str, n: int, verdicts: Sequence[FileVerdict]) -> str:
-    uncollected = sorted({f.path for f in verdicts if f.verdict == "uncollected"})
+    uncollected = [f for f in sorted(verdicts, key=lambda f: f.path) if f.verdict == "uncollected"]
     unknown = [f for f in sorted(verdicts, key=lambda f: f.path) if f.verdict == "unknown"]
     parts: List[str] = []
     if uncollected:
         parts.append("%d of %d test files this flow added are not run by the full suite (judged by the exit code of "
-                     "check.collect `%s`): %s. Rename them or fix the runner's include pattern."
-                     % (len(uncollected), n, cmd, _list(uncollected)))
+                     "check.collect `%s`): %s. If the output shows an error in the command itself, fix check.collect; "
+                     "otherwise rename them or fix the runner's include pattern."
+                     % (len(uncollected), n, cmd, _list(["%s (%s)" % (f.path, f.detail) for f in uncollected])))
     elif not unknown:
         parts.append("All %d test files this flow added are run by the full suite (judged by the exit code of "
                      "check.collect `%s`)." % (n, cmd))
@@ -101,23 +105,48 @@ def _summary(cmd: str, n: int, verdicts: Sequence[FileVerdict]) -> str:
     return " ".join(parts)
 
 
-def _run_one(cmd: str, worktree: Path, limit: int) -> Tuple[Verdict, str]:
-    """Run one filled check.collect command in the worktree and judge its exit code."""
-    try:
-        proc = subprocess.Popen(cmd, shell=True, cwd=str(worktree), stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, start_new_session=True)
-    except OSError as e:
-        return "unknown", "could not start: %s" % e
-    try:
-        out, _ = proc.communicate(timeout=limit)
-    except subprocess.TimeoutExpired:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        proc.communicate()  # reap the killed process
-        return "unknown", "timed out after %ds" % limit
-    text = (out or b"").decode("utf-8", errors="replace")
+def _kill_group(proc: "subprocess.Popen[bytes]") -> None:
+    """SIGKILL the child's process group, then reap the child with a bounded wait."""
+    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+        os.killpg(proc.pid, signal.SIGKILL)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=_REAP_SECS)
+
+
+def _last_line(sink) -> str:
+    """The last non-empty line in the last 4 KB of the output file. pread leaves the offset the child shares alone."""
+    fd = sink.fileno()
+    size = os.fstat(fd).st_size
+    start = max(0, size - _TAIL_BYTES)
+    text = os.pread(fd, size - start, start).decode("utf-8", errors="replace")
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    last_line = lines[-1][:_LAST_LINE_MAX] if lines else ""
+    return lines[-1][:_LAST_LINE_MAX] if lines else ""
+
+
+def _run_one(cmd: str, worktree: Path, limit: int) -> Tuple[Verdict, str]:
+    """
+    Run one filled check.collect command in the worktree and judge its exit code. Output goes to a file, and only
+    the shell's own exit is waited for, so a background child that keeps the output open cannot change the verdict.
+    """
+    with tempfile.TemporaryFile() as sink:
+        try:
+            proc = subprocess.Popen(cmd, shell=True, cwd=str(worktree), stdin=subprocess.DEVNULL, stdout=sink,
+                                    stderr=subprocess.STDOUT, start_new_session=True)
+        except OSError as e:
+            return "unknown", "could not start: %s" % e
+        timed_out = False
+        try:
+            try:
+                proc.wait(timeout=limit)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+        finally:
+            # Kill only a child that is still running: after a normal exit its pid may have been reused.
+            if proc.poll() is None:
+                _kill_group(proc)
+        if timed_out:
+            return "unknown", "timed out after %ds" % limit
+        last_line = _last_line(sink)
     return _judge_exit(proc.returncode, last_line)
 
 

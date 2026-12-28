@@ -78,6 +78,7 @@ NAMES_PLACEHOLDER = "{names}"
 _TESTS_PLACEHOLDERS = (TESTS_PLACEHOLDER, NAMES_PLACEHOLDER)
 # The driver quotes the substituted paths itself, so a template that quotes the placeholder breaks them.
 _QUOTED_PLACEHOLDER = re.compile(r"""['"]\{(?:files|names)\}['"]""")
+_FILL_PLACEHOLDER = re.compile(r"\{files\}|\{names\}")
 
 
 def _placeholder_in_quotes(template: str) -> str:
@@ -238,14 +239,18 @@ def fill_tests_command(template: str, worktree: Path, files: List[str]) -> str:
                                   "read as an option in place of {names}; rename the file" % f)
     paths = " ".join(shlex.quote(str(worktree / f)) for f in files)
     names = " ".join(shlex.quote(Path(f).stem) for f in files)
-    return template.replace(TESTS_PLACEHOLDER, paths).replace(NAMES_PLACEHOLDER, names)
+    values = {TESTS_PLACEHOLDER: paths, NAMES_PLACEHOLDER: names}
+    # One pass: text inserted for one placeholder (a file name may contain "{names}") is never scanned again.
+    return _FILL_PLACEHOLDER.sub(lambda m: values[m.group(0)], template)
 
 
-def _tests_template(value: Any, where: str) -> str:
+def _tests_template(value: Any, where: str, allowed: Tuple[str, ...] = _TESTS_PLACEHOLDERS) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ConfigError("%s: expected a non-empty command" % where)
     command = value.strip()
-    if not any(ph in command for ph in _TESTS_PLACEHOLDERS):
+    if not any(ph in command for ph in allowed):
+        if allowed == (TESTS_PLACEHOLDER,):
+            raise ConfigError("%s: must contain %s where the test file path goes" % (where, TESTS_PLACEHOLDER))
         raise ConfigError("%s: must contain %s where the test file paths go (or %s for their names without "
                           "the extension)" % (where, TESTS_PLACEHOLDER, NAMES_PLACEHOLDER))
     m = _QUOTED_PLACEHOLDER.search(command)
@@ -253,6 +258,17 @@ def _tests_template(value: Any, where: str) -> str:
     if quoted:
         raise ConfigError("%s: remove the quotes around %s; the driver quotes the paths itself" % (where, quoted))
     return command
+
+
+def _collect_template(value: Any) -> str:
+    """
+    check.collect: a command with {files}, filled with one absolute path. {names} is refused, because a file's
+    stem cannot tell apart two test files that share a name in different directories.
+    """
+    if isinstance(value, str) and NAMES_PLACEHOLDER in value:
+        raise ConfigError("check.collect: must not contain %s; the command gets one absolute path in %s, and a "
+                          "file's name alone cannot tell two files apart" % (NAMES_PLACEHOLDER, TESTS_PLACEHOLDER))
+    return _tests_template(value, "check.collect", allowed=(TESTS_PLACEHOLDER,))
 
 
 def _tests_rules(value: Any) -> Tuple[Optional[str], Tuple[Tuple[str, str], ...]]:
@@ -407,7 +423,7 @@ def parse(text: str) -> RepoConfig:
         raise ConfigError("check.sweep_every: expected a non-negative integer (0 turns the sweep off)")
 
     tests, tests_by_pattern = _tests_rules(chk.get("tests"))
-    collect = _tests_template(chk["collect"], "check.collect") if chk.get("collect") is not None else None
+    collect = _collect_template(chk["collect"]) if chk.get("collect") is not None else None
 
     qst = _mapping(raw.get("questions"), "questions")
     _no_unknown(qst, _QUESTION_KEYS, "questions.")

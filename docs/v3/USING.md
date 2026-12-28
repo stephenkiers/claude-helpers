@@ -125,8 +125,8 @@ self-report `edit_weakens: false`.
 
 `check.collect` is optional. It is a command with a `{files}` placeholder, which the collection check runs once per
 test file the flow added, from the worktree root. `{files}` becomes one absolute, shell-quoted path, so do not quote
-it. Exit 0 means the full suite runs that file. Exits 1 to 125 mean it does not. A timeout, a missing program (126 or
-127), or a command killed by a signal (any exit above 128, such as 137) means the check could not tell. Without the
+it. Exit 0 means the full suite runs that file. Exits 1 to 125, and 128, mean it does not. A timeout, a missing program (126 or
+127), or a command killed by a signal (any exit above 128, such as 137) means the check could not tell. A command that can fail for its own reasons should exit 126 in that case, so the result reads as could not tell. Without the
 key the result is `not checked`, never `collected`. For a runner that globs only top-level `tests/test_*.py`, use this
 YAML single-quoted value:
 

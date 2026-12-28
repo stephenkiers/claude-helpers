@@ -61,7 +61,8 @@ def t1():
 attempt("T1 check.collect is parsed, and is None when absent", t1)
 
 for label, bad in (("empty", ""), ("not a string", 3), ("no {files}", "sh c.sh"),
-                   ("quoted placeholder", 'sh c.sh "{files}"')):
+                   ("quoted placeholder", 'sh c.sh "{files}"'), ("names only", "sh c.sh {names}"),
+                   ("files and names", "sh c.sh {files} {names}")):
     def t2(bad=bad):
         try:
             repoconfig.parse(text(full="true", collect=bad))
