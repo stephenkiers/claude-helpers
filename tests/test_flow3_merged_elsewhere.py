@@ -142,7 +142,7 @@ with nonblocking_flock(flow.path / ".run.lock"):
     rc, out, err = run(["1", "--repo", "t6"])
 text = (out + err).lower()
 h.test_result("T6 a held run lock exits 3, says a driver is running, and changes nothing",
-              rc == 3 and "driver" in text and "running" in text and raw(flow) == before,
+              rc == 3 and "a driver is running" in text and raw(flow) == before,
               "%s %s" % (rc, text))
 
 # ---- T7: the flow is only in another repo ------------------------------------------------------------
