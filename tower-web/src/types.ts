@@ -15,7 +15,8 @@ export type CommandKind =
   | "retire_precedent"
   | "make_rule"
   | "hold"
-  | "release";
+  | "release"
+  | "start_split";
 
 export type HoldScope = "ticket" | "epic" | "repo";
 
@@ -248,6 +249,42 @@ export interface ReadableFlowRow {
   held_by?: Hold[];
   /** Why the flow was not restarted after a shutdown. */
   shutdown_skip?: string;
+  /** The stop class (e.g. check, limit) of a stopped flow; read by Board.tsx. */
+  stop_cls?: string;
+  /** The split card, present only when the flow row has a non-empty split_into; else absent. */
+  split?: SplitCard | null;
+}
+
+/** The state of one part of a split, in words the card shows (scripts/tower/splitstart.py PART_STATES). */
+export type SplitPartState =
+  | "not_queued"
+  | "waiting"
+  | "queued"
+  | "running"
+  | "needs_you"
+  | "stopped"
+  | "split"
+  | "launch_failed"
+  | "done";
+
+export interface SplitPart {
+  issue: number;
+  title: string;
+  state: SplitPartState;
+  /** The parts this part waits for. */
+  blocked_by: number[];
+}
+
+/** A split parent's card (scripts/tower/splitstart.py `card`). */
+export interface SplitCard {
+  parent: number;
+  flow: string;
+  started: boolean;
+  can_start: boolean;
+  closed: boolean;
+  parts: SplitPart[];
+  /** True when a part's order is unknown (missing or damaged depends_on), read from GitHub at Start. */
+  depends_unknown: boolean;
 }
 
 /** A flow whose state could not be read (reader.py `_unreadable`): no issue, title or stage. */
@@ -346,6 +383,7 @@ export interface CommandPayloads {
     say?: string;
   };
   release: { scope: HoldScope; target?: number };
+  start_split: { issue: number };
 }
 
 /** GET /api/hold-preview: what a hold would cover, and any hold already in place. */
@@ -436,7 +474,7 @@ export interface TicketLink {
 /** One requirement of a ticket row. `why`: merged, closed, stopped, open or unknown. */
 export interface RequirementLink extends TicketLink {
   met: boolean;
-  why: "merged" | "closed" | "stopped" | "open" | "unknown";
+  why: "merged" | "closed" | "stopped" | "open" | "unknown" | "split";
   /** Whether Tower holds a ticket for it. */
   queued?: boolean;
   /** Where an imported link came from; null when it was typed. */
