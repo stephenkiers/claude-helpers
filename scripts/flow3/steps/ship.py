@@ -215,10 +215,38 @@ def _closes(body: str, issue: int) -> str:
     return body if line.lower() in body.lower() else body.rstrip() + "\n\n" + line + "\n"
 
 
+def _set_aside(ctx: Ctx, base: str, held: List[Dict[str, Any]], files: List[str], decisions: List[str]) -> None:
+    """
+    Record the held conflict questions and the answer rounds not used, once the branch is no longer behind base.
+    `base_ask` only holds questions `heal.Undecided` raised about a base merge, so with the branch not behind
+    nothing would read an answer; `base_set_aside` survives a later stop until the ship step record is written.
+    This drop must be revisited if `base_ask` ever stores another kind of question.
+    """
+    answer_rounds = sum(1 for d in decisions if d.strip())
+    if not held and answer_rounds == 0:
+        return
+    reason = "branch no longer behind origin/%s" % base
+    ctx.flow.event("base_questions_set_aside", ids=[str(q.get("id")) for q in held],
+                   questions=[str(q.get("question") or "") for q in held], files=files,
+                   answer_rounds=answer_rounds, reason=reason)
+    parts: List[str] = []
+    if held:
+        parts.append("Held conflict questions set aside: %s. Files: %s. Reason: %s, so there is no conflict left "
+                     "for them to steer." % (work.named_questions(held), ", ".join(files), reason))
+    if answer_rounds > 0:
+        parts.append("Rounds of conflict answers not used: %d. Reason: %s." % (answer_rounds, reason))
+    record.journal(ctx.flow, " ".join(parts))
+    if held:
+        ids = list(ctx.flow.data("base_set_aside").get("ids") or [])
+        ids += [str(q.get("id")) for q in held if str(q.get("id")) not in ids]
+        ctx.flow.set_data("base_set_aside", {"ids": ids})
+
+
 def _merge_base_in(ctx: Ctx, base: str) -> Optional[bool]:
     """
     Merge the base into the branch, asking the human where the two sides disagree. True when something was
-    merged in, False when the branch was not behind, None when the stage parked on a question card.
+    merged in, False when the branch was not behind (anything held or answered in `base_ask` was then recorded
+    as set aside), None when the stage parked on a question card.
     """
     state = ctx.flow.data("base_ask")
     decisions = list(state.get("decisions") or [])
@@ -230,7 +258,9 @@ def _merge_base_in(ctx: Ctx, base: str) -> Optional[bool]:
     # Questions the last run held back at the question-round cap: they are asked before the resolver runs again.
     held = [q for q in state.get("questions") or [] if isinstance(q, dict)]
     synced = False
+    looped = False
     while gitops.is_behind(ctx.worktree, "origin/" + base):
+        looped = True
         try:
             if held:
                 raise heal.Undecided(held, [str(f) for f in state.get("files") or []])
@@ -243,7 +273,8 @@ def _merge_base_in(ctx: Ctx, base: str) -> Optional[bool]:
                 # A resume gets a fresh budget and asks the questions still open first.
                 ctx.flow.set_data("base_ask", {"decisions": decisions, "questions": ask.questions, "files": ask.files})
                 raise work.question_cap_stop("conflict", "the conflicts in %s kept raising questions"
-                                             % ", ".join(ask.files), ask.questions, rounds - 1)
+                                             % ", ".join(ask.files), ask.questions, rounds - 1,
+                                             unless="base has been merged into the branch by then")
             auto, cards = questions.resolve(ctx, STAGE, ask.questions,
                                             repair=implement._local_repair(ask.questions))
             if cards:
@@ -252,6 +283,8 @@ def _merge_base_in(ctx: Ctx, base: str) -> Optional[bool]:
             decisions.append(questions.answers_for_prompt(auto))
             # The held questions are answered now: a stop further on must not ask them again.
             ctx.flow.set_data("base_ask", {"rounds": rounds, "decisions": decisions})
+    if not looped:
+        _set_aside(ctx, base, held, [str(f) for f in state.get("files") or []], decisions)
     ctx.flow.set_data("base_ask", {})
     return synced
 
@@ -291,16 +324,22 @@ def run(ctx: Ctx) -> StageResult:
     ctx.flow.set("pr", pr.number)
     ctx.flow.set_data("ship", {"pr": pr.number, "url": pr.url, "title": title, "head": head})
     ticket_metrics.record_changed_lines(ctx.flow, ctx.worktree, "origin/%s" % ctx.cfg.base, head, "ship")
+    set_aside = list(ctx.flow.data("base_set_aside").get("ids") or [])
+    did = [
+        "- Base merged in first: %s." % ("yes" if synced else "not needed"),
+        "- Committed leftovers: %s." % (committed[:12] if committed else "nothing to commit"),
+        "- Fast check: passed%s." % (" (reused a recorded pass)" if check.reused and check.ok else ""),
+        "- Pushed `%s` (a normal push)." % branch,
+        "- Pull request #%d %s (%s): %s" % (pr.number, "reused" if reused else "opened", source, pr.url),
+    ]
+    if set_aside:
+        did.append("- Held conflict questions set aside: %s (base was already in the branch)." % ", ".join(set_aside))
     record.write_step_record(ctx.flow, "ship", [
         ("Given", "Branch `%s` at `%s`, base `%s`." % (branch, head[:12], base)),
-        ("Did", "\n".join([
-            "- Base merged in first: %s." % ("yes" if synced else "not needed"),
-            "- Committed leftovers: %s." % (committed[:12] if committed else "nothing to commit"),
-            "- Fast check: passed%s." % (" (reused a recorded pass)" if check.reused and check.ok else ""),
-            "- Pushed `%s` (a normal push)." % branch,
-            "- Pull request #%d %s (%s): %s" % (pr.number, "reused" if reused else "opened", source, pr.url),
-        ])),
+        ("Did", "\n".join(did)),
     ])
+    if set_aside:
+        ctx.flow.set_data("base_set_aside", {})
     record.journal(ctx.flow, "Shipped: %s PR #%d (%s)." % ("reused" if reused else "opened", pr.number, pr.url))
     _refresh_steps(ctx)
     return StageResult("done", {})
