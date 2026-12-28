@@ -37,7 +37,7 @@ _PROVIDERS = ("github", "local")
 _TOP_KEYS = ("base", "provider", "install", "format", "commit_hooks", "check", "merge", "protected_paths", "principles",
              "budget", "models", "questions", "comments", "plan", "tests")
 _CHECK_KEYS = ("fast", "full", "tests", "timeout_secs", "base", "per_unit", "confirm_red", "max_concurrent",
-               "max_concurrent_short", "sweep_every")
+               "max_concurrent_short", "sweep_every", "collect")
 _QUESTION_KEYS = ("trust", "epic_answers", "confirm_plan", "panel_stances", "consensus", "stakes")
 _STAKES = ("off", "low")
 _EPIC_ANSWERS = ("apply", "suggest", "off")
@@ -62,7 +62,7 @@ NOT_WIDENING: Tuple[str, ...] = (
     "merge_method", "merge_command", "pre_merge", "post_merge", "protected_paths", "principles", "models",
     "format_cmd", "commit_hooks", "check_per_unit", "check_confirm_red", "check_max_concurrent",
     "check_max_concurrent_short", "check_tests", "check_sweep_every",
-    "check_tests_by_pattern", "questions_panel_stances", "plan_split_over_units", "tests_guard",
+    "check_tests_by_pattern", "check_collect", "questions_panel_stances", "plan_split_over_units", "tests_guard",
     # low is the default, so a file can only keep it or turn it off: it never widens trust past the default.
     "questions_stakes",
 )
@@ -158,6 +158,9 @@ class RepoConfig:
     # {names} (the files' names without the extension) where the runner selects tests by name. A spec
     # test file that no pattern matches stops the flow before any test is written.
     check_tests_by_pattern: Tuple[Tuple[str, str], ...] = ()
+    # The command that says whether the full suite runs one test file: {files} is that one file's absolute,
+    # shell-quoted path; exit 0 means it is run. Used by scripts/flow3/collection.py, which nothing calls yet (#648).
+    check_collect: Optional[str] = None
     # low (default): a principle or a step's recommendation never answers a judgment question; it is
     # shown on the card as the recommendation. normal: PLAN.md section 6 as written.
     questions_trust: Trust = "low"
@@ -395,6 +398,7 @@ def parse(text: str) -> RepoConfig:
         raise ConfigError("check.sweep_every: expected a non-negative integer (0 turns the sweep off)")
 
     tests, tests_by_pattern = _tests_rules(chk.get("tests"))
+    collect = _tests_template(chk["collect"], "check.collect") if chk.get("collect") is not None else None
 
     qst = _mapping(raw.get("questions"), "questions")
     _no_unknown(qst, _QUESTION_KEYS, "questions.")
@@ -464,7 +468,7 @@ def parse(text: str) -> RepoConfig:
                       format_cmd=format_cmd, commit_hooks=commit_hooks,
                       check_per_unit=per_unit, check_confirm_red=confirm_red, check_max_concurrent=max_concurrent,
                       check_max_concurrent_short=max_short, check_sweep_every=sweep_every,
-                      check_tests=tests, check_tests_by_pattern=tests_by_pattern,
+                      check_tests=tests, check_tests_by_pattern=tests_by_pattern, check_collect=collect,
                       questions_trust="normal" if trust == "normal" else "low",
                       questions_epic_answers=cast(EpicAnswers, epic_answers),
                       questions_confirm_plan=confirm_plan,
@@ -776,6 +780,11 @@ def render(values: Dict[str, Any]) -> str:
         else:
             lines += ["  # tests: <the command that runs named test files; {files} is replaced by their paths;",
                       "  #         lets the driver measure a flow's own spec tests by exit code>"]
+        if chk.get("collect") is not None:
+            lines += ["  # collect: exits 0 when the full suite runs the one test file in {files} (not yet used by the driver)",
+                      "  collect: %s" % _q(str(chk["collect"]))]
+        else:
+            lines += ["  # collect: <command that exits 0 when the full suite runs the test file in {files}>"]
     else:
         lines += ["  # full: <command that exits 0 only when the repo is green>   (required)"]
     lines += ["  timeout_secs: %d" % int(chk.get("timeout_secs") or DEFAULT_TIMEOUT_SECS), "", "merge:",
