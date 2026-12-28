@@ -1,11 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { EpicCloseCard } from "../components/EpicCloseCard";
 import { OrchestratorNotice } from "../components/OrchestratorNotice";
 import { OtherNeedsYou } from "../components/OtherNeedsYou";
@@ -21,42 +15,18 @@ import {
   useJumpOnActiveChange,
   useSetAside,
 } from "../focus";
-import { useInFlight } from "../inflight";
 import { needKey } from "../needsRule";
+import { otherTickets, visible, worktreeOf } from "../needsYouView";
 import { PRIORITY_URGENT } from "../priority";
 import { matchesQuery, type SearchFields } from "../search";
 import { ticketIndex, ticketKey } from "../ticketRef";
 import { ENTRY_STATUS, needsYouKind } from "../ticketStatus";
 import type {
   NeedsEntry,
-  Receipt,
   Snapshot,
   TicketRow as TicketRowData,
 } from "../types";
-
-function visible(snapshot: Snapshot, e: NeedsEntry): boolean {
-  // A hidden repo is never shown, stops and priority 100 included (#1130).
-  return snapshot.view.repos[e.repo]?.shown !== false;
-}
-
-/** Live ticket rows that need a human, in shown repos, with no entry in needs.entries and not on screen. */
-function otherTickets(
-  snapshot: Snapshot,
-  taken: ReadonlySet<string>,
-): { repo: string; row: TicketRowData }[] {
-  if (snapshot.needs.entries === undefined) return [];
-  const out: { repo: string; row: TicketRowData }[] = [];
-  for (const [repo, rows] of Object.entries(snapshot.tickets ?? {})) {
-    if (snapshot.view.repos[repo]?.shown === false) continue;
-    for (const row of rows) {
-      if ((row.registry_state ?? row.state) === "removed") continue;
-      if (row.needs_you !== true) continue;
-      if (taken.has(keyOf({ repo, issue: row.issue }))) continue;
-      out.push({ repo, row });
-    }
-  }
-  return out;
-}
+import { useEntryMemory } from "../useEntryMemory";
 
 function otherFields(repo: string, row: TicketRowData): SearchFields {
   // The same words the entry rows use (kind:question, status:stopped ...), so the search means one thing.
@@ -86,11 +56,6 @@ const remembered = new WeakMap<
   object,
   { selected: Selected; entry: NeedsEntry }
 >();
-
-function worktreeOf(snapshot: Snapshot, e: NeedsEntry): string | null {
-  const rows = snapshot.flows[e.repo] ?? [];
-  return rows.find((r) => r.name === e.flow)?.worktree ?? null;
-}
 
 /** The `status:` word of an entry kind; a ticket on its human steps is a waiting_human flow. */
 function entryStatus(kind: NeedsEntry["kind"]): string {
@@ -152,37 +117,19 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   const [selected, setSelected] = useState<Selected | null>(
     () => remembered.get(client)?.selected ?? null,
   );
-  // The last entry seen per key, so the selected ticket (or one whose command is on its way) can still be drawn
-  // after it leaves the snapshot. Written during render on purpose: each write stores the current props' entry
-  // under its own key, so it is idempotent and a StrictMode double render writes the same values.
-  const lastSeen = useRef<Map<string, NeedsEntry>>(new Map());
-  const kept = remembered.get(client);
-  if (kept && !lastSeen.current.has(kept.selected.key)) {
-    lastSeen.current.set(kept.selected.key, kept.entry);
-  }
-  for (const entry of serverList) lastSeen.current.set(keyOf(entry), entry);
-  // Only the selected ticket is remembered once it leaves the snapshot.
-  for (const key of lastSeen.current.keys()) {
-    if (!serverSet.has(key) && key !== selected?.key) {
-      lastSeen.current.delete(key);
-    }
-  }
+  // Tickets with a command on its way (flights) stay mounted but hidden, so a failure brings back the
+  // typed text and the error.
+  const { lastSeen, flights, receipts, keepReceipt } = useEntryMemory(
+    snapshot,
+    { selectedKey: selected?.key, kept: remembered.get(client)?.entry },
+  );
   // Rows the reader opened by hand. The active ticket is open too (see focus.ts); a row collapsed by hand is
   // set aside, so the next ticket becomes the active one.
   const [openByHand, setOpenByHand] = useState<ReadonlySet<string>>(new Set());
   const aside = useSetAside();
   const jump = useJump();
 
-  // Tickets with a command on its way. Their rows stay mounted but hidden, so a failure brings back the
-  // typed text and the error.
-  const flights = useInFlight(snapshot, lastSeen.current);
-  const receipts = useRef<Map<string, Receipt>>(new Map());
-  const keepReceipt = useCallback((key: string, receipt?: Receipt) => {
-    if (receipt) receipts.current.set(key, receipt);
-    else receipts.current.delete(key);
-  }, []);
-
-  const selectedEntry = selected && lastSeen.current.get(selected.key);
+  const selectedEntry = selected && lastSeen.get(selected.key);
   const held =
     selected &&
     selectedEntry &&
@@ -197,7 +144,7 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   order.push(...flights.keys());
 
   const listed = order.flatMap((key) => {
-    const entry = lastSeen.current.get(key);
+    const entry = lastSeen.get(key);
     if (!entry || !visible(snapshot, entry)) return [];
     return [{ key, entry, readOnly: !serverSet.has(key) }];
   });
@@ -220,7 +167,7 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   const activeRow = waiting.find((d) => d.key === active);
 
   useEffect(() => {
-    const entry = selected && lastSeen.current.get(selected.key);
+    const entry = selected && lastSeen.get(selected.key);
     if (selected && entry) remembered.set(client, { selected, entry });
     else remembered.delete(client);
   });
@@ -342,7 +289,7 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
         color={snapshot.repo_meta?.[entry.repo]?.color ?? null}
         issueUrlBase={snapshot.repo_meta?.[entry.repo]?.issue_url_base ?? null}
         readOnly={readOnly}
-        keptReceipt={receipts.current.get(key)}
+        keptReceipt={receipts.get(key)}
         onReceipt={(receipt) => keepReceipt(key, receipt)}
       />
     </div>
