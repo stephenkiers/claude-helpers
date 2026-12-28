@@ -6,6 +6,7 @@ import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
 import { CopyFlowCommand } from "./CopyFlowCommand";
 import { dependentsText } from "./FollowupChoices";
+import { PutAwayDropsList, putAwayPayload } from "./PutAway";
 import { RaiseLimit, ResumeWithNote } from "./StopActionForms";
 import { claudePrompt, resumeBlocker } from "./WaysForward";
 
@@ -40,24 +41,47 @@ function ConfirmButton(props: {
   const cmd = useCommand(entry.repo);
   // Putting a flow away here follows the Put away button's rules (#1290).
   const putAway = kind === "abandon";
+  const drops = putAway ? entry.put_away?.drops : undefined;
   const warning = putAway
     ? dependentsText(entry.issue, entry.waited_on_by)
     : "";
   const unsigned = putAway && (entry.followups ?? []).length > 0;
+  // Open steps on a flow that is not stopped are dropped only by the Put away button on this card.
+  const stepsOpen =
+    drops !== undefined &&
+    drops !== null &&
+    drops.status !== "stopped" &&
+    ((drops.steps ?? []).length > 0 ||
+      drops.panel_waiting === true ||
+      (drops.unknown ?? []).includes("steps"));
   return (
     <div className="space-y-1">
       {warning ? <p className="text-amber-800">{warning}</p> : null}
       {unsigned ? (
         <p>Save what happens to the issues on this card first.</p>
       ) : null}
-      <button
-        type="button"
-        className={BUTTON}
-        disabled={disabled || unsigned || cmd.busy || cmd.sent}
-        onClick={() => cmd.send({ kind, payload: { issue: entry.issue } })}
-      >
-        Yes: {label}
-      </button>
+      {putAway ? <PutAwayDropsList drops={drops} /> : null}
+      {putAway && stepsOpen ? (
+        <p className="text-sm text-slate-700">
+          Use the Put away button on this card, which also drops its open steps.
+        </p>
+      ) : (
+        <button
+          type="button"
+          className={BUTTON}
+          disabled={disabled || unsigned || cmd.busy || cmd.sent}
+          onClick={() =>
+            cmd.send({
+              kind,
+              payload: putAway
+                ? putAwayPayload(entry.issue, drops, false)
+                : { issue: entry.issue },
+            })
+          }
+        >
+          Yes: {label}
+        </button>
+      )}
       <CommandState phase={cmd.phase} error={cmd.error} />
     </div>
   );
