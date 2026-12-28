@@ -163,6 +163,11 @@ const rootRoute = createRootRoute({ component: Layout });
 const monitorRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/monitor",
+  beforeLoad: ({ location }) => {
+    if (location.pathname.replace(/\/$/, "") === "/monitor") {
+      throw redirect({ to: "/monitor/disk", replace: true });
+    }
+  },
   component: Monitor,
 });
 const routeTree = rootRoute.addChildren([
@@ -195,13 +200,6 @@ const routeTree = rootRoute.addChildren([
 ]);
 
 monitorRoute.addChildren([
-  createRoute({
-    getParentRoute: () => monitorRoute,
-    path: "/",
-    beforeLoad: () => {
-      throw redirect({ to: "/monitor/disk", replace: true });
-    },
-  }),
   createRoute({
     getParentRoute: () => monitorRoute,
     path: "/disk",
