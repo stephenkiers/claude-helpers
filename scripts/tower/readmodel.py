@@ -2,8 +2,11 @@
 that the ticket rows show. One repo at a time.
 
 ``ticket_read_model(rows, flows, waiting)`` is pure. ``rows`` are one repo's linked ticket rows (``requires`` as
-dicts with ``issue`` and ``met``), ``flows`` its flow rows, and ``waiting`` the ``issue -> kind`` map from
-``needs.waiting_issues``. The result is keyed by issue; rows without an int issue are skipped.
+dicts with ``issue`` and ``met``), ``flows`` its flow rows, and ``waiting`` the ``issue -> needs-you kind`` map from
+``needs.waiting_issues``, the one definition of what waits on the human. This module decides nothing about
+needs-you itself: ``needs_you_kind`` is ``waiting.get(issue)`` and ``needs_you`` is whether that is not None.
+Needs-you kinds: decision, problem, merge, information (statuses are listed in ``needs``). The result is keyed by
+issue; rows without an int issue are skipped.
 """
 from __future__ import annotations
 
@@ -41,8 +44,6 @@ class TicketReadModel(TypedDict):
     epic_links: list[EpicLink]
 
 
-# What a waiting item of the human's kind becomes on the ticket row.
-_NEEDS_YOU_KIND: dict[str, NeedsYouKind] = {"merge_gate": "merge", "question": "decision", "stop": "problem"}
 _STARTED = ("running", "done", "ready_to_close")
 
 
@@ -68,7 +69,7 @@ def _newest(flows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def ticket_read_model(rows: list[dict[str, Any]], flows: list[dict[str, Any]],
-                      waiting: Mapping[int, str]) -> dict[int, TicketReadModel]:
+                      waiting: Mapping[int, NeedsYouKind]) -> dict[int, TicketReadModel]:
     by_issue: dict[int, dict[str, Any]] = {}
     for row in rows:
         if isinstance(row, dict) and _is_issue(row.get("issue")):
@@ -124,16 +125,8 @@ def ticket_read_model(rows: list[dict[str, Any]], flows: list[dict[str, Any]],
             return None
         return _newest(pool).get("stage") or None
 
-    def kind_of(issue: int, row: dict[str, Any]) -> Optional[NeedsYouKind]:
-        if issue in waiting:
-            return _NEEDS_YOU_KIND.get(waiting[issue])
-        if row.get("kind") == "epic" and row.get("state") == "ready_to_close":
-            return "information"
-        # A failed launch stays failed until a human requeues it, so it needs them, unless a flow is live or already finished.
-        live = any(f.get("status") not in ("done", "unreadable") for f in flows_of.get(issue, []))
-        if row.get("state") == "launch_failed" and not live and ticket_state[issue] != "done":
-            return "problem"
-        return None
+    def kind_of(issue: int) -> Optional[NeedsYouKind]:
+        return waiting.get(issue)
 
     blocked = {
         issue: ticket_state[issue] not in (None, "done") and row.get("kind") != "epic"
@@ -171,7 +164,7 @@ def ticket_read_model(rows: list[dict[str, Any]], flows: list[dict[str, Any]],
         own = int(read_priority(row.get("priority")))
         effective, inherited = origins.get(issue, (own, []))
         is_held = any(isinstance(h, dict) and h.get("scope") != "shutdown" for h in row.get("held_by") or [])
-        kind = kind_of(issue, row)
+        kind = kind_of(issue)
         result[issue] = TicketReadModel(
             registry_state=row.get("state"),
             ticket_state=ticket_state[issue],

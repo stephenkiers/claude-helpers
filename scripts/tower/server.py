@@ -70,6 +70,8 @@ LIVE_STATUSES = frozenset({"running", "waiting_human", "merge_gate", "unreadable
 OPEN_STATUSES = frozenset({"pending", "running"})
 ENRICH_LIMIT = 3  # Enrichment (similar decisions) is capped at the first 3 entries; also needs.queue's top.
 # Card.tsx's muted line repeats this number; tests/test_tower_server_extra.py checks they agree.
+# Entries with these statuses have no cards to enrich, so they do not use an enrichment slot.
+_NO_ENRICH_STATUSES = frozenset({"launch_failed", "ready_to_close"})
 
 
 def _link_infos(rows: List[Dict[str, Any]], flows: List[Dict[str, Any]]) -> Callable[[int], Dict[str, Any]]:
@@ -466,13 +468,15 @@ class TowerApp:
         healed = {repo: heals.overlay(repo, snap, now) for repo, snap in snaps.items()}  # never raises
         # Ticket read model (readmodel.ticket_read_model): the fields each ticket row carries for the board and the
         # Needs you page (registry_state, ticket_state, needs_you, held, blocked, blocking, priority_reason, ...).
-        # Each repo's model is computed whole from the same healed snapshot needs.queue reads (one rule, one input),
-        # and only then copied onto its rows; a failing repo keeps today's keys. Hidden repos (`view`) still get values.
+        # needs.waiting_items is the one definition of what waits on the human (statuses waiting_human, merge_gate,
+        # stopped, launch_failed, ready_to_close; kinds decision, merge, problem, information). Each repo's model is
+        # computed whole from the same healed snapshot needs.queue reads (one rule, one input), and only then copied
+        # onto its rows; a failing repo keeps today's keys. Hidden repos (`view`) still get values.
         for repo in repos:
             if repo in repo_errors:
                 continue
             try:
-                waiting = needs.waiting_issues(healed[repo])
+                waiting = needs.waiting_issues(healed[repo], ticket_rows[repo])
                 model = readmodel.ticket_read_model(ticket_rows[repo], flows[repo], waiting)
             except Exception as exc:
                 log.warning("tower: ticket read model of %s failed: %s", repo, exc_line(exc))
@@ -483,9 +487,12 @@ class TowerApp:
                 if entry is not None:
                     row.update(entry)
         queue = needs.queue(healed, ticket_rows, view, now, top=ENRICH_LIMIT, with_entries=True)
-        for index, entry in enumerate(queue.get("entries") or []):
+        enriched_slots = 0  # counts only entries that take an enrichment slot (not failed launches or ready epics)
+        for entry in queue.get("entries") or []:
             repo = entry.get("repo")
-            if index < ENRICH_LIMIT:
+            takes_slot = entry.get("status") not in _NO_ENRICH_STATUSES
+            if takes_slot and enriched_slots < ENRICH_LIMIT:
+                enriched_slots += 1
                 entry["cards"] = [dict(card, similar=precedents.similar(repo, card, now=now))
                                   for card in entry.get("cards") or [] if isinstance(card, dict)]
                 entry["enriched"] = True
