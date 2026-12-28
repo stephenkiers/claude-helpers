@@ -3,8 +3,8 @@ import { Link } from "@tanstack/react-router";
 import { TicketTitle } from "../components/TicketTitle";
 import { flowUrl } from "../links";
 import { stateLabel } from "../orchestratorState";
-import { runningFlows, unreadableFlows } from "../runningFlows";
 import { useSnapshot } from "../queries";
+import { runningFlows, unreadableFlows } from "../runningFlows";
 import { formatAgoFrom, formatDuration } from "../time";
 import { useAgeSecs } from "../useNow";
 

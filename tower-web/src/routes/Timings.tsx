@@ -1,6 +1,6 @@
 import { TimingsFooter } from "../components/TimingsFooter";
 import { useSnapshot } from "../queries";
-import { readStatus, slowRepos, type ReadStatus } from "../slowReads";
+import { type ReadStatus, readStatus, slowRepos } from "../slowReads";
 import type { RepoTimings } from "../types";
 
 const NONE_SLOW = "No slow reads right now.";
@@ -71,9 +71,7 @@ export function Timings() {
           </section>
         );
       })}
-      {slow.length === 0 && (
-        <p>{summarySentence(rows.map((r) => r.status))}</p>
-      )}
+      {slow.length === 0 && <p>{summarySentence(rows.map((r) => r.status))}</p>}
       <ul className="space-y-1 text-sm">
         {rows.map(({ repo, row, status }) => (
           <li key={repo}>{statusLine(repo, status, row)}</li>
