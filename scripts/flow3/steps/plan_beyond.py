@@ -191,7 +191,7 @@ def file_followup(ctx: Ctx, d: Doc, bid: str, b: Doc, save: Save, why: str,
     rec: Doc = d.setdefault("filed", {}).setdefault(bid, {})
     finding = make_finding(ctx, d, bid, b, why, open_followups)
     out = followups.file_and_queue(ctx, rec, finding, timing, lambda: save(d))
-    signoff.close_as(ctx.flow, finding.key, out.issue, d)
+    signoff.close_as(ctx.flow, finding.key, out.issue, d, rec)
 
 
 def list_followup(ctx: Ctx, d: Doc, bid: str, b: Doc, save: Save, source: str, why: str,
@@ -284,10 +284,10 @@ def outcome_text(d: Doc, bid: str) -> str:
         return "%s; %s" % (who, {"declined": "you chose to leave it", "dropped": "fixed here, so not filed"}.get(
             str(filed.get("signoff")), "%s (%s)" % (signoff.PENDING_TEXT, filed["pending"])))
     if filed.get("issue"):
-        queue = str((filed.get("queue") or {}).get("message") or "")
-        if filed.get("queue_error"):
-            queue = "but not queued: %s" % filed["queue_error"]
+        queue = followups.queue_text(filed)
         tail = "; %s" % queue if queue else ""
+        if filed.get("matched") == "likely":
+            return "likely already tracked as #%s (title match), not filed%s" % (filed["issue"], tail)
         if filed.get("matched"):
             return "already tracked as #%s%s" % (filed["issue"], tail)
         return ("filed as #%s with your yes" if filed.get("pending") else "filed as #%s (recommended, not asked)" if auto
