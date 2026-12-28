@@ -208,6 +208,15 @@ def has_tests(cfg: RepoConfig) -> bool:
     return bool(cfg.check_tests or cfg.check_tests_by_pattern)
 
 
+def fast_runs_tests(cfg: RepoConfig) -> bool:
+    """
+    True when the fast check runs tests: it is the full check, or names a test runner. False means 'not sure',
+    since check_shape.runs_test_suite only reports what it is sure of; callers must word warnings as
+    'does not look like'.
+    """
+    return cfg.check_fast == cfg.check_full or check_shape.runs_test_suite(cfg.check_fast)
+
+
 def tests_command_for(cfg: RepoConfig, path: str) -> Optional[str]:
     """
     The `check.tests` command that runs the test file at `path` (relative to the repo root), or None
@@ -1136,8 +1145,13 @@ def _doctor_body(repo_root: Path, run_checks: bool) -> DoctorReport:
                 lines.append("note the pattern %r in check.tests matches every file, so the fit check never stops "
                              "a spec test of another kind. Replace it with real patterns such as `*.ts`." % pattern)
     if ok and not has_tests(cfg):
-        lines.append("note check.tests is not set, so the driver cannot measure a flow's spec tests on their "
-                     "own. It falls back to the fast check plus a judge call.")
+        lines.append("WARN tests: check.tests is not set, so the driver cannot run a ticket's own tests on their "
+                     "own; it falls back to the fast check plus a judge call. Add check.tests: <command that runs "
+                     "named test files, with {files} where the paths go>.")
+        if not fast_runs_tests(cfg):
+            lines.append("WARN tests: check.fast `%s` does not look like it runs tests, and check.tests is not set, "
+                         "so a ticket's own tests may not run at all before the merge gate. Set check.tests."
+                         % cfg.check_fast)
     if ok and cfg.merge_method == "command":
         # Dry run of the merge procedure as far as is safe: the command's program must exist.
         try:
