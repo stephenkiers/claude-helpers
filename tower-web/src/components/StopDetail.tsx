@@ -393,7 +393,8 @@ export function CommitResume(props: {
   const refresh = useRefreshAfter(repo);
   const cmd = useCommand(repo, { onSettled: refresh });
   const protectedSet = new Set(protectedFiles ?? []);
-  const mergeStage = stage === "merge" || stage === "merge_gate";
+  const mergeStage =
+    stage === "merge" || stage === "merge_gate" || stage === "merge_repair";
   if (gitInProgress) return <GitInProgressNote what={gitInProgress} />;
   if (commitRefused)
     return (

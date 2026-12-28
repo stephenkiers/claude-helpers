@@ -431,6 +431,25 @@ export interface UnfixedFindings {
   items: UnfixedItem[];
 }
 
+/** The merge repair view (scripts/flow3/repair_record.py `view`); absent unless a repair ran. */
+export interface MergeRepairView {
+  headline: string;
+  what_failed: string;
+  /** The Comparison flow3 made of main and the branch (verdict, reason, ...), or null. */
+  comparison: Record<string, unknown> | null;
+  rounds: { n: number; pre: string; post: string; judged: boolean; result: string }[];
+  /** The repair's diff as plain text; never render it as HTML. */
+  diff: string;
+  diff_truncated: boolean;
+  /** The command that shows the full diff. */
+  diff_command: string;
+  /** Existing test files the repair edited. */
+  test_edits: string[];
+  /** Files the repair touched that the ticket's own diff does not. */
+  outside_files: string[];
+  check_files?: { files: string[]; state: string; head: string } | null;
+}
+
 export interface MergeRecap {
   level: "ok" | "warn" | "danger";
   warnings: string[];
@@ -451,6 +470,10 @@ export interface MergeRecap {
   unfixed?: UnfixedFindings;
   followups?: Followup[] | null;
   waited_on_by?: number[] | null;
+  /** The merge repair, when one ran; absent for older data. */
+  repair?: MergeRepairView | null;
+  /** The frozen-main line while main is red; absent or null otherwise. */
+  main_frozen?: string | null;
   cost_usd: number | null;
   pr_url: string | null;
 }

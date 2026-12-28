@@ -41,7 +41,7 @@ export const waitsOnHuman = (i: BoardItem) =>
 
 /** The pinned column: every ticket waiting on the human (question, merge gate, steps or stop). */
 export const columnOf = (i: BoardItem) =>
-  waitsOnHuman(i) ? "needs_action" : i.stage;
+  waitsOnHuman(i) ? "needs_action" : i.stage === "merge_repair" ? "merge" : i.stage;
 
 /** The epic issue an epic label names ("#100 Walls"), or null when it names none. */
 export function epicNumber(label: string): number | null {
