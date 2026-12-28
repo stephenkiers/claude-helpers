@@ -220,14 +220,16 @@ def held_result(role: str, session: Optional[str], qs: Sequence[Dict[str, Any]])
                       output={"status": "needs_answers", "summary": "", "questions": list(qs)})
 
 
-def question_cap_stop(cls: str, reason: str, qs: Sequence[Dict[str, Any]], rounds: int) -> FlowStop:
+def question_cap_stop(cls: str, reason: str, qs: Sequence[Dict[str, Any]], rounds: int, unless: str = "") -> FlowStop:
     """
     The stop at a stage's question-round cap. It names every question still open: one of them may be the agent's
     doubt about an answer in the person's own words, so none is dropped. The caller saves `qs` first and asks
-    them on the next resume, before any other call.
+    them on the next resume, before any other call. A caller passes `unless` to name the case where a resume does
+    not ask the questions, and must then record them as set aside.
     """
-    return FlowStop(cls, "%s. Still open: %s. A plain resume asks %s"
-                    % (reason, named_questions(qs), "it" if len(qs) == 1 else "them"),
+    return FlowStop(cls, "%s. Still open: %s. A plain resume asks %s%s"
+                    % (reason, named_questions(qs), "it" if len(qs) == 1 else "them",
+                       ", unless " + unless if unless else ""),
                     tried=["answered %d rounds of questions" % rounds], resumable=True)
 
 
