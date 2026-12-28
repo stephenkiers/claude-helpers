@@ -477,13 +477,32 @@ def reusers(doc: Dict[str, Any], ruling_id: str) -> List[Dict[str, Any]]:
     repo = str(doc["repo"])
     epic_number = int(doc.get("epic") or 0)
     # The group's members (its split parts and nested parts included, see `group_doc`), plus, for an epic, every
-    # issue the epic requires, finished ones too.
+    # issue the epic requires, finished ones too. Finished split parts are scanned at any depth: from each issue
+    # in the list, its split children are added (finished ones too) while they belong to this epic or to no live
+    # epic, so a done part of a required split parent is named.
     issues = [int(t["issue"]) for t in doc.get("tickets") or []]
     if not doc.get("split"):
         rows = tickets.load(repo)
         epic_row = next((r for r in rows if r.get("issue") == epic_number), None)
         if epic_row is not None:
             issues = list(tickets.requires_of(epic_row)) + issues
+        owners = groups(repo)
+        found = list(dict.fromkeys(int(n) for n in issues))
+        seen = set(found)
+        stack = list(found)
+        while stack:
+            n = stack.pop()
+            rec = split_record.read(repo, n)
+            if rec is None:
+                continue
+            for c in rec["children"]:
+                child = int(c["number"])
+                if child in seen or _owner_with(repo, child, owners) not in (epic_number, None):
+                    continue
+                seen.add(child)
+                found.append(child)
+                stack.append(child)
+        issues = found
     issues = list(dict.fromkeys(int(n) for n in issues))
 
     for issue in issues:
