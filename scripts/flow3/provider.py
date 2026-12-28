@@ -921,6 +921,102 @@ class GithubProvider(Provider):
                 out[n] = "closed"
         return out
 
+    def issue_closures(self, numbers: Sequence[int]) -> Dict[int, Optional[IssueClosure]]:
+        """One `gh api graphql` call for all numbers: the closer of each closed issue, from its last ClosedEvent.
+        None for an open issue; a number GitHub does not know as an issue is omitted; no call for no numbers.
+
+        A closer that is not a pull request or a commit, or a missing one, gives kind 'unknown'. Owner and name
+        go in as query variables. ProviderError when gh cannot run, the JSON is invalid, the repository is
+        missing, or a graphql error other than NOT_FOUND is reported.
+        """
+        nums = [n for n in dict.fromkeys(int(x) for x in numbers) if 1 <= n <= 2147483647]
+        if not nums:
+            return {}
+        owner, _, name = self.slug.partition("/")
+        fields = " ".join(
+            "i%d: issue(number: %d) { state timelineItems(itemTypes: [CLOSED_EVENT], last: 1) { nodes { "
+            "... on ClosedEvent { closer { __typename ... on PullRequest { number } ... on Commit { oid "
+            "associatedPullRequests(first: 1) { nodes { number } } } } } } } }" % (n, n) for n in nums)
+        query = "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { %s } }" % fields
+        proc = self._gh_raw(["api", "graphql", "-f", "query=" + query, "-f", "owner=" + owner,
+                             "-f", "name=" + name], _GH_STATES_TIMEOUT_SECS)  # -f: raw strings
+        stderr = proc.stderr.decode("utf-8", "replace").strip()[:300]
+        try:
+            doc = json.loads(proc.stdout.decode("utf-8", "replace"))
+        except ValueError:
+            raise ProviderError("gh api graphql returned something that is not JSON: %s" % stderr)
+        if not isinstance(doc, dict):
+            raise ProviderError("gh api graphql returned something that is not a JSON object: %s" % stderr)
+        repo = (doc.get("data") or {}).get("repository") if isinstance(doc.get("data"), dict) else None
+        if not isinstance(repo, dict):
+            raise ProviderError("gh api graphql failed (exit %d): %s" % (proc.returncode, stderr))
+        errors = doc.get("errors")
+        if isinstance(errors, list) and any(
+                not (isinstance(e, dict) and e.get("type") == "NOT_FOUND") for e in errors):
+            raise ProviderError("gh api graphql reported an error: %s" % stderr)
+        out: Dict[int, Optional[IssueClosure]] = {}
+        for n in nums:
+            node = repo.get("i%d" % n)
+            if not isinstance(node, dict):
+                continue
+            if str(node.get("state")).upper() == "OPEN":
+                out[n] = None
+            else:
+                out[n] = self._closure_from_node(n, node)
+        return out
+
+    @staticmethod
+    def _closure_from_node(n: int, node: Dict[str, Any]) -> IssueClosure:
+        """The closer of the last ClosedEvent in a graphql issue node; kind 'unknown' when it cannot be read."""
+        unknown = IssueClosure(issue=n, kind="unknown")
+        timeline = node.get("timelineItems")
+        nodes = timeline.get("nodes") if isinstance(timeline, dict) else None
+        if not isinstance(nodes, list) or not nodes:
+            return unknown
+        last = nodes[-1]
+        closer = last.get("closer") if isinstance(last, dict) else None
+        if not isinstance(closer, dict):
+            return unknown
+        kind = closer.get("__typename")
+        try:
+            if kind == "PullRequest" and type(closer.get("number")) is int:
+                return IssueClosure(issue=n, kind="pr", pr=closer["number"])
+            if kind == "Commit" and isinstance(closer.get("oid"), str):
+                assoc = closer.get("associatedPullRequests")
+                pr_nodes = assoc.get("nodes") if isinstance(assoc, dict) else None
+                via: Optional[int] = None
+                if isinstance(pr_nodes, list) and pr_nodes and isinstance(pr_nodes[0], dict) \
+                        and type(pr_nodes[0].get("number")) is int:
+                    via = pr_nodes[0]["number"]
+                return IssueClosure(issue=n, kind="commit", sha=closer["oid"].lower(), via_pr=via)
+        except ValueError:
+            pass
+        return unknown
+
+    def record_closure(self, closure: IssueClosure) -> bool:
+        """GitHub's timeline is the record of who closed an issue, so nothing is written here. Always False,
+        and no gh call is made."""
+        return False
+
+    def close_pr(self, number: int) -> CloseOutcome:
+        """Close a pull request with `gh pr close`. gh is believed to exit 0 for a pull request that is already
+        closed, so 'closed' means closed now, not necessarily closed by this call. When gh fails, the state is
+        re-read: 'closed' gives 'already_closed', 'merged' gives 'merged', and anything else, including a failed
+        re-check, re-raises the original error. The warning text gh prints is not parsed."""
+        try:
+            self._gh(["pr", "close", str(number)])
+            return "closed"
+        except ProviderError as exc:
+            try:
+                state = self.pr_state(number)
+            except ProviderError as recheck:
+                raise exc from recheck
+            if state == "closed":
+                return "already_closed"
+            if state == "merged":
+                return "merged"
+            raise exc
+
     def create_issue(self, title: str, body: str, depends_on: Sequence[int] = ()) -> int:
         text = body
         if depends_on:
