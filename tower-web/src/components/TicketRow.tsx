@@ -482,7 +482,10 @@ export function TicketRow(props: {
       />
       <HoldControl
         repo={entry.repo}
-        scope={covering?.scope ?? "ticket"}
+        scope={
+          covering?.scope ??
+          (entry.status === "ready_to_close" ? "epic" : "ticket")
+        }
         target={covering ? covering.target : entry.issue}
         held={covering}
       />
