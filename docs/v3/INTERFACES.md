@@ -900,16 +900,18 @@ Review routing, low stakes and the open list (#981, #1117, #1118):
   the finding's own file is kept whole there, and an entry that splits to nothing is kept as written.
 - **`filed[<finding id>]`** on a review round: `{"issue": n, "title", "key", "matched": false | true | "likely",
   "score"?: float, "alerted"?: true}`, or `{"error": str, "draft": path, ...}` when filing failed (the draft is kept and listed as
-  not filed). `matched: true` is an exact match on the follow-up key; `"likely"` is a likely title match against an
+  not filed). `matched: true` is an exact match on the follow-up key, or a match through a duplicate when `duplicates` is set; `"likely"` is a likely title match against an
   open issue (`followup_match.likely_match`, with its `score`). A match files nothing; a note that the
   problem came up again is added to the matched issue. Also `look_alikes` (`[{"issue", "title"}]`: close titles that are
   not the same problem), `timing` (`now`, `blocked` or `later`), `queue` and `queue_error` (what `queue_followup` said),
-  `intent` (`"file"` while a filing is under way, so a resume looks for the issue by its marker), and `pending` (the id
-  of its `data.signoff` item while it waits for a yes).
+  `intent` (`"file"` while a filing is under way, so a resume looks for the issue by its marker), `duplicates` (the card
+  this one duplicates, set only when the card had no exact match of its own), and `pending` (the id
+  of its `data.signoff` item while it waits for a yes). A `"likely"` match, or a record with `duplicates`, is queued only
+  when the record has `shown`, which only the sign-off list sets; otherwise `queue.state` is `unseen`.
 - **`data.signoff`** (`scripts/flow3/signoff.py`, its only writer): `{"items": [item]}`, the issues flow3 wants to file
   and has no yes for. An item has `id` (`f1`, ...), `key` (the follow-up key), `source` (`plan`, `review`, `settled` or
   `low_tracker`), `finding_ids`, `title`, `body`, `severity`, `files`, `own_change`, `why`, `recommended`, `look_alikes`,
-  `match`, `tracker_lines`, `status`, `choice`, `issue`, `queue`, `error` and `draft`; keys with no value may be absent. Choices are `now`, `blocked`,
+  `match`, `shown`, `duplicates`, `matched` (true or `"likely"`), `tracker_lines`, `status`, `choice`, `issue`, `queue`, `error` and `draft`; keys with no value may be absent. Choices are `now`, `blocked`,
   `later` and `leave` (`now` is not allowed when `own_change`; `low_tracker` allows only `later` and `leave`). Status goes
   `pending` -> `filing` -> `done`, or to `declined`, `failed` (still unanswered: retry or leave) or `dropped` (the
   finding was fixed). `choice` is saved, with status `filing`, before anything is filed. Merge and `abandon` are refused
