@@ -659,7 +659,7 @@ the UTC date of the finish, not your local date. Each column:
 - **Idle**: time the machine slept during a model call (each `call` event records `slept_ms`, beside `wall_ms`,
   `slot_wait_ms` and `api_retries`; sleep between events, such as during a check, is stamped on the next event as `slept_before_ms`), limit waits (a stop, a retry sleep inside the run, or a wait on the shared back-off before a call starts, counted once where they overlap; if that wait's event cannot be
   written, the call still waits and runs, and the wait goes uncounted), merge-contended
-  stops, and dead-driver gaps. A dead driver is idle even when the flow is later closed with `merged-elsewhere`.
+  stops, and dead-driver gaps. A dead driver is idle even when the flow is later closed with `merged-elsewhere` or as superseded.
   A limit sleep counts as idle only while no other call of the flow was running.
 - **Asleep** minutes (`asleep_min`): how long the machine slept while the flow was running. It is taken out of Active and
   counted in Idle. Runs from before this was recorded show 0, whether or not they slept.
@@ -667,11 +667,14 @@ the UTC date of the finish, not your local date. Each column:
   their own.
 - **Tries**: attempts, including abandoned ones.
 - **Light**: whether the flow took the light path (a small round-0 diff). **r0**: the round-0 review size. The medians line
-  covers all finished tickets; below it, one line each for light and non-light tickets gives median spend, plan spend,
-  active hours and changed lines, skipping unknowns, with `n=` the tickets in that group (`--json` is unchanged).
+  covers finished tickets except superseded ones; below it, one line each for light and non-light tickets gives median
+  spend, plan spend, active hours and changed lines, skipping unknowns, with `n=` the tickets in that group (`--json` is
+  unchanged). A superseded ticket is still listed, its title is marked ` (superseded)`, and it still counts in the
+  finished-ticket total, but it is left out of the overall, light and non-light medians. When any were left out, the
+  overall line ends with `(N superseded left out)`.
 - **flow3**: `code_head`.
 
-`-` means not measured, never zero. A merged-elsewhere wait ends when the close command ran. The figures feed no routing
+`-` means not measured, never zero. A merged-elsewhere or superseded wait ends when the flow was closed. The figures feed no routing
 or budget.
 
 ## Keeping the Mac awake

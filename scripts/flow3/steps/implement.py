@@ -111,6 +111,30 @@ def _question(qid: str, text: str, context: str, risk: str, options: List[Tuple[
             "themes": ["tests"]}
 
 
+def _judge_question(qid: str, uid: str, row: Dict[str, Any], out: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    The card for a verdict only a human may rule on. Each field has its own short text from the judge, so none
+    is repeated; the judge's long reason stands in as context only when it gave no summary.
+    """
+    def said(key: str) -> str:
+        return " ".join(str(out.get(key) or "").split())
+
+    weakening = row["verdict"] == "test_wrong"
+    lead = "The edit to the spec tests would weaken them." if weakening else "The spec itself looks wrong."
+    risk = ("The tests would prove less than they do now." if weakening else
+            "The spec tests cannot pass as written, and changing them drops what they check now.")
+    change = "Only the spec test files are edited; what they checked before is no longer checked."
+    keep = "The test is untouched; the code is fixed to satisfy it as written, and the stage measures again."
+    return _question(
+        qid, "%s %s" % (lead, said("question") or "Should the test be changed?"),
+        "Unit %s is finished but its spec tests (%s) are red. %s" % (uid, ", ".join(row["files"]),
+                                                                    said("summary") or row["reason"]),
+        risk,
+        [("apply", "Change the test", ("%s %s" % (said("change_does"), change)).strip()),
+         ("keep", "Keep the test as it is", ("%s %s" % (said("keep_does"), keep)).strip())],
+        "apply" if out.get("recommend") == "apply" else "keep")
+
+
 def _edit_question(p: Dict[str, Any]) -> Dict[str, Any]:
     """The card for one reverted test edit: why the plan wanted it, what it did, what is lost, what each answer means."""
     f = p["file"]
@@ -986,16 +1010,8 @@ class _Stage:
             self._edit_tests(row)
             self._spend_round()
             return self._diagnose(unit)
-        risk =("The edit to the spec tests would weaken them: %s" % row["reason"] if verdict == "test_wrong" else
-                "The spec itself looks wrong, so the spec tests cannot pass as written: %s" % row["reason"])
         qid = "judge-%s" % _slug(uid) + ("" if d["rounds"] == 0 else "-%d" % (d["rounds"] + 1))
-        q = _question(
-            qid, risk + " Should the test be changed?",
-            "Unit %s is finished but the spec tests (%s) are red. The judge said: %s" % (uid, ", ".join(files), row["reason"]),
-            risk,
-            [("apply", "Change the test", "The test is edited as the judge describes; what it checked before is no longer checked."),
-             ("keep", "Keep the test as it is", "The test is untouched; the code is fixed to satisfy it as written, and the stage measures again.")],
-            "keep")
+        q = _judge_question(qid, uid, row, out)
         auto, cards = questions.resolve(ctx, STAGE, [q], repair=_local_repair([q]), propose=True)
         d["pending"] = {"kind": "judge", "unit": uid, "row": row, "qid": q["id"], "failure": failure}
         if cards:
