@@ -43,7 +43,7 @@
 //       /api/command {repo, kind: "set_priority", payload: {issue, priority}} via api.postCommand.
 //
 //   Filters live in data-testid="filters": "Epic" (value "" = all, else the epic), a "Minimum priority" slider, and the
-//     checkboxes "Needs me only", "Blocking others" and "Blocked". Cards are ordered by priority (higher number
+//     checkboxes "Needs me only", "Blocking" and "Blocked". Cards are ordered by priority (higher number
 //     first), ties oldest first by the flow's `created`, a ticket's `added`.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
