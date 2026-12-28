@@ -162,7 +162,10 @@ _SUMMARY_MARKER = "AGGREGATE SUMMARY"
 # starting ERROR is kept only when it looks like a test (a pytest id, a test file path or a unittest name).
 _UNITTEST_SUMMARY = re.compile(r"\((?:failures|errors|skipped|expected failures|unexpected successes)=\d+.*\)")
 _TEST_FILE = re.compile(r"(?:.*/)?(?:test_[^/]*\.py|[^/]*_test\.[^/]*|[^/]*\.test\.[^/]*|[^/]*\.spec\.[^/]*)")
-_UNITTEST_NAME = re.compile(r"\S.* \([A-Za-z_]\w*(?:\.\w+)+\)")
+_UNITTEST_NAME = re.compile(
+    r"(?:\S.* \([A-Za-z_]\w*(?:\.\w+)+\)"
+    r"|\w+ \([A-Za-z_]\w*(?:\.\w+)+\)(?: \[.*\])?(?: \((?:[^()]*=[^()]*|<subtest>)\))?"
+    r"|(?:setUpModule|tearDownModule) \(\w+(?:\.\w+)*\))")
 
 
 def _looks_like_test(name: str) -> bool:
@@ -183,7 +186,7 @@ def _failing_tests(output: str, strict: bool = False) -> List[str]:
             match = pattern.match(line)
             if match:
                 name = _TIMING.sub("", match.group(1))[:200]
-                if strict and (_UNITTEST_SUMMARY.fullmatch(name) or (
+                if strict and (not name.strip() or _UNITTEST_SUMMARY.fullmatch(name) or (
                         line.lstrip().startswith("ERROR") and not _looks_like_test(name))):
                     break
                 if name not in names:

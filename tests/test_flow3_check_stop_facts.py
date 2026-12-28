@@ -37,10 +37,14 @@ h.test_result("failing tests: a FAILED line past the first 8000 characters of th
               repr(heal.failing_tests(log_run("late", LATE))))
 
 MIXED = "\n".join(["FAILED (failures=1)", "FAIL: test_x (m.T)", "ERROR: Could not open /path/to/file",
-                   "ERROR tests/test_a.py::test_one - boom", "ERROR tests/test_a.py", "ERROR: test_y (m.T)"]) + "\n"
+                   "ERROR tests/test_a.py::test_one - boom", "ERROR tests/test_a.py", "ERROR: test_y (m.T)",
+                   "ERROR: test_z (m.T) (i=1)", "ERROR: test_w (m.T) [msg] (i=1)", "ERROR: setUpModule (test_foo)",
+                   "ERROR [12ms]", "ERROR: (0.5s)"]) + "\n"
 h.test_result("failing tests: unittest's summary and a non-test ERROR line are dropped; test lines are kept",
               heal.failing_tests(log_run("mixed", MIXED)) == ["test_x (m.T)", "tests/test_a.py::test_one - boom",
-                                                              "tests/test_a.py", "test_y (m.T)"],
+                                                              "tests/test_a.py", "test_y (m.T)",
+                                                              "test_z (m.T) (i=1)", "test_w (m.T) [msg] (i=1)",
+                                                              "setUpModule (test_foo)"],
               repr(heal.failing_tests(log_run("mixed", MIXED))))
 
 NAMES = ["tests/test_a.py::test_one", "tests/test_b.py::test_two"]
