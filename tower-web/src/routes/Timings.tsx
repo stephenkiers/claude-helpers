@@ -4,7 +4,8 @@ import { type ReadStatus, readStatus, slowRepos } from "../slowReads";
 import type { RepoTimings } from "../types";
 
 const NONE_SLOW = "No slow reads right now.";
-const ALL_STOPPED = "No orchestrator is running, so nothing is being measured.";
+const ALL_STOPPED =
+  "No orchestrator is running, so nothing is being measured.";
 const SOME_UNMEASURED = "Some repos have not been measured yet.";
 
 function statusLine(
@@ -71,7 +72,9 @@ export function Timings() {
           </section>
         );
       })}
-      {slow.length === 0 && <p>{summarySentence(rows.map((r) => r.status))}</p>}
+      {slow.length === 0 && (
+        <p>{summarySentence(rows.map((r) => r.status))}</p>
+      )}
       <ul className="space-y-1 text-sm">
         {rows.map(({ repo, row, status }) => (
           <li key={repo}>{statusLine(repo, status, row)}</li>
