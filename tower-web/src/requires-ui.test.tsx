@@ -270,7 +270,8 @@ function expectEntry(
   n: number,
   title: string,
   stage: string,
-  hasFlow: boolean,
+  /** Tower holds the ticket (it has a flow or a stage), so the link stays in the app. */
+  inTower: boolean,
 ) {
   const entry = screen.getByTestId(testid);
   for (const text of [`#${n}`, title, stage])
@@ -278,8 +279,7 @@ function expectEntry(
   const anchor = entry.closest("a") ?? entry.querySelector("a");
   expect(anchor).not.toBeNull();
   const href = anchor?.getAttribute("href") ?? "";
-  if (hasFlow) expect(href).toMatch(/^\/flow\/owner\.alpha\/.+/);
-  else expect(href).toBe(`${ISSUES}/${n}`);
+  expect(href).toBe(inTower ? `/ticket/owner.alpha/${n}` : `${ISSUES}/${n}`);
 }
 
 test("the drawer lists Requires, Required by and Related with links", async () => {
@@ -292,7 +292,7 @@ test("the drawer lists Requires, Required by and Related with links", async () =
       required_by: [60, 61],
       required_by_links: [link(60, "plan", true), link(61, "queued")],
       related: [70, 71],
-      related_links: [link(70, "ship", true), link(71, "queued")],
+      related_links: [link(70, "ship", true), link(71, "")],
     }),
   );
 
@@ -303,11 +303,11 @@ test("the drawer lists Requires, Required by and Related with links", async () =
   expect(screen.getByTestId("links-related")).toHaveTextContent("Related");
 
   expectEntry("link-requires-40", 40, "Met dep", "done", true);
-  expectEntry("link-requires-41", 41, "Open dep", "queued", false);
+  expectEntry("link-requires-41", 41, "Open dep", "queued", true);
   expectEntry("link-required-by-60", 60, "Linked 60", "plan", true);
-  expectEntry("link-required-by-61", 61, "Linked 61", "queued", false);
+  expectEntry("link-required-by-61", 61, "Linked 61", "queued", true);
   expectEntry("link-related-70", 70, "Linked 70", "ship", true);
-  expectEntry("link-related-71", 71, "Linked 71", "queued", false);
+  expectEntry("link-related-71", 71, "Linked 71", "", false);
 
   expect(screen.getByTestId("link-requires-40")).toHaveClass("line-through");
   expect(screen.getByTestId("link-requires-41")).not.toHaveClass(
