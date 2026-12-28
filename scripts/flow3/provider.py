@@ -670,12 +670,17 @@ class LocalProvider(Provider):
         return done.returncode == 0
 
     def close_pr(self, number: int) -> CloseOutcome:
-        rec = self._read_pr(number)
-        if rec["state"] == "open" and self._landed(str(rec["branch"]), str(rec["base"])):
-            self._mark_merged(rec)
+        """Close a PR unless it is already merged or closed.
+
+        pr_state runs first so a landed branch counts as merged (and is marked so). The re-read under the
+        'prs' lock, which _mark_merged also takes, keeps a concurrent merge from being overwritten.
+        """
+        state = self.pr_state(number)
+        if state == "merged":
             return "merged"
+        if state == "closed":
+            return "already_closed"
         with self._lock("prs"):
-            # re-read under the lock: a concurrent merge may have recorded 'merged' since the check above
             rec = self._read_pr(number)
             if rec["state"] == "merged":
                 return "merged"
