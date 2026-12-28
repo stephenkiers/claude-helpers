@@ -269,8 +269,8 @@ def close_issue_after_reopen():
 
 case("T6 merge_pr records itself as closer of every issue", merge_closes)
 case("T7 a branch landed outside merge_pr is recorded as closer", landed_closes)
-case("T8 merge_pr recovers from a failed closer write", lambda: recovery(False))
-case("T8 pr_state recovers from a failed closer write", lambda: recovery(True))
+case("T8a merge_pr recovers from a failed closer write", lambda: recovery(False))
+case("T8b pr_state recovers from a failed closer write", lambda: recovery(True))
 case("T9 the first closer is kept until the issue is reopened", first_closer_kept)
 case("T10 local close_pr outcomes", close_prs)
 case("T15 recording a merge waits for the prs lock", merge_waits_for_lock)
