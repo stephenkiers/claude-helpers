@@ -38,7 +38,7 @@ from scripts.flow3.state import FlowDir
 from scripts.workflow import check_queue
 
 from . import (addplan, colors, commands, disk, heals, issue_links, lineup, needs, orchestrator, precedents, reader, refs,
-               tickets, timeline, timings)
+               splitstart, tickets, timeline, timings)
 from .paths import repo_dir, tower_home
 from .store import LockBusy, atomic_write_json, locked, read_json
 from .supervisor import SupervisorError
@@ -148,6 +148,28 @@ def _mark_held_tickets(repo: str, rows: List[Dict[str, Any]], flows: List[Dict[s
         if row.get("kind") == "epic":
             held += [h for h in holds if h.get("scope") == "epic" and h.get("target") == issue and h not in held]
         row["held_by"] = held
+
+
+def _attach_split_cards(repo: str, raw_rows: List[Dict[str, Any]], flows: List[Dict[str, Any]],
+                        out_rows: List[Dict[str, Any]]) -> None:
+    """Set ``split`` on each flow row whose ``split_into`` is non-empty: its split card, or None.
+
+    The card is built from the raw ticket rows and the flows; the saved issue states are read once per repo.
+    A failure on one row logs one warning and leaves that row's card None.
+    """
+    states: Optional[Dict[int, str]] = None
+    for row in out_rows:
+        if not row.get("split_into"):
+            continue
+        issue = row.get("issue")
+        try:
+            if states is None:
+                states = orchestrator.saved_issue_states(repo)
+            card = splitstart.card(repo, issue, raw_rows, flows, states)
+            row["split"] = card if card is not None and card.get("flow") == row.get("name") else None
+        except Exception as exc:
+            log.warning("tower: split card for #%s in %s failed: %s", issue, repo, exc_line(exc))
+            row["split"] = None
 
 
 def _flow_running(repo: str, row: Mapping[str, Any]) -> bool:
@@ -435,8 +457,8 @@ class TowerApp:
             repo_t0 = timings.clock()
             try:  # one repo's bad state must not take the whole board down
                 snap = reader.snapshot(repo)
-                rows = _with_links(repo, [t for t in tickets.load(repo) if isinstance(t, dict)],
-                                   snap.get("flows") or [])
+                raw_rows = [t for t in tickets.load(repo) if isinstance(t, dict)]
+                rows = _with_links(repo, raw_rows, snap.get("flows") or [])
                 by_issue = {t.get("issue"): t for t in rows}
                 epics = tickets.epic_labels(rows)
                 out_rows = []
@@ -450,6 +472,7 @@ class TowerApp:
                     row["in_state_secs"] = round(timeline.in_state_secs(repo, row, now), 1)
                     row["stale"] = bool(timeline.is_stale(row, now, None))
                     out_rows.append(row)
+                _attach_split_cards(repo, raw_rows, snap.get("flows") or [], out_rows)
                 _mark_held_tickets(repo, rows, out_rows, snap.get("holds") or [])
             except Exception as exc:
                 log.warning("tower: snapshot of %s failed: %s", repo, exc_line(exc))
