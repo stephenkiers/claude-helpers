@@ -828,8 +828,13 @@ models: {}                   # overrides for the table in section 7
   scripts, lockfile type, an existing `.claude/project.yaml` or `repo-cache.json`, an existing
   merge script) and asking about the rest once.
 - `check.tests` lets the driver run a flow's own spec tests alone and know by exit code whether they
-  are red. `doctor` notes when the key is missing and, under `doctor --checks`, runs the command once with `{files}`
+  are red. `doctor` warns `WARN tests: check.tests is not set` when the key is missing. It warns a second
+  time, `WARN tests: check.fast ... does not look like it runs tests`, only when `check.tests` is unset and `check.fast` does not look like it runs tests.
+  Under `doctor --checks`, it runs the command once with `{files}`
   blank (a missing program shows as exit 127); without `--checks` it prints a skip note, not a warning.
+- `check.collect` is optional and takes `{files}`, which is filled with one absolute, shell-quoted path per
+  run (one run per file). Exit 0 means the file is collected; the driver does not call it until the
+  follow-up slice of #648.
 - `check.tests` is one command, or a mapping from a file pattern to a command for a repo with tests
   in more than one language. The first pattern that matches a spec test file gives its command.
   `{files}` becomes the file paths and `{names}` the files' names without the extension, for a

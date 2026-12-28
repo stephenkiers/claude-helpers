@@ -420,7 +420,7 @@ h.test_result("doctor --checks fails on a timed-out check", not rep.ok and any("
 nt, _ = make_repo("notests", {"ok.txt": "yes\n"})
 write_cfg(nt, "true")
 rep = repoconfig.doctor(nt)
-h.test_result("doctor notes that check.tests is missing", rep.ok and any(x.startswith("note check.tests is not set") for x in rep.lines),
+h.test_result("doctor warns that check.tests is missing", rep.ok and any(x.startswith("WARN tests: check.tests is not set") for x in rep.lines),
               "\n".join(rep.lines))
 
 
