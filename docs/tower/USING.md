@@ -103,8 +103,7 @@ python3 -m scripts.tower add 42 --repo alpha --title "Fix the parser" --priority
 `--priority` is a whole number 0-100 (default 30); higher runs first. `urgent`, `high`, `normal` and `low`
 are accepted in any case as 100, 65, 30 and 10; only numbers are stored, and rows or queued commands
 written with the old words are still read. Re-adding a ticket without a priority keeps its stored number
-(an adopted `/flow3 run` row, a ticket pulled in by a plan). The web **Add ticket** form sends no priority
-until you pick one, so the same rule applies there. A change of priority takes effect at the next step
+(an adopted `/flow3 run` row, a ticket pulled in by a plan). A change of priority takes effect at the next step
 Tower starts for the ticket; a flow3 driver already running keeps the value it was launched with, except that
 its waiting checks and model calls re-read the priority every 5 s and reorder (#1131). From a
 terminal, `python3 -m scripts.flow3 priority <issue> <n>` sets the number without starting anything.
@@ -112,6 +111,8 @@ The command is queued in
 `$TOWER_HOME/alpha/commands/`; the running orchestrator picks it up on its next tick.
 `python3 -m scripts.tower status` lists each repo's tickets (from `$FLOW3_HOME/<repo>/tickets.json`) and pending commands.
 `python3 -m scripts.tower --help` (or `<subcommand> --help`) prints the options.
+
+The web app has no form for this. Ask Claude to add the ticket to Tower, and it runs the command above.
 
 ### Open requirements and GitHub links
 
@@ -125,8 +126,7 @@ Adding a ticket looks for what it needs, using the checkout recorded for the rep
 
 Each open requirement Tower does not hold is listed with its title, and so are its own requirements,
 all the way down. `tower add` asks once for the whole list; `y` or `yes` accepts, anything else (or no
-input) declines, and `--yes` accepts without asking. The Board's **Add ticket** form shows the same list
-with **Confirm** and **Add without them**. Nothing is imported without one of these.
+input) declines, and `--yes` accepts without asking. Nothing is imported without one of these.
 
 - **Accept:** the listed tickets are queued (at priority 30, requirements first; one already stored keeps its number) and the imported
   links are recorded in `requires`, with `requires_source` (`github-link` or `body`).
@@ -162,7 +162,7 @@ The whole plan is printed once (the epic, each sub-issue with its title, the lin
 their source, closed ones marked as met, running flows with their stage) and asked about once. `y`,
 `yes` or `--yes` queues everything; anything else queues nothing. A sub-issue with a running flow is
 adopted and the flow is left alone. An epic whose own issue has a running flow is refused. Without an
-issue provider, `--epic` needs `--requires`. The web **Add ticket** form does not add epics.
+issue provider, `--epic` needs `--requires`.
 
 Running it again, or on a ticket Tower already holds, marks that ticket an epic and adds the newly
 found requirements; none are removed.
@@ -175,7 +175,7 @@ it does not stop `--yes`. For each listed sub-issue, the plan prints one
 has already launched is pointed to `tower hold` instead, because its requirements can no longer change.
 
 When every requirement is met the epic becomes `ready_to_close` (and goes back to `queued` if one
-stops being met). Its Board card shows **ready to close** and a **Close** button, which sends the
+stops being met). Its Board card, in the merge gate column, shows **Close epic** and a close button, which sends the
 `close_epic` command: the orchestrator runs `gh issue close` and marks the epic done. Tower never
 closes an issue on its own; an epic whose issue is closed elsewhere is marked done. In a dry run,
 Close closes nothing, and a failed close leaves the epic ready.
@@ -283,6 +283,8 @@ omits them, so every reader must treat them as optional.
   ticket. Epic membership counts for neither. Both still pass on priority. When a ticket is displayed,
   `blocked` takes precedence over the other flags; the server keeps reporting `needs_you` and `held` as
   they are.
+- `blocks`: the numbers of the unfinished tickets that wait on this one, in order, never epics. `blocking`
+  is true exactly when this list is not empty.
 - `priority_reason`: `{own, effective, inherited_from}`. `own` is the stored number, `effective` is the
   launch priority after inheritance, and `inherited_from` lists only the unfinished tickets (epics included),
   direct or through a chain, whose own priority raised this ticket's effective priority. Ties are all
@@ -377,9 +379,10 @@ and reused answers that you did not overrule.
   counted in the search totals. The page says *Nothing is waiting on you.* only when this list is empty too.
 
 Which tickets need a human is decided by the ticket row's `needs_you` (see "Ticket row fields" above). The
-Board's Needs action column, notifications, the tab count and the Needs you page all use it, so a launch-failed
-ticket, a ready-to-close epic and a held ticket that still waits on an answer count everywhere the same way. A
-hidden repo never notifies, and its tickets are not counted in the tab count.
+Board's markers and its "N need you" line, notifications, the tab count and the Needs you page all use it, so a
+launch-failed ticket, a ready-to-close epic and a held ticket that still waits on an answer count everywhere the
+same way, with one exception: the Board's line leaves out blocked tickets. A hidden repo never notifies, and its
+tickets are not counted in the tab count; only its chip in the repo picker shows how many need you.
 
 - **Panel consensus.** With `questions.consensus: apply` and `questions.panel_stances: true`, a question is
   answered by the panel when every live stance view favours one option, Contrarian Carl is included, the
@@ -504,9 +507,9 @@ Disk sizes are measured only when Disk is opened. Running and Timings use the sn
   goes ahead of older normal ones). Inside a class, moved checks come first, then the rest by score,
   highest first (#1131): the ticket's priority, plus the boosts its last answered card carried, plus 35
   points for every 120 s waited; a check with no ticket counts as 30 plus its wait. Each row gives the
-  position, the flow it belongs to (`#issue title`, linking to the flow page) or else the check label and
+  position, the flow it belongs to (`#issue title`, linking to its page) or else the check label and
   worktree folder, how long it has waited or run, and for a waiting check `score N`, its score now. The
-  position and `behind` text count only checks of the same repo's queue. The flow drawer shows one line when its flow has a check queued: `Tests: running for 3m 0s`
+  position and `behind` text count only checks of the same repo's queue. The ticket page's Overview tab shows one line when its flow has a check queued: `Tests: running for 3m 0s`
   or `Tests: waiting, 2nd in line (behind #670)`. It reads `GET /api/check-queue` every 5 seconds,
   which calls `check_queue.status` (the queue's own reader and ordering) and matches a ticket to a flow
   when the ticket's worktree and the flow's recorded worktree are the same path after `realpath`.
@@ -589,7 +592,8 @@ Disk sizes are measured only when Disk is opened. Running and Timings use the sn
   heard instead ("This is what I heard: ..."). Merge gates offer
   merge, send back and stop; a conflicting one offers update from main instead of merge. The repo chips at
   the top hide a repo's items: a hidden repo is never shown, counted or notified, whatever its priority, stops
-  and orchestrator notice included. Monitor's Timings and its slow-read badge are the exception: they cover every repo, hidden ones included, because they describe the machine. Each tab has a search box to find a ticket by number, text or state.
+  and orchestrator notice included. Only its own chip in the repo picker shows a count: how many of its tickets
+  need you. Monitor's Timings and its slow-read badge are the exception: they cover every repo, hidden ones included, because they describe the machine. Each tab has a search box to find a ticket by number, text or state.
 - **Finished.** An entry whose issue is closed (from the saved issue states above), or a stop of class
   `merge` whose reason says the pull request is already merged, is finished work: it is not a row in Needs
   you and is not counted, but is listed in a collapsed **Finished** group under the list with the reason. An
@@ -659,14 +663,51 @@ Disk sizes are measured only when Disk is opened. Running and Timings use the sn
   card as the page showed it (a snapshot over 64 KiB keeps only its size). It goes through
   `POST /api/card-feedback` with the usual token and is never sent anywhere else. List the notes with
   `python3 -m scripts.tower feedback`.
-- **Board.** One column per stage (queued, worktree, plan, spec tests, implement, review, fix, ship,
-  merge gate, done, stopped), one card per ticket, with the time in its current state counting
-  live. Change a ticket's priority from its card (presets urgent 100, high 65, normal 30, low 10; any other number shows as is); the priority filter picks a band (100 urgent, 65-99 high, 30-64 normal, 0-29 low); open a card to see its timeline of state changes.
+- **Board.** One card per ticket, in the column where the ticket is now. The columns, in order, are
+  Not started, Error, worktree, plan, spec tests, implement, review, fix, ship, merge gate, merge and done.
+  A ticket with several runs has one card, for its newest unfinished run, so a rerun of a finished ticket
+  sits in the stage the rerun has reached. A run in a stage the Board does not know sits in worktree.
+  - **Not started** holds tickets that have no run yet. Click its heading to fold it; the browser remembers
+    that. While it is folded, a filter that matches a ticket in it opens it for as long as the filter is on.
+  - **Error** holds only tickets whose launch failed with no live run, and tickets flow3 judged not to be for
+    it. Any other stopped run stays in the column of the stage where it stopped, with the Problem marker, so
+    you can see how far it got.
+  - **Epics** are not shown while their tickets are being worked on. An epic that is ready to close sits in
+    merge gate with a **Close epic** marker and its close button.
+  - **done** holds finished tickets, including those finished without ever having a run. Those over a day old are left
+    out and counted ("N older done"); they appear while searching.
+
+  A card shows at most one **marker**, which says what the ticket waits for:
+
+  | Marker | Meaning |
+  | --- | --- |
+  | ⊘ Blocked | An unmet requirement holds it back. With one blocker, the marker links to it; with several, click it for the list. |
+  | ! Problem | The run stopped, or the launch failed. |
+  | ? Decide | A question waits for your answer. |
+  | ⇄ Merge, or Close epic | It waits at the merge gate, or the epic can be closed. |
+  | i Review | There is something for you to read. |
+  | ☐ Your turn | The ticket has steps only a person can do. |
+
+  Blocked wins over every other marker. Beside the marker, grey **tags** add facts that ask nothing of you:
+  `Blocks N`, the epic (a link), a hold, a shutdown wait, "Not restarted" with the reason, "not for flow3", and a
+  stop that needs nothing from you ("Stopped, already finished" or "Stopped, waiting on #N").
+
+  Cards are in the order Tower would launch them: highest effective priority first (the number after
+  inheritance), then oldest first. Click a card to open its ticket page, where you also change its priority.
+  The line **N need you** counts the tickets of all shown repos that need you, whatever the filters say. It leaves
+  out blocked tickets, because their blocker comes first.
+
+  **Filters:** search, **Epic**, **Minimum priority** (a slider and a number box, compared with the effective
+  priority), and the checkboxes **Needs me only**, **Blocking** and **Blocked**. A ticket must pass all of them.
+  They are kept in the page's address, so a reload, a bookmark or the way back from a ticket keeps them.
+  **Clear filters** removes them all. When nothing matches, the Board names the filters that are on.
+
+  To add a ticket, ask Claude to add it to Tower (see "Add a ticket").
   A link reading `Queue: N running, M waiting` opens Lineup. Pause a repo from its chip: it stops new launches only. Running flows and their self-heals carry on, and
   unpausing the repo lifts it.
   **Hold** is different. It parks running flows at their next step, blocks launches and heals of the tickets
   it covers, and lasts until released. Hold a ticket, an epic's members, or the whole repo from its control
-  (the Board card's and epic's Hold button, the repo chip's Hold all flows button, or the ticket row). The
+  (the Hold button on a Board card or ticket page, the repo chip's Hold all flows button, or the ticket row). The
   control asks first, lists the tickets it covers, and shows Held with a Release button while a hold is on.
   Terminal equivalents:
 
@@ -689,31 +730,55 @@ Disk sizes are measured only when Disk is opened. Running and Timings use the sn
   it shows in Needs you and raises an alert. A whole-repo hold also covers queued tickets that have no flow yet.
   Pause and hold stay separate: resuming a paused repo does not lift a hold, and releasing a hold does not
   unpause a repo. Search a ticket by number or text; old done tickets appear while searching.
-  A card with an unmet requirement has a red **B** in its corner; hover or focus it to list every
-  requirement with number, title and stage. Met ones are struck through, and an unmet one Tower does not
-  hold says "not queued". An epic whose requirements are all met says **ready to close**.
 
 **Search syntax (Needs you and Board):**
 - `#12` or `12` matches issue numbers by prefix (`#123` matches, `#112` does not); digits never match titles.
-- `status:`, `stage:`, `repo:`, `epic:` and `kind:` match inside that one field (substring, case-insensitive). The Board's "Needs action" column is found with `status:`, not by its label.
+- `status:`, `stage:`, `repo:`, `epic:` and `kind:` match inside that one field (substring, case-insensitive).
+  On the Board, `stage:` matches the column: `stage:not_started` (or the older `stage:queued`) finds Not started,
+  and `stage:error` finds Error.
   Needs you `status:` values are `waiting_human` (questions), `merge_gate`, and `stopped` (stops). Board has no `kind` field.
 - `requires:N` finds tickets that require #N; `required-by:N` finds tickets that #N requires. The number
   is exact (`#N` also works). Board only.
-- Priority is not searched (`priority:` has no field); filter the Board by band instead.
+- Priority is not searched (`priority:` has no field); use the Board's **Minimum priority** slider instead.
 - Other words match title, stage, repo and epic; Needs you also searches kind, status, and reason.
   Matching is case-insensitive and treats `_` as a space (`merge gate` matches `merge_gate`).
 - Every word must match (AND). A space works for `_`.
-- Search never shows a hidden repo. The status line shows how many items match and how many urgent items are hidden.
-- Search does not persist.
-- **Flow detail.** Opening a Board card shows a side drawer (also a page at
-  `/flow/<repo>/<flow>`, which survives a reload): header (priority, stage and status, time in
-  state, total time, cost), **Requires**, **Required by** and **Related** lists (number, title and stage,
-  linking to the linked ticket's flow page, else its GitHub issue; met requirements are struck through;
-  an empty list is not shown), a per-stage strip with duration, cost and review rounds, the journal
-  newest first, open and answered questions, checks with a viewable log and the check-queue wait,
-  heals and stops (with the resume command), model calls grouped by stage (collapsed), and the
-  worktree, branch, PR and head commit with copy buttons. Times read relative; hover for the
-  exact time. It reads `GET /api/flow?repo=&flow=` and `GET /api/flow-log?repo=&flow=&name=`,
+- Search never shows a hidden repo. The status line shows how many items match, and on Needs you how many urgent items are hidden.
+- The Board keeps its search and filters in the page's address. The Needs you search does not persist.
+
+**Words Tower uses:**
+- **Ticket**: one GitHub issue Tower holds. It has one Board card and one page.
+- **Flow**: one flow3 run of a ticket. A ticket can have several.
+- **Stage**: how far a run has got (plan, implement, review and so on).
+- **State**: where the ticket is in its life: not started, running, done, or ready to close (epics).
+- **Needs you**: the ticket waits for something only a person can do.
+- **Not started**: Tower holds the ticket and no run has begun.
+- **Blocked**: one of its requirements is not met yet.
+- **Blocking**: another unfinished ticket waits on it, and it is not itself blocked.
+- **Held**: a person placed a hold on the ticket, its epic or its repo.
+- **Error**: the Board column for failed launches and tickets that are not for flow3.
+
+- **Ticket page.** Clicking a Board card opens `/ticket/<repo>/<issue>`. Every ticket Tower holds has one,
+  with or without a run. The header is the same on every tab: the title with a link to the GitHub issue, the
+  priority and its control, the state and stage, the cost over all runs, what it requires, what it is blocking,
+  its epics, and the hold control. Links to other tickets open their pages, or GitHub when Tower does not hold them.
+  - **Needs you** has the same cards and buttons as the Needs you page, and the number of open ones in its
+    label. When the ticket's repo is hidden, the tab says so instead of showing cards, and offers
+    **Show this repo**.
+  - **Overview** starts with **This run**: stage and status, time in state, total time, cost, and the queued-check
+    line. Below it are the **Requires** (**Members** for an epic), **Required by** and **Related** lists (met
+    requirements are struck through; an empty list is not shown), then a strip of the stages with duration,
+    cost and review rounds, questions, checks with a viewable log and the check-queue wait, heals and stops
+    (with the resume command), model calls grouped by stage (collapsed), and the worktree, branch, PR and head
+    commit with copy buttons.
+  - **Journal** has the run's timeline of state changes and its journal, newest first.
+
+  The page opens on Needs you when something is open there, else on Overview; the tab is kept in the address
+  (`?tab=needs`, `overview` or `journal`). When a ticket has more than one run, **Run** picks which one the
+  page shows (`?flow=<name>`). An old `/flow/<repo>/<flow>` address goes to the ticket's page with that run
+  picked; a flow Tower cannot match to a ticket keeps a plain page of its own. Clicking a notification opens the
+  ticket's Needs you tab. Times read relative; hover for the
+  exact time. The page reads `GET /api/flow?repo=&flow=` and `GET /api/flow-log?repo=&flow=&name=`,
   both read-only: neither creates anything under `FLOW3_HOME`, and a log is served only from that
   flow's own `checks/` directory (last 256 KB; any other name is refused). Limits: events carry
   no check duration, so it is estimated from the previous event and shown with a `~`; the issue

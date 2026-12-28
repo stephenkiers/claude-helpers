@@ -153,7 +153,7 @@ export function useCheckLimits() {
   });
 }
 
-/** One shared query: the panel and every open flow drawer read the same cached answer. */
+/** One shared query: the panel and every open ticket page read the same cached answer. */
 export function useCheckQueue(): UseQueryResult<LineupTicket[]> {
   return useQuery({
     queryKey: qk.checkQueue,
