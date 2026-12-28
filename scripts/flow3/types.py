@@ -223,13 +223,13 @@ class CheckRun:
 
     ok: bool
     command: str
-    mode: str  # "fast" | "full" | "pre_merge" | "post_merge" | "install"
     exit_code: int
     timed_out: bool
-    duration_secs: float
-    tree: str  # git tree id the run was made against ("" when it could not be read)
     output_path: str  # full output on disk
     trimmed: str  # the part worth showing a fixer or a human
+    mode: str = ""  # "fast" | "full" | "pre_merge" | "post_merge" | "install"
+    duration_secs: float = 0.0
+    tree: str = ""  # git tree id the run was made against ("" when it could not be read)
     reused: bool = False  # True when a recorded result for this tree was reused (which may be a failure); readers wanting a passed result should check `reused and ok`
     queue_wait_secs: float = 0.0  # time spent waiting in the check queue before the command started; not in duration_secs
     lane: str = "main"  # the check-queue lane it waited in: "main" or "short" (check_shape.lane_for)
