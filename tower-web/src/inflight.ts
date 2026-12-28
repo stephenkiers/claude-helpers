@@ -94,18 +94,6 @@ function stateOf(
   return time - done < SETTLE_MS ? "done, updating" : null;
 }
 
-export function insertAtRank(
-  order: string[],
-  key: string,
-  serverKeys: string[],
-): string[] {
-  const rest = order.filter((k) => k !== key);
-  const before = serverKeys.slice(0, serverKeys.indexOf(key)).reverse();
-  const anchor = before.find((k) => rest.includes(k));
-  const at = anchor === undefined ? 0 : rest.indexOf(anchor) + 1;
-  return [...rest.slice(0, at), key, ...rest.slice(at)];
-}
-
 /** `repo#issue` of every ticket whose row is out of the list while its command runs. */
 export function useInFlight(
   snapshot: Snapshot,
