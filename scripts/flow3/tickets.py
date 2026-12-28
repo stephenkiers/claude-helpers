@@ -40,7 +40,7 @@ import logging
 import os
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Literal, NewType, Optional, TypedDict, get_args
+from typing import Any, Callable, Iterable, Iterator, Literal, NewType, Optional, Sequence, TypedDict, get_args
 
 from scripts.flow3.split_status import finished_split
 from scripts.workflow.fsutil import atomic_write_text
@@ -62,6 +62,14 @@ class RequirementStatus(TypedDict):
     issue: int
     met: bool
     why: Literal["merged", "closed", "stopped", "open", "unknown", "split"]
+
+
+class SplitPartInput(TypedDict):
+    """One open part of a split, as convert_split queues it: its issue, title and requirements."""
+
+    issue: int
+    title: str
+    requires: list[int]
 
 
 PRIORITY_MIN = 0
@@ -674,6 +682,120 @@ def add(
                   requires=requires, related=related, kind=kind, now=now, requires_source=requires_source)
 
 
+def _index_of(rows: list[Ticket], issue: int) -> Optional[int]:
+    return next((i for i, r in enumerate(rows) if r["issue"] == issue), None)
+
+
+def _graph_has_cycle(rows: list[Ticket]) -> bool:
+    """True when the ``requires`` graph over the rows that are not removed has a cycle. Pure."""
+    graph = {r["issue"]: _int_list(r.get("requires")) for r in rows if r.get("state") != "removed"}
+    finished: set[int] = set()
+    for start in graph:
+        if start in finished:
+            continue
+        on_path = {start}
+        stack: list[tuple[int, Iterator[int]]] = [(start, iter(graph[start]))]
+        while stack:
+            node, children_iter = stack[-1]
+            nxt = next(children_iter, None)
+            if nxt is None:
+                stack.pop()
+                on_path.discard(node)
+                finished.add(node)
+            elif nxt in on_path:
+                return True
+            elif nxt not in finished and nxt in graph:
+                on_path.add(nxt)
+                stack.append((nxt, iter(graph[nxt])))
+    return False
+
+
+def convert_split(
+    repo: str,
+    parent: int,
+    title: str,
+    parts: Sequence[SplitPartInput],
+    *,
+    children: Iterable[int],
+    now: Optional[str] = None,
+) -> Ticket:
+    """Convert a finished split into an epic and queue its open parts, in one locked write. Returns the parent row.
+
+    ``parts`` are the open parts to queue (each with its requirements). ``children`` are the numbers of
+    every part, closed ones included; all of them go into the parent's requires. A part with no row, a
+    removed row, or a non-Tower row whose flow is gone (stale) gets a fresh queued Tower row (a stale row
+    keeps its priority); a done row is left alone; any other live row has its requires unioned in and keeps
+    its state and source. The parent becomes a Tower epic: a parent already an epic in ``queued`` or
+    ``ready_to_close`` keeps its state, any other becomes ``queued`` with the launch fields cleared; a
+    missing or removed parent row gets a fresh one. Nothing is written when the parent is done, its
+    ``issue_flow_status`` is not ``split``, or the final graph has a cycle.
+
+    Raises ValueError for those cases; RegistryCorrupt, RegistryBusy and OSError as ``ensure`` does.
+    """
+    kids = list(dict.fromkeys(int(c) for c in children))
+    stamp = now if now is not None else _now_iso()
+    with _locked(repo, _mutator_retries()):
+        rows = _load_strict(repo)
+        before = json.dumps(rows, sort_keys=True)
+        pidx = _index_of(rows, parent)
+        if pidx is not None and rows[pidx].get("state") == "done":
+            raise ValueError(f"issue {parent} is already done")
+        if issue_flow_status(repo, parent) != "split":
+            raise ValueError(f"issue {parent} was not split")
+
+        for part in parts:
+            num = int(part["issue"])
+            deps = list(dict.fromkeys(_int_list(part["requires"])))
+            idx = _index_of(rows, num)
+            row = rows[idx] if idx is not None else None
+            if row is None or row.get("state") == "removed":
+                fresh = _new_row(num, part["title"], state="queued", source="tower", priority=None,
+                                 requires=deps, related=[], stamp=stamp)
+            elif row.get("state") == "done":
+                continue
+            elif source_of(row) != "tower" and issue_flow_status(repo, num) is None:
+                fresh = _new_row(num, part["title"], state="queued", source="tower",
+                                 priority=read_priority(row.get("priority")),
+                                 requires=deps, related=[], stamp=stamp)
+            else:
+                union = _int_list(row.get("requires"))
+                union += [d for d in deps if d not in union]
+                row["requires"] = union
+                continue
+            if idx is None:
+                rows.append(fresh)
+            else:
+                rows[idx] = fresh
+
+        if pidx is None or rows[pidx].get("state") == "removed":
+            parent_row = _new_row(parent, title, state="queued", source="tower", priority=None,
+                                  requires=kids, related=[], stamp=stamp)
+            parent_row["kind"] = "epic"
+            if pidx is None:
+                rows.append(parent_row)
+            else:
+                rows[pidx] = parent_row
+        else:
+            prow = rows[pidx]
+            union = _int_list(prow.get("requires"))
+            union += [c for c in kids if c not in union]
+            keep = prow.get("kind") == "epic" and prow.get("state") in ("queued", "ready_to_close")
+            prow["requires"] = union
+            prow["kind"] = "epic"
+            prow["source"] = "tower"
+            if not keep:
+                prow.update(state="queued", attempts=0, last_error=None, next_attempt_at=None, launched_at=None)
+            if not prow.get("title") and title:
+                prow["title"] = title
+
+        if _graph_has_cycle(rows):
+            raise ValueError(f"requirement cycle: converting issue {parent} to an epic would form a cycle")
+        result = rows[_index_of(rows, parent)]  # type: ignore[index]
+        if json.dumps(rows, sort_keys=True) != before:
+            _save(repo, rows)
+    return result
+
+
 def _update_or_backfill(repo: str, issue: int, field: str, value: Any) -> Ticket:
     """Set one field on the issue's row; with no row but a flow dir, record a ``backfill`` row carrying it."""
     with _locked(repo, _mutator_retries()):
@@ -887,7 +1009,9 @@ def next_to_launch(
     """Pick the queued Tower tickets to launch now, and report those blocked by a stopped requirement.
 
     Pure. A requirement is met when it has a flow row with status ``done`` or its issue number is in
-    ``closed`` (issues known to be closed); ready means every requirement is met. A queued ticket with
+    ``closed`` (issues known to be closed); ready means every requirement is met. A flow with a non-empty
+    ``split_into`` (a finished split) counts as status ``split``: its dependents stay unmet, are never listed
+    as blocked, and the flow stays in ``has_flow``. A queued ticket with
     an unmet requirement whose flow is ``stopped`` is blocked (``{"issue", "blocker"}``, first such
     requirement in declared order) and never launched; a met requirement never blocks, even when its
     flow is stopped. A queued ticket that already has a flow which
@@ -905,9 +1029,11 @@ def next_to_launch(
     non-empty. With ``launch_new`` False no new ticket is picked; restarts and ``blocked`` are
     unaffected.
     """
-    status = {f["issue"]: f.get("status") for f in flows}
-    done = {f["issue"] for f in flows if f.get("status") == "done"} | set(closed)
-    has_flow = {f["issue"] for f in flows if f.get("status") not in ("done", "unreadable")}
+    # A flow with a non-empty split_into is a finished split: its dependents wait, never stopped.
+    status = {f["issue"]: ("split" if f.get("split_into") else f.get("status")) for f in flows}
+    done = {f["issue"] for f in flows if f.get("status") == "done" and not f.get("split_into")} | set(closed)
+    has_flow = {f["issue"] for f in flows
+                if f.get("status") not in ("done", "unreadable") or f.get("split_into")}
     running = sum(1 for f in flows if occupies_slot(f))
     slots = max(0, max_running - running)
     effective = effective_priorities(tickets)
@@ -962,12 +1088,16 @@ def requirement_status(
 
     ``flows`` are flow rows (``issue``, ``status``); ``states`` maps issue numbers to ``"open"`` or
     ``"closed"`` for what is known. ``why`` is ``merged`` (a flow is done), ``closed`` (the issue is
-    closed), ``stopped`` (unmet, its flow is stopped), ``open`` (unmet, the issue is open) or
-    ``unknown`` (unmet, its state is not known). A done flow wins over any other flow for the issue.
+    closed), ``split`` (unmet, its flow row has a non-empty ``split_into``: a finished split),
+    ``stopped`` (unmet, its flow is stopped), ``open`` (unmet, the issue is open) or ``unknown`` (unmet,
+    its state is not known). A done flow wins over any other flow for the issue, and a closed issue is met
+    before the split and stopped checks.
     """
     status: dict[int, str] = {}
     for f in flows:
         issue, st = f.get("issue"), f.get("status")
+        if f.get("split_into") and isinstance(issue, int) and st != "done":
+            st = "split"
         if isinstance(issue, int) and isinstance(st, str) and status.get(issue) != "done":
             status[issue] = st
     out: list[RequirementStatus] = []
@@ -976,6 +1106,8 @@ def requirement_status(
             met, why = True, "merged"
         elif states.get(n) == "closed":
             met, why = True, "closed"
+        elif status.get(n) == "split":
+            met, why = False, "split"
         elif status.get(n) == "stopped":
             met, why = False, "stopped"
         elif states.get(n) == "open":
@@ -1152,6 +1284,8 @@ __all__ = [
     "FlowInfo",
     "RegistryBusy",
     "RegistryCorrupt",
+    "SplitPartInput",
+    "convert_split",
     "home_dir",
     "registry_path",
     "load",
