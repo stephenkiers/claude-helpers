@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
 
-from scripts.flow3 import finding_summary, gate_checks, inbox, mergegate, mustdo, repoconfig, signoff
+from scripts.flow3 import finding_summary, gate_checks, inbox, mainsweep, mergegate, mustdo, repoconfig, repair_record, signoff
 from scripts.flow3.state import FlowDir
 
 _GIT_TIMEOUT = 20
@@ -100,6 +100,7 @@ def _record_sections(flow: FlowDir, repo: str) -> Tuple[List[Dict[str, Any]], Li
              ("Deferred, with reasons", lambda: mergegate._deferred(ctx)),
              ("Measurements not run", lambda: mergegate._measurements(ctx)),
              ("Existing tests edited without asking you", lambda: mergegate._test_edits(ctx)),
+             ("Files added to a worker's list without asking", lambda: mergegate._widened(ctx)),
              ("Decided by the panel", lambda: mergegate._panel_decided(ctx)[1]),
              ("Decisions made without you", lambda: mergegate._decisions(ctx)))
     sections: List[Dict[str, Any]] = []
@@ -200,11 +201,43 @@ def build(flow: FlowDir, repo: str) -> Dict[str, Any]:
     if errors:
         level = "warn" if level == "ok" else level
         warnings += errors
+    repair, main_frozen = _repair_and_freeze(flow, cwd)
+    if main_frozen:
+        warnings.append(main_frozen)
+    if repair or main_frozen:
+        level = "warn" if level == "ok" else level  # never lowers a level
     try:
         cost: Optional[float] = round(flow.total_cost(), 2)
     except Exception:
         cost = None
     url = str(ship.get("url") or "")
     return {"level": level, "warnings": warnings, "base": base, "head": head, "facts": facts,
-            "sections": sections, "unfixed": unfixed, "followups": followups,
+            "sections": sections, "unfixed": unfixed, "followups": followups, "repair": repair,
+            "main_frozen": main_frozen,
             "waited_on_by": inbox.waited_on_by({"repo": repo, "issue": issue}), "cost_usd": cost, "pr_url": url if url.startswith("https://") else None}
+
+
+def _repair_and_freeze(flow: FlowDir, cwd: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """The merge repair view (None unless a repair ran) and the frozen-main line (None unless main is red).
+    A state that cannot be read gives None and never breaks the card."""
+    repo_root = str(flow.get("repo_root") or "")
+    cfg: Any = None
+    try:
+        cfg = repoconfig.load(Path(repo_root))
+    except Exception:
+        cfg = None
+    repair: Optional[Dict[str, Any]] = None
+    try:
+        if cfg is not None and cwd:
+            repair = repair_record.view(flow, Path(cwd), cfg)
+    except Exception:
+        repair = None
+    main_frozen: Optional[str] = None
+    try:
+        every = int(getattr(cfg, "check_sweep_every", mainsweep.DEFAULT_EVERY)) if cfg is not None else mainsweep.DEFAULT_EVERY
+        red = mainsweep.current_red(Path(repo_root), every) if repo_root else None
+        if red is not None:
+            main_frozen = mainsweep.fix_line(red)
+    except Exception:
+        main_frozen = None
+    return repair, main_frozen
