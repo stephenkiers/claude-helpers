@@ -71,7 +71,6 @@ export function RepoColorPicker(props: {
       setInvalid(INVALID_HEX);
       return;
     }
-    setDraft(value);
     setInvalid(null);
     pick(value);
   }
