@@ -72,7 +72,7 @@ from scripts.flow3.state import FlowDir
 from scripts.flow3.tickets import occupies_slot
 from scripts.workflow import check_queue
 
-from . import commands, heals, precedents, reader, tickets, timeline, timings
+from . import addplan, commands, heals, precedents, reader, splitstart, tickets, timeline, timings
 from .paths import repo_dir
 from .store import LockBusy, atomic_write_json, locked, read_json
 from .util import exc_line, one_line, parse_iso
@@ -83,6 +83,7 @@ LAUNCH_GRACE_SECS = 300
 # 5 s poll). A flow started while the registry lock was held gets no row at creation; this recovers it.
 BACKFILL_EVERY_TICKS = 12
 GATEWAY_KINDS = ("resume", "release_resume", "commit_resume", "commit_release_resume", "reply", "answer_option", "merge")
+RESUME_KINDS = ("resume", "release_resume", "commit_resume", "commit_release_resume")  # refused for a split parent
 log = logging.getLogger("tower")
 
 
@@ -588,6 +589,22 @@ class Orchestrator:
         self._receipt(cid, "make_rule", issue, out)
         return out
 
+    def _start_split(self, cid: str, issue: int) -> dict[str, Any]:
+        """Turn a finished split parent into an epic over its parts, queueing the open ones. Writes a receipt."""
+        try:
+            plan = splitstart.plan(self.repo, issue, addplan.provider_for(self.repo))
+            if plan["error"]:
+                out: dict[str, Any] = {"ok": False, "error": plan["error"]}
+            else:
+                tickets.convert_split(self.repo, plan["parent"], plan["title"], plan["parts"],
+                                      children=plan["children"])
+                out = {"ok": True, "error": None, "queued": [p["issue"] for p in plan["parts"]],
+                       "skipped": plan["skipped"]}
+        except Exception as exc:  # the receipt is still written, so the human sees what happened
+            out = {"ok": False, "error": _one_line(exc)}
+        self._receipt(cid, "start_split", issue, out)
+        return out
+
     def _hold_command(self, cid: str, kind: str, p: dict[str, Any]) -> dict[str, Any]:
         """Place or lift a hold through the gateway, with a receipt. A failure is recorded, never raised."""
         scope, target = p["scope"], p.get("target")
@@ -618,6 +635,8 @@ class Orchestrator:
             tickets.set_priority(repo, p["issue"], p["priority"])
         elif kind == "close_epic":
             return self._close_epic(p["issue"])
+        elif kind == "start_split":
+            return self._start_split(cid, p["issue"])
         elif kind == "requeue":
             tickets.requeue(repo, p["issue"])
         elif kind == "pause":
@@ -634,6 +653,10 @@ class Orchestrator:
             return self._hold_command(cid, kind, p)
         elif kind in GATEWAY_KINDS:
             issue = p["issue"]
+            if kind in RESUME_KINDS and tickets.issue_flow_status(repo, issue) == "split":
+                out = {"ok": False, "error": "#%d was split; press Start on its card in Tower" % issue}
+                self._receipt(cid, str(kind), issue, out)
+                return out
             prio = tickets.priority_of(repo, issue)
             if kind == "reply":
                 return self._reply(cid, issue, p["text"], prio)
@@ -697,7 +720,8 @@ class Orchestrator:
                        now: datetime) -> dict[int, str]:
         """One batched issue-state lookup for the requirements of live tickets no done flow meets.
 
-        No call when there are none. A raised lookup is logged and returns cached result briefly (back off,
+        Also asks for each unfinished split parent (a flow with a non-empty ``split_into``, whose registry
+        row is not done): its own issue and its parts. Merged numbers are left out. No call when there are none. A raised lookup is logged and returns cached result briefly (back off,
         do not demote). The result, or the error, is saved for the server when it differs from what is saved.
         """
         merged = {f.get("issue") for f in flows if f.get("status") == "done"}
@@ -709,6 +733,15 @@ class Orchestrator:
                           if isinstance(n, int) and not isinstance(n, bool) and n not in merged)
             if tk.get("kind") == "epic":
                 wanted.add(tk["issue"])  # an epic closed elsewhere is done
+        done_rows = {tk.get("issue") for tk in rows if tk.get("state") == "done"}
+        for f in flows:
+            kids = f.get("split_into")
+            parent = f.get("issue")
+            if not isinstance(kids, list) or not kids or not isinstance(parent, int) or parent in done_rows:
+                continue
+            for n in [parent, *kids]:
+                if isinstance(n, int) and not isinstance(n, bool) and n not in merged:
+                    wanted.add(n)
         states: dict[int, str] = {}
         error: Optional[str] = None
         if wanted:
