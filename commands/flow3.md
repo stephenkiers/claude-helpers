@@ -68,6 +68,7 @@ Pass the human's arguments through to the driver as they typed them. The surface
   (its record is moved, not deleted). It shows what is dropped first. A flow that was not stopped needs `--yes` when
   not at a terminal. `--drop-steps` can only be run by the person, never by Claude. Only when the human asks. Claude
   passes `--yes` only after showing the summary and getting a yes. Its human-step record is moved with it.
+  On a terminal it also asks whether to close the issue; otherwise the issue stays open.
 - `step list|sync|done|drop|reopen|confirm|prompt <issue> [<step id>] [--confirmed] [--reason TEXT] [--outcome finished|not_happening] [--keep ID ...] [--build build|steps_only|dont_build]`:
   human steps (ADR-0032). `list` and `sync` read the issue again and add new steps; they never complete or remove one.
   `done` reads the result from stdin, through a quoted heredoc, and never takes it on the command line. `drop`,

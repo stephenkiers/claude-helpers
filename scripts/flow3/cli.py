@@ -2486,7 +2486,7 @@ def cmd_read_note(args: Any) -> int:
     return 0
 
 
-def cmd_abandon(args: Any) -> int:
+def cmd_abandon(args: Any, build_ctx: BuildCtx = _default_ctx) -> int:
     """
     Put a flow away: its directory is moved, whole, to `<flow home>/_abandoned/<repo>/`, so it leaves `status`
     and the inbox. Nothing is deleted; the worktree and branch stay as they are, and the output says how to
@@ -2502,6 +2502,9 @@ def cmd_abandon(args: Any) -> int:
     nothing here starts a driver. Agents left running by a dead driver are stopped before the move; a running
     merge command, or an agent that cannot be verified or stopped, refuses it. If the ticket row cannot be marked
     removed, the flow is moved back, as with `remove`.
+
+    On a terminal it also asks whether to close the issue; only a y closes it, after the flow has moved. Without a
+    terminal nothing is asked and the issue stays open. A close that fails is printed and the flow stays put away.
     """
     flow = _find(args, args.issue)
     try:
@@ -2535,13 +2538,12 @@ def cmd_abandon(args: Any) -> int:
             raise CliError("Nothing was moved. Putting this flow away needs a yes: run `%s` to confirm."
                            % _abandon_command(flow, args.issue, flags))
         # No lock is held while asking.
-        try:
-            answer = input("Put this flow away? [y/N] ")
-        except EOFError:
-            answer = ""
-        if answer.strip().lower() not in ("y", "yes"):
+        if not _says_yes("Put this flow away? [y/N] "):
             print("Nothing was moved.")
             return 1
+    # Asked before the move, with no lock held; acted on only after it.
+    close_issue = (sys.stdin.isatty() and sys.stdout.isatty()
+                   and _says_yes("Also close issue #%d? [y/N] " % args.issue))
     name = flow.name
     worktree = flow.get("worktree")
     worktree_path = str(worktree) if worktree and Path(str(worktree)).exists() else None
@@ -2602,7 +2604,24 @@ def cmd_abandon(args: Any) -> int:
         print("Steps dropped: %s." % "; ".join(texts))
     if info["pr"] is not None:
         print("Pull request #%d stays open." % int(info["pr"]))
+    if close_issue:
+        try:
+            build_ctx(FlowDir(dest)).provider.close_issue(args.issue)
+            print("Issue #%d was closed." % args.issue)
+        except Exception as exc:  # the flow is already put away; say the issue was not closed
+            print("Issue #%d could not be closed and is still open: %s" % (args.issue, exc))
+    else:
+        print("Issue #%d stays open." % args.issue)
     return 0
+
+
+def _says_yes(prompt: str) -> bool:
+    """Ask on the terminal; only y or yes is a yes, and end of input is a no."""
+    try:
+        answer = input(prompt)
+    except EOFError:
+        return False
+    return answer.strip().lower() in ("y", "yes")
 
 
 def _move_aside(flow: FlowDir) -> Path:
@@ -3552,7 +3571,7 @@ def main(argv: Optional[List[str]] = None,
         if cmd == "signoff":
             return cmd_signoff(args, ctx_fn)
         if cmd == "abandon":
-            return cmd_abandon(args)
+            return cmd_abandon(args, ctx_fn)
         if cmd == "run-anyway":
             return cmd_run_anyway(args)
         if cmd == "remove":

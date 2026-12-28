@@ -10,8 +10,8 @@ import { CopyFlowCommand } from "./CopyFlowCommand";
 import { dependentsText, SaveFollowups } from "./FollowupChoices";
 
 /**
- * Put away any flow (`flow3 abandon`, #1394, #1513). Put away means abandon: the flow's code, worktrees and
- * work are removed, and anyone returning to it redoes it. The button first opens a confirm view. For a flow
+ * Put away any flow (`flow3 abandon`, #1394, #1513). Put away means abandon: the flow's record is moved aside
+ * and the ticket is not relaunched; its worktree and branch are kept. The button first opens a confirm view. For a flow
  * that is not stopped the view lists what will be lost (open questions, the open pull request that stays
  * open, open steps, agents that will be stopped) and needs a confirming click; the confirmation is tied to
  * the reviewed summary by its token. Unsigned follow-ups still refuse it. Open steps on a flow that is not
@@ -257,8 +257,8 @@ export function PutAway(props: {
           }}
         >
           <span className="text-sm text-slate-700">
-            Put this flow away? Its code, worktrees and work are removed.
-            Anyone returning to it redoes it.
+            Put this flow away? Its worktree and branch are kept, and the issue
+            stays open.
           </span>
           {dropSteps ? (
             <>

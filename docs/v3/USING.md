@@ -1138,6 +1138,8 @@ Leftover agents are stopped. The pull request, the worktree and the branch stay:
 `git worktree remove` and `git branch -D` commands that still apply, with the real path, and a new `run` for the issue
 reuses the worktree and branch, so it starts on the abandoned work. The ticket's registry row is marked removed, so
 Tower does not start it again. Exit 0 means put away; exit 1 means refused or declined, and nothing moved.
+On a terminal, `abandon` also asks whether to close the issue; only a yes closes it. Without a terminal (Tower
+included) it does not ask, and the issue stays open.
 Tower's Needs you offers it as **Put away** on every card, after a confirmation (#1394).
 
 `merged-elsewhere <issue> [--repo R | --repo-root PATH] [--branch B] [--pr N] [--quiet]` records a PR that was merged

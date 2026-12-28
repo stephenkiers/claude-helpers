@@ -830,7 +830,8 @@ If this session restarts: read this file first, then continue from the first uni
     `--drop-steps` can only be run by the person. Leftover agents are stopped. Pausing stops a flow so it does no
     further work and keeps it to come back to later. Abandon is the other way: the flow's record is moved, not
     deleted, and the ticket is not relaunched. The worktree, branch and pull request are left in place (see
-    "Abandon" in the front door and USING.md); anyone returning to the work redoes it.
+    "Abandon" in the front door and USING.md): the human chose to keep them when asked (U10-Q1), so a new run
+    starts on the abandoned work. On a terminal `abandon` asks whether to close the issue.
 
 ## Spend (notional USD, real model calls)
 

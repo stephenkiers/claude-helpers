@@ -64,7 +64,7 @@ def summary(flow: FlowDir) -> Dict[str, Any]:
     try:
         batch = questions.open_batch(flow)
         cards = (batch or {}).get("cards") or []
-        questions_out = [{"id": str(c.get("id") or ""), "text": str(c.get("question") or "")}
+        questions_out = [{"id": str(c.get("id") or ""), "text": str(c.get("decision") or c.get("question") or "")}
                          for c in cards if isinstance(c, dict) and c.get("status") == "open"]
     except _UNREADABLE:
         unknown.append("questions")
@@ -87,11 +87,12 @@ def summary(flow: FlowDir) -> Dict[str, Any]:
     except _UNREADABLE:
         unknown.append("agents")
 
-    open_question_ids = sorted(q["id"] for q in questions_out)
+    # The text is part of the basis: a question can be reworded under the same id.
+    open_questions = sorted([q["id"], q["text"]] for q in questions_out)
     open_step_ids = sorted(s["id"] for s in steps_out)
     basis = {
         "status": status,
-        "questions": open_question_ids,
+        "questions": open_questions,
         "pr": pr,
         "steps": open_step_ids,
         "panel_waiting": panel_waiting,
