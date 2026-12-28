@@ -54,7 +54,8 @@ function epicNumber(label: string): number | null {
 function buildItems(snap: Snapshot): BoardItem[] {
   const items: BoardItem[] = [];
   const running = new Set<string>();
-  // Split parents that got a card: their ticket rows are skipped so each parent has one card.
+  // Split parents with a split card: their ticket rows are skipped, so each open parent has one
+  // card and a closed one has none.
   const splitParents = new Set<string>();
   // Links come from the ticket rows; a flow card borrows its ticket's.
   const links = (repo: string, issue: number) => {
@@ -78,11 +79,13 @@ function buildItems(snap: Snapshot): BoardItem[] {
       if (!isReadable(r)) continue;
       const rrepo = r.repo || repo;
       // A split flow is finished: its parts carry the work. Its card is the split card, and a
-      // split flow with no card (no split, or a closed parent) hides nothing by itself.
+      // split flow with no split card hides nothing by itself. A closed parent has no card at all,
+      // so its ticket row is skipped too.
       if (r.split_into && r.split_into.length > 0) {
         const split = r.split;
-        if (!split || split.closed) continue;
+        if (!split) continue;
         splitParents.add(`${rrepo}-${r.issue}`);
+        if (split.closed) continue;
         const parentRow = (snap.tickets?.[rrepo] ?? []).find(
           (t) => t.issue === r.issue && t.state !== "removed",
         );
