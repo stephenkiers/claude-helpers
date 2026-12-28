@@ -1119,14 +1119,26 @@ started as the card's suggestion: when no action fits, those are not saved, and 
 `flow3 inbox` lists each stop with its `actions` (from the closed table in `scripts/flow3/stop_actions.py`) and
 `made_at`, the commit it stopped at.
 
-`abandon <issue>` puts a stopped flow away when you will not resume it. It is refused while issues wait for your yes
-(answer them with `signoff <issue>`), and it says which queued tickets wait on this one. Its record is moved, whole, to
-`_abandoned/` under the flow home, so it leaves `status` and the inbox. Nothing is deleted. The ticket's worktree
-and branch are left in place (the ticket's registry row is marked removed, so Tower does not start it again), and a new `run` for the issue reuses them, so it starts on the abandoned work.
-For a fresh start from the base, first remove them: `git worktree remove <path>` and `git branch -D <branch>`
-(`abandon` prints each of these commands that still applies, with the real path: `git worktree remove` only if the
-worktree still exists, and `git branch -D` only if the branch exists in the flow's repo). Only a stopped flow can be abandoned.
-Tower's Needs you offers it as **Put away** on a finished stop, after confirmation (#1394).
+`abandon <issue> [--yes] [--expect TOKEN] [--drop-steps] [--repo REPO]` puts a flow away when you will not resume it.
+Accepted states: any flow with no live driver, whatever its status (stopped, waiting for a question, at the merge gate,
+or a dead driver). Its record is moved, whole, to `_abandoned/` under the flow home, so it leaves `status` and the
+inbox. Nothing is deleted. The refusals are:
+- a live driver, or a driver that is still starting;
+- unsigned follow-ups (answer them with `signoff <issue>` first);
+- open human steps; `--drop-steps` drops them, and only the person can run it;
+- a ticket that changed since you looked: the refusal reads "This ticket changed since you looked; review it again.";
+- a running merge command.
+
+The three flags:
+- `--yes` confirms the summary. A flow that was not stopped needs it when not at a terminal.
+- `--expect TOKEN` takes the 12-character token from the summary, so a change since the summary is refused.
+- `--drop-steps` drops the open human steps as well. Only the person can run it.
+
+Leftover agents are stopped. The pull request, the worktree and the branch stay: `abandon` prints the
+`git worktree remove` and `git branch -D` commands that still apply, with the real path, and a new `run` for the issue
+reuses the worktree and branch, so it starts on the abandoned work. The ticket's registry row is marked removed, so
+Tower does not start it again. Exit 0 means put away; exit 1 means refused or declined, and nothing moved.
+Tower's Needs you offers it as **Put away** on every card, after a confirmation (#1394).
 
 `merged-elsewhere <issue> [--repo R | --repo-root PATH] [--branch B] [--pr N] [--quiet]` records a PR that was merged
 outside flow3 (by hand, or by another tool) and marks the flow done. It checks the PR itself through the provider and

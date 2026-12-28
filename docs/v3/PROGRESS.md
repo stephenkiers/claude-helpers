@@ -823,6 +823,15 @@ If this session restarts: read this file first, then continue from the first uni
     which skips fenced code and accepts only issue references after the keyword. A line that mixes in other text
     is not a dependency.
 
+76. **Only two ways forward: pause or abandon (#1513, from the human; amends decision 54).** Decision 54 let
+    `abandon` take only a stopped flow. Now "putting away" is the same thing as running `abandon`, and it takes any
+    flow with no live driver: a stopped flow, a question, a merge gate or a dead driver. `abandon` shows what is
+    dropped before it moves anything. A flow that was not stopped needs `--yes` when not at a terminal, and
+    `--drop-steps` can only be run by the person. Leftover agents are stopped. Pausing stops a flow so it does no
+    further work and keeps it to come back to later. Abandon is the other way: the flow's record is moved, not
+    deleted, and the ticket is not relaunched. The worktree, branch and pull request are left in place (see
+    "Abandon" in the front door and USING.md); anyone returning to the work redoes it.
+
 ## Spend (notional USD, real model calls)
 
 | What | Cost |
