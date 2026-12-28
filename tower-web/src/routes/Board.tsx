@@ -1,254 +1,111 @@
 import { useEffect, useRef, useState } from "react";
 import { AddTicket } from "../components/AddTicket";
+import { AppLink } from "../components/AppLink";
 import { CheckLineup } from "../components/CheckLineup";
 import { FlowDetail } from "../components/FlowDetail";
 import { HoldControl } from "../components/HoldControl";
 import { PrioritySelect } from "../components/PrioritySelect";
-import { SearchBox } from "../components/SearchBox";
-import {
-  type BoardItem,
-  isHeld,
-  TicketCard,
-} from "../components/TicketCard";
+import type { BoardItem } from "../components/TicketCard";
 import { TicketTitle } from "../components/TicketTitle";
 import { Timeline } from "../components/Timeline";
 import { flowUrl } from "../links";
-import { stepsOfFlow, waitsOnHuman as waitsOnHumanRule } from "../needsRule";
-import { BANDS, band, toPriority } from "../priority";
+import { band } from "../priority";
 import { useLiveSnapshot } from "../queries";
-import { matchesQuery, type SearchFields } from "../search";
+import { matchesQuery } from "../search";
 import { ticketIndex, ticketKey } from "../ticketRef";
-import {
-  isNotFit,
-  isReadable,
-  type NeedsEntry,
-  needsEntries,
-  type Snapshot,
-  type UnreadableFlowRow,
-} from "../types";
+import { type NeedsEntry, needsEntries, type Snapshot } from "../types";
 import { useAgeSecs } from "../useNow";
+import { BoardColumn } from "./board/BoardColumn";
+import { BoardFilters } from "./board/BoardFilters";
+import type { BoardSearch } from "./board/boardSearch";
+import {
+  boardFields,
+  buildItems,
+  COLUMNS,
+  columnOf,
+  epicNumber,
+  sortItems,
+  unreadableRows,
+  waitsOnHuman,
+} from "./board/columns";
+import { useBoardSearch } from "./board/useBoardSearch";
 
-const COLUMNS = [
-  "needs_action",
-  "queued",
-  "worktree",
-  "plan",
-  "spec_tests",
-  "implement",
-  "review",
-  "fix",
-  "ship",
-  "merge_gate",
-  "merge",
-  "done",
-] as const;
-const COLUMN_LABEL: Record<string, string> = { needs_action: "Needs action" };
 const DAY = 86400;
-/** Whether the ticket waits on the human ("Needs me only"): the one rule in needsRule.ts. */
-const waitsOnHuman = (i: BoardItem) =>
-  waitsOnHumanRule({
-    needsYou: i.needsYou,
-    steps: i.steps,
-    held: isHeld(i),
-  });
-
-/** The pinned column: every ticket waiting on the human (question, merge gate, steps, stop or launch failure). */
-const columnOf = (i: BoardItem) => (waitsOnHuman(i) ? "needs_action" : i.stage);
-
 /** Key for a needs entry: repo, issue and flow ("" for a ticket with no flow). */
 const entryKey = (repo: string, issue: number, flow: string | null) =>
   `${repo}\n${issue}\n${flow ?? ""}`;
 
-/** The epic issue an epic label names ("#100 Walls"), or null when it names none. */
-function epicNumber(label: string): number | null {
-  const m = /^#(\d+)\b/.exec(label);
-  return m ? Number(m[1]) : null;
-}
-
-function buildItems(snap: Snapshot): BoardItem[] {
-  const items: BoardItem[] = [];
-  const running = new Set<string>();
-  // A card with a needs entry of its own takes that entry's kind.
+/**
+ * The cards, with the server's needs entries applied: a card with an entry of its own takes that entry's
+ * kind, else only its ticket row's needs_you counts. The flow status alone decides nothing, unless the
+ * server sends no entry list.
+ */
+function itemsWithNeeds(snap: Snapshot): BoardItem[] {
   const needs = new Map<string, NeedsEntry>();
   for (const e of needsEntries(snap)) {
     needs.set(entryKey(e.repo, e.issue, e.flow), e);
   }
-  // Links come from the ticket rows; a flow card borrows its ticket's.
+  const items = buildItems(snap);
+  // A flowless entry gets its ticket's card even when the row does not say needs_you.
+  const tickets = Object.fromEntries(
+    Object.entries(snap.tickets ?? {}).map(([repo, rows]) => [
+      repo,
+      rows.map((t) => {
+        const entry = needs.get(entryKey(repo, t.issue, null));
+        return entry
+          ? { ...t, needs_you: true, needs_you_kind: entry.kind }
+          : t;
+      }),
+    ]),
+  );
+  for (const card of buildItems({ ...snap, flows: {}, tickets })) {
+    const entry = needs.get(entryKey(card.repo, card.issue, null));
+    if (!entry || items.some((i) => i.key === card.key)) continue;
+    // A failed relaunch shows even beside an older flow of the same ticket.
+    const hasCard = items.some(
+      (i) => i.repo === card.repo && i.issue === card.issue,
+    );
+    if (entry.status === "launch_failed" || !hasCard) items.push(card);
+  }
   const index = ticketIndex(snap);
-  const links = (repo: string, issue: number) => {
-    const rows = snap.tickets?.[repo] ?? [];
-    const own = index.get(ticketKey(repo, issue));
-    return {
-      requires: own?.requires ?? [],
-      requiredBy:
-        own?.required_by ??
-        rows
-          .filter(
-            (t) =>
-              t.state !== "removed" &&
-              t.requires?.some((r) => r.issue === issue),
-          )
-          .map((t) => t.issue),
-    };
-  };
-  // The live ticket row for an issue (the index skips removed rows).
-  const liveRow = (repo: string, issue: number) =>
-    index.get(ticketKey(repo, issue));
-  for (const [repo, rows] of Object.entries(snap.flows)) {
-    for (const r of rows) {
-      if (!isReadable(r)) continue;
-      const rrepo = r.repo || repo;
-      running.add(`${rrepo}-${r.issue}`);
-      // A split flow is finished: its sub-tickets carry the work, so it is no card on the board.
-      if (r.split_into && r.split_into.length > 0) continue;
-      const stopCls = (r as { stop_cls?: string }).stop_cls;
-      items.push({
-        // One issue can have several flow dirs (a redo, a relaunch): key on the flow name.
-        key: `${rrepo}/${r.name}`,
-        repo: rrepo,
-        issue: r.issue,
-        title: r.title,
-        epic: r.epic ?? null,
-        priority: toPriority(r.priority),
-        priorityReason: liveRow(rrepo, r.issue)?.priority_reason,
-        created: typeof r.created === "string" ? r.created : "",
-        status: r.status,
-        stage: r.stage,
-        flow: r.name,
-        stale: r.stale === true,
-        baseSecs: r.in_state_secs ?? 0,
-        held: r.held_by ?? [],
-        shutdownSkip: r.shutdown_skip,
-        stopCls,
-        suitability: r.suitability ?? null,
-        steps: stepsOfFlow(snap, rrepo, r.issue, r.name),
-        needsYou: needs.get(entryKey(rrepo, r.issue, r.name))?.kind ?? null,
-        need: needs.get(entryKey(rrepo, r.issue, r.name))?.status ?? null,
-        ...links(rrepo, r.issue),
-      });
-    }
-  }
-  for (const [repo, rows] of Object.entries(snap.tickets ?? {})) {
-    for (const t of rows) {
-      const ready = t.kind === "epic" && t.state === "ready_to_close";
-      // A ticket row with no flow: its entry (if any) is the one with flow null.
-      const entry = needs.get(entryKey(repo, t.issue, null));
-      const failed = entry?.status === "launch_failed";
-      const notRunning = !running.has(`${repo}-${t.issue}`);
-      const queued = t.state === "queued" && notRunning;
-      // A ticket with a flowless entry and no flow in `running` (a launch failure) also gets a card.
-      const needsCard = entry !== undefined && notRunning;
-      if (!ready && !failed && !queued && !needsCard) continue;
-      items.push({
-        key: `${repo}-queued-${t.issue}`,
-        repo,
-        issue: t.issue,
-        title: t.title,
-        epic: t.epic,
-        priority: toPriority(t.priority),
-        priorityReason: t.priority_reason,
-        created: t.added,
-        status: ready
-          ? "ready_to_close"
-          : failed
+  return items.map((item) => {
+    const entry = needs.get(entryKey(item.repo, item.issue, item.flow));
+    if (entry) {
+      return {
+        ...item,
+        status:
+          item.flow === null && entry.status === "launch_failed"
             ? "launch_failed"
-            : queued
-              ? null
-              : (t.registry_state ?? null),
-        isEpic: t.kind === "epic",
-        stage: "queued",
-        flow: null,
-        stale: false,
-        baseSecs: null,
-        requires: t.requires ?? [],
-        requiredBy: t.required_by ?? [],
-        held: t.held_by ?? [],
-        shutdownSkip: t.shutdown_skip,
-        needsYou: entry?.kind ?? null,
-        need: entry?.status ?? null,
-        reason: entry?.reason ?? null,
-      });
+            : item.status,
+        needsYou: entry.kind,
+        need: entry.status,
+        reason: entry.reason,
+      };
     }
-  }
-  return items;
-}
-
-function unreadableRows(snap: Snapshot): UnreadableFlowRow[] {
-  const out: UnreadableFlowRow[] = [];
-  for (const [repo, rows] of Object.entries(snap.flows)) {
-    for (const r of rows) {
-      if (!isReadable(r)) out.push({ ...r, repo: r.repo || repo });
-    }
-  }
-  return out;
-}
-
-function sortItems(items: BoardItem[], order: string): BoardItem[] {
-  return [...items].sort((a, b) => {
-    // Higher priority first.
-    if (order === "priority" && a.priority !== b.priority) {
-      return b.priority - a.priority;
-    }
-    return a.created < b.created ? -1 : a.created > b.created ? 1 : 0;
+    const row = index.get(ticketKey(item.repo, item.issue));
+    const guessed =
+      item.flow !== null &&
+      snap.needs.entries !== undefined &&
+      typeof row?.needs_you !== "boolean";
+    return guessed ? { ...item, needsYou: null } : item;
   });
 }
 
-function boardFields(i: BoardItem): SearchFields {
-  return {
-    issue: i.issue,
-    title: i.title,
-    stage: i.stage,
-    repo: i.repo,
-    status: i.status,
-    epic: i.epic,
-    requires: i.requires?.map((r) => r.issue),
-    required_by: i.requiredBy,
-    not_fit: isNotFit(i),
-  };
-}
-
-function Select({
-  label,
-  value,
-  onChange,
-  options,
-  all,
-}: {
-  label: string;
-  value: string;
-  onChange: (v: string) => void;
-  options: string[];
-  all?: string;
+export function Board(props: {
+  /** The filters from the URL. Without it the Board holds them itself. */
+  search?: BoardSearch;
+  onSearchChange?: (next: BoardSearch) => void;
 }) {
-  return (
-    <label className="flex items-center gap-1 text-sm">
-      {label}
-      <select
-        className="rounded border border-slate-300 px-1"
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-      >
-        {all !== undefined ? <option value="">{all}</option> : null}
-        {options.map((o) => (
-          <option key={o} value={o}>
-            {o}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
-}
-
-export function Board() {
   const snapQ = useLiveSnapshot();
   const elapsed = useAgeSecs(snapQ.dataUpdatedAt);
 
-  const [query, setQuery] = useState("");
-  const [epic, setEpic] = useState("");
-  // A band label from BANDS, or "" for all.
-  const [priority, setPriority] = useState("");
-  const [needsMe, setNeedsMe] = useState(false);
-  const [order, setOrder] = useState("priority");
+  const {
+    search,
+    text: query,
+    setText: setQuery,
+    change,
+  } = useBoardSearch(props.search, props.onSearchChange);
+  const { epic, priority, needsMe, order } = search;
   const [selected, setSelected] = useState<string | null>(null);
   const [chosen, setChosen] = useState<Record<string, number>>({});
   const forget = (key: string | null) => {
@@ -261,7 +118,7 @@ export function Board() {
   };
 
   const snap = snapQ.data;
-  const all = snap ? buildItems(snap) : [];
+  const all = snap ? itemsWithNeeds(snap) : [];
   // Once the snapshot agrees with a chosen priority, the choice is done: drop it so it never goes stale.
   const agreed = all
     .filter((i) => chosen[i.key] !== undefined && chosen[i.key] === i.priority)
@@ -332,42 +189,21 @@ export function Board() {
 
   return (
     <div className="space-y-3">
-      <div data-testid="filters" className="flex flex-wrap items-center gap-3">
-        <SearchBox
-          query={query}
-          onChange={setQuery}
-          shown={visible.length}
-          total={preSearchVisible.length}
-        />
-        <Select
-          label="Epic"
-          value={epic}
-          onChange={setEpic}
-          options={epics}
-          all="All"
-        />
-        <Select
-          label="Priority"
-          value={priority}
-          onChange={setPriority}
-          options={[...BANDS]}
-          all="All"
-        />
-        <label className="flex items-center gap-1 text-sm">
-          <input
-            type="checkbox"
-            checked={needsMe}
-            onChange={(e) => setNeedsMe(e.target.checked)}
-          />
-          Needs me only
-        </label>
-        <Select
-          label="Order"
-          value={order}
-          onChange={setOrder}
-          options={["priority", "arrival"]}
-        />
-      </div>
+      <BoardFilters
+        query={query}
+        onQueryChange={setQuery}
+        epic={epic}
+        onEpicChange={(v) => change({ epic: v })}
+        epics={epics}
+        priority={priority}
+        onPriorityChange={(v) => change({ priority: v })}
+        needsMe={needsMe}
+        onNeedsMeChange={(v) => change({ needsMe: v })}
+        order={order}
+        onOrderChange={(v) => change({ order: v })}
+        shown={visible.length}
+        total={preSearchVisible.length}
+      />
       <AddTicket repos={snap.repos} />
       <CheckLineup hidden={hiddenRepo} repos={snap.repos} />
       {epicGroups.length > 0 ? (
@@ -396,36 +232,15 @@ export function Board() {
       ) : null}
       <div className="flex gap-3 overflow-x-auto">
         {COLUMNS.map((col) => (
-          <section
+          <BoardColumn
             key={col}
-            data-testid={`column-${col}`}
-            className={`w-56 shrink-0 space-y-2 ${col === "needs_action" ? "rounded border border-blue-300 bg-blue-50 p-2" : ""}`}
-          >
-            <h3
-              className={`text-xs font-semibold uppercase ${col === "needs_action" ? "text-blue-800" : "text-slate-500"}`}
-            >
-              {COLUMN_LABEL[col] ?? col.replace("_", " ")}
-            </h3>
-            {sorted
-              .filter((i) => columnOf(i) === col)
-              .map((i) => (
-                <TicketCard
-                  key={i.key}
-                  item={i}
-                  liveSecs={i.baseSecs === null ? null : i.baseSecs + elapsed}
-                  pending={isPending(i)}
-                  onOpen={() => setSelected(i.key)}
-                />
-              ))}
-            {col === "done" && collapsed > 0 ? (
-              <p
-                data-testid="done-collapsed"
-                className="text-xs text-slate-500"
-              >
-                {collapsed} older done
-              </p>
-            ) : null}
-          </section>
+            col={col}
+            items={sorted.filter((i) => columnOf(i) === col)}
+            collapsed={collapsed}
+            elapsed={elapsed}
+            isPending={isPending}
+            onOpen={setSelected}
+          />
         ))}
       </div>
       {unreadable.length > 0 ? (
@@ -490,12 +305,12 @@ export function Board() {
           ) : null}
           {open.flow ? (
             <>
-              <a
+              <AppLink
                 className="text-sm text-blue-700 underline"
                 href={flowUrl(open.repo, open.flow)}
               >
                 Open as a page
-              </a>
+              </AppLink>
               <FlowDetail
                 key={`${open.repo}/${open.flow}`}
                 repo={open.repo}

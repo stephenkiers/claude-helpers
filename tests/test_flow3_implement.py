@@ -6,6 +6,7 @@ Tests for scripts/flow3/steps/implement.py: unit order, escalation, and who is w
 
 import _test_harness  # noqa: F401  (isolates direct runs)
 from typing import Any, Dict, List
+import json
 import sys
 from pathlib import Path
 
@@ -212,6 +213,17 @@ h.test_result("answering apply and re-entering applies the edit and the stage go
               res.kind == "done" and b.read("tests/test_a.py") == WEAK_TEST
               and b.flow.data("implement")["test_edits"][-1]["applied"] is True and labels(b) == ["unit-u1", "judge-u1", "fix-test-u1"],
               "%s %s" % (res, labels(b)))
+
+short = {"question": "Should f return 2?", "summary": "The ticket and main disagree.",
+         "change_does": "f keeps returning 1.", "keep_does": "f is changed to return 2.", "recommend": "apply"}
+b2 = weak_box("i-short", **short)
+implement.run(b2.ctx)
+c2 = card_of(b2)
+says = [o.get("consequence", "") for o in c2.get("options", [])]
+h.test_result("the judge's short texts make the card, its recommendation included, and the long reason is not repeated",
+              c2.get("recommended") == "apply" and str(c2.get("decision", "")).endswith("Should f return 2?")
+              and str(c2.get("why", "")).endswith(short["summary"]) and says[0].startswith(short["change_does"])
+              and says[1].startswith(short["keep_does"]) and "too strict" not in json.dumps(c2), str(c2)[:500])
 
 b = weak_box("i-weak-keep")
 implement.run(b.ctx)

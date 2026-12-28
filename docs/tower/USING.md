@@ -372,6 +372,9 @@ and reused answers that you did not overrule.
   ticket is not in that epic's group or the text is blank.
 - **Group by epic.** Needs you has a **Group by epic** toggle that puts its rows under their epic, and rows
   no epic requires under *No epic*.
+- **Ready epics.** An epic that is ready to close has a card among the rows, listing what it required, with a
+  **Close** button. It is placed by its effective priority alone: it gets no age points, and a row with an
+  equal score stays above it.
 - **Also needs you.** Needs you ends with a plain list of tickets that need a human but have no row above:
   a ticket with `needs_you` true and no entry in `needs.entries`, in a shown repo. Each line gives the repo,
   the issue link, the title and the reason. It has no buttons. The search filters it, but its words are not

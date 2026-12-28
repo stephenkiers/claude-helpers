@@ -25,6 +25,8 @@ export function TicketHeader(props: {
   unsent?: number;
   /** The reader collapsed this ticket by hand; it waits, collapsed, in its ranked place. */
   setAside?: boolean;
+  /** The page around the row has the title and priority control: show the summary line without them. */
+  embedded?: boolean;
 }) {
   const {
     entry,
@@ -37,6 +39,7 @@ export function TicketHeader(props: {
     onToggle,
     readOnly,
     unsent,
+    embedded,
   } = props;
 
   const ref = useTicketRef(entry.repo, entry.issue);
@@ -82,44 +85,51 @@ export function TicketHeader(props: {
       : "ready to close";
   }
 
+  const summaryLine = `${[...tagText, summary].filter(Boolean).join(" · ")}${unsent ? ` · ${unsent} picked, not sent` : ""}`;
+
   return (
-    <div className="relative grid grid-cols-[1fr_auto] items-center gap-2 rounded hover:bg-slate-50">
-      <button
-        type="button"
-        id={titleId}
-        aria-expanded={expanded}
-        aria-controls={bodyId}
-        onClick={onToggle}
-        className="text-left after:absolute after:inset-0 after:content-['']"
-      >
-        <span className="flex items-center gap-1">
-          <span
-            aria-hidden="true"
-            data-testid="ticket-chevron"
-            className={`inline-block text-slate-500 transition-transform ${expanded ? "rotate-90" : ""}`}
-          >
-            ▸
+    <div
+      className={`relative grid grid-cols-[1fr_auto] items-center gap-2 rounded ${embedded ? "" : "hover:bg-slate-50"}`}
+    >
+      {embedded ? (
+        <p className="text-sm text-slate-500">{summaryLine}</p>
+      ) : (
+        <button
+          type="button"
+          id={titleId}
+          aria-expanded={expanded}
+          aria-controls={bodyId}
+          onClick={onToggle}
+          className="text-left after:absolute after:inset-0 after:content-['']"
+        >
+          <span className="flex items-center gap-1">
+            <span
+              aria-hidden="true"
+              data-testid="ticket-chevron"
+              className={`inline-block text-slate-500 transition-transform ${expanded ? "rotate-90" : ""}`}
+            >
+              ▸
+            </span>
+            <TicketTitle variant="row" title={entry.title} />
           </span>
-          <TicketTitle variant="row" title={entry.title} />
-        </span>
-        <span className="block text-sm text-slate-500">
-          {[...tagText, summary].filter(Boolean).join(" · ")}
-          {unsent ? ` · ${unsent} picked, not sent` : ""}
-        </span>
-      </button>
+          <span className="block text-sm text-slate-500">{summaryLine}</span>
+        </button>
+      )}
       <div className="relative z-10 flex items-center gap-2">
         <RepoPill repo={entry.repo} color={color} />
         <PriorityBadge
           priority={entry.priority}
           reason={ref?.priority_reason}
         />
-        <PrioritySelect
-          repo={entry.repo}
-          issue={entry.issue}
-          value={entry.priority}
-          compact
-          disabled={readOnly}
-        />
+        {embedded ? null : (
+          <PrioritySelect
+            repo={entry.repo}
+            issue={entry.issue}
+            value={entry.priority}
+            compact
+            disabled={readOnly}
+          />
+        )}
         <IssueLink issue={entry.issue} base={issueUrlBase} />
         <CopyFlowCommand
           command={worktree ? claudeCommand(worktree, cardPrompt(entry)) : null}
