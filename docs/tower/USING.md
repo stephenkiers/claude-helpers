@@ -218,6 +218,9 @@ omits them, so every reader must treat them as optional.
   stop. A stop that Tower is still retrying does not count. A ready-to-close epic counts as `information`.
   A ticket whose launch failed (registry `launch_failed`) with no live flow counts as `problem`, because
   Tower does not launch it again until a human requeues it.
+  These fields, `needs.entries`, the Board, the Needs you page, the tab count and the macOS alert all use one
+  definition, `scripts/tower/needs.py`, so they agree. Each entry carries the same `kind` plus a `status`:
+  `waiting_human`, `merge_gate`, `stopped`, `launch_failed` or `ready_to_close`.
 - `held`: true when a placed hold (ticket, epic or repo) covers the ticket. A shutdown hold does not count,
   including the wait to be restarted, although it appears in `held_by`.
 - `blocked` and `blocking`: a not-done ticket is `blocked` when one of its requirements is unmet; a done or
@@ -352,6 +355,7 @@ before it lifts. A reset time more than 7 days after the stop is ignored. While 
 the retries for that class are used up, the stop is shown with "Tower retried and will not again." Any
 other stop class is shown to you at once. The state is in `$TOWER_HOME/<repo>/heals.json`; when that file
 is more than two minutes old (no orchestrator ticking), Needs you shows every stop.
+A stop Tower is still retrying is hidden from the Board's Needs action column and the macOS alert as well as from Needs you.
 
 ### Sibling tickets
 
@@ -484,6 +488,8 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   A held flow still shows its questions, merge gate and other stops in Needs you, with a Release button. The
   `held` stop itself is hidden while a hold covers the flow; if the hold is gone and the flow is still stopped,
   it shows in Needs you and raises an alert. A whole-repo hold also covers queued tickets that have no flow yet.
+  A card under a placed hold stays in its stage column on the Board, although Needs you still lists its question,
+  gate or other stop.
   Pause and hold stay separate: resuming a paused repo does not lift a hold, and releasing a hold does not
   unpause a repo. Search a ticket by number or text; old done tickets appear while searching.
   A card with an unmet requirement has a red **B** in its corner; hover or focus it to list every
@@ -493,7 +499,8 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
 **Search syntax (Needs you and Board):**
 - `#12` or `12` matches issue numbers by prefix (`#123` matches, `#112` does not); digits never match titles.
 - `status:`, `stage:`, `repo:`, `epic:` and `kind:` match inside that one field (substring, case-insensitive). The Board's "Needs action" column is found with `status:`, not by its label.
-  Needs you `status:` values are `waiting_human` (questions), `merge_gate`, and `stopped` (stops). Board has no `kind` field.
+  Needs you `status:` values are `waiting_human` (questions), `merge_gate`, `stopped` (stops), `launch_failed` and
+  `ready_to_close`. Needs you `kind:` values are `decision`, `merge`, `problem` and `information`. Board has no `kind` field.
 - `requires:N` finds tickets that require #N; `required-by:N` finds tickets that #N requires. The number
   is exact (`#N` also works). Board only.
 - Priority is not searched (`priority:` has no field); filter the Board by band instead.
@@ -560,7 +567,12 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
 - **Disk.** The size of each flow's worktree and state, so you can see what to clean up. Each visit
   measures again (with `du`), and the last result is kept in `disk-cache.json`.
 
-The page can notify you when a new item needs you, if the browser allows notifications.
+**macOS alert.** The only notifier is a macOS alert, and it is sent only by a Tower started with the `up`
+command, on the Mac that runs it. It covers all four kinds of needs-you item (decision, merge, problem and
+information), and the first poll sends one summary of what already needs you. After that, each new item is
+announced once, up to one poll late. Items in a hidden repo never alert. The browser shows only the count in the
+tab title (`(N) Tower`); browser notifications are gone. The browser polls `/api/snapshot` every 5 s, with no
+WebSocket or SSE.
 
 ## Merge gates
 
