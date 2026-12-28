@@ -618,7 +618,9 @@ Comments are read when the plan is made, so a later comment does not reach a run
   recorded in stop.json (or after the stop time when that head is unknown; `null` when neither can be read), and
   `stale` is true when that count is above zero (#1395). Each stop also carries `copy`, its plain wording
   (`headline`, `what_happened`, `recommended`, `choices`, from `scripts/flow3/stop_copy.py`, #1396); the text
-  output prints the headline and recommendation above the class and raw reason. Repos hidden in Tower are left out and named at the end; `--repo` or `--repo-root` shows one
+  output prints the headline and recommendation above the class and raw reason. The inbox shows the same wording
+  as Tower for a check stop, and a `failing tests:` line naming up to five failing test files with "and N more" (or
+  "and at least N more") for the rest. Repos hidden in Tower are left out and named at the end; `--repo` or `--repo-root` shows one
   anyway. A flow whose files cannot be read (for example a torn last line in `events.jsonl`, or a
   corrupt `state.json`) is still listed, marked `UNREADABLE` with the exception class and what failed to read
   (`"unreadable"` in `--json`); every other flow is reported normally.
