@@ -177,8 +177,8 @@ def parked_items(snap: dict[str, Any], rows: Iterable[dict[str, Any]] = ()) -> \
         state = trow.get("state")
         if trow.get("kind") == "epic" and state == "ready_to_close":
             status = "ready_to_close"
-            item: dict[str, Any] = {"issue": issue, "title": trow.get("title"), "flow": None, "stage": None,
-                                    "since": None, "reason": "every requirement is met"}
+            item = {"issue": issue, "title": trow.get("title"), "flow": None, "stage": None,
+                    "since": None, "reason": "every requirement is met"}
         elif state == "launch_failed" and all(f.get("status") == "unreadable" for f in flows
                                               if f.get("issue") == issue):
             status = "launch_failed"
