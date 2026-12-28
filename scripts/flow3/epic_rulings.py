@@ -118,30 +118,64 @@ def group_doc(repo: str, epic: int) -> Optional[Dict[str, Any]]:
             "tickets": [{"issue": n} for n in members]}
 
 
+def _owner(repo: str, issue: int) -> Optional[int]:
+    """
+    The live epic whose group the issue is in, following split parents up. Starts from the issue's own owner in
+    `groups`, or, when it has none, from the nearest split ancestor that has one. Then it climbs while the owner is
+    a split part of a split parent that a live epic owns, so a split parent that is itself an epic passes that
+    epic's group on to its parts, at any depth. A cycle ends the walk. None when no live epic applies.
+    """
+    owners = groups(repo)
+    seen = {issue}
+    cur = issue
+    owner = owners.get(cur)
+    while owner is None:
+        rec = split_record.parent_of(repo, cur)
+        if rec is None:
+            return None
+        cur = int(rec["parent"])
+        if cur in seen:
+            return None
+        seen.add(cur)
+        owner = owners.get(cur)
+    while True:
+        rec = split_record.read(repo, owner)
+        up = owners.get(owner)
+        if rec is None or up is None or up in seen:
+            return owner
+        if cur not in [int(c["number"]) for c in rec["children"]]:
+            return owner
+        seen.add(owner)
+        cur, owner = owner, up
+
+
 def split_group_id(repo: str, issue: int) -> str:
     """
     The group a split of `issue` writes its rulings to, and the group its children resolve to with group_of: the
-    live epic that owns the issue, else the split group `epic-<issue>`. Writer and readers both use this rule.
+    live epic that owns the issue (followed up through split parents, see `_owner`), else the split group
+    `epic-<issue>`. A split parent that is itself owned by an epic passes that epic's group on to its parts, so
+    writer and readers agree.
     """
-    owner = groups(repo).get(issue)
+    owner = _owner(repo, issue)
     return "%s%d" % (GROUP_PREFIX, owner if owner is not None else issue)
 
 
 def group_of(repo: str, issue: int) -> Optional[Dict[str, Any]]:
     """
-    The epic group the issue belongs to (see `groups`). A ticket no live epic requires falls back to its split
-    record: the parent's own epic group when the parent has a live epic owner, else the split group the record
-    names (`group_id`, which split_group_id gives: `epic-<parent>` for a parent with no live epic), listing the
-    parent and its children. None when neither applies.
+    The epic group the issue belongs to (see `groups` and `_owner`). A ticket no live epic requires falls back to
+    its split record: the parent's own epic group when the parent has a live epic owner (a split parent that is
+    itself owned by an epic passes that group on to its parts, so writer and readers agree), else the split group
+    the record names (`group_id`, which split_group_id gives: `epic-<parent>` for a parent with no live epic),
+    listing the parent and its children. None when neither applies.
     """
-    epic = groups(repo).get(issue)
+    epic = _owner(repo, issue)
     if epic is not None:
         return group_doc(repo, epic)
     rec = split_record.parent_of(repo, issue) or split_record.read(repo, issue)
     if rec is None:
         return None
     parent = int(rec["parent"])
-    owner = groups(repo).get(parent)
+    owner = _owner(repo, parent)
     if owner is not None:
         return group_doc(repo, owner)
     members = [parent] + [int(c["number"]) for c in rec["children"]]
