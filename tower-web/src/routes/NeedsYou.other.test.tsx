@@ -1,4 +1,5 @@
-// The Needs you page also lists tickets that need you but have no entry (a failed launch, a ready epic).
+// The Needs you page also lists tickets that need you but have no entry (a failed launch);
+// a ready epic gets its own card among the ranked rows.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -86,23 +87,46 @@ test("a failed launch with no entry is listed with no button, not Nothing is wai
   expect(screen.queryByText(/Nothing is waiting on you/)).toBeNull();
 });
 
-test("a ready epic shows ready to close", async () => {
-  await show({
-    alpha: [
-      ticket(20, {
-        title: "Finished epic",
-        kind: "epic",
-        state: "ready_to_close",
-        registry_state: "ready_to_close",
-        ticket_state: "ready_to_close",
-        needs_you: true,
-        needs_you_kind: "information",
-      }),
-    ],
+test("a ready epic is a card with a Close button, ranked by priority", async () => {
+  const epic = ticket(20, {
+    title: "Finished epic",
+    priority: 65,
+    kind: "epic",
+    state: "ready_to_close",
+    registry_state: "ready_to_close",
+    ticket_state: "ready_to_close",
+    needs_you: true,
+    needs_you_kind: "information",
+    requires: [{ issue: 21, title: "Part one", met: true, why: "closed" }],
   });
-  const other = within(screen.getByTestId("other-needs-you"));
-  expect(other.getByText(/Finished epic/)).toBeInTheDocument();
-  expect(other.getByText(/ready to close/)).toBeInTheDocument();
+  const stop = (issue: number, score: number): NeedsEntry => ({
+    repo: "alpha",
+    issue,
+    kind: "stop",
+    priority: score,
+    score,
+    cards: [],
+    waiting_secs: 60,
+    title: `Stopped ${issue}`,
+    flow: `${issue}-thing-aaaa`,
+    stage: "implement",
+    since: "2026-12-01T10:00:00+00:00",
+    reason: "check failed",
+  });
+  await show({ alpha: [epic] }, [stop(30, 90), stop(31, 30)]);
+  const card = screen.getByTestId("epic-close-card");
+  expect(card).toHaveTextContent("Part one");
+  expect(
+    within(card).getByRole("button", { name: "Close issue #20" }),
+  ).toBeEnabled();
+  expect(screen.queryByTestId("other-needs-you")).toBeNull();
+  const text = document.body.textContent ?? "";
+  expect(text.indexOf("Stopped 30")).toBeLessThan(
+    text.indexOf("Finished epic"),
+  );
+  expect(text.indexOf("Finished epic")).toBeLessThan(
+    text.indexOf("Stopped 31"),
+  );
 });
 
 test("a ticket that is already an entry, or in a hidden repo, is not listed", async () => {
