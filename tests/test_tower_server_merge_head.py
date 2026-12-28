@@ -71,7 +71,7 @@ app._head_of = spy_head_of  # type: ignore[method-assign]
 status, _, body = app.handle("GET", "/api/snapshot",
                              {"Host": "127.0.0.1:%d" % PORT, "X-Tower-Token": app.token})
 entries = json.loads(body)["needs"]["entries"] if status == 200 else []
-positions = [i for i, e in enumerate(entries) if e.get("kind") == "merge_gate"]
+positions = [i for i, e in enumerate(entries) if e.get("kind") == "merge"]
 gates = [entries[i] for i in positions]
 
 h.test_result("both merge gates sit at position 4 or later",

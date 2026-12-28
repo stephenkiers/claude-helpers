@@ -18,7 +18,7 @@
 //     merge_gate, merge, done.
 //   - A flow row with status "unreadable" is not a card; it is listed in data-testid="unreadable-flows" with
 //     its name and error.
-//   - A flow with status "stopped", "waiting_human" or "merge_gate" goes ONLY in column-needs_action (whatever its stage). Any other flow goes in the
+//   - A flow with status "stopped", "waiting_human", "merge_gate" or "launch_failed" goes ONLY in column-needs_action (whatever its stage). Any other flow goes in the
 //     column of its stage.
 //   - A ticket (snapshot.tickets) with state "queued" and no flow row of the same repo and issue goes in
 //     column-queued.

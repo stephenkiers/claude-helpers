@@ -209,7 +209,7 @@ def twice_per_class():
     check("twice: the third stop is recorded as exhausted", heals(repo).get("exhausted", {}).get("1") == "limit",
           heals(repo))
     entry = needs_entry(repo, 1)
-    check("twice: the third stop is shown in Needs you", entry is not None and entry.get("kind") == "stop", entry)
+    check("twice: the third stop is shown in Needs you", entry is not None and entry.get("kind") == "problem", entry)
     check("twice: it says Tower retried and will not again",
           "Tower retried and will not again." in str((entry or {}).get("reason")), entry)
     for n in (3, 4):
@@ -334,7 +334,7 @@ def answered_not_resumed():
     check("answered: then listed as stalled", 1 in heals(repo).get("stalled", []), heals(repo))
     entry = needs_entry(repo, 1)
     check("answered: surfaced in Needs you as a stop saying answered but not resumed",
-          entry is not None and entry.get("kind") == "stop"
+          entry is not None and entry.get("kind") == "problem"
           and "answered but not resumed" in str(entry.get("reason")), entry)
     check("answered: Tower writes no flow state",
           before == ((flow.path / "questions.json").read_text(), (flow.path / "state.json").read_text()))

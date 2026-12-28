@@ -304,7 +304,7 @@ cmds = snap.get("commands") or {}
 h.test_result("snapshot commands lists recent records per repo, newest first",
               set(cmds) == {"alpha", "beta", "gamma"} and [r.get("id") for r in cmds.get("alpha", [])][:1] == [cid]
               and cmds["alpha"][0].get("status") == "pending", repr(cmds.get("alpha"))[:300])
-gate = [e for e in top if e.get("kind") == "merge_gate"]
+gate = [e for e in top if e.get("kind") == "merge"]
 h.test_result("merge-gate entries carry flow and head keys",
               bool(gate) and all("flow" in e and "head" in e for e in gate), repr(gate)[:300])
 h.test_result("snapshot has an empty repo_errors map when every repo reads", snap.get("repo_errors") == {},
@@ -674,7 +674,7 @@ h.test_result("Card.tsx's muted line names the same cap as ENRICH_LIMIT",
               in card_tsx)
 h.test_result("precedents.similar runs only for cards of the first 3 entries",
               sorted(similar_calls) == ["d1", "d2", "d3"], str(similar_calls))
-gate_positions = [i for i, e in enumerate(entries) if e.get("kind") == "merge_gate"]
+gate_positions = [i for i, e in enumerate(entries) if e.get("kind") == "merge"]
 h.test_result("merge gates sit at position 4 or later in this fixture",
               bool(gate_positions) and min(gate_positions) >= 3, str(gate_positions))
 h.test_result("_head_of is never called while building the snapshot, for any entry", head_calls == [], str(head_calls))

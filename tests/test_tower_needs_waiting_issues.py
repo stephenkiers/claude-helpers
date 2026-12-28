@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""T16: scripts.tower.needs.waiting_issues(snap) -> {issue: "merge_gate" | "question" | "stop"}."""
+"""T16: scripts.tower.needs.waiting_issues(snap) -> {issue: "merge" | "decision" | "problem" | "information"}."""
 
 import _test_harness  # noqa: F401  (isolates direct runs)
 import sys
@@ -41,17 +41,17 @@ question = item(cards=[{"id": "q1", "status": "open", "question": "Q?"}])
 
 CASES = [
     ("merge gate beats question and stop",
-     snap([flow()], questions=[question], gates=[item()], stops=[check_stop]), {1: "merge_gate"}),
-    ("question beats stop", snap([flow()], questions=[question], stops=[check_stop]), {1: "question"}),
-    ("a lone stop is waiting", snap([flow()], stops=[check_stop]), {1: "stop"}),
+     snap([flow()], questions=[question], gates=[item()], stops=[check_stop]), {1: "merge"}),
+    ("question beats stop", snap([flow()], questions=[question], stops=[check_stop]), {1: "decision"}),
+    ("a lone stop is waiting", snap([flow()], stops=[check_stop]), {1: "problem"}),
     ("a held stop that a hold covers is skipped", snap([flow(held_by=[HOLD])], stops=[held_stop()]), {}),
     ("a held stop with no flow row is skipped", snap(stops=[held_stop()]), {}),
-    ("a held stop no hold covers any more is kept", snap([flow()], stops=[held_stop()]), {1: "stop"}),
+    ("a held stop no hold covers any more is kept", snap([flow()], stops=[held_stop()]), {1: "problem"}),
     ("a covered held stop not restarted after a shutdown is kept",
-     snap([flow(held_by=[HOLD], shutdown_skip="not restarted: held")], stops=[held_stop()]), {1: "stop"}),
+     snap([flow(held_by=[HOLD], shutdown_skip="not restarted: held")], stops=[held_stop()]), {1: "problem"}),
     ("a skipped held stop leaves other issues listed",
      snap([flow(1, held_by=[HOLD]), flow(2)], stops=[held_stop(1), item(2, cls="check", reason="failed")]),
-     {2: "stop"}),
+     {2: "problem"}),
 ]
 
 for name, given, expected in CASES:

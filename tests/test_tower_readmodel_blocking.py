@@ -77,16 +77,27 @@ def test_blocked_table():
     ], "blocked")
 
 
+def waiting_for(rows: list, flows: list) -> dict:
+    """The waiting map the read model is given: needs.waiting_issues over the same rows and flows."""
+    from scripts.tower import needs
+
+    snap = {"repo": "r", "flows": flows, "questions": [], "merge_gates": [], "stops": []}
+    return needs.waiting_issues(snap, rows)
+
+
 def test_launch_failed_needs_you():
     from scripts.tower import readmodel
 
-    out = readmodel.ticket_read_model([row(1, "launch_failed")], [], {})[1]
+    rows = [row(1, "launch_failed")]
+    out = readmodel.ticket_read_model(rows, [], waiting_for(rows, []))[1]
     if (out["needs_you"], out["needs_you_kind"]) != (True, "problem"):
         raise AssertionError(f"launch_failed with no flow: got {out['needs_you']}, {out['needs_you_kind']}")
-    live = readmodel.ticket_read_model([row(1, "launch_failed")], [flow(1, "running")], {})[1]
+    flows = [flow(1, "running")]
+    live = readmodel.ticket_read_model(rows, flows, waiting_for(rows, flows))[1]
     if (live["needs_you"], live["needs_you_kind"]) != (False, None):
         raise AssertionError("launch_failed with a live flow should not need you")
-    done = readmodel.ticket_read_model([row(1, "launch_failed")], [flow(1, "done", "done")], {})[1]
+    flows = [flow(1, "done", "done")]
+    done = readmodel.ticket_read_model(rows, flows, waiting_for(rows, flows))[1]
     if (done["ticket_state"], done["needs_you"], done["needs_you_kind"]) != ("done", False, None):
         raise AssertionError(f"launch_failed with a finished flow: got {done['ticket_state']}, "
                              f"{done['needs_you']}, {done['needs_you_kind']}")
