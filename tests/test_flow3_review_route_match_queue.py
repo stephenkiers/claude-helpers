@@ -21,7 +21,7 @@ os.environ["HOME"] = str(TMP / "userhome")
 from _template_repo import seeded_repo  # noqa: E402
 from _test_harness import Harness  # noqa: E402
 from scripts.flow3 import context, repoconfig, tickets  # noqa: E402
-from scripts.flow3.followup_match import Marker, finding_key, render_marker  # noqa: E402
+from scripts.flow3.followup_match import Candidate, Marker, finding_key, render_marker  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.steps import review_route as rr  # noqa: E402
 
@@ -128,6 +128,28 @@ for name, extra, refs, how in (("a title-only record", {"matched": "likely"}, ()
     cur = {"filed": {"r0-1": dict(extra, issue=5, title=TITLE, key=KEY)}}
     match = rr.search(ctx, F, [], cur, found=[], issues=[], fid="r0-2", refs=refs)
     h.test_result("T8 search: %s is %s" % (name, how), (match.issue, match.how) == (5, how), repr(match))
+
+# T8b: two guessed records on one issue: the kind comes from the record that matched this finding
+OTHER = finding_key("src/o.py", "Other thing")
+for name, cur, how, dups, score in (
+        ("this finding's title match, then another finding's duplicate on the same issue",
+         {"filed": {"r0-1": {"issue": 5, "title": TITLE, "key": KEY, "matched": "likely", "score": 0.9},
+                    "r0-9": {"issue": 5, "title": "Other thing", "key": OTHER, "matched": True,
+                             "duplicates": "r0-7"}}}, "likely", "", 0.9),
+        ("this finding's duplicate, then another finding's title match on the same issue",
+         {"filed": {"r0-1": {"issue": 5, "title": TITLE, "key": KEY, "matched": True, "duplicates": "r0-0"},
+                    "r0-9": {"issue": 5, "title": "Other thing", "key": OTHER, "matched": "likely",
+                             "score": 0.7}}}, "dup", "r0-0", 0.0)):
+    match = rr.search(ctx, F, [], cur, found=[], issues=[], fid="r0-2")
+    h.test_result("T8 search, two records on one issue: %s" % name,
+                  (match.issue, match.how, match.duplicates, match.score) == (5, how, dups, score), repr(match))
+
+# T8c: an open follow-up with this finding's marker beats an earlier title-only record on another issue
+cur = {"filed": {"r0-1": {"issue": 5, "title": TITLE, "key": KEY, "matched": "likely", "score": 0.9}}}
+match = rr.search(ctx, F, [], cur, found=[Candidate(6, TITLE, render_marker(Marker(KEY, "", None, "", ())))],
+                  issues=[], fid="r0-2")
+h.test_result("T8 search: an exact open follow-up wins over an earlier title match",
+              (match.issue, match.how) == (6, "exact"), repr(match))
 
 # T9: stopped between saving the match and the queue result
 fresh()

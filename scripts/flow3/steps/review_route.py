@@ -233,20 +233,28 @@ def _record_of(fid: str, rounds: Iterable[Doc], cur: Doc) -> Optional[Doc]:
     return out
 
 
+def _candidate(rec: Doc) -> Candidate:
+    """One filed record as a candidate: matched by its stored key when it has one, else by its title."""
+    key = str(rec.get("key") or "")
+    return Candidate(number=rec["issue"], title=str(rec.get("title") or ""), body=_marker_body(key) if key else "")
+
+
 def filed_candidates(rounds: Iterable[Doc], cur: Doc, guessed: Optional[bool] = None) -> List[Candidate]:
     """Every issue this flow filed or matched in a finished round or this one. A record that stored its finding key
     is matched by key; one without (a deferral the human chose to file) by its title. A record is guessed when it was
     matched by title (`likely`) or says it duplicates another finding. `guessed` None keeps every record, False
     leaves the guessed ones out, True keeps only them. A match made by title or through a duplicate keeps that kind
     when it is found again."""
-    out: List[Candidate] = []
-    for rec in _filed_records(rounds, cur):
-        if guessed is not None and _is_guessed(rec) != guessed:
-            continue
-        key = str(rec.get("key") or "")
-        out.append(Candidate(number=rec["issue"], title=str(rec.get("title") or ""),
-                             body=_marker_body(key) if key else ""))
-    return out
+    return [_candidate(rec) for rec in _filed_records(rounds, cur) if guessed is None or _is_guessed(rec) == guessed]
+
+
+def _guessed_record(file: str, title: str, guess: int, rounds: Iterable[Doc], cur: Doc) -> Doc:
+    """The guessed record that matched this finding and points at issue `guess`: one whose own candidate matches the
+    finding (not another finding that shares the issue), a keyed record before a keyless title match, the last."""
+    mine = [r for r in _filed_records(rounds, cur)
+            if _is_guessed(r) and r["issue"] == guess and exact_match(file, title, [_candidate(r)]) == guess]
+    keyed = [r for r in mine if r.get("key")]
+    return (keyed or mine)[-1]
 
 
 def existing_match(finding: Doc, item: Doc, filed_this_flow: Iterable[Candidate],
@@ -359,7 +367,7 @@ def search(ctx: Ctx, finding: Doc, rounds: Iterable[Doc], cur: Doc, found: Optio
         return followups.Match(number, "exact")
     guess = exact_match(file, title, filed_candidates(rounds, cur, guessed=True))
     if guess is not None:
-        rec = [r for r in _filed_records(rounds, cur) if _is_guessed(r) and r["issue"] == guess][-1]
+        rec = _guessed_record(file, title, guess, rounds, cur)
         if rec.get("matched") == "likely":
             return followups.Match(guess, "likely", float(rec.get("score") or 0.0),
                                    duplicates=str(rec.get("duplicates") or ""))
