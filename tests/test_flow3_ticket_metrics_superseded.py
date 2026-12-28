@@ -113,12 +113,20 @@ h.test_result("T9 merged elsewhere title is cut to 40 and marked",
               titled.endswith(" " + LONG[:40] + " (elsewhere)"), titled)
 
 # T10
-normal = [row(1, "one", cost_usd=1.0, light=True), row(2, "two", cost_usd=3.0, light=False)]
+normal = [
+    row(1, "one", cost_usd=1.0, plan_cost_usd=0.5, active_secs=3600, person_wait_secs=7200, idle_secs=10800,
+        check_secs=240, queue_wait_secs=300, light=True),
+    row(2, "two", cost_usd=3.0, plan_cost_usd=1.5, active_secs=10800, person_wait_secs=14400, idle_secs=18000,
+        check_secs=360, queue_wait_secs=420, light=False),
+]
+SUPERSEDED_MEDIANS = dict(cost_usd=100.0, plan_cost_usd=100.0, active_secs=360000, person_wait_secs=360000,
+                          idle_secs=360000, check_secs=360000, queue_wait_secs=360000)
 for light in (True, False):
-    text = tm.render(normal + [row(3, "three", cost_usd=100.0, light=light, superseded=True)])
+    text = tm.render(normal + [row(3, "three", light=light, superseded=True, **SUPERSEDED_MEDIANS)])
     overall = line_with(text, "medians: spend$")
     h.test_result("T10 overall median leaves the superseded row out (light=%s)" % light,
-                  overall.startswith("medians: spend$ 2.00 ") and overall.endswith("(1 superseded left out)"), overall)
+                  overall == "medians: spend$ 2.00  plan$ 1.00  active_h 2.0  you_h 3.0  idle_h 4.0  "
+                             "check_min 5.0  queue_min 6.0  (1 superseded left out)", overall)
     lines = text.splitlines()
     check("T10 group medians leave the superseded row out (light=%s)" % light,
           [ln.split(":")[0] for ln in lines if " medians (n=" in ln],
