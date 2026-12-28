@@ -164,7 +164,7 @@ _UNITTEST_SUMMARY = re.compile(r"\((?:failures|errors|skipped|expected failures|
 _TEST_FILE = re.compile(r"(?:.*/)?(?:test_[^/]*\.py|[^/]*_test\.[^/]*|[^/]*\.test\.[^/]*|[^/]*\.spec\.[^/]*)")
 _UNITTEST_NAME = re.compile(
     r"(?:\S.* \([A-Za-z_]\w*(?:\.\w+)+\)"
-    r"|\w+ \([A-Za-z_]\w*(?:\.\w+)+\)(?: \[.*\])?(?: \((?:[^()]*=[^()]*|<subtest>)\))?"
+    r"|\w+ \([A-Za-z_]\w*(?:\.\w+)+\)(?: \[.*\])?(?: \((?:.*=.*|<subtest>)\))?"
     r"|(?:setUpModule|tearDownModule) \(\w+(?:\.\w+)*\))")
 
 
