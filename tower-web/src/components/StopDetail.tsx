@@ -233,14 +233,14 @@ export function StopSummary(props: {
                 {name}
               </li>
             ))}
-            {copy.failing.more > 0 ? (
-              <li className="list-none pl-0 text-slate-600">
-                {copy.failing.at_least
-                  ? `and at least ${copy.failing.more} more`
-                  : `and ${copy.failing.more} more`}
-              </li>
-            ) : null}
           </ul>
+          {copy.failing.more > 0 ? (
+            <p className="text-xs text-slate-600">
+              {copy.failing.at_least
+                ? `and at least ${copy.failing.more} more`
+                : `and ${copy.failing.more} more`}
+            </p>
+          ) : null}
         </div>
       ) : null}
       {blocked ? (
