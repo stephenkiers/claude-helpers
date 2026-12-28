@@ -21,6 +21,7 @@ from scripts.flow3.tickets import (
     add,
     ensure,
     set_priority,
+    set_requires,
     epic_labels,
     set_state,
     mark_launched,
@@ -34,6 +35,8 @@ from scripts.flow3.tickets import (
     next_to_launch,
     requirement_status,
     required_by,
+    waiting_on,
+    waiting_text,
     backfill,
     source_of,
 )
@@ -60,6 +63,7 @@ __all__ = [
     "add",
     "ensure",
     "set_priority",
+    "set_requires",
     "epic_labels",
     "set_state",
     "mark_launched",
@@ -73,6 +77,8 @@ __all__ = [
     "next_to_launch",
     "requirement_status",
     "required_by",
+    "waiting_on",
+    "waiting_text",
     "backfill",
     "source_of",
 ]

@@ -189,6 +189,12 @@ class Provider:
         Raises ProviderError when the lookup fails."""
         raise NotImplementedError
 
+    def list_recent_issues(self, limit: int) -> List[Candidate]:
+        """The newest `limit` issues, open and closed, newest first, with bodies. It never uses the search index,
+        which lags behind a new issue. Raises ProviderError when anything cannot be read: a caller uses this to
+        decide whether an issue was already filed, so a partial answer must not look like "not filed"."""
+        raise NotImplementedError
+
     def find_tracker(self) -> Optional[Candidate]:
         """The open issue whose body carries the low-severity tracker tag (scripts/flow3/low_tracker.py), the lowest
         number when several do; None when there is none. Raises ProviderError when the lookup fails."""
@@ -373,6 +379,19 @@ class LocalProvider(Provider):
             out.append(Candidate(number=n, title=title, body=rest.strip("\n")))
             if len(out) >= limit:
                 break
+        return out
+
+    def list_recent_issues(self, limit: int) -> List[Candidate]:
+        """The newest `limit` issue files, open and closed."""
+        issues_dir = self.data / "issues"
+        out: List[Candidate] = []
+        for n in sorted((int(p.stem) for p in issues_dir.glob("*.md") if p.stem.isdigit()), reverse=True)[:max(limit, 0)]:
+            try:
+                first, _, rest = self._issue_file(n).read_text(encoding="utf-8").partition("\n")
+            except (OSError, UnicodeDecodeError) as exc:
+                raise ProviderError("issue #%d could not be read: %s" % (n, exc)) from exc
+            title = first[1:].strip() if first.startswith("#") else first.strip()
+            out.append(Candidate(number=n, title=title, body=rest.strip("\n")))
         return out
 
     def find_tracker(self) -> Optional[Candidate]:
@@ -803,6 +822,20 @@ class GithubProvider(Provider):
             if parse_marker(body) is not None:
                 out.append(Candidate(number=number, title=str(row.get("title") or ""), body=body))
         return out
+
+    def list_recent_issues(self, limit: int) -> List[Candidate]:
+        """One `gh issue list` for issues in any state, newest first; a malformed row raises."""
+        if limit <= 0:
+            return []
+        rows = self._json(["issue", "list", "--state", "all", "--json", "number,title,body", "--limit", str(limit)])
+        if not isinstance(rows, list):
+            raise ProviderError("gh issue list: unexpected gh output")
+        out: List[Candidate] = []
+        for row in rows:
+            if not isinstance(row, dict) or type(row.get("number")) is not int:
+                raise ProviderError("gh issue list: unexpected gh output")
+            out.append(Candidate(number=row["number"], title=str(row.get("title") or ""), body=str(row.get("body") or "")))
+        return sorted(out, key=lambda c: -c.number)
 
     def find_tracker(self) -> Optional[Candidate]:
         """One `gh issue list` search for open issues whose body names the tracker tag; the lowest-numbered row

@@ -1,16 +1,15 @@
 import { cardPrompt, claudeCommand } from "../claudePrompts";
+import { stepsSummary } from "../needsRule";
 import { PRIORITY_URGENT } from "../priority";
+import { useTicketRef } from "../ticketRef";
+import { formatWaited } from "../time";
 import type { NeedsEntry } from "../types";
 import { CopyFlowCommand } from "./CopyFlowCommand";
 import { IssueLink } from "./IssueLink";
+import { PriorityBadge } from "./PriorityBadge";
 import { PrioritySelect } from "./PrioritySelect";
 import { RepoPill } from "./RepoPill";
-
-function waited(secs: number): string {
-  if (secs < 90) return `${Math.round(secs)}s`;
-  if (secs < 5400) return `${Math.round(secs / 60)}m`;
-  return `${(secs / 3600).toFixed(1)}h`;
-}
+import { TicketTitle } from "./TicketTitle";
 
 export function TicketHeader(props: {
   entry: NeedsEntry;
@@ -40,8 +39,9 @@ export function TicketHeader(props: {
     unsent,
   } = props;
 
+  const ref = useTicketRef(entry.repo, entry.issue);
   const tagText: string[] = [];
-  if (entry.priority >= PRIORITY_URGENT) {
+  if ((ref?.priority_reason?.effective ?? entry.priority) >= PRIORITY_URGENT) {
     tagText.push("Urgent");
   }
   tagText.push(entry.stage);
@@ -58,13 +58,18 @@ export function TicketHeader(props: {
   // A vanished (read-only) row says so in the header, which shows even while the row is collapsed.
   const waiting = readOnly
     ? "no longer waiting"
-    : `waiting ${waited(entry.waiting_secs)}`;
+    : `waiting ${formatWaited(entry.waiting_secs)}`;
   let summary = "";
   if (entry.kind === "question") {
     const n = entry.cards.length;
     summary = `${n} question${n === 1 ? "" : "s"} · ${waiting}`;
   } else if (entry.kind === "merge_gate") {
     summary = `merge gate · ${waiting}`;
+  } else if (entry.kind === "human_steps") {
+    // The steps' own wording: "your turn", not the question wording.
+    const s = entry.steps;
+    const left = s ? stepsSummary(s) : "";
+    summary = `your turn${left ? ` · ${left}` : ""} · ${waiting}`;
   } else if (entry.kind === "stop") {
     summary = `stopped · ${waiting}`;
   }
@@ -87,12 +92,7 @@ export function TicketHeader(props: {
           >
             ▸
           </span>
-          <span
-            className="block min-w-0 truncate font-semibold"
-            title={entry.title}
-          >
-            {entry.title}
-          </span>
+          <TicketTitle variant="row" title={entry.title} />
         </span>
         <span className="block text-sm text-slate-500">
           {tagText.join(" · ")} · {summary}
@@ -101,6 +101,10 @@ export function TicketHeader(props: {
       </button>
       <div className="relative z-10 flex items-center gap-2">
         <RepoPill repo={entry.repo} color={color} />
+        <PriorityBadge
+          priority={entry.priority}
+          reason={ref?.priority_reason}
+        />
         <PrioritySelect
           repo={entry.repo}
           issue={entry.issue}

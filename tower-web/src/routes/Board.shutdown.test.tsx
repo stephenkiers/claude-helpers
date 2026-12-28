@@ -44,6 +44,7 @@ function ticket(issue: number, over: Partial<TicketRow> = {}): TicketRow {
     requires: [],
     required_by: [],
     related: [],
+    waits_on_steps: [],
     epic: null,
     added: "2026-12-02T00:00:00+00:00",
     state: "queued",

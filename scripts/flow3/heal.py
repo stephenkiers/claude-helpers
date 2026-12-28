@@ -15,7 +15,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from scripts.flow3 import check_errors, checks, config, entries, gitops, record, runner, schemas
+from scripts.flow3 import (budget_raise, check_errors, checks, config, entries, gitops, human_steps, record, runner,
+                           schemas)
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps.common import API_ERROR_MARKER, OUT_OF_TURNS_MARKER
 from scripts.flow3.types import (STOP_FOR, CallResult, CallSpec, CheckRun, Failure,
@@ -350,7 +351,9 @@ def admit_stage(flow: Any, stage: str, hard_usd: float, source: str = "") -> Non
     """Record, as a stage starts, whether the spend was under the hard ceiling. An admitted stage runs to its end,
     including across a park or a resume, unless its spend reaches the ceiling plus STAGE_OVERRUN (#940); the
     ceiling stops the next one. Each decision is
-    logged with the ceiling in force and its source (#940)."""
+    logged with the ceiling in force and its source (#940). A raise recorded for this flow replaces `hard_usd` when it
+    is higher (#1398)."""
+    hard_usd, source = budget_raise.effective(flow, hard_usd, source)
     held = flow.data("budget_admitted") or {}
     if held.get("stage") != stage:
         total = flow.total_cost()
@@ -372,8 +375,7 @@ STAGE_OVERRUN = 0.25
 def _budget_hard(ctx: Ctx) -> None:
     held = ctx.flow.data("budget_admitted") or {}
     total = ctx.flow.total_cost()
-    hard = ctx.cfg.hard_usd
-    source = budget_source(ctx.cfg)
+    hard, source = budget_raise.effective(ctx.flow, ctx.cfg.hard_usd, budget_source(ctx.cfg))
     # Every check is logged with the ceiling in force and where it came from, so a stop well over the ceiling can be
     # traced to the ceiling each call actually ran under (#940).
     ctx.flow.event("budget_check", total_usd=round(total, 4), hard_usd=hard, source=source,
@@ -544,6 +546,11 @@ def commit(ctx: Ctx, message: str, paths: Optional[List[str]] = None) -> Optiona
     """
     wt = ctx.worktree
     cmd = ctx.cfg.format_cmd
+    if human_steps.private_hits(ctx.flow, message):
+        # A pasted result never reaches a commit: the message is replaced by a plain one, and the log says so.
+        message = "Issue #%d: stage work (commit message held back)" % ctx.issue
+        ctx.flow.event("private_hit", where="commit")
+        record.journal(ctx.flow, "A commit message carried a stored human-step result; a plain message was used.")
     if paths is not None and set(gitops.changed_files(wt)) <= set(paths):
         paths = None  # nothing else is dirty, so what the format command touches belongs to this commit too
     if cmd and not _is_clean(wt):
@@ -746,6 +753,8 @@ def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequ
     require_clean(wt)  # before the call: afterwards every dirty path is the model's, so reverting is safe
     current = spec
     reverted: List[str] = []
+    # Kept for the rest of the call: an attempt in a fresh session has not seen the revert it restates.
+    rule_note = ""
     protected_used = False
     continuations = 0
     escalated = False
@@ -769,7 +778,6 @@ def write_call(ctx: Ctx, spec: CallSpec, allowed: Sequence[str], protected: Sequ
         evidence = _call_evidence(ctx, result)
 
         violations = path_violations(gitops.changed_files(wt), allowed, protected)
-        rule_note = ""
         if violations:
             gitops.revert_paths(wt, violations)
             if protected_used:
@@ -1546,7 +1554,10 @@ _ASK_TEXT = (
     "product does, do not guess. Return status `needs_answers` and put each such decision in `questions`, with "
     "a question, the context, at least two options (each with an id, a label and a consequence), your "
     "recommended option id, and `impact`: one sentence, in business terms, on what the human gains or risks. "
-    "Resolve everything else yourself without asking.")
+    "Resolve everything else yourself without asking.\n"
+    "An answer in the person's own words is the decision. Follow it. If you disagree, doubt it, or cannot tell what "
+    "it means for your work, do not override or ignore it: return a question (status needs_answers, in `questions`) "
+    "that quotes their words and says what you would do instead.")
 
 
 def sync_base(ctx: Ctx, red_before: bool = False, decisions: Optional[str] = None) -> bool:
@@ -1579,7 +1590,8 @@ def sync_base(ctx: Ctx, red_before: bool = False, decisions: Optional[str] = Non
     if decisions is not None:
         prompt += _ASK_TEXT
         if decisions:
-            prompt += "\nThe human has already decided these; follow them and do not ask again:\n" + decisions
+            prompt += ("\nThe human has already decided these. Follow them, and ask about one again only to doubt an "
+                       "answer in their own words:\n" + decisions)
     rspec = CallSpec(role="conflict_resolver", prompt=prompt, schema=schemas.CONFLICT_RESOLVER, cwd=wt,
                      tools=("Read", "Edit", "Grep", "Glob"), allowed_tools=("Read", "Edit", "Grep", "Glob"),
                      writes=True, label="base-stale")

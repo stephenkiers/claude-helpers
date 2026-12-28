@@ -38,7 +38,7 @@ _TOP_KEYS = ("base", "provider", "install", "format", "commit_hooks", "check", "
              "budget", "models", "questions", "comments", "plan", "tests")
 _CHECK_KEYS = ("fast", "full", "tests", "timeout_secs", "base", "per_unit", "confirm_red", "max_concurrent",
                "max_concurrent_short", "sweep_every", "collect")
-_QUESTION_KEYS = ("trust", "epic_answers", "confirm_plan", "panel_stances", "consensus", "stakes")
+_QUESTION_KEYS = ("trust", "epic_answers", "confirm_plan", "panel_stances", "consensus", "stakes", "file_signoff")
 _STAKES = ("off", "low")
 _EPIC_ANSWERS = ("apply", "suggest", "off")
 _CONSENSUS = ("show", "apply")
@@ -50,6 +50,7 @@ TRUST_WIDENING: Dict[str, str] = {
     "questions_trust": "questions.trust",
     "questions_epic_answers": "questions.epic_answers",
     "questions_confirm_plan": "questions.confirm_plan",
+    "questions_file_signoff": "questions.file_signoff",
     "questions_consensus": "questions.consensus",
     "comments_trust_org_members": "comments.trust_org_members",
     "soft_usd": "budget.soft_usd",
@@ -170,6 +171,9 @@ class RepoConfig:
     # A plan that needed no answer from the human still stops once and asks whether to continue, with the
     # decisions the plan made on its own shown beside it. False: such a plan goes straight on.
     questions_confirm_plan: bool = True
+    # flow3 files, starts and queues no issue without the human's yes: what it would have filed alone goes on one
+    # list, asked at the merge gate or after an early stop (signoff.py). False: it files as it goes, for later.
+    questions_file_signoff: bool = True
     # Every seated expert and Carl give a stance on every open question (plan and review). Costs one call per
     # expert per batch.
     questions_panel_stances: bool = False
@@ -432,6 +436,7 @@ def parse(text: str) -> RepoConfig:
         raise ConfigError("questions.trust: must be low or normal, got %r" % (trust,))
     epic_answers = check_epic_answers(qst.get("epic_answers", "suggest"))
     confirm_plan = _bool(qst, "confirm_plan", "questions.confirm_plan", True)
+    file_signoff = _bool(qst, "file_signoff", "questions.file_signoff", True)
     panel_stances = _bool(qst, "panel_stances", "questions.panel_stances", False)
     consensus = check_consensus(qst.get("consensus", "show"), panel_stances)
     stakes = qst.get("stakes", "low")
@@ -496,7 +501,7 @@ def parse(text: str) -> RepoConfig:
                       check_tests=tests, check_tests_by_pattern=tests_by_pattern, check_collect=collect,
                       questions_trust="normal" if trust == "normal" else "low",
                       questions_epic_answers=cast(EpicAnswers, epic_answers),
-                      questions_confirm_plan=confirm_plan,
+                      questions_confirm_plan=confirm_plan, questions_file_signoff=file_signoff,
                       questions_panel_stances=panel_stances,
                       questions_consensus=cast(Consensus, consensus),
                       questions_stakes=cast(Stakes, stakes),
@@ -565,6 +570,7 @@ def clamp_in_repo(cfg: RepoConfig) -> RepoConfig:
         "questions_trust": "low" if cfg.questions_trust == "normal" else cfg.questions_trust,
         "questions_epic_answers": "suggest" if cfg.questions_epic_answers == "apply" else cfg.questions_epic_answers,
         "questions_confirm_plan": True if not cfg.questions_confirm_plan else cfg.questions_confirm_plan,
+        "questions_file_signoff": True,
         "questions_consensus": "show" if cfg.questions_consensus == "apply" else cfg.questions_consensus,
         "comments_trust_org_members": False if cfg.comments_trust_org_members else cfg.comments_trust_org_members,
         "soft_usd": soft,
@@ -740,6 +746,7 @@ def render(values: Dict[str, Any]) -> str:
     qvals = values.get("questions") or {}
     cvals = values.get("comments") or {}
     confirm_plan_value = _bool(qvals, "confirm_plan", "questions.confirm_plan", True)
+    file_signoff_value = _bool(qvals, "file_signoff", "questions.file_signoff", True)
     stances_value = _bool(qvals, "panel_stances", "questions.panel_stances", False)
     consensus_value = check_consensus(qvals.get("consensus", "show"), stances_value)
     comments_trust_value = _bool(cvals, "trust_org_members", "comments.trust_org_members", False)
@@ -835,10 +842,13 @@ def render(values: Dict[str, Any]) -> str:
               "  epic_answers: %s" % _q(epic_value),
               "  # confirm_plan: a plan that needed no answer from you still stops once and asks whether to go on.",
               "  confirm_plan: %s" % ("true" if confirm_plan_value else "false"),
+              "  # file_signoff: true asks you before any issue is filed that you did not choose on a card (one list, at the",
+              "  # merge gate or after a stop); false files them without asking, for later.",
+              "  file_signoff: %s" % ("true" if file_signoff_value else "false"),
               "  # panel_stances: every seated expert and Carl give a stance on every open question (plan and review); costs one call per expert per batch. Also feeds the plan rebuttal round (which runs either way) and turns on the review rebuttal round (one `review_rebuttal` call per seat that holds a live view on any split question, covering all of that seat's split questions, per review round).",
               "  panel_stances: %s" % ("true" if stances_value else "false"),
               "  # consensus: show (default) | apply: see USING. Trust-widening keys (questions.trust, epic_answers,",
-              "  # confirm_plan, consensus, comments.trust_org_members, and budget above the defaults) work only from the",
+              "  # confirm_plan, file_signoff, consensus, comments.trust_org_members, and budget above the defaults) work only from the",
               "  # outside file (<config home>/<owner>.<name>.flow.yaml); in an in-repo .claude/flow.yaml they are capped,",
               "  # and doctor or run warns.",
               "  consensus: %s" % consensus_value,

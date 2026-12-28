@@ -11,7 +11,7 @@ import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Sequence, TypedDict, Union, cast
+from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, TypedDict, Union, cast
 
 from scripts.flow3 import plan_split, record, split_record, tickets
 from scripts.flow3.context import Ctx
@@ -56,6 +56,7 @@ class AnsweredRuling(TypedDict, total=False):
     reason: str
     supersedes: str
     batch: str
+    free_text: bool  # the human's own words, no option chosen: context for other tickets, never an answer
 
 
 Ruling = Union[StatedRule, AnsweredRuling]
@@ -70,6 +71,15 @@ class EpicNote(TypedDict, total=False):
     option_id: str
     confidence: Literal['high', 'low']
     reason: str
+    free_text: bool
+
+
+def is_free_text(row: Mapping[str, Any]) -> bool:
+    """
+    True for a ruling that is the human's own words with no option chosen (rows older than the `free_text` mark
+    included). Such a ruling is context on another ticket's card and never answers it. A stated rule is not one.
+    """
+    return row.get("source") != "stated" and not row.get("answer")
 
 
 def _now() -> str:
@@ -283,7 +293,8 @@ def note_answer(ctx: Ctx, card: Dict[str, Any], answer: Answer, batch_id: str = 
     """
     Record a human answer as a ruling when the ticket is in an epic group. Returns the ruling id. It supersedes
     an earlier row only for the same flow, question and batch (`batch_id`, the question batch's
-    `stage:created` identity; '' when unknown).
+    `stage:created` identity; '' when unknown). An answer with no option is marked `free_text` and keeps the
+    human's words verbatim.
     """
     doc = group_of(ctx.repo, ctx.issue)
     if doc is None or answer.source != "human":
@@ -300,6 +311,7 @@ def note_answer(ctx: Ctx, card: Dict[str, Any], answer: Answer, batch_id: str = 
         # A grouped approval's reason is text the system wrote, not the human's words: the ruling carries none.
         "reason": "" if answer.in_group else answer.reason,
         "supersedes": str(old.get("id")) if old else "", "batch": batch_id,
+        **({} if answer.option_id else {"free_text": True}),
     }))
 
 
@@ -324,6 +336,7 @@ def note_overrule(flow: FlowDir, question_id: str, option_id: str, reason: str,
     label = next((str(o.get("label") or "") for o in old.get("options") or []
                   if isinstance(o, dict) and o.get("id") == option_id), "")
     row: Dict[str, Any] = dict(old)
+    row.pop("free_text", None)  # an overrule names an option
     row.update(answer=option_id, answer_text=label or option_id, reason=reason, supersedes=str(old.get("id")),
                batch=str(old.get("batch") or ""))
     return add_ruling(repo, gid, cast(Ruling, row))
@@ -369,6 +382,7 @@ def backfill(repo: str, group_id: str, flow_name: str, issue: int, rows: Sequenc
             # An answer taken from a group carries no reason: the group's own words are not the human's.
             "reason": "" if source.startswith("epic:") else str(row.get("reason") or ""),
             "supersedes": "", "batch": "",
+            **({} if row.get("option_id") else {"free_text": True}),
         }))
         have.add(key)
         added += 1

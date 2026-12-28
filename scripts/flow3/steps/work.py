@@ -15,7 +15,7 @@ import shlex
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, cast
 
-from scripts.flow3 import config, gitops, heal, prompts, repoconfig, schemas, voice
+from scripts.flow3 import config, gitops, heal, human_steps, prompts, repoconfig, schemas, voice
 from scripts.flow3.context import Ctx
 from scripts.flow3 import plan_interfaces
 from scripts.flow3.paths import is_test_path  # noqa: F401  (re-exported: implement.py and tests use work.is_test_path)
@@ -195,6 +195,42 @@ def needs_answers(result: CallResult) -> bool:
     return isinstance(result.output, dict) and result.output.get("status") == "needs_answers"
 
 
+def asked_questions(result: CallResult) -> List[Dict[str, Any]]:
+    """The questions a worker returned, in its order."""
+    return asked_questions_in(result.output or {})
+
+
+def asked_questions_in(output: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The questions in one call's output, in its order."""
+    return [q for q in output.get("questions") or [] if isinstance(q, dict)]
+
+
+def named_questions(qs: Sequence[Dict[str, Any]]) -> str:
+    """The questions on one line, each by its id and its text, for a stop that leaves them open."""
+    return "; ".join("%s (%s)" % (q.get("id"), " ".join(str(q.get("question") or "").split())) for q in qs) \
+        or "(it gave no question)"
+
+
+def held_result(role: str, session: Optional[str], qs: Sequence[Dict[str, Any]]) -> CallResult:
+    """
+    The questions a question-round cap held back, as the call result that carried them, so a resume asks them
+    without calling the worker again.
+    """
+    return CallResult(ok=True, role=role, model="", session_id=session,
+                      output={"status": "needs_answers", "summary": "", "questions": list(qs)})
+
+
+def question_cap_stop(cls: str, reason: str, qs: Sequence[Dict[str, Any]], rounds: int) -> FlowStop:
+    """
+    The stop at a stage's question-round cap. It names every question still open: one of them may be the agent's
+    doubt about an answer in the person's own words, so none is dropped. The caller saves `qs` first and asks
+    them on the next resume, before any other call.
+    """
+    return FlowStop(cls, "%s. Still open: %s. A plain resume asks %s"
+                    % (reason, named_questions(qs), "it" if len(qs) == 1 else "them"),
+                    tried=["answered %d rounds of questions" % rounds], resumable=True)
+
+
 def check_fixer(ctx: Ctx, allowed: Sequence[str]) -> Callable[[CheckRun, int], None]:
     """
     The fixer heal.check calls on a red check. Round 1 is one `fixer` call on the role's configured
@@ -285,7 +321,8 @@ def fixer_prompt(ctx: Ctx, task: str, allowed: Sequence[str], protected: Sequenc
                           allowed=list_text(allowed),
                           protected=list_text(protected),
                           interfaces=plan_interfaces.interfaces_text(plan_interfaces.plan_of(ctx)),
-                          directions=voice.directions_text(ctx.flow))
+                          directions=voice.directions_text(ctx.flow),
+                          human_results=human_steps.results_block(ctx.flow))
 
 
 def check_unit(ctx: Ctx, fixer_allowed: Sequence[str], raise_on_fail: bool = True,

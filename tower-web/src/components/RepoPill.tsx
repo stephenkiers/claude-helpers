@@ -1,18 +1,15 @@
-import { isRepoColor } from "./repoColors";
+import { colorStyle, isHexColor, isRepoColor } from "./repoColors";
 
 export function RepoPill(props: { repo: string; color?: string | null }) {
-  const c = isRepoColor(props.color) ? props.color : "slate";
+  const dataColor =
+    isRepoColor(props.color) || isHexColor(props.color) ? props.color : "slate";
 
   return (
     <span
       data-testid={`repo-pill-${props.repo}`}
-      data-color={c}
+      data-color={dataColor}
       className="inline-block rounded px-1.5 text-xs font-medium"
-      style={{
-        backgroundColor: `var(--repo-${c}-bg)`,
-        color: `var(--repo-${c}-fg)`,
-        border: `1px solid var(--repo-${c}-fg)`,
-      }}
+      style={colorStyle(props.color)}
     >
       {props.repo}
     </span>
