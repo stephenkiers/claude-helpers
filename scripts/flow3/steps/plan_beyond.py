@@ -130,6 +130,12 @@ def _overlap(where: str, files: Iterable[str]) -> Tuple[Optional[List[str]], boo
     if not planned:
         return None, False
     if len(where.split()) <= 1:
+        # Brackets can be part of a path, such as `app/[id]` or `app/(auth)`, so the path as written is tried first.
+        raw = _path(where)
+        if raw:
+            out, exact = _hits(raw, planned)
+            if out:
+                return out, exact
         mine = _path(_clean(where))
         if not mine:
             return None, False

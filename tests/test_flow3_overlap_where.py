@@ -54,6 +54,10 @@ TABLE = [
     ("docs/a.md", PLANNED, []),
     ("src/export.py::run", PLANNED, ["src/export.py"]),
     ("src/export.py:run", PLANNED, ["src/export.py"]),
+    # Brackets that are part of a route path are kept.
+    ("app/[id]", ["app/[id]/page.tsx"], ["app/[id]/page.tsx"]),
+    ("[slug]/page.tsx", ["[slug]/page.tsx"], ["[slug]/page.tsx"]),
+    ("app/(auth)", ["app/(auth)/page.tsx"], ["app/(auth)/page.tsx"]),
 ]
 for where, files, want in TABLE:
     got = overlapping(where, files)
