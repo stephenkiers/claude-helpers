@@ -12,10 +12,9 @@ beforeEach(() => {
 test("renders the four tabs and no Tower heading", async () => {
   render(<App />);
   const nav = await screen.findByRole("navigation");
-  for (const name of ["Needs you", "Board", "Precedents"]) {
+  for (const name of ["Needs you", "Board", "Precedents", "Disk"]) {
     expect(within(nav).getByRole("link", { name })).toBeInTheDocument();
   }
-  expect(within(nav).queryByRole("link", { name: "Disk" })).toBeNull();
   expect(
     within(nav).queryByRole("link", { name: /orchestrators/i }),
   ).toBeNull();
