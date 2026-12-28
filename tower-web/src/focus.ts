@@ -41,10 +41,10 @@ export function useJump(): (id: string) => void {
 /** What a ticket was waiting on when the reader set it aside. */
 interface AsideMark {
   kind: NeedsEntry["kind"];
-  flow: string;
-  /** A question's open card ids; a gate or stop's start time. */
+  flow: string | null;
+  /** A decision's open card ids; a gate or stop's start time. */
   cards: string[];
-  since: string;
+  since: string | null;
 }
 
 const ASIDE_KEY = "tower:set-aside";
@@ -61,7 +61,7 @@ function markOf(e: NeedsEntry): AsideMark {
 /** True while the ticket still waits on what it waited on when it was set aside. */
 export function stillSameWork(mark: AsideMark, e: NeedsEntry): boolean {
   if (mark.kind !== e.kind || mark.flow !== e.flow) return false;
-  if (e.kind === "question") {
+  if (e.kind === "decision") {
     return e.cards.every((c) => mark.cards.includes(c.id));
   }
   return mark.since === e.since;

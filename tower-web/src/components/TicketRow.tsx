@@ -12,6 +12,8 @@ import {
 } from "../drafts";
 import { sanitizeId, ticketDomId, useJump } from "../focus";
 import {
+  type FlowNeedsEntry,
+  hasFlow,
   type Hold,
   isPlacedHold,
   type MergeAction,
@@ -22,6 +24,7 @@ import {
 import { COMMAND_POLL_MS, isTerminal, useCommand } from "../useCommand";
 import { Card } from "./Card";
 import { CommandState } from "./CommandState";
+import { CloseEpic } from "./TicketCard";
 import { HoldControl } from "./HoldControl";
 import { MergeRecapPanel, useMergeRecap } from "./MergeRecapPanel";
 import { Receipt } from "./Receipt";
@@ -151,7 +154,7 @@ function ReplyBox(props: {
 const MOVED_TEXT = "The branch changed since you looked. Review it again.";
 
 function MergeGate(props: {
-  entry: NeedsEntry;
+  entry: FlowNeedsEntry;
   expanded: boolean;
   disabled?: boolean;
 }) {
@@ -344,7 +347,7 @@ function repeatsMoved(error: string | null | undefined): boolean {
   return !!error && error.includes("branch moved");
 }
 
-function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
+function StopBox(props: { entry: FlowNeedsEntry; disabled?: boolean }) {
   const { entry, disabled } = props;
   return (
     <div className="space-y-2">
@@ -553,7 +556,23 @@ export function TicketRow(props: {
             No longer waiting here. Re-sort to remove.
           </p>
         )}
-        {entry.kind === "question" && (
+        {entry.status === "launch_failed" && (
+          <>
+            <p className="text-sm">{entry.reason}</p>
+            <p className="text-sm text-slate-600">
+              Tower will not launch it again until it is requeued.
+            </p>
+          </>
+        )}
+        {entry.status === "ready_to_close" && (
+          <>
+            <p className="text-sm">{entry.reason}</p>
+            {!readOnly && (
+              <CloseEpic repo={entry.repo} issue={entry.issue} />
+            )}
+          </>
+        )}
+        {entry.kind === "decision" && (
           <RefRepo.Provider value={entry.repo}>
             {cards.map((c) => {
               // The retained list stands in only while the entry is unenriched.
@@ -622,13 +641,15 @@ export function TicketRow(props: {
             )}
           </RefRepo.Provider>
         )}
-        {entry.kind === "merge_gate" && (
+        {entry.kind === "merge" && hasFlow(entry) && (
           <>
             {expanded && <MergeRecapPanel entry={entry} />}
             <MergeGate entry={entry} expanded={expanded} disabled={readOnly} />
           </>
         )}
-        {entry.kind === "stop" && <StopBox entry={entry} disabled={readOnly} />}
+        {entry.kind === "problem" &&
+          entry.status !== "launch_failed" &&
+          hasFlow(entry) && <StopBox entry={entry} disabled={readOnly} />}
       </section>
     </article>
   );

@@ -44,7 +44,9 @@ export function TicketHeader(props: {
   if (entry.priority >= PRIORITY_URGENT) {
     tagText.push("Urgent");
   }
-  tagText.push(entry.stage);
+  if (entry.stage !== null) {
+    tagText.push(entry.stage);
+  }
   if (props.setAside) {
     tagText.push("set aside");
   }
@@ -60,13 +62,19 @@ export function TicketHeader(props: {
     ? "no longer waiting"
     : `waiting ${waited(entry.waiting_secs)}`;
   let summary = "";
-  if (entry.kind === "question") {
+  if (entry.status === "waiting_human") {
     const n = entry.cards.length;
     summary = `${n} question${n === 1 ? "" : "s"} · ${waiting}`;
-  } else if (entry.kind === "merge_gate") {
+  } else if (entry.status === "merge_gate") {
     summary = `merge gate · ${waiting}`;
-  } else if (entry.kind === "stop") {
+  } else if (entry.status === "stopped") {
     summary = `stopped · ${waiting}`;
+  } else if (entry.status === "launch_failed") {
+    summary = `launch failed · ${waiting}`;
+  } else if (entry.status === "ready_to_close") {
+    summary = readOnly
+      ? "ready to close · no longer waiting"
+      : "ready to close";
   }
 
   return (

@@ -15,7 +15,7 @@ import {
 import { insertAtRank, useInFlight } from "../inflight";
 import { PRIORITY_URGENT } from "../priority";
 import { matchesQuery, type SearchFields } from "../search";
-import type { NeedsEntry, Snapshot } from "../types";
+import { type NeedsEntry, needsEntries, type Snapshot } from "../types";
 
 function visible(snapshot: Snapshot, e: NeedsEntry): boolean {
   // A hidden repo is never shown, stops and priority 100 included (#1130).
@@ -38,22 +38,15 @@ function worktreeOf(snapshot: Snapshot, e: NeedsEntry): string | null {
   return rows.find((r) => r.name === e.flow)?.worktree ?? null;
 }
 
-// The flow statuses the Board search uses, so `status:` means the same on both pages.
-const STATUS_OF: Record<NeedsEntry["kind"], string> = {
-  question: "waiting_human",
-  merge_gate: "merge_gate",
-  stop: "stopped",
-};
-
 function needsFields(e: NeedsEntry): SearchFields {
   return {
     issue: e.issue,
     title: e.title,
-    stage: e.stage,
+    stage: e.stage ?? "",
     repo: e.repo,
     epic: e.epic ?? null,
     kind: e.kind,
-    status: STATUS_OF[e.kind],
+    status: e.status,
     reason: e.reason,
   };
 }
@@ -68,7 +61,7 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   // "Left the snapshot" (read-only until Re-sort) is judged against this unfiltered list; the repo filter
   // (visible) is applied only when building `listed`, so hiding a repo hides its rows instead of
   // turning them into false "No longer waiting here" rows.
-  const serverList = snapshot.needs.entries ?? snapshot.needs.top;
+  const serverList = needsEntries(snapshot);
   const serverKeys = serverList.map(keyOf);
   const serverSet = new Set(serverKeys);
   const serverShown = serverList.filter((e) => visible(snapshot, e));
