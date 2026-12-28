@@ -1,4 +1,4 @@
-import { ticketHref } from "../links";
+import { ticketUrl } from "../links";
 import { useRepoMeta } from "../ticketRef";
 import { needsYouKind, needsYouLabel } from "../ticketStatus";
 import type { TicketRow } from "../types";
@@ -9,11 +9,6 @@ import { TicketTitle } from "./TicketTitle";
 function OtherRow({ repo, row }: { repo: string; row: TicketRow }) {
   const meta = useRepoMeta(repo);
   const kind = needsYouKind(row);
-  const href = ticketHref(
-    repo,
-    { issue: row.issue },
-    meta?.issue_url_base ?? null,
-  );
   return (
     <li className="flex min-w-0 items-center gap-2">
       <RepoPill repo={repo} color={meta?.color ?? null} />
@@ -21,7 +16,7 @@ function OtherRow({ repo, row }: { repo: string; row: TicketRow }) {
         variant="link"
         issue={row.issue}
         title={row.title}
-        href={href}
+        href={ticketUrl(repo, row.issue)}
       />
       <PriorityBadge priority={row.priority} reason={row.priority_reason} />
       {kind && (

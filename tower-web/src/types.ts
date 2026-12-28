@@ -837,6 +837,11 @@ export interface TicketRow {
    * always false when `blocked` is true.
    */
   blocking?: boolean;
+  /**
+   * The unfinished tickets (never epics) that wait on this one, sorted; empty when `blocking` is false.
+   * Absent when the server's read model failed.
+   */
+  blocks?: number[];
   /** Priority with its inheritance source. */
   priority_reason?: PriorityReason;
   /** Open epics this ticket belongs to, with their sibling tickets. */

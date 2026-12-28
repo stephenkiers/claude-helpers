@@ -166,7 +166,7 @@ export function RepoChips(props: {
                 <button
                   type="button"
                   className="block w-full rounded px-2 py-1 text-left hover:bg-slate-100"
-                  title="Hidden repos are left off every tab (Needs you, Board, Precedents, Disk), except urgent items on Needs you"
+                  title="Hidden repos are left off every tab (Needs you, Board, Precedents, Monitor's Disk, Running and Lineup), except urgent items on Needs you"
                   onClick={() => onToggleShown(repo, !shown)}
                 >
                   {shown
