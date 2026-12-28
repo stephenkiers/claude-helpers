@@ -91,11 +91,7 @@ function PickedSummary(props: {
           </span>
           <span className="block">
             <span className="font-semibold">
-              {chosen
-                ? chosen.label
-                : draft.feedback
-                  ? "Ask again"
-                  : "Your answer"}
+              {chosen ? chosen.label : "Your answer"}
             </span>
             {draft.text && <span>: {draft.text}</span>}
           </span>
@@ -114,7 +110,6 @@ function PickedSummary(props: {
 /** A label, a textarea and a "Use" button. The caller sets the ids, classes and labels. */
 function TextAnswer(props: {
   textId: string;
-  labelId?: string;
   label: ReactNode;
   labelClassName: string;
   value: string;
@@ -129,11 +124,7 @@ function TextAnswer(props: {
 }) {
   return (
     <>
-      <label
-        htmlFor={props.textId}
-        id={props.labelId}
-        className={props.labelClassName}
-      >
+      <label htmlFor={props.textId} className={props.labelClassName}>
         {props.label}
       </label>
       <textarea
@@ -160,8 +151,9 @@ function TextAnswer(props: {
  * One question card. Each option is rendered as an OptionCard mini-card.
  * Picking records a draft; the row sends every draft in one reply. Typing in an own-answer or
  * needs_text box counts as the card's answer as you type. A picked card folds to one green summary
- * that opens again to change it. "Use ..." commits the answer and calls `onDone`.
- * The last box is always the reader's own answer. A rejected option moves to a list at the end.
+ * that opens again to change it. "Use ..." commits an option's text and calls `onDone`.
+ * The last box is always the reader's own words, which have no button: flow3 decides on Send reply
+ * whether they are an answer. A rejected option moves to a list at the end.
  */
 export function Card(props: {
   card: QuestionCard;
@@ -249,13 +241,9 @@ export function Card(props: {
   }
 
   const impact = pickImpact(card);
-  const ownPicked = Boolean(draft && !draft.option && !draft.feedback);
-  const feedbackPicked = Boolean(draft?.feedback);
+  const ownPicked = Boolean(draft && !draft.option);
   const ownText =
-    own ??
-    (ownPicked || feedbackPicked
-      ? (draft?.text ?? "")
-      : (sentOpen?.text ?? ""));
+    own ?? (ownPicked ? (draft?.text ?? "") : (sentOpen?.text ?? ""));
   const ownId = `own-answer-${card.id}`;
 
   return (
@@ -359,33 +347,26 @@ export function Card(props: {
           aria-labelledby={ownId}
           className={`flex min-w-0 flex-col gap-3 rounded-xl border border-t-4 p-4 ${ownPicked ? "border-green-600" : "border-slate-300"}`}
         >
-          <TextAnswer
-            textId={`${ownId}-text`}
-            labelId={ownId}
-            label={
-              <span className="text-lg font-semibold">Write my own answer</span>
-            }
-            labelClassName=""
-            value={ownText}
-            rows={3}
-            textClassName="w-full rounded-lg border border-slate-300 p-2"
-            disabled={disabled}
-            onChange={typeOwn}
-            useLabel="Use my answer"
-            useEmpty={ownText.trim() === ""}
-            buttonClassName={`w-full cursor-pointer rounded-lg px-3 py-2 text-sm font-medium text-white disabled:opacity-50 ${ownPicked ? "bg-green-700" : "bg-blue-600"}`}
-            onUse={() => settle({ text: ownText.trim() }, true)}
-          />
-          <button
-            type="button"
-            className={`w-full cursor-pointer rounded-lg border px-3 py-2 text-sm font-medium disabled:opacity-50 ${feedbackPicked ? "border-green-700 text-green-800" : "border-slate-400"}`}
-            disabled={disabled || ownText.trim() === ""}
-            onClick={() =>
-              settle({ text: ownText.trim(), feedback: true }, true)
-            }
+          <label
+            htmlFor={`${ownId}-text`}
+            id={ownId}
+            className="text-lg font-semibold"
           >
-            Ask again with this
-          </button>
+            Write my own answer
+          </label>
+          <textarea
+            id={`${ownId}-text`}
+            className="w-full rounded-lg border border-slate-300 p-2"
+            rows={3}
+            placeholder="Answer, or tell me what to reconsider"
+            value={ownText}
+            disabled={disabled}
+            onChange={(ev) => typeOwn(ev.target.value)}
+          />
+          <p className="text-sm text-slate-500">
+            Goes with Send reply. A clear answer goes ahead; a question or a
+            doubt comes back to you.
+          </p>
         </fieldset>
       </div>
 

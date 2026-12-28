@@ -520,7 +520,7 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   stops, then fewest open cards, then longest waiting. An answer is a reply, an answer, a merge, a send back or a
   resume you started; Tower's own automatic resumes (`resume --auto`) do not count. Nothing is sent until **Send reply**, which
   sends every pick and anything you typed or dictated as one reply. A card your words contradict stays open, and
-  you can send with some cards unanswered. **Write my own answer** closes the card with your words kept verbatim (`<id>: <words>`). **Ask again with this** (`<id>: feedback: <words>`) does not answer: the question is put again, with the same id, rewritten and re-judged in light of your words, and says what changed; it stays open (three rounds per card, then answer it). A reply shows its receipt when the orchestrator has run it: for
+  you can send with some cards unanswered. **Write my own answer** has no button: what you type goes with Send reply (`<id>: <words>`). Words that settle the question close the card and are kept verbatim. A question, a doubt or anything undecided does not answer it: the question is put again, with the same id, rewritten and re-judged in light of your words, and says what changed; it stays open (three rounds per card, then answer it). A reply shows its receipt when the orchestrator has run it: for
   each card, your own words or the option you picked, and how it was taken (option chosen, your words read as an
   option, passed on as written, not clear enough, a follow-up question, or asked again with your feedback). The
   receipt stays while the follow-up or check card is open in the same row; if the row leaves the list and returns, the
