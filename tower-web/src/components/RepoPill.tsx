@@ -2,9 +2,7 @@ import { colorStyle, isHexColor, isRepoColor } from "./repoColors";
 
 export function RepoPill(props: { repo: string; color?: string | null }) {
   const dataColor =
-    isRepoColor(props.color) || isHexColor(props.color)
-      ? props.color
-      : "slate";
+    isRepoColor(props.color) || isHexColor(props.color) ? props.color : "slate";
 
   return (
     <span

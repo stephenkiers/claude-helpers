@@ -29,7 +29,7 @@ test("T17: a repo's custom colour from the snapshot reaches its chip and picker"
   const name = await screen.findByTestId("repo-chip-name-alpha");
   expect(name.style.backgroundColor).toBe("rgb(18, 52, 86)");
 
-  await userEvent.click(name.closest("summary")!);
+  await userEvent.click(name.closest("summary") as HTMLElement);
   expect(
     await screen.findByTestId("repo-colour-custom-alpha"),
   ).toHaveTextContent("#123456");

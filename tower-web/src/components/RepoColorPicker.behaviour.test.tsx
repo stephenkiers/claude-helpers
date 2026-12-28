@@ -15,7 +15,9 @@ const reply = (status: number, body: unknown) => ({
 });
 
 /** Stub fetch. Records every POST body; with `hold`, each POST stays open until its release is called. */
-function server(opts: { hold?: boolean; status?: number; body?: unknown } = {}) {
+function server(
+  opts: { hold?: boolean; status?: number; body?: unknown } = {},
+) {
   const posts: unknown[] = [];
   const release: (() => void)[] = [];
   vi.stubGlobal(
@@ -124,7 +126,9 @@ test("T12: a custom current colour checks no swatch, and arrows only move focus"
   expect(screen.getByTestId("repo-colour-custom-alpha")).toHaveTextContent(
     "#123456",
   );
-  expect(radios.map((r) => r.tabIndex)).toEqual([0, -1, -1, -1, -1, -1, -1, -1]);
+  expect(radios.map((r) => r.tabIndex)).toEqual([
+    0, -1, -1, -1, -1, -1, -1, -1,
+  ]);
 
   radios[0]?.focus();
   await userEvent.keyboard("{ArrowRight}");
@@ -149,9 +153,10 @@ test("T13: pickers for one repo share the save in flight; another repo is unaffe
     </>
   );
   const { rerender } = show(pickers("red"));
-  const [first, second] = screen.getAllByTestId(
-    "repo-colour-picker-alpha",
-  ) as [HTMLElement, HTMLElement];
+  const [first, second] = screen.getAllByTestId("repo-colour-picker-alpha") as [
+    HTMLElement,
+    HTMLElement,
+  ];
   const beta = screen.getByTestId("repo-colour-picker-beta");
 
   await userEvent.click(radio("green", first));

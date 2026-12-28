@@ -195,10 +195,7 @@ export function RepoChips(props: {
                 {openMenus[repo] && (
                   <div className="space-y-1 px-2 py-1">
                     <span className="block font-medium">Colour</span>
-                    <RepoColorPicker
-                      repo={repo}
-                      current={colour}
-                    />
+                    <RepoColorPicker repo={repo} current={colour} />
                   </div>
                 )}
                 {onControl && orch?.repo_root && orch.controllable === true && (

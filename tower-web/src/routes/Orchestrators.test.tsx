@@ -405,7 +405,9 @@ test("an arrow key picks and focuses the next swatch, and aria-checked follows t
   expect(red).toHaveAttribute("aria-checked", "false");
   expect(red).toHaveTextContent("✓");
   // Let the server store the pick, then release the POST.
-  current = snap({ repo_meta: { alpha: { color: "orange", issue_url_base: null } } });
+  current = snap({
+    repo_meta: { alpha: { color: "orange", issue_url_base: null } },
+  });
   release(reply({}));
   await waitFor(() => {
     expect(orange).toHaveTextContent("✓");

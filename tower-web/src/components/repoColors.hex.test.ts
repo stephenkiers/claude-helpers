@@ -3,10 +3,10 @@
 import { expect, test } from "vitest";
 import {
   colorStyle,
+  type HexColor,
   isHexColor,
   parseHexInput,
   readableText,
-  type HexColor,
 } from "./repoColors";
 
 test.each([

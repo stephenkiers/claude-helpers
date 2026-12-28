@@ -32,7 +32,8 @@ export function RepoColorPicker(props: {
   const pending = usePendingRepoColor(repo);
   const failure = useRepoColorFailure(repo);
   const dismissRepoFailure = useDismissRepoColorFailure(repo);
-  const shown: StoredColor | null = pending !== undefined ? pending.color : current;
+  const shown: StoredColor | null =
+    pending !== undefined ? pending.color : current;
 
   const colorRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -189,11 +190,7 @@ export function RepoColorPicker(props: {
             }}
           />
           {parsed !== null && <RepoPill repo={repo} color={parsed} />}
-          <button
-            type="submit"
-            className={btn}
-            disabled={saving || disabled}
-          >
+          <button type="submit" className={btn} disabled={saving || disabled}>
             {saving ? "Saving…" : "Apply"}
           </button>
         </form>

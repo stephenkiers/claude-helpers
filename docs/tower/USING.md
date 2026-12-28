@@ -501,7 +501,7 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   agent was stopped by the commit), **Commit and resume** refuses protected files and lists them; commit or
   revert them by hand in the worktree, then resume. Tower's Commit and resume shows that refusal in the
   receipt; it does not hide the button.
-- **Needs you.** One collapsible row per ticket. The first ticket you have not set aside is the active one: it is expanded and scrolled to the top. Collapsing a ticket sets it aside for this browser tab (it keeps its place as a one-line row tagged "set aside"), and the next ticket becomes active and scrolls into view; expand a set-aside row to bring it back. A set-aside ticket re-expands by itself when new work arrives on it (a new question, merge gate or stop). Sending a reply, or a ticket leaving the list, moves you to the next ticket the same way, and committing a pick scrolls the next open question (or the reply box) to the top. The tag row shows repo pill, stage,
+- **Needs you.** One collapsible row per ticket. One ticket is **selected**, outlined in blue and open. It keeps its place in the list while every other row follows the server's order live. Clicking or typing in another ticket's body, or opening it, selects that one instead; it stays where it is, and the one you were on stays open. With nothing selected, the first ticket you have not set aside is selected and scrolled to the top. Sending a reply, a merge decision or a resume frees the selection, as does collapsing the selected ticket, which sets it aside for this browser tab (it takes its ranked place as a one-line row tagged "set aside"). A set-aside ticket re-expands when new work arrives on it, but does not take the selection from another ticket. If the selected ticket leaves the list without you doing anything, it stays, greyed, until you collapse it. The selection survives moving between Tower's pages and is cleared by a browser refresh. Committing a pick scrolls the next open question (or the reply box) to the top. The tag row shows repo pill, stage,
   epic, tags, and a summary like "2 questions · waiting 5m". Each row expands to show option mini-cards
   (label, Recommended badge, consequence, a red **Risk** box when the option has one (never cut), option impact, affects chips, a vote tally such as "2 for, 1 against,
   1 prefer another, 1 no view" (the last two are omitted when zero) that opens the reasons, Select this option) and similar
@@ -510,12 +510,9 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   folded card shows the question, your pick and "Hard to undo" where it applies. It opens again to change it. The last box on every
   card is **Write my own answer**. **Reject** hides an option from the card; it is listed at the end with
   **Restore**. Rejecting is only a view filter in this browser and is never sent. A row you send something from (reply, merge decision or resume) moves at once to an **In progress**
-  list at the bottom. It comes back where it was if the command fails, or if the ticket is still waiting 30
-  seconds after the command finished; a new question or gate brings it back at its ranked place. A ticket
-  that comes back with a card about words you typed (a follow-up or check card) goes second instead. A returning
-  ticket never takes the top place, and never goes above the ticket you are reading. A row that
-  leaves for another reason is removed, unless you opened it, typed in it or picked an answer: then it stays,
-  greyed, until Re-sort. A Re-sort button appears when the order changes. Re-sort orders by score, highest first
+  list at the bottom. It comes back if the command fails, or if the ticket is still waiting 30
+  seconds after the command finished, at its ranked place. A row that leaves the list is removed, unless it is
+  the selected one. The server orders the list by score, highest first
   (`scripts/flow3/score.py`): the ticket's effective priority (inherited from tickets that require it), plus an
   age bonus `5*(2^days-1)` for days waiting, plus up to 30 for a card that arrived within 10 minutes of your last
   answer to that ticket, plus 10 for a merge gate, plus 100 for a broken merge (a stop at the merge or merge
