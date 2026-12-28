@@ -372,4 +372,19 @@ present, missing, _concrete = heal.allowed_status(repo, ["café.py"], since)
 h.test_result("#915: a unit that wrote its non-ASCII file counts it as present",
               present == ["café.py"] and missing == [], str((present, missing)))
 
+for path, pattern, want in [
+    ("test/a-flow.test.ts", "test/**/*flow*.test.ts", True),
+    ("test/x/y/a-flow.test.ts", "test/**/*flow*.test.ts", True),
+    (".env", "**/.env", True),
+    ("a/b/.env", "**/.env", True),
+    ("a/b/c", "a/**/b/**/c", True),
+    ("a/x/b/c", "a/**/b/**/c", True),
+    ("other/a-flow.test.ts", "test/**/*flow*.test.ts", False),
+    ("x.env", "**/.env", False),
+    ("ab", "a**/b", False),
+]:
+    h.test_result("#1497: %s against %s" % (path, pattern), gitops.match_any(path, [pattern]) is want)
+h.test_result("#1497: a **/ protection covers a top-level file, in any case",
+              gitops.match_protected(".ENV", ["**/.env"]))
+
 h.summarize_and_exit()
