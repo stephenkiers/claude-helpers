@@ -305,10 +305,17 @@ def _clean_name(raw: str) -> str:
     """One failing test name, cleaned for display: no control or format characters, one line, bounded."""
     name = raw
     if "::" in name:
-        start = name.index("::")
-        cut = name.find(" - ", start)
-        if cut != -1:
-            name = name[:cut]
+        # The pytest message starts at the first " - " outside [...] after "::"; a parametrised id may hold " - ".
+        depth = 0
+        for i in range(name.index("::"), len(name)):
+            ch = name[i]
+            if ch == "[":
+                depth += 1
+            elif ch == "]":
+                depth = max(0, depth - 1)
+            elif depth == 0 and name.startswith(" - ", i):
+                name = name[:i]
+                break
     kept = []
     for ch in name:
         cat = unicodedata.category(ch)
