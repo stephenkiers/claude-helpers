@@ -102,7 +102,9 @@ green in cargo, so a Rust spec test file that is not wired into the crate with a
 saved command is not run by `doctor` until you run `doctor --checks` (`tests-command` itself runs it once, as described above).
 
 `check.tests` lets the driver run the flow's own spec tests alone and know by exit code whether they are
-red; `doctor` notes when the key is missing. `doctor --checks` runs each distinct `check.tests` command once, with
+red; when the key is missing, `doctor` prints `WARN tests: check.tests is not set`. `doctor` also warns when
+check.tests is unset and check.fast does not look like it runs tests (`WARN tests: check.fast ... does not look like it
+runs tests`), since then a ticket's own tests may not run before the merge gate. `doctor --checks` runs each distinct `check.tests` command once, with
 `{files}` and `{names}` blank, in steps named `tests`, `tests-2`, and so on, but only under `doctor --checks`, the same flag as the other check runs; without it `doctor` prints
 a skip note (no warning) and the command is not run. When it runs, a red suite is a doctor failure, and a program
 that does not exist shows up as exit 127. The `{files}` placeholder is already substituted shell-quoted, so do not
@@ -120,6 +122,22 @@ taken. When a spec test turned out to be wrong and the judge corrected it, the j
 with the verdict and the edit; a correction that would weaken the test is a card instead. That judge edit is
 exempt from `questions.trust`: at `low` a non-weakening correction is still applied unattended, on the judge's
 self-report `edit_weakens: false`.
+
+`check.collect` is optional. It is a command with a `{files}` placeholder, which the collection check runs once per
+test file the flow added, from the worktree root. `{files}` becomes one absolute, shell-quoted path, so do not quote
+it. Exit 0 means the full suite runs that file. Exits 1 to 125 mean it does not. A timeout, a missing program (126 or
+127), or a command killed by a signal (any exit above 128, such as 137) means the check could not tell. Without the
+key the result is `not checked`, never `collected`. For a runner that globs only top-level `tests/test_*.py`, use this
+YAML single-quoted value:
+
+```yaml
+check:
+  collect: 'for f in tests/test_*.py; do [ "$f" -ef {files} ] && exit 0; done; exit 1'
+```
+
+Do not use `pytest --collect-only {files}` as the check: a runner given a path explicitly usually collects it anyway,
+so the check would pass for files the suite never runs. Nothing calls `check.collect` yet; the driver does not run it
+until #648.
 
 The judge may name which spec test files its verdict is about; only files that are spec test files count, and a
 verdict naming none of them is about all of them. A judge round is spent once its action has committed, and at
