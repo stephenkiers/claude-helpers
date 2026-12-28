@@ -242,11 +242,22 @@ def _set_aside(ctx: Ctx, base: str, held: List[Dict[str, Any]], files: List[str]
         ctx.flow.set_data("base_set_aside", {"ids": ids})
 
 
+def _used_in_own_merge(ctx: Ctx, merging_from: Any) -> bool:
+    """True when the flow's own resolved base merge was committed after `merging_from` (the head before it)."""
+    if not merging_from:
+        return False
+    subjects = gitops.git(["log", "--first-parent", "--merges", "--format=%s", str(merging_from) + "..HEAD"],
+                          ctx.worktree, check=False) or ""
+    want = "Merge origin/%s into the branch (conflicts resolved)" % ctx.cfg.base
+    return want in [s.strip() for s in subjects.splitlines()]
+
+
 def _merge_base_in(ctx: Ctx, base: str) -> Optional[bool]:
     """
     Merge the base into the branch, asking the human where the two sides disagree. True when something was
     merged in, False when the branch was not behind (anything held or answered in `base_ask` was then recorded
-    as set aside), None when the stage parked on a question card.
+    as set aside; answers already used by the flow's own committed merge are not recorded as set aside), None
+    when the stage parked on a question card.
     """
     state = ctx.flow.data("base_ask")
     decisions = list(state.get("decisions") or [])
@@ -264,6 +275,10 @@ def _merge_base_in(ctx: Ctx, base: str) -> Optional[bool]:
         try:
             if held:
                 raise heal.Undecided(held, [str(f) for f in state.get("files") or []])
+            if decisions:
+                # Saved before the merge, so a stop after the merge commit shows the answers were used.
+                ctx.flow.set_data("base_ask", {"rounds": rounds, "decisions": decisions,
+                                               "merging_from": gitops.head_sha(ctx.worktree)})
             synced = heal.sync_base(ctx, decisions="\n\n".join(decisions))
             break
         except heal.Undecided as ask:
@@ -283,7 +298,7 @@ def _merge_base_in(ctx: Ctx, base: str) -> Optional[bool]:
             decisions.append(questions.answers_for_prompt(auto))
             # The held questions are answered now: a stop further on must not ask them again.
             ctx.flow.set_data("base_ask", {"rounds": rounds, "decisions": decisions})
-    if not looped:
+    if not looped and not _used_in_own_merge(ctx, state.get("merging_from")):
         _set_aside(ctx, base, held, [str(f) for f in state.get("files") or []], decisions)
     ctx.flow.set_data("base_ask", {})
     return synced

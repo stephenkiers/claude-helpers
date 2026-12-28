@@ -201,6 +201,38 @@ try:
     h.test_result("T2 the journal counts the round without the words",
                   note != "" and WORDS not in json.dumps(ev) + note, note)
 
+    # -- answers used by the flow's own merge, then a stop before the check (case a)
+    c = Box("used")
+    c.script(asks("c-q0"))
+    parked = ship._merge_base_in(c.ctx, "main")
+    questions.apply_reply(c.ctx, "c-q0: " + WORDS)
+    c.script(RESOLVES)
+
+    def stop_after_merge(*args: Any, **kwargs: Any) -> Any:
+        raise FlowStop("environment", "the check was interrupted", resumable=True)
+
+    heal.check = stop_after_merge
+    stop = raised(lambda: ship._merge_base_in(c.ctx, "main"), FlowStop)
+    heal.check = _REAL_CHECK
+    merged = gitops.is_behind(c.wt, "origin/main") is False
+    h.test_result("a: the merge is committed before the stop", parked is None and stop is not None and merged,
+                  "%s %s" % (parked, stop))
+    got = ship._merge_base_in(c.ctx, "main")
+    note = "".join(c.entries("Rounds of conflict answers not used"))
+    h.test_result("a: the resume returns False, clears base_ask, writes no event and no not-used line",
+                  got is False and c.flow.data("base_ask") == {} and c.events() == [] and note == "",
+                  "%s %s %s" % (got, c.events(), note))
+
+    # -- answers saved, but base merged by hand after the marker (case b)
+    d = Box("hand")
+    d.flow.set_data("base_ask", {"rounds": 1, "decisions": [WORDS], "merging_from": gitops.head_sha(d.wt)})
+    d.merge_by_hand()
+    got = ship._merge_base_in(d.ctx, "main")
+    ev = d.events()
+    h.test_result("b: a hand merge after the marker still writes the event with one round",
+                  got is False and len(ev) == 1 and ev[0].get("answer_rounds") == 1 and d.flow.data("base_ask") == {},
+                  "%s %s" % (got, ev))
+
     # -- controls
     for state in ({}, {"decisions": [""]}):
         b.flow.set_data("base_ask", state)
