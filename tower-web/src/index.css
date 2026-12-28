@@ -94,4 +94,19 @@
   .bg-amber-300 {
     color: #111;
   }
+
+  /* dark text on the dark green and amber surfaces is unreadable: lighten the text. Class
+     overrides, not variables, because --color-green-900 is also the green-50 surface. */
+  .text-green-800,
+  .text-green-900 {
+    color: var(--color-green-200);
+  }
+
+  .text-amber-900 {
+    color: var(--color-amber-200);
+  }
+
+  .bg-green-100 {
+    background-color: var(--color-green-900);
+  }
 }
