@@ -1,10 +1,4 @@
-import {
-  QueryClient,
-  QueryClientProvider,
-  useMutation,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   createRootRoute,
   createRoute,
@@ -15,20 +9,16 @@ import {
   useParams,
 } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import {
-  controlOrchestrator,
-  getSnapshot,
-  postCommand,
-  setRepoShown,
-} from "./api";
 import { RepoChips } from "./components/RepoChips";
 import { SlowNotice } from "./components/SlowNotice";
 import { TimingsFooter } from "./components/TimingsFooter";
+import { useRepoControls } from "./mutations";
 import {
   createNotifier,
   notificationPermission,
   requestNotificationPermission,
 } from "./notify";
+import { useLiveSnapshot, useSnapshot } from "./queries";
 import { Board } from "./routes/Board";
 import { Disk } from "./routes/Disk";
 import { FlowPage } from "./routes/FlowPage";
@@ -38,14 +28,6 @@ import { Precedents } from "./routes/Precedents";
 
 const queryClient = new QueryClient();
 
-function useSnapshot() {
-  return useQuery({
-    queryKey: ["snapshot"],
-    queryFn: getSnapshot,
-    refetchInterval: 5000,
-  });
-}
-
 const tabs = [
   { to: "/", label: "Needs you" },
   { to: "/board", label: "Board" },
@@ -54,27 +36,8 @@ const tabs = [
 ] as const;
 
 function Layout() {
-  const qc = useQueryClient();
-  const snap = useSnapshot();
-  const refresh = () => qc.invalidateQueries({ queryKey: ["snapshot"] });
-  const shown = useMutation({
-    mutationFn: (v: { repo: string; shown: boolean }) =>
-      setRepoShown(v.repo, v.shown),
-    onSuccess: refresh,
-  });
-  const pause = useMutation({
-    mutationFn: (v: { repo: string; paused: boolean }) =>
-      postCommand(v.repo, "pause", { paused: v.paused }),
-    onSuccess: refresh,
-  });
-  const control = useMutation({
-    mutationFn: (v: {
-      repo: string;
-      action: "start" | "stop";
-      repoRoot?: string;
-    }) => controlOrchestrator(v.repo, v.action, v.repoRoot),
-    onSuccess: refresh,
-  });
+  const snap = useLiveSnapshot();
+  const { control, pause, shown } = useRepoControls();
   const data = snap.data;
   const [permission, setPermission] = useState(notificationPermission);
   const notifier = useRef(createNotifier());
@@ -121,6 +84,7 @@ function Layout() {
               paused={data.paused ?? {}}
               orchestrators={data.orchestrators}
               holds={data.holds}
+              repoMeta={data.repo_meta}
               onToggleShown={(repo, s) => shown.mutate({ repo, shown: s })}
               onTogglePause={(repo, p) => pause.mutate({ repo, paused: p })}
               onControl={(repo, action) => control.mutate({ repo, action })}

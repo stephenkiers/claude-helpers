@@ -1,6 +1,6 @@
 import { useQueries } from "@tanstack/react-query";
-import { getDisk } from "../api";
 import { useShownRepos } from "../components/useShownRepos";
+import { diskQuery } from "../queries";
 import type { DiskRow } from "../types";
 
 function formatSize(kb: number | null): string {
@@ -19,10 +19,7 @@ function bySize(a: DiskRow, b: DiskRow): number {
 export function Disk() {
   const { repos } = useShownRepos();
   const qs = useQueries({
-    queries: repos.map((repo) => ({
-      queryKey: ["disk", repo],
-      queryFn: () => getDisk(repo),
-    })),
+    queries: repos.map((repo) => diskQuery(repo)),
   });
   const rows = qs
     .flatMap((q, i) => (q.data ?? []).map((r) => ({ ...r, repo: repos[i] })))

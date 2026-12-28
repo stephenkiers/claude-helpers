@@ -41,6 +41,10 @@ MODELS: Dict[str, str] = {
     "fix_review": "sonnet",
     "resolver": "sonnet",
     "epic_matcher": "sonnet",
+    # Reads a ticket once at the start and says whether flow3 should build it (suitability.py).
+    "suitability": "sonnet",
+    # Writes the card for a stop nobody planned for (stop_card.py).
+    "stop_card": "sonnet",
     "card_matcher": "sonnet",
     "dup_judge": "haiku",
     "fact_scout": "haiku",
@@ -48,6 +52,8 @@ MODELS: Dict[str, str] = {
     "north_star_scout": "haiku",
     "proposer": "sonnet",
     "voice": "sonnet",
+    "reposer": "sonnet",
+    "free_text_reader": "sonnet",
     "pr_text": "haiku",
     "finding_summary": "sonnet",
 }
@@ -86,6 +92,10 @@ LIMITS: Dict[str, Tuple[int, int]] = {
     "fix_review": (20, 600),
     "resolver": (10, 300),
     "epic_matcher": (10, 300),
+    # One ticket, no tools: a reading and a short answer.
+    "suitability": (3, 120),
+    # One stop, no tools, on the stop path: short, because the ticket stays locked while it runs.
+    "stop_card": (3, 90),
     "card_matcher": (10, 300),
     "dup_judge": (6, 120),
     "fact_scout": (15, 300),
@@ -93,6 +103,8 @@ LIMITS: Dict[str, Tuple[int, int]] = {
     "north_star_scout": (30, 600),
     "proposer": (15, 300),
     "voice": (6, 300),
+    "reposer": (20, 600),
+    "free_text_reader": (20, 600),
     "pr_text": (6, 180),
     "finding_summary": (6, 180),
 }

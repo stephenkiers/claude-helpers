@@ -1,17 +1,11 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useEffect, useRef, useState } from "react";
-import {
-  controlOrchestrator,
-  getSnapshot,
-  postCommand,
-  registerRepo,
-  removeRepo,
-  setRepoShown,
-  setView,
-} from "../api";
+import { useMutation } from "@tanstack/react-query";
+import { type FormEvent, useEffect, useState } from "react";
+import { registerRepo } from "../api";
 import { OrchestratorControl } from "../components/OrchestratorControl";
-import { REPO_COLORS, type RepoColor } from "../components/repoColors";
-import { formatDuration } from "../time";
+import { RepoColorPicker } from "../components/RepoColorPicker";
+import { usePendingRepoColor, useRepoControls } from "../mutations";
+import { useInvalidateSnapshot, useLiveSnapshot } from "../queries";
+import { formatAgoFrom } from "../time";
 import {
   type CommandRecord,
   isReadable,
@@ -35,13 +29,6 @@ function openCommandCount(records: CommandRecord[] | undefined): number {
     .length;
 }
 
-function ago(iso: string | null): string {
-  if (!iso) return "never";
-  const ms = Date.parse(iso);
-  if (Number.isNaN(ms)) return iso;
-  return `${formatDuration((Date.now() - ms) / 1000)} ago`;
-}
-
 function stateLabel(state: OrchestratorState | undefined): string {
   const err = state?.last_error ? " (with an error)" : "";
   if (state?.alive) return `running${err}`;
@@ -62,55 +49,14 @@ function Card(props: {
   const serverRoot = state?.repo_root ?? state?.suggested_root ?? "";
   const [path, setPath] = useState(serverRoot);
   const current = snap.repo_meta?.[repo]?.color ?? null;
-  const [picked, setPicked] = useState<RepoColor | null | undefined>(undefined);
-  const colorRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
-  const control = useMutation({
-    mutationFn: (action: "start" | "stop") => controlOrchestrator(repo, action),
-    onSuccess: refresh,
-  });
+  const { control, pause, shown: view, remove } = useRepoControls();
   const save = useMutation({
     mutationFn: () => registerRepo(repo, path.trim()),
     onSuccess: refresh,
   });
-  const pause = useMutation({
-    mutationFn: () => postCommand(repo, "pause", { paused: !paused }),
-    onSuccess: refresh,
-  });
-  const view = useMutation({
-    mutationFn: () => setRepoShown(repo, !shown),
-    onSuccess: refresh,
-  });
-  const colour = useMutation({
-    mutationFn: (c: RepoColor | null) => setView(repo, { color: c }),
-    onSuccess: refresh,
-    onError: () => setPicked(undefined),
-  });
-  // One colour POST at a time: overlapping POSTs could commit out of order on the threaded server,
-  // and an older request's error would clear a newer pick. A pick made while one is in flight is ignored.
-  function pickColour(c: RepoColor | null) {
-    if (colour.isPending) return;
-    setPicked(c);
-    colour.mutate(c);
-  }
-
-  useEffect(() => {
-    if (current === picked) {
-      setPicked(undefined);
-    }
-  }, [current, picked]);
-
-  const shownValue = picked !== undefined ? picked : current;
 
   const [confirming, setConfirming] = useState(false);
-  const remove = useMutation({
-    mutationFn: () => removeRepo(repo),
-    onSuccess: (done) => {
-      onRemoved(`Removed ${repo}. Its files are in ${done.moved_to}`);
-      refresh();
-    },
-    onSettled: () => setConfirming(false),
-  });
   // An unreadable flow counts: it might be live, and the server refuses it too.
   const idle =
     !alive &&
@@ -120,14 +66,16 @@ function Card(props: {
   const records = (snap.flows[repo] ?? []).length;
   const queued = (snap.tickets?.[repo] ?? []).length;
 
-  const busy =
+  const othersBusy =
     remove.isPending ||
     control.isPending ||
     save.isPending ||
     pause.isPending ||
-    view.isPending ||
-    colour.isPending;
-  const errors = [control, save, pause, view, colour, remove]
+    view.isPending;
+  // A colour save for this repo, from any picker, also holds the card's other actions.
+  const colourPending = usePendingRepoColor(repo) !== undefined;
+  const busy = othersBusy || colourPending;
+  const errors = [control, save, pause, view, remove]
     .filter((m) => m.isError)
     .map((m) => (m.error as Error).message);
   const btn = "rounded border border-slate-300 px-2 py-1 disabled:opacity-50";
@@ -150,7 +98,9 @@ function Card(props: {
         </div>
         <div>
           <dt className="inline text-slate-500">Last tick: </dt>
-          <dd className="inline">{ago(state?.last_tick ?? null)}</dd>
+          <dd className="inline">
+            {formatAgoFrom(state?.last_tick ?? null, Date.now())}
+          </dd>
         </div>
         {state?.last_error && (
           <div className="text-red-700">Last error: {state.last_error}</div>
@@ -194,14 +144,14 @@ function Card(props: {
           repo={repo}
           state={state}
           busy={busy}
-          onControl={(action) => control.mutate(action)}
+          onControl={(action) => control.mutate({ repo, action })}
         />
         <button
           type="button"
           className={btn}
           disabled={busy || !alive}
           title={alive ? undefined : "No orchestrator is running for this repo"}
-          onClick={() => pause.mutate()}
+          onClick={() => pause.mutate({ repo, paused: !paused })}
         >
           {paused ? "Resume" : "Pause"} launches for {repo}
         </button>
@@ -209,69 +159,12 @@ function Card(props: {
           type="button"
           className={btn}
           disabled={busy}
-          onClick={() => view.mutate()}
+          onClick={() => view.mutate({ repo, shown: !shown })}
         >
           {shown ? "Hide" : "Show"} {repo}
         </button>
       </div>
-      <div
-        role="radiogroup"
-        aria-label={`Colour for ${repo}`}
-        className="flex items-center gap-1"
-      >
-        {REPO_COLORS.map((name, i) => (
-          // biome-ignore lint/a11y/useSemanticElements: button with radio role for custom styling
-          <button
-            key={name}
-            ref={(el) => {
-              colorRefs.current[i] = el;
-            }}
-            type="button"
-            role="radio"
-            aria-checked={shownValue === name}
-            aria-label={name}
-            tabIndex={
-              shownValue === name || (shownValue === null && i === 0) ? 0 : -1
-            }
-            style={{
-              backgroundColor: `var(--repo-${name}-bg)`,
-              border: `1px solid var(--repo-${name}-fg)`,
-              color: `var(--repo-${name}-fg)`,
-            }}
-            className="h-6 w-6 rounded"
-            onClick={() => pickColour(name)}
-            onKeyDown={(e) => {
-              let nextIndex = i;
-              if (e.key === "ArrowRight" || e.key === "ArrowDown") {
-                e.preventDefault();
-                nextIndex = (i + 1) % REPO_COLORS.length;
-              } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
-                e.preventDefault();
-                nextIndex = (i - 1 + REPO_COLORS.length) % REPO_COLORS.length;
-              }
-              const nextColor = REPO_COLORS[nextIndex];
-              if (nextIndex !== i && nextColor !== undefined) {
-                if (colour.isPending) return;
-                pickColour(nextColor);
-                setTimeout(() => {
-                  colorRefs.current[nextIndex]?.focus();
-                });
-              }
-            }}
-          >
-            {/* R6: the check mark reads the server's validated repo_meta colour. */}
-            {current === name ? "✓" : ""}
-          </button>
-        ))}
-      </div>
-      <button
-        type="button"
-        className={btn}
-        disabled={busy || shownValue === null}
-        onClick={() => pickColour(null)}
-      >
-        No colour
-      </button>
+      <RepoColorPicker repo={repo} current={current} disabled={othersBusy} />
       <div className="space-y-1 border-t border-slate-200 pt-2 text-sm">
         {confirming && idle ? (
           <>
@@ -284,7 +177,20 @@ function Card(props: {
                 type="button"
                 className={`${btn} text-red-700`}
                 disabled={busy}
-                onClick={() => remove.mutate()}
+                onClick={() =>
+                  // Promise form: per-call mutate callbacks are skipped once this Card unmounts,
+                  // and the snapshot refetch after removal can unmount it before they run.
+                  remove
+                    .mutateAsync({ repo })
+                    .then(
+                      (done) =>
+                        onRemoved(
+                          `Removed ${repo}. Its files are in ${done.moved_to}`,
+                        ),
+                      () => {},
+                    )
+                    .finally(() => setConfirming(false))
+                }
               >
                 Confirm removing {repo}
               </button>
@@ -387,13 +293,8 @@ function AddRepo(props: { refresh: () => void }) {
 
 /** Manage orchestrators page, reached from the gear in the top bar. One card per repo, side by side. */
 export function Orchestrators() {
-  const qc = useQueryClient();
-  const snap = useQuery({
-    queryKey: ["snapshot"],
-    queryFn: getSnapshot,
-    refetchInterval: 5000,
-  });
-  const refresh = () => qc.invalidateQueries({ queryKey: ["snapshot"] });
+  const snap = useLiveSnapshot();
+  const refresh = useInvalidateSnapshot();
   const [removed, setRemoved] = useState<string | null>(null);
   const data = snap.data;
   // The router does not scroll to client-rendered content, so do it once the cards exist.

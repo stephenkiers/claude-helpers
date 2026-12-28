@@ -9,22 +9,89 @@ Each entry's ``epic`` names the epic tickets requiring it.
 With ``with_entries=True`` the result also has ``entries``: every waiting ticket, sorted, sharing the
 dict objects of ``top`` (the snapshot sends all of them as rows; ``top``/``rest`` keep their cap).
 Merge-gate entries also carry ``head`` (the flow's recorded ship head, or None); other kinds have no ``head`` key.
+
+``waiting_items(snap)`` is the one rule for what waits on the human in a single repo snapshot: one
+(kind, item, flow row) per issue, in visit order. ``queue`` is built on it, and ``waiting_issues(snap)``
+maps each waiting issue to its kind for the ticket rows.
+
+Not every parked item waits on the human (#1394). ``group_of`` sorts each into ``needs`` (it does),
+``finished`` (its issue is closed in the saved issue states, ``snap["issue_states"]``, or it is a merge stop
+saying the pull request is already merged) or ``waiting`` (a ``dependency`` stop: it waits on the ticket named
+in ``waiting_on``, not on the human; #1397). Only ``needs`` items are
+waiting items, so the ticket read model and the counts leave the others out. With ``with_entries=True`` the
+queue also returns them, sorted oldest first, as ``finished`` and ``waiting`` lists of entries that carry
+``group``, ``group_why`` and ``put_away`` (whether ``flow3 abandon`` can put the flow away, and if not, why
+and the command to copy). An issue whose state is unknown stays in ``needs``.
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime
-from typing import Any
+from typing import Any, Optional
 
-from scripts.flow3 import score
+from scripts.flow3 import score, stop_copy
+from scripts.flow3.tickets import plain_requires
 
 from .tickets import PRIORITY_DEFAULT, effective_priorities, epic_labels, read_priority
 from .util import parse_iso
 
 # Within one ticket the most actionable item wins.
-_KIND_SOURCE = (("merge_gates", "merge_gate"), ("questions", "question"), ("stops", "stop"))
+_KIND_SOURCE = (("merge_gates", "merge_gate"), ("questions", "question"), ("stops", "stop"),
+                ("human_steps", "human_steps"))
+# Kinds whose entry carries the steps view (the merge gate and a stop too, when their flow has steps).
+_STEPS_KINDS = ("merge_gate", "human_steps", "stop")
 
 
 _parse = parse_iso
+
+GROUPS = ("needs", "finished", "waiting")
+_ALREADY_MERGED = re.compile(r"\balready merged\b", re.IGNORECASE)
+
+
+def finished_why(kind: str, item: dict[str, Any], snap: dict[str, Any]) -> Optional[str]:
+    """Why an item's work is already finished, or None. Uses only saved state; never asks GitHub."""
+    states = snap.get("issue_states") or {}
+    issue = item.get("issue")
+    if isinstance(issue, int) and isinstance(states, dict) and states.get(issue) == "closed":
+        return "Its issue is closed."
+    if kind == "stop" and item.get("cls") == "merge" and _ALREADY_MERGED.search(str(item.get("reason") or "")):
+        return "Its pull request is already merged."
+    return None
+
+
+def group_of(kind: str, item: dict[str, Any], snap: dict[str, Any]) -> tuple[str, str]:
+    """(group, why) for one parked item: ``needs`` (why is ""), ``finished`` or ``waiting``."""
+    why = finished_why(kind, item, snap)
+    if why is not None:
+        return "finished", why
+    if kind == "stop" and item.get("cls") == "dependency":  # #1397: it waits on another ticket, not on you
+        other = stop_copy.waiting_on(str(item.get("reason") or ""))
+        if other is not None:
+            return "waiting", "Waits on #%d, which is not merged yet. Resume it once #%d is merged." % (other, other)
+        return "waiting", "Waits on another ticket that is not merged yet."
+    return "needs", ""
+
+
+def put_away(kind: str, item: dict[str, Any], repo: str) -> dict[str, Any]:
+    """Whether Tower's Put away (``flow3 abandon``) can stop this item's flow; if not, why and what to copy.
+
+    ``abandon`` takes only a stopped flow: a question or a merge gate still has a decision open, and a dead
+    driver's flow is still marked running.
+    """
+    issue = item.get("issue")
+    if kind == "stop" and item.get("cls") != "driver-died":
+        return {"can": True, "why": "", "command": "python3 -m scripts.flow3 abandon %s --repo %s" % (issue, repo)}
+    if kind == "stop":
+        why = "Its driver died while running, so the flow is not marked stopped and cannot be put away from here."
+    elif kind == "merge_gate":
+        why = "It is at the merge gate, so it still has a decision open and cannot be put away from here."
+    elif kind == "human_steps":
+        why = ("It is waiting on steps for you to do, so it cannot be put away from here. "
+               "Finish or drop those steps first.")
+    else:
+        why = "It has a question open, so it cannot be put away from here."
+    return {"can": False, "why": why + " If its pull request was merged, this closes it:",
+            "command": "python3 -m scripts.flow3 merged-elsewhere %s --repo %s" % (issue, repo)}
 
 
 def _waiting(since: Any, now: datetime) -> float:
@@ -36,18 +103,51 @@ def _sort_key(e: dict[str, Any]) -> tuple[int, int, int, int, float]:
     return score.order_key(e["score"], e["kind"], len(e["cards"]), e["waiting_secs"])
 
 
-def _plain_requires(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Rows whose ``requires`` is a list of ints. The server's linked rows carry ``requires`` as dicts
-    (``{"issue", "met", ...}``), which ``effective_priorities`` would otherwise silently ignore."""
-    out: list[dict[str, Any]] = []
-    for row in rows:
-        req = row.get("requires") if isinstance(row, dict) else None
-        if not isinstance(req, list):
-            out.append(row)
-            continue
-        plain = [r["issue"] for r in req if isinstance(r, dict) and isinstance(r.get("issue"), int)]
-        plain += [r for r in req if isinstance(r, int) and not isinstance(r, bool)]
-        out.append({**row, "requires": plain})
+def waiting_items(snap: dict[str, Any]) -> list[tuple[str, dict[str, Any], Optional[dict[str, Any]]]]:
+    """The items of one repo snapshot that wait on the human: (kind, item, flow row or None), one per issue.
+
+    Within one ticket the most actionable kind wins (merge gate, then question, then stop), and the merge gates
+    come newest flow first. Items of another group (``group_of``) are left out.
+    """
+    return [(kind, item, row) for kind, item, row, group, _why in parked_items(snap) if group == "needs"]
+
+
+def parked_items(snap: dict[str, Any]) -> list[tuple[str, dict[str, Any], Optional[dict[str, Any]], str, str]]:
+    """Every parked item of one repo snapshot, one per issue: (kind, item, flow row or None, group, why)."""
+    out: list[tuple[str, dict[str, Any], Optional[dict[str, Any]], str, str]] = []
+    seen: set[Any] = set()
+    # A flow stopped as held is parked by a human, not waiting on one: that stop is not Needs You. The one
+    # exception is a held stop that no hold covers any more, which needs a resume. Everything else a held flow
+    # waits on (questions, merge gate, other stops) stays, carrying `held_by`. A flow not restarted after a
+    # shutdown stays listed with its reason (`shutdown_skip`), held or not.
+    flow_rows = {f.get("name"): f for f in snap.get("flows") or [] if isinstance(f, dict)}
+    for key, kind in _KIND_SOURCE:
+        items = snap.get(key) or []
+        if kind == "merge_gate":  # newest flow first: the same (created, flow) key as Orchestrator._flow_for
+            items = sorted(items, key=lambda i: (str(i.get("created") or ""), str(i.get("flow") or "")),
+                           reverse=True)
+        for item in items:
+            issue = item.get("issue")
+            if issue in seen:
+                continue
+            row = flow_rows.get(item.get("flow")) if item.get("flow") is not None else None
+            held_by = (row or {}).get("held_by") or []
+            skipped = (row or {}).get("shutdown_skip")
+            if item.get("cls") == "held" and (row is None or held_by) and skipped is None:
+                continue
+            seen.add(issue)
+            group, why = group_of(kind, item, snap)
+            out.append((kind, item, row, group, why))
+    return out
+
+
+def waiting_issues(snap: dict[str, Any]) -> dict[int, str]:
+    """Issue -> ``merge_gate`` | ``question`` | ``stop`` for each waiting item of one repo snapshot."""
+    out: dict[int, str] = {}
+    for kind, item, _row in waiting_items(snap):
+        issue = item.get("issue")
+        if isinstance(issue, int):
+            out[issue] = kind
     return out
 
 
@@ -56,56 +156,73 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
           with_entries: bool = False) -> dict[str, Any]:
     repos_view = (view or {}).get("repos") or {}
     entries: list[dict[str, Any]] = []
+    others: dict[str, list[dict[str, Any]]] = {"finished": [], "waiting": []}
     for repo, snap in snapshots.items():
         if (repos_view.get(repo) or {}).get("shown") is False:
             continue  # a hidden repo is never shown or counted, stops and priority 100 included
         rows = [t for t in tickets.get(repo, []) if isinstance(t, dict)]
         prio_by_issue = {t.get("issue"): read_priority(t.get("priority")) for t in rows}
-        effective = effective_priorities(_plain_requires(rows))  # type: ignore[arg-type]
+        effective = effective_priorities(plain_requires(rows))  # type: ignore[arg-type]
         epic_by_issue = epic_labels(tickets.get(repo, []))
         best: dict[Any, dict[str, Any]] = {}
-        # A flow stopped as held is parked by a human, not waiting on one: that stop is not Needs You. The one
-        # exception is a held stop that no hold covers any more, which needs a resume. Everything else a held flow
-        # waits on (questions, merge gate, other stops) stays, carrying `held_by`. A flow not restarted after a
-        # shutdown stays listed with its reason (`shutdown_skip`), held or not.
-        flow_rows = {f.get("name"): f for f in snap.get("flows") or [] if isinstance(f, dict)}
-        for key, kind in _KIND_SOURCE:
-            items = snap.get(key) or []
-            if kind == "merge_gate":  # newest flow first: the same (created, flow) key as Orchestrator._flow_for
-                items = sorted(items, key=lambda i: (str(i.get("created") or ""), str(i.get("flow") or "")),
-                               reverse=True)
-            for item in items:
-                issue = item.get("issue")
-                if issue in best:
-                    continue
-                row = flow_rows.get(item.get("flow")) if item.get("flow") is not None else None
-                held_by = (row or {}).get("held_by") or []
-                skipped = (row or {}).get("shutdown_skip")
-                if item.get("cls") == "held" and (row is None or held_by) and skipped is None:
-                    continue
-                priority = prio_by_issue.get(issue, PRIORITY_DEFAULT)
-                parts = score.score_item(item, kind, effective.get(issue, PRIORITY_DEFAULT), now)
-                cards = [c for c in item.get("cards") or [] if c.get("status", "open") == "open"] \
-                    if kind == "question" else []
-                best[issue] = {
-                    "repo": repo, "issue": issue, "kind": kind, "priority": priority, "cards": cards,
-                    "waiting_secs": _waiting(item.get("since"), now), "title": item.get("title"),
-                    "flow": item.get("flow"), "stage": item.get("stage"), "since": item.get("since"),
-                    "reason": item.get("reason"), "epic": epic_by_issue.get(issue),
-                    "cls": item.get("cls"), "evidence": item.get("evidence"),
-                    "blocked": item.get("blocked"), "worktree": item.get("worktree"),
-                    "dirty": item.get("dirty") or [],
-                    "dirty_protected": item.get("dirty_protected") or [],
-                    "git_in_progress": item.get("git_in_progress") or "",
-                    "last_refusal": item.get("last_refusal") or "",
-                    "held_by": held_by,
-                    "score": parts.total, "score_parts": parts.as_dict(),
-                    "last_answer": item.get("last_answer") or "",
-                }
-                if kind == "merge_gate":
-                    best[issue]["head"] = item.get("head")
-                if skipped is not None:
-                    best[issue]["shutdown_skip"] = skipped
+        for kind, item, row, group, why in parked_items(snap):
+            issue: Any = item.get("issue")
+            held_by = (row or {}).get("held_by") or []
+            skipped = (row or {}).get("shutdown_skip")
+            priority = prio_by_issue.get(issue, PRIORITY_DEFAULT)
+            parts = score.score_item(item, kind, effective.get(issue, PRIORITY_DEFAULT), now)
+            cards = [c for c in item.get("cards") or [] if c.get("status", "open") == "open"] \
+                if kind == "question" else []
+            best[issue] = {
+                "repo": repo, "issue": issue, "kind": kind, "priority": priority, "cards": cards,
+                "waiting_secs": _waiting(item.get("since"), now), "title": item.get("title"),
+                "flow": item.get("flow"), "stage": item.get("stage"), "since": item.get("since"),
+                "reason": item.get("reason"), "epic": epic_by_issue.get(issue),
+                "cls": item.get("cls"), "evidence": item.get("evidence"),
+                "blocked": item.get("blocked"), "worktree": item.get("worktree"),
+                "dirty": item.get("dirty") or [],
+                "dirty_protected": item.get("dirty_protected") or [],
+                "git_in_progress": item.get("git_in_progress") or "",
+                "last_refusal": item.get("last_refusal") or "",
+                "held_by": held_by,
+                "score": parts.total, "score_parts": parts.as_dict(),
+                "last_answer": item.get("last_answer") or "",
+                # The check's view on a "not for flow3" stop; None for any other item (see record.not_fit_view).
+                "suitability": item.get("suitability") or None,
+                # A stop whose branch moved since it stopped (#1395); not the board's age-based `stale`.
+                "stale": kind == "stop" and bool(item.get("stale")),
+                "commits_since": item.get("commits_since")
+                if kind == "stop" and type(item.get("commits_since")) is int else None,
+                # Plain wording for a stop card (#1396), computed by flow3 at read time.
+                "copy": item.get("copy") if kind == "stop" else None,
+                # The actions this stop offers, from flow3's closed table, and the commit they were proposed at (#1398).
+                "actions": (item.get("actions") or []) if kind == "stop" else None,
+                # The stop's own card, checked by flow3 on every read; None shows the fixed wording (#1420).
+                "card": item.get("card") if kind == "stop" else None,
+                "made_at": (item.get("made_at") or "") if kind == "stop" else None,
+                # Ways forward (#1398): the last recheck of this stop, and the flow's folder for its logs.
+                "recheck": item.get("recheck") if kind == "stop" else None,
+                "flow_dir": item.get("flow_dir") if kind == "stop" else None,
+                # Issues flow3 wants to file that wait for a yes, and the queued tickets that wait on this one (None:
+                # the registry could not be read) (#1290). `waiting_on` below is the other direction.
+                "followups": item.get("followups") or [],
+                "waited_on_by": item.get("waited_on_by") if kind != "question" else [],
+                "recheck_running": kind == "stop" and bool(item.get("recheck_running")),
+            }
+            if kind == "merge_gate":
+                best[issue]["head"] = item.get("head")
+            if kind in _STEPS_KINDS:
+                best[issue]["steps"] = item.get("steps")  # the steps view; its since is the park time
+            if skipped is not None:
+                best[issue]["shutdown_skip"] = skipped
+            if group != "needs":
+                entry = best.pop(issue)
+                entry.update(group=group, group_why=why, put_away=put_away(kind, item, repo))
+                if group == "waiting":
+                    entry["waiting_on"] = stop_copy.waiting_on(str(item.get("reason") or ""))
+                others[group].append(entry)
+            else:
+                best[issue].update(group="needs", put_away=put_away(kind, item, repo))
         entries.extend(best.values())
     entries.sort(key=_sort_key)
     n = max(0, top)
@@ -116,4 +233,6 @@ def queue(snapshots: dict[str, dict[str, Any]], tickets: dict[str, list[dict[str
     out: dict[str, Any] = {"top": entries[:n], "rest": rest}
     if with_entries:  # every waiting ticket, sorted; the same dict objects as "top"
         out["entries"] = entries
+        for group, items in others.items():  # not waiting on the human: never in top, rest or the counts
+            out[group] = sorted(items, key=lambda e: (str(e.get("since") or ""), str(e["repo"]), str(e["issue"])))
     return out

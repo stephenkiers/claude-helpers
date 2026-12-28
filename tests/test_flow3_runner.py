@@ -4,6 +4,7 @@
 Run with: python3 tests/test_flow3_runner.py
 """
 import importlib.util
+import fcntl
 import json
 import os
 import sys
@@ -326,6 +327,30 @@ def main() -> None:
     h.test_result("slot cap respected", len(rows) == 4 and peak <= 2 and time.time() - t0 >= 0.75,
                   "peak=%d rows=%d" % (peak, len(rows)))
     h.test_result("slot lock files created", len(list((home / "slots").glob("slot-*.lock"))) == 2)
+
+    # a bounded wait (#1420): no free slot in that time, or a usage-limit back-off, gives up without a launch
+    log.write_text("")
+    script([], default={"output": {"status": "done", "n": 1}})
+    held = [open(home / "slots" / ("slot-%d.lock" % i), "a+") for i in range(2)]
+    for f in held:
+        fcntl.flock(f, fcntl.LOCK_EX)
+    t0 = time.time()
+    busy = runner.run(spec(work), max_wait_secs=0.2)
+    for f in held:
+        f.close()
+    waiters = list((home / "slots" / "waiters").glob("*.json"))
+    h.test_result("a bounded wait with every slot held launches nothing and leaves no waiter",
+                  not busy.ok and busy.subtype == "no_slot" and log.read_text() == "" and waiters == []
+                  and time.time() - t0 < 5, "%r %s" % (busy, waiters))
+    runner.note_limit(time.time() + 600)
+    t0 = time.time()
+    limited = runner.run(spec(work), max_wait_secs=0.2)
+    (home / "limit.json").unlink()
+    h.test_result("a bounded wait does not sleep out a usage limit",
+                  not limited.ok and limited.subtype == "no_slot" and log.read_text() == "" and time.time() - t0 < 5,
+                  repr(limited))
+    free = runner.run(spec(work), max_wait_secs=5)
+    h.test_result("a bounded wait with a free slot runs as usual", free.ok, repr(free))
     os.environ.pop("FLOW3_SLOTS")
 
     # parse_events edge cases

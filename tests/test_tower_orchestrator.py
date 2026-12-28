@@ -78,7 +78,9 @@ Assumed interface (the scope leaves these open; the implementation must conform 
       "cards" lists exactly the cards of that issue that were open before the gateway call, in their batch
       order. After the gateway returns, the orchestrator re-reads the flow's questions.json (read-only);
       "after" is "answered" when that card's status is now "answered", else "open". "answer" is always a
-      string: the answer's text (else option id) when answered, "" when still open. Every gateway command
+      string: the answer's text (else option id) when answered, "" when still open. "entries" (left out when
+      empty) says how each card the reply touched was taken: {"question_id", "how", "text"}, from
+      questions.reply_entries. Every gateway command
       (resume, reply, answer_option, merge) gets a receipt with at least command, kind, issue, status.
 
   control.json: $TOWER_HOME/<repo>/control.json, {"paused": bool, "repo_root": str}, written only by the
@@ -418,6 +420,9 @@ def beta() -> None:
     h.test_result("receipt leaves an unanswered card as open with no answer",
                   by.get("q2", {}).get("after") == "open" and by.get("q2", {}).get("answer") == "",
                   repr(by.get("q2")))
+    h.test_result("receipt says how the answered card was taken, in the person's words, and nothing for the open one",
+                  rec.get("entries") == [{"question_id": "q1", "how": "read_as", "text": "the human said so"}],
+                  repr(rec.get("entries")))
     h.test_result("receipt never mentions another ticket's card", "x1" not in json.dumps(rec))
     res = result_of(repo, cid)
     h.test_result("reply result is ok and points at its receipt",

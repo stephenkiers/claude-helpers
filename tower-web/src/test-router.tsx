@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -21,5 +22,12 @@ export async function renderInRouter(ui: ReactNode) {
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
   await router.load();
-  return render(<RouterProvider router={router} />);
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
 }

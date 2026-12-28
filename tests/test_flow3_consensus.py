@@ -175,6 +175,17 @@ def test_consensus_no_live_views_no_agreement():
     assert not result.agrees, f"Expected no agreement, got {result}"
 
 
+def test_consensus_blocked_by_an_earlier_answer_in_own_words():
+    """Test: the person's earlier words name no option, so the panel may not answer past them."""
+    card = {"recommended": "a", "earlier": {"free_text": True, "option_id": "", "answer_text": "timber indoors"}}
+    views = [Seat(name=n, key=n.lower(), origin="stance", live=True, favours="a", criticised=())
+             for n in ("Alice", "Bob", "Carl")]
+    question = {"id": "q1", "reversible": True, "kind": "architecture", "options": [{"id": "a", "label": "A"}]}
+
+    result = evaluate("plan", question, card, views, protected_hit=False, repaired=False)
+    assert result.blocked == "earlier_answer", result
+
+
 def test_to_card_from_card_round_trip():
     """Test: to_card writes every Consensus field, and from_card reads the same Consensus back."""
     from scripts.flow3.consensus import from_card, to_card

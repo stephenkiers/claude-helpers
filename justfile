@@ -43,6 +43,11 @@ test-guard:
 mutation-run *ARGS:
     python3 -m scripts.testctl mutation {{ARGS}}
 
+# flow3 suitability acceptance cases (tests/fixtures/flow3_suitability_cases.json) against the real model, through
+# the same judge the driver uses. Exits non-zero on any mismatch or failed check. Not part of `just check`: calls the model.
+suitability-eval:
+    python3 scripts/flow3-suitability-eval.py
+
 # Tower web UI: Biome lint, tsc, Vitest and build (tower-web/package.json "check"). Not part of `just check`.
 # Skips with a message when tower-web/node_modules is absent (run `cd tower-web && npm ci` first).
 web-check:

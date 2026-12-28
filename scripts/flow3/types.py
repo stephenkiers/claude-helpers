@@ -25,6 +25,7 @@ FAILURE_CLASSES: Tuple[str, ...] = (
 STOP_CLASSES: Tuple[str, ...] = (
     "limit", "runner", "environment", "conflict", "check", "implement", "permission", "protected",
     "base-red", "budget", "merge-contended", "merge", "dependency", "config", "human", "held", "split",
+    "not_fit",
 )
 
 # What a failure class becomes once its heal budget is spent. "check-flaky" and "cleanup" never stop.
@@ -203,6 +204,10 @@ class CallResult:
     # True when stdout held a parseable event array with a result event.
     parsed: bool = False
     schema_errors: Tuple[str, ...] = ()
+    wall_ms: int = 0  # launch to exit, sleep included (duration_ms is what the model reports)
+    slept_ms: int = 0
+    slot_wait_ms: int = 0
+    api_retries: int = 0
     call_dir: Optional[str] = None
 
 
@@ -416,6 +421,13 @@ class Answer:
     settled: str = ""
     # The verified basis lines behind a low-stakes answer (stakes.verify_basis), one per finding it covers.
     basis: Tuple[str, ...] = ()
+    # Set when the human said `go_ahead` on the follow-up to an answer they typed at a gate (questions.put_back_typed,
+    # #1232): their words verbatim, and the plan they agreed to.
+    words: str = ""
+    plan_instead: str = ""
+    # Files the chosen option adds to the asking worker's allowed list (the option's `adds_files`). The step that
+    # asked grants them; empty for every option that adds none.
+    adds_files: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         """Validate the answer. Each rule below raises ValueError when broken:
@@ -443,6 +455,8 @@ class Answer:
             object.__setattr__(self, "basis", tuple(str(x) for x in self.basis))
         if self.settled not in SETTLED_HOW:
             raise ValueError(f"unknown settled: {self.settled!r}")
+        if not isinstance(self.adds_files, tuple):  # a list when read back from the stored batch
+            object.__setattr__(self, "adds_files", tuple(str(x) for x in self.adds_files))
         if self.settled and (self.source != "driver" or not self.basis):
             raise ValueError("a low-stakes answer must be the driver's and name its basis")
         if self.source not in ANSWER_SOURCES:

@@ -27,8 +27,9 @@ for sub in ("userhome", "flow3", "tower"):
 
 from _test_harness import Harness  # noqa: E402
 
+from scripts.flow3 import inbox, record, stop_card, stop_copy  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
-from scripts.flow3.types import FlowState  # noqa: E402
+from scripts.flow3.types import FlowState, make_stop  # noqa: E402
 from scripts.tower import reader, tickets  # noqa: E402
 from scripts.tower import server as tower_server  # noqa: E402
 
@@ -87,6 +88,19 @@ bare = FlowDir.create("alpha", 8, "Bare", TMP / "root")  # no events, journal, q
 bare.set_flow_state(FlowState(stage="plan", status="running"))
 broken = FlowDir.create("alpha", 9, "Broken", TMP / "root")
 (broken.path / "state.json").write_text("{not json")
+
+# #1420: a stop with its own card, and one whose card is damaged
+CARD = stop_card.compose("dependency", {"cls": "dependency", "reason": "this ticket depends on #7", "issue": 10,
+                                        "title": "Carded", "dependency": 7})
+DAMAGED = dict(CARD, headline="x" * 500)
+stops: Dict[int, FlowDir] = {}
+for number, doc in ((10, CARD), (11, DAMAGED)):
+    stops[number] = FlowDir.create("alpha", number, "Carded", TMP / "root")
+    halt = make_stop("dependency", "this ticket depends on #7", "plan", "resume")
+    stops[number].set_flow_state(FlowState(stage="plan", status="stopped", stop=halt))
+    record.write_stop(stops[number], halt)
+    record.attach_stop_card(stops[number], halt, doc)
+by_issue = {i["issue"]: i for i in inbox.collect("alpha")["stops"]}  # here: its lock probe writes files
 
 
 def snapshot_files() -> Dict[str, Tuple[int, int]]:
@@ -181,6 +195,16 @@ other = get(url("flow-log", repo="alpha", flow=bare.name, name="001-fast-aaaa.lo
 h.test_result("another flow's log name is not served", other[0] == 404, str(other[0]))
 s, d = get(url("flow-log", repo="alpha", flow="../beta", name="001-fast-aaaa.log"))
 h.test_result("traversal in flow refused for logs", s in (400, 404), str(s))
+
+_, d = get(url("flow", repo="alpha", flow=stops[10].name))
+h.test_result("1420 the flow page and the inbox show the same card",
+              d["stop"]["card"] == CARD["card"] == by_issue[10]["card"]
+              and d["stop"]["copy"]["headline"] == CARD["headline"], str(d.get("stop")))
+_, d = get(url("flow", repo="alpha", flow=stops[11].name))
+h.test_result("1420 a damaged card falls back to the class wording",
+              d["stop"]["card"] is None and by_issue[11]["card"] is None
+              and d["stop"]["copy"]["headline"] == stop_copy.describe("dependency", "this ticket depends on #7")[
+                  "headline"], str(d.get("stop")))
 
 h.test_result("reading changed nothing under FLOW3_HOME",
               snapshot_files() == BEFORE and {str(p) for p in FLOW3.rglob("*") if p.is_dir()} == BEFORE_DIRS)

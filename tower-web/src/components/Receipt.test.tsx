@@ -57,3 +57,30 @@ test("a structured answer is shown as text, not a crash", () => {
   );
   expect(screen.getByRole("listitem")).toHaveTextContent('One? {"option":"a"}');
 });
+
+test("with entries, each card shows the person's words and how they were taken", () => {
+  const hows = [
+    ["option", "option chosen"],
+    ["read_as", "your words, read as an option"],
+    ["own_words", "your own words, passed on as written"],
+    ["sent_back", "not clear enough, so it asks if this is what you meant"],
+    ["followup", "nothing done yet, a follow-up question asks you to confirm"],
+    ["reposed", "asked again with your feedback"],
+  ] as const;
+  const cards = hows.map(([how]) => ({
+    card: how,
+    question: `${how}?`,
+    before: "open",
+    after: how === "reposed" ? "open" : "answered",
+    answer: "recorded",
+  }));
+  const entries = hows.map(([how]) => ({
+    question_id: how,
+    how,
+    text: `said ${how}`,
+  }));
+  render(<Receipt receipt={{ ...receipt(cards), entries }} />);
+  expect(screen.getAllByRole("listitem").map((li) => li.textContent)).toEqual(
+    hows.map(([how, label]) => `${how}? said ${how} (${label})`),
+  );
+});

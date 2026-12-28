@@ -1,16 +1,21 @@
-import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
-import { getFlow } from "../api";
-import { formatAgo, formatDuration, formatExact } from "../time";
+import { issueUrlFromPr, prUrl, ticketHref } from "../links";
+import { useCheckQueue, useFlow } from "../queries";
+import { useTicketRef } from "../ticketRef";
+import { formatAgo, formatExact, formatOptionalDuration } from "../time";
 import type {
   FlowDetail as Detail,
   FlowCall,
   FlowCheck,
   TicketLink,
 } from "../types";
-import { flowTestsLine, useCheckQueue } from "./CheckLineup";
+import { flowTestsLine } from "./CheckLineup";
 import { isReused, MakeRuleButton, ReusedAnswers } from "./EpicRules";
+import { SaveFollowups } from "./FollowupChoices";
+import { PriorityBadge } from "./PriorityBadge";
 import { CheckLogView, StopActions, StopSummary } from "./StopDetail";
+import { NotFitBlock } from "./TicketRow";
+import { TicketTitle } from "./TicketTitle";
 
 function Ago({ iso }: { iso: string | null | undefined }) {
   if (!iso) return null;
@@ -23,11 +28,6 @@ function Ago({ iso }: { iso: string | null | undefined }) {
 
 function usd(n: number): string {
   return `$${n.toFixed(2)}`;
-}
-
-function dur(secs: number | null | undefined, estimated = false): string {
-  if (secs === null || secs === undefined) return "";
-  return `${estimated ? "~" : ""}${formatDuration(secs)}`;
 }
 
 function Copy({ text, label }: { text: string; label: string }) {
@@ -68,33 +68,6 @@ function Section({
   );
 }
 
-function prUrl(pr: Detail["pr"]): string | null {
-  if (typeof pr === "string") return pr || null;
-  if (pr && typeof pr === "object" && typeof pr.url === "string") return pr.url;
-  return null;
-}
-
-/** https://github.com/<owner>/<repo>/issues/<n>, derived from the PR link; null when there is none. */
-function issueUrl(pr: string | null, issue: number): string | null {
-  const m = pr
-    ? /^(https:\/\/github\.com\/[^/]+\/[^/]+)\/pull\//.exec(pr)
-    : null;
-  return m ? `${m[1]}/issues/${issue}` : null;
-}
-
-/** The linked ticket's flow page, else its GitHub issue when the repo key is <owner>.<name> or issue_url_base is known. */
-function linkHref(
-  repo: string,
-  link: TicketLink,
-  issueUrlBase: string | null = null,
-): string | null {
-  if (link.has_flow)
-    return `/flow/${encodeURIComponent(repo)}/${encodeURIComponent(link.flow ?? String(link.issue))}`;
-  if (issueUrlBase) return `${issueUrlBase}/issues/${link.issue}`;
-  const m = /^([^.]+)\.(.+)$/.exec(repo);
-  return m ? `https://github.com/${m[1]}/${m[2]}/issues/${link.issue}` : null;
-}
-
 function LinkList({
   repo,
   kind,
@@ -113,21 +86,19 @@ function LinkList({
     <Section title={title} testid={`links-${kind}`}>
       <ul>
         {links.map((l) => {
-          const href = linkHref(repo, l, issueUrlBase ?? null);
+          const href = ticketHref(repo, l, issueUrlBase ?? null);
           return (
             <li
               key={l.issue}
               data-testid={`link-${kind}-${l.issue}`}
               className={l.met ? "line-through" : undefined}
             >
-              {href ? (
-                <a className="text-blue-700 underline" href={href}>
-                  #{l.issue}
-                </a>
-              ) : (
-                <span>#{l.issue}</span>
-              )}{" "}
-              {l.title}
+              <TicketTitle
+                variant="link"
+                issue={l.issue}
+                title={l.title ?? ""}
+                href={href}
+              />
               {l.stage ? (
                 <span className="text-slate-500"> ({l.stage})</span>
               ) : null}
@@ -176,7 +147,10 @@ function Checks({
                 </span>
                 <span>{c.mode}</span>
                 <span className="text-slate-500">
-                  {dur(c.duration_secs, c.duration_estimated)}
+                  {formatOptionalDuration(
+                    c.duration_secs,
+                    c.duration_estimated,
+                  )}
                 </span>
                 {c.waited ? (
                   <span className="text-xs text-slate-500">
@@ -230,7 +204,7 @@ function Calls({ calls }: { calls: FlowCall[] }) {
                 >
                   <td>{r.role}</td>
                   <td>{r.model}</td>
-                  <td>{dur(r.duration_secs)}</td>
+                  <td>{formatOptionalDuration(r.duration_secs)}</td>
                   <td>{r.turns ?? ""} turns</td>
                   <td>{usd(r.cost_usd)}</td>
                   <td>{r.ok ? "ok" : "failed"}</td>
@@ -241,6 +215,69 @@ function Calls({ calls }: { calls: FlowCall[] }) {
         </details>
       ))}
     </>
+  );
+}
+
+/** The flow's heading and summary lines. Its own component so the ticket lookup runs once the flow has loaded. */
+function FlowHeader({
+  d,
+  repo,
+  hideTitle,
+  issueHref,
+  testsLine,
+  actions,
+}: {
+  d: Detail;
+  repo: string;
+  hideTitle: boolean;
+  issueHref: string | null;
+  testsLine: string | null;
+  actions: ReactNode;
+}) {
+  const ref = useTicketRef(d.repo || repo, d.issue);
+  return (
+    <header className="space-y-1">
+      <h3 className={hideTitle ? "sr-only" : "font-semibold"}>
+        <TicketTitle
+          variant="flow"
+          repo={d.repo}
+          issue={d.issue}
+          title={d.title}
+          href={issueHref}
+        />
+      </h3>
+      <p className="flex flex-wrap gap-x-3 text-sm text-slate-600">
+        <PriorityBadge
+          priority={d.priority}
+          reason={ref?.priority_reason}
+          testId="detail-priority"
+        />
+        <span data-testid="detail-state">
+          {d.stage} / {d.status}
+        </span>
+        <span data-testid="detail-in-state">
+          in this state {formatOptionalDuration(d.in_state_secs)}
+        </span>
+        <span data-testid="detail-total">
+          total {formatOptionalDuration(d.total_secs)}
+        </span>
+        <span data-testid="detail-cost">{usd(d.cost_usd ?? 0)}</span>
+      </p>
+      {testsLine ? (
+        <p data-testid="detail-tests" className="text-sm text-slate-600">
+          {testsLine}
+        </p>
+      ) : null}
+      {d.shutdown_skip && d.status !== "done" ? (
+        <p
+          data-testid="detail-shutdown-skip"
+          className="text-sm text-amber-800"
+        >
+          Not restarted after shutdown: {d.shutdown_skip}
+        </p>
+      ) : null}
+      {actions}
+    </header>
   );
 }
 
@@ -261,11 +298,7 @@ export function FlowDetail({
   /** Base URL for GitHub issue links, e.g., https://github.com/owner/repo */
   issueUrlBase?: string | null;
 }) {
-  const q = useQuery({
-    queryKey: ["flow", repo, flow],
-    queryFn: () => getFlow(repo, flow),
-    refetchInterval: 5000,
-  });
+  const q = useFlow(repo, flow);
   const lineupQ = useCheckQueue();
   const testsLine = flowTestsLine(
     lineupQ.data,
@@ -288,46 +321,19 @@ export function FlowDetail({
   const checks = d.checks ?? [];
   const waits = d.waits ?? [];
   const pr = prUrl(d.pr ?? null);
-  const issueHref = issueUrl(pr, d.issue);
+  const issueHref = issueUrlFromPr(pr, d.issue);
   const nowIdx = stages.reduce((last, s, i) => (s.end === null ? i : last), -1);
   const stop = d.stop ?? null;
   return (
     <div data-testid="flow-detail" className="space-y-3">
-      <header className="space-y-1">
-        <h3 className={hideTitle ? "sr-only" : "font-semibold"}>
-          {d.repo}{" "}
-          {issueHref ? (
-            <a className="text-blue-700 underline" href={issueHref}>
-              #{d.issue}
-            </a>
-          ) : (
-            <span>#{d.issue}</span>
-          )}
-          : {d.title}
-        </h3>
-        <p className="flex flex-wrap gap-x-3 text-sm text-slate-600">
-          <span data-testid="detail-priority">{d.priority}</span>
-          <span data-testid="detail-state">
-            {d.stage} / {d.status}
-          </span>
-          <span data-testid="detail-in-state">
-            in this state {dur(d.in_state_secs)}
-          </span>
-          <span data-testid="detail-total">total {dur(d.total_secs)}</span>
-          <span data-testid="detail-cost">{usd(d.cost_usd ?? 0)}</span>
-        </p>
-        {testsLine ? (
-          <p data-testid="detail-tests" className="text-sm text-slate-600">
-            {testsLine}
-          </p>
-        ) : null}
-        {d.shutdown_skip && d.status !== "done" ? (
-          <p data-testid="detail-shutdown-skip" className="text-sm text-amber-800">
-            Not restarted after shutdown: {d.shutdown_skip}
-          </p>
-        ) : null}
-        {actions}
-      </header>
+      <FlowHeader
+        d={d}
+        repo={repo}
+        hideTitle={hideTitle}
+        issueHref={issueHref}
+        testsLine={testsLine}
+        actions={actions}
+      />
 
       <LinkList
         repo={d.repo || repo}
@@ -358,7 +364,7 @@ export function FlowDetail({
               <strong>{s.cls}</strong>: {s.reason} <Ago iso={s.ts} />
             </p>
           ))}
-          {stop ? (
+          {stop && !stop.suitability ? (
             <StopSummary
               stage={stop.stage ?? d.stage}
               cls={stop.cls}
@@ -369,9 +375,37 @@ export function FlowDetail({
               worktree={stop.worktree ?? d.worktree}
               blocked={stop.blocked}
               lastRefusal={stop.last_refusal ?? null}
+              copy={stop.copy ?? null}
+              card={stop.card ?? null}
+              actions={stop.actions ?? null}
             />
           ) : null}
-          {stop && stop.cls !== "split" ? (
+          {stop?.card && !stop.suitability && stop.actions?.length ? (
+            <ul
+              className="list-disc pl-5 text-sm text-slate-700"
+              data-testid="stop-options"
+            >
+              {stop.actions.map((a) => (
+                <li key={a.kind}>
+                  <strong>{a.label}</strong>: {a.effect}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {stop?.suitability ? (
+            <NotFitBlock
+              repo={d.repo || repo}
+              issue={d.issue}
+              suitability={stop.suitability}
+            />
+          ) : null}
+          <SaveFollowups
+            repo={d.repo || repo}
+            issue={d.issue}
+            flow={flow}
+            rows={stop?.followups}
+          />
+          {stop && stop.cls !== "split" && !stop.suitability ? (
             <StopActions
               repo={d.repo || repo}
               issue={d.issue}
@@ -384,7 +418,7 @@ export function FlowDetail({
               branch={d.branch}
             />
           ) : null}
-          {stop?.resume_command && stop.cls !== "split" ? (
+          {stop?.resume_command && stop.cls !== "split" && !stop.suitability ? (
             <p className="flex items-center gap-2">
               <code data-testid="resume-command">{stop.resume_command}</code>
               <Copy text={stop.resume_command} label="resume command" />
@@ -411,7 +445,7 @@ export function FlowDetail({
                 </div>
                 <div>
                   {s.end === null ? "running " : ""}
-                  {dur(
+                  {formatOptionalDuration(
                     s.duration_secs ??
                       (s.start
                         ? Math.max(0, (Date.now() - Date.parse(s.start)) / 1000)

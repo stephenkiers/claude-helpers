@@ -49,7 +49,14 @@ web source is newer than the last build, then runs `python3 -m scripts.tower up`
    Other options: `--port N` (default 8787), `--live` (see below), `--poll-secs S` (default 5).
 
 3. Open the address it prints, `http://127.0.0.1:8787/#<token>` (`#token=<token>` works too). The
-   page keeps the token for the browser tab and removes it from the address bar. `python3 -m scripts.tower token` prints the token again.
+   page removes the token from the address bar, and the browser remembers it across tabs and
+   restarts, so later Tower links work without it. The token is remembered separately for each
+   address and port, so `localhost`, `127.0.0.1` and another `--port` each need their own first
+   visit. If the page shows `missing or wrong X-Tower-Token`, open the printed link again in a new
+   tab; that replaces the saved token. `python3 -m scripts.tower token` prints the token again.
+   The token stays until the browser's site data is cleared, and anything later served on the same
+   address and port can read it. To revoke it, delete `$TOWER_HOME/token`, restart Tower and open
+   the new link.
 
 Stop it with Ctrl-C. Only one Tower may drive a repo at once: a second `up` for the same repo
 fails with one line naming the lock.
@@ -111,9 +118,10 @@ The command is queued in
 Adding a ticket looks for what it needs, using the checkout recorded for the repo (`control.json`):
 
 - native blocked-by links (GitHub's issue dependencies; links to other repositories are ignored);
-- `Requires: #N`, `Blocked by #N` and `Depends on #N` lines in the issue body (the phrase starts the
+- `Requires: #N`, `Blocked by #N`, `Depends on #N` and `Needs #N` lines in the issue body (the phrase starts the
   line, a list bullet may precede it, the colon is optional, one line may name several issues; lines in
-  code blocks are ignored).
+  code blocks are ignored). The `#N` must follow the phrase directly, so `Needs a decision on #5` is not read
+  as a requirement.
 
 Each open requirement Tower does not hold is listed with its title, and so are its own requirements,
 all the way down. `tower add` asks once for the whole list; `y` or `yes` accepts, anything else (or no
@@ -159,6 +167,13 @@ issue provider, `--epic` needs `--requires`. The web **Add ticket** form does no
 Running it again, or on a ticket Tower already holds, marks that ticket an epic and adds the newly
 found requirements; none are removed.
 
+The epic plan also lists, at most once per sub-issue that is being queued or is still editable, the lines
+starting `Needs`, `After` or `Wait` that mention other sub-issues but were not read as requirements. A `Needs` line is
+listed only when it was not read as a requirement, such as `Needs a decision on #5`. `After` and `Wait` lines are never read as requirements; they only warn. The list is a heuristic warning:
+it does not stop `--yes`. For each listed sub-issue, the plan prints one
+`tower requires` command that keeps its current requirements and adds every listed number. A sub-issue that
+has already launched is pointed to `tower hold` instead, because its requirements can no longer change.
+
 When every requirement is met the epic becomes `ready_to_close` (and goes back to `queued` if one
 stops being met). Its Board card shows **ready to close** and a **Close** button, which sends the
 `close_epic` command: the orchestrator runs `gh issue close` and marks the epic done. Tower never
@@ -168,6 +183,13 @@ Close closes nothing, and a failed close leaves the epic ready.
 A ticket's `epic` field is the epics that require it (`#100 Title`), so the `epic:` search and filter
 match by number or title. The tickets an epic requires share answers (see
 [Epic groups](#epic-groups-shared-answers-and-rules)). The earlier free-text epic label is gone.
+
+Each ticket row's `epic_links` lists the open epics that require it. Each link gives the epic's `issue`
+and `title`, and `siblings`, the epic's other tickets. An epic's own `ticket_state` is worked out from
+its members (the tickets it requires, following nested epics): `running` when any member is launched, has a
+live flow, or is finished (done, or met outside Tower), and `not_started` when no member has started. An epic
+becomes `ready_to_close` once the orchestrator has marked it so, which it does on a tick after every
+requirement is met; until then it shows `running`.
 
 ### Split parents
 
@@ -192,11 +214,53 @@ orchestrator looks up the open requirements' issue states in one batched call pe
 queued ticket has a requirement no done flow meets, and saves the result to
 `$TOWER_HOME/<repo>/issue_states.json`; the server reads that file and never calls GitHub. If the lookup
 fails, the orchestrator logs a warning and treats every requirement it could not check as unmet, so a
-ticket never launches early. A ticket whose unmet requirement has a stopped flow is reported as blocked.
+ticket never launches early. The launcher never launches a ticket while a requirement is unmet, including when that requirement's flow has stopped.
 A met requirement stays on the row; the board strikes it through.
+The same lookup also covers the issue of every flow that is waiting on you (stopped, waiting for an answer or
+at the merge gate), so Needs you can tell finished work apart from work that still needs you (#1394).
 
 `--related` lists issues that are related but impose no order. It never affects launching and is not
 part of the cycle check; adding a ticket whose requirements would form a cycle is refused.
+
+`tower add` without `--epic` on a ticket Tower already holds is refused, with a pointer to `tower requires` (see
+"Changing a queued ticket's requirements" below). `tower add --epic` on a held ticket that has not launched
+instead adds requirements to it (see Epics).
+
+### Changing a queued ticket's requirements
+
+```sh
+python3 -m scripts.tower requires 42 --repo alpha --on 40,41
+python3 -m scripts.tower requires 42 --repo alpha --none
+```
+
+`tower requires N --repo R --on A,B` replaces the whole requirement list of ticket N with A and B;
+`--none` clears it. It is not an addition: any requirement left out of the list is dropped. The links
+you type this way carry no `requires_source`. `--on` replaces the whole list, so to add one link, list the
+existing requirements too. The command prints `#N requires: <old> -> <new>` (`(none)` for an empty list,
+numbers as `#a, #b`), then a line saying the change is queued and is applied at the next orchestrator tick,
+which can still refuse it (for example if the ticket launches first), then the command id.
+
+The `<old>` list includes requirement edits still waiting for the orchestrator, so back-to-back edits of one
+ticket, and a cycle between them, are judged in the order they were typed.
+
+It applies to Tower tickets that are `queued`, `launch_failed` or `ready_to_close`. It is refused, and
+nothing is queued, for:
+
+- a ticket that has launched or is done;
+- a dependency cycle, or a ticket that would require itself;
+- a number the issue provider cannot return. If the provider was unreachable, retry the command.
+- a ticket Tower does not hold, or one that was removed.
+
+Without an issue provider (no usable checkout), the command warns and accepts the list as typed.
+
+This changes Tower's ordering only. When the ticket launches, flow3 still stops it if its issue body has a
+`Depends on #N` or `Blocked by #N` line naming an open issue. So when you drop such a requirement, edit the
+issue body too, or the ticket launches and stops at once on the requirement you removed.
+
+A ticket that already launched too early cannot be changed this way. Hold it with
+`python3 -m scripts.tower hold N --repo R` until its requirements are met or it is released. Note that
+re-running `tower add --epic` can add links back to the epic row itself, because that path only adds.
+Check the epic's requirements after running it.
 
 The snapshot API returns, for each ticket row, `requires` as
 `[{issue, met, why, queued, source, label}]` (`why` is `merged`, `closed`, `stopped`, `open` or
@@ -208,11 +272,45 @@ five (with `issue`) for the other two. A row
 written before #783 with `depends_on` loads as `requires` and is rewritten in the new shape on the next
 change to the registry.
 
+### Ticket row fields (#1297)
+
+Each row of the snapshot's `tickets` list also carries these fields. A repo whose read model failed
+omits them, so every reader must treat them as optional.
+
+- `registry_state`: the registry's own state value (today's registry values).
+- `ticket_state`: the lifecycle Tower shows: `not_started`, `running`, `done` or `ready_to_close`.
+  It is null when unknown.
+- `state`: kept only for existing readers, and mirrors `registry_state`. New code reads `registry_state`
+  or `ticket_state`. The follow-up ticket to #1297 removes `state`.
+- `stage`: the stage of the newest matching flow (a done flow for a done ticket, otherwise a readable,
+  unfinished one), or null when there is none.
+- `needs_you` and `needs_you_kind`: whether a human is needed, and why. The kinds are `decision` (a
+  question card), `problem` (a stop), `merge` (a merge gate) and `information`. A dead run counts as a
+  stop. A stop that Tower is still retrying does not count. A ready-to-close epic counts as `information`.
+  A ticket whose launch failed (registry `launch_failed`) with no live flow counts as `problem`, because
+  Tower does not launch it again until a human requeues it.
+- `held`: true when a placed hold (ticket, epic or repo) covers the ticket. A shutdown hold does not count,
+  including the wait to be restarted, although it appears in `held_by`.
+- `blocked` and `blocking`: a not-done ticket is `blocked` when one of its requirements is unmet; a done or
+  removed ticket is never `blocked`. `blocking` is true when the ticket is an unmet requirement of another
+  unfinished ticket and is not itself blocked: the server always reports `blocking: false` for a blocked
+  ticket. Epic membership counts for neither. Both still pass on priority. When a ticket is displayed,
+  `blocked` takes precedence over the other flags; the server keeps reporting `needs_you` and `held` as
+  they are.
+- `priority_reason`: `{own, effective, inherited_from}`. `own` is the stored number, `effective` is the
+  launch priority after inheritance, and `inherited_from` lists only the unfinished tickets (epics included),
+  direct or through a chain, whose own priority raised this ticket's effective priority. Ties are all
+  listed; the list is empty when nothing raised it. It is not a list of every ticket that requires this one
+  (see `required_by`). See "Requires and related" above for how priority is inherited.
+- `epic_links`: the open epics this ticket belongs to, each with `issue`, `title` and `siblings` (the
+  epic's other tickets). See Epics above.
+
 Adding an issue that a `/flow3 run` started depends on its flow directory. If the flow is still live,
 Tower adopts the row, records its priority, `--requires` and `--related` lists, and leaves the running flow alone;
 no second launch is queued. If the flow is done, the add is refused (`issue N is already done`). If
 there is no flow directory (the run was abandoned), the row is replaced with a fresh Tower queued row.
-Adding an issue Tower already recorded is refused.
+Adding an issue Tower already recorded is refused. `tower add --epic` on such an issue is the exception: it
+adds the new requirements to it (see Epics).
 
 If a flow could not be recorded in the registry when it was created, it is missing from the registry
 until the running orchestrator's periodic backfill records it, within about one minute (live mode only).
@@ -261,8 +359,9 @@ and reused answers that you did not overrule.
   for you alone (a plan confirmation or a review deferral, for example). A match is applied only to an
   `architecture`, `behaviour`, `detail` or `fact` question, and only when the ruling is a rule you stated,
   or its kind is the question's kind and the option it chose is the one being applied (same id or label).
-  An answer in your own words with no option chosen is never applied, only shown; state it as a rule to
-  have it applied. Unlike `questions.trust`, which stops a principle or recommendation answering for you,
+  An answer in your own words with no option chosen is never applied, whatever the matcher returns: a
+  similar card shows it as "Your own words on #N", for context, and still waits for you. State it as a rule
+  to have it applied. Unlike `questions.trust`, which stops a principle or recommendation answering for you,
   an epic ruling is your own answer; `suggest` is the conservative setting.
 - **Failures.** A failed matcher call is not a stop: the question becomes a card. The sweep retries after 60
   seconds, at most 5 times for one state of the ledger; a new ruling starts the count again. The first and
@@ -283,6 +382,15 @@ and reused answers that you did not overrule.
   ticket is not in that epic's group or the text is blank.
 - **Group by epic.** Needs you has a **Group by epic** toggle that puts its rows under their epic, and rows
   no epic requires under *No epic*.
+- **Also needs you.** Needs you ends with a plain list of tickets that need a human but have no row above:
+  a ticket with `needs_you` true and no entry in `needs.entries`, in a shown repo. Each line gives the repo,
+  the issue link, the title and the reason. It has no buttons. The search filters it, but its words are not
+  counted in the search totals. The page says *Nothing is waiting on you.* only when this list is empty too.
+
+Which tickets need a human is decided by the ticket row's `needs_you` (see "Ticket row fields" above). The
+Board's Needs action column, notifications, the tab count and the Needs you page all use it, so a launch-failed
+ticket, a ready-to-close epic and a held ticket that still waits on an answer count everywhere the same way. A
+hidden repo never notifies, and its tickets are not counted in the tab count.
 
 - **Panel consensus.** With `questions.consensus: apply` and `questions.panel_stances: true`, a question is
   answered by the panel when every live stance view favours one option, Contrarian Carl is included, the
@@ -318,6 +426,10 @@ of the `max_running` slots, and nothing is sent while the repo is paused.
 | A stop of class `merge-contended` | `resume` once the stop is 2 min old | once per stop, twice per ticket for the class |
 | Every card of a parked ticket is answered but no driver picked it up | send `answered` after a 60 second grace | twice per batch of questions |
 | The answered heal is used up and the ticket is still parked | shown in Needs you as a stop, `answered but not resumed` | - |
+| Every blocking human step is done or dropped but no driver picked the ticket up | send `answered`; once the tries are used up, show it in Needs you as stalled | twice per ticket while it waits on those steps |
+
+Tower also refreshes the human-step checklists of waiting tickets; if one refresh times out, that run stops and
+the rest wait for the next one.
 
 A resume you make by hand is not counted and does not reset the count. A send counts only when flow3
 reports success (a dry run sends nothing). A `limit` stop records when the limit resets (`resets_at` in its
@@ -370,13 +482,13 @@ scrolls sideways). Each card shows whether the orchestrator is running, stopped 
 tick and last error, whether launches are paused, and how many live flows and open commands it has.
 From the card you start and stop it, pause and resume launches, show or hide the repo, edit its
 checkout path (`POST /api/repo`, which writes `repo_root` into `control.json` and starts nothing),
-and pick a colour from the 8-colour palette or clear it (writes through `POST /api/view`, not `POST /api/repo`).
+and set its colour: pick one of eight colours, enter a custom hex under **Custom…**, or clear it (writes through `POST /api/view`, not `POST /api/repo`).
 A path that no longer exists is flagged. The path can't be edited while the orchestrator runs, because
 the running orchestrator keeps the old path in memory: stop it first. **Add repo** registers a repo by
 name and path, even one flow3 has never run. When this Tower was started without start/stop support,
 the page shows the exact `up --live` command to restart it with. A repo chip's menu keeps only the fast
-actions (hide/show, pause/resume, start/stop once the path is known) and an **Open orchestrator** link
-to that repo's card.
+actions (hide/show, pause/resume, start/stop once the path is known), the colour picker, and an **Open orchestrator** link
+to that repo's card. The chip shows the repo's colour behind its name; a custom colour looks the same in light and dark mode, and its text is black or white, whichever reads better.
 
 **Remove** takes a repo off the board (`POST /api/repo/remove`). It needs a stopped orchestrator, no live
 or unreadable flows and no open commands, and asks you to confirm. Nothing is deleted: its folders move to
@@ -403,7 +515,7 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   agent was stopped by the commit), **Commit and resume** refuses protected files and lists them; commit or
   revert them by hand in the worktree, then resume. Tower's Commit and resume shows that refusal in the
   receipt; it does not hide the button.
-- **Needs you.** One collapsible row per ticket. The first ticket you have not set aside is the active one: it is expanded and scrolled to the top. Collapsing a ticket sets it aside for this browser tab (it keeps its place as a one-line row tagged "set aside"), and the next ticket becomes active and scrolls into view; expand a set-aside row to bring it back. A set-aside ticket re-expands by itself when new work arrives on it (a new question, merge gate or stop). Sending a reply, or a ticket leaving the list, moves you to the next ticket the same way, and committing a pick scrolls the next open question (or the reply box) to the top. The tag row shows repo pill, stage,
+- **Needs you.** One collapsible row per ticket. One ticket is **selected**, outlined in blue and open. It keeps its place in the list while every other row follows the server's order live. Clicking or typing in another ticket's body, or opening it, selects that one instead; it stays where it is, and the one you were on stays open. With nothing selected, the first ticket you have not set aside is selected and scrolled to the top. Sending a reply, a merge decision or a resume frees the selection, as does collapsing the selected ticket, which sets it aside for this browser tab (it takes its ranked place as a one-line row tagged "set aside"). A set-aside ticket re-expands when new work arrives on it, but does not take the selection from another ticket. If the selected ticket leaves the list without you doing anything, it stays, greyed, until you collapse it. The selection survives moving between Tower's pages and is cleared by a browser refresh. Committing a pick scrolls the next open question (or the reply box) to the top. The tag row shows repo pill, stage,
   epic, tags, and a summary like "2 questions · waiting 5m". Each row expands to show option mini-cards
   (label, Recommended badge, consequence, a red **Risk** box when the option has one (never cut), option impact, affects chips, a vote tally such as "2 for, 1 against,
   1 prefer another, 1 no view" (the last two are omitted when zero) that opens the reasons, Select this option) and similar
@@ -412,10 +524,9 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   folded card shows the question, your pick and "Hard to undo" where it applies. It opens again to change it. The last box on every
   card is **Write my own answer**. **Reject** hides an option from the card; it is listed at the end with
   **Restore**. Rejecting is only a view filter in this browser and is never sent. A row you send something from (reply, merge decision or resume) moves at once to an **In progress**
-  list at the bottom. It comes back where it was if the command fails, or if the ticket is still waiting 30
-  seconds after the command finished; a new question or gate brings it back at its ranked place. A row that
-  leaves for another reason is removed, unless you opened it, typed in it or picked an answer: then it stays,
-  greyed, until Re-sort. A Re-sort button appears when the order changes. Re-sort orders by score, highest first
+  list at the bottom. It comes back if the command fails, or if the ticket is still waiting 30
+  seconds after the command finished, at its ranked place. A row that leaves the list is removed, unless it is
+  the selected one. The server orders the list by score, highest first
   (`scripts/flow3/score.py`): the ticket's effective priority (inherited from tickets that require it), plus an
   age bonus `5*(2^days-1)` for days waiting, plus up to 30 for a card that arrived within 10 minutes of your last
   answer to that ticket, plus 10 for a merge gate, plus 100 for a broken merge (a stop at the merge or merge
@@ -423,13 +534,81 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
   stops, then fewest open cards, then longest waiting. An answer is a reply, an answer, a merge, a send back or a
   resume you started; Tower's own automatic resumes (`resume --auto`) do not count. Nothing is sent until **Send reply**, which
   sends every pick and anything you typed or dictated as one reply. A card your words contradict stays open, and
-  you can send with some cards unanswered. A reply shows its receipt (each card's state before and after, and the
-  answer recorded)
-  when the orchestrator has run it. After sending, picks are cleared only for cards the receipt says were
-  answered; words on cards still open are kept, and the card says it was sent but left open. Merge gates offer
+  you can send with some cards unanswered. **Write my own answer** closes the card with your words kept verbatim (`<id>: <words>`). **Ask again with this** (`<id>: feedback: <words>`) does not answer: the question is put again, with the same id, rewritten and re-judged in light of your words, and says what changed; it stays open (three rounds per card, then answer it). A reply shows its receipt when the orchestrator has run it: for
+  each card, your own words or the option you picked, and how it was taken (option chosen, your words read as an
+  option, passed on as written, not clear enough, a follow-up question, or asked again with your feedback). The
+  receipt stays while the follow-up or check card is open in the same row; if the row leaves the list and returns, the
+  card itself quotes your words. After sending, picks are cleared only for cards the receipt says were
+  answered; words on cards still open are kept, and the card says it was sent but left open. A check card says what was
+  heard instead ("This is what I heard: ..."). Merge gates offer
   merge, send back and stop; a conflicting one offers update from main instead of merge. The repo chips at
   the top hide a repo's items: a hidden repo is never shown, counted or notified, whatever its priority, stops
   and orchestrator banner included. Each tab has a search box to find a ticket by number, text or state.
+- **Finished.** An entry whose issue is closed (from the saved issue states above), or a stop of class
+  `merge` whose reason says the pull request is already merged, is finished work: it is not a row in Needs
+  you and is not counted, but is listed in a collapsed **Finished** group under the list with the reason. An
+  issue whose state is unknown stays in the list. A finished stop has a **Put away** button that asks for
+  confirmation and then runs `flow3 abandon` through the orchestrator. Nothing is put away by itself. It asks first what
+  happens to any issue waiting for your yes, and says which queued tickets wait on this one. A
+  finished question, merge gate or dead driver cannot be abandoned; the group says why and shows a
+  `merged-elsewhere` command to copy. `GET /api/snapshot` carries these entries in `needs.finished` and their
+  count in `counts.needs_finished`.
+- **Waiting on another ticket.** A stop of class `dependency` waits on another ticket, not on you (#1397): it
+  is not a row in Needs you and is not counted, but is listed in a collapsed **Waiting on another ticket** group
+  under the list, naming the ticket that would unblock it ("Waits on #N, which is not merged yet"). It has the
+  same confirmed **Put away**. `GET /api/snapshot` carries these entries in `needs.waiting` (each with
+  `waiting_on`, the blocking issue or null) and their count in `counts.needs_waiting`.
+- **Readable stops.** A stop card (in Needs you and on the flow page) leads with plain wording: a headline,
+  what happened, a recommended next step and the choices you have (#1396). The class wording comes from
+  `scripts/flow3/stop_copy.py`, one entry per stop class plus `driver-died`, worked out when the stop is read, so
+  stops already on disk get it too; reading a stop never makes a model call. It never quotes the raw reason, a log
+  or a path. The raw
+  reason, worktree, last refused attempt and evidence are under a collapsed **Details**. A class with no wording
+  gets the generic headline "This ticket stopped". The field is `copy` on the stop's Needs you entry and on
+  `stop` in the flow detail. A stop may instead carry a card of its own (#1420), which flow3 writes when the ticket
+  stops: **Why it stopped**, **Why it matters**, **Your decision** and **Recommended**, with the reason. flow3 writes
+  most of these from fixed text; for a stop it has no wording for, one small model call writes it (see "When a flow
+  stops" in `docs/v3/USING.md`). A card written by a model can quote the stop's facts. The field is `card` beside
+  `copy`, null when there is none.
+- **Ways forward.** A stop card in Needs you shows one row per action the stop carries, each with what it does, and
+  marks the recommended one (#1398). The actions come from one closed table, `scripts/flow3/stop_actions.py`, by
+  stop class; a stop may add its own entries from the same table, and what a button does is always the table's to
+  say. The kinds are: **Recheck**, which runs `flow3 recheck` (the fast check again in the worktree, no model call,
+  no resume) and then shows "passes now, ready to resume" or "still failing" with the first errors; **Resume**;
+  **Resume with a note**, which saves your note with `flow3 say` (a direction that binds every later step) and then
+  resumes, and neither saves nor resumes when the flow cannot be resumed now (it is not offered for a dirty tree or an
+  unfinished git operation); **Raise this ticket's limit**, on a budget stop only,
+  which asks you to confirm the amount and runs `flow3 raise-budget` for this ticket (`flow.yaml` is not edited and
+  the ticket is not resumed); **Copy a Claude prompt**, a prompt with the stop's facts, the worktree, the flow folder
+  with its logs and the last recheck's errors, which asks for a fix and a commit but no resume, merge or push; and
+  the confirmed **Put away**. An action Tower does not know is shown without a button, and the server refuses to run
+  one. When commits were made after the stop, the card says its suggestions are older than the code and puts Recheck
+  first. A dead driver or a held stop offers no Recheck and no note; a held ticket is refused by the orchestrator
+  before its note is saved, as `resume` is. In dry run these only record the flow3 command. The Needs you entry
+  carries `actions`, `made_at` (the commit the stop was made at, or null), `recheck` (the last result for this stop,
+  or null) and `flow_dir`.
+- **Say it in your own words.** Every card in Needs you takes typed text (#1398). Question cards read a typed answer
+  as before. On a stop, **Or say what to do** sends your words to `flow3 read-note` (one small model call), which
+  reads them into one of the card's own actions; the card shows what was understood and what the action does, and
+  nothing runs until you confirm it. **No, just save my words** keeps them instead. Words that name no action, or
+  that could not be read (a dead driver, the usage limit, a spent budget), are saved with `flow3 say`, and the next
+  step gets them when the ticket resumes. On a merge gate or a finished card the box only saves the words, and says
+  so: typed text never merges and never sends a ticket back. When the stop's card has a suggestion, **The model
+  suggests** shows it, and **Use as a starting text** puts it in the box after anything you typed; it sends nothing.
+  Words that started from a suggestion are never saved on their own: if they name no action or cannot be read, the
+  card says that nothing was saved.
+- **Out of date.** A stop whose worktree has commits after the HEAD recorded when it stopped says so at the top
+  of its card: "The code has changed since this stopped: N new commits" (#1395). The count is
+  `git rev-list --count <stopped head>..HEAD` in the flow's worktree; when stop.json has no usable head, it
+  counts the commits made after the stop time instead, and when neither can be read the card says "new
+  commits" without a number. This is not the Board's age-based `stale`. The fields are `stale` and
+  `commits_since` on the stop's Needs you entry (from `flow3 inbox`).
+- **This card isn't helping.** Every expanded card has a **This card isn't helping** button that opens a
+  one-line box ("What would have helped?", at most 500 characters). Saving appends one JSON line to
+  `$TOWER_HOME/card-feedback.jsonl` with the time, repo, issue, card kind, your text and a snapshot of the
+  card as the page showed it (a snapshot over 64 KiB keeps only its size). It goes through
+  `POST /api/card-feedback` with the usual token and is never sent anywhere else. List the notes with
+  `python3 -m scripts.tower feedback`.
 - **Board.** One column per stage (queued, worktree, plan, spec tests, implement, review, fix, ship,
   merge gate, done, stopped), one card per ticket, with the time in its current state counting
   live. Change a ticket's priority from its card (presets urgent 100, high 65, normal 30, low 10; any other number shows as is); the priority filter picks a band (100 urgent, 65-99 high, 30-64 normal, 0-29 low); open a card to see its timeline of state changes.
@@ -536,9 +715,69 @@ and `tower/` back to `~/.claude/tower/<repo>`. A repo comes back by itself if fl
 
 The page can notify you when a new item needs you, if the browser allows notifications.
 
+## Suitability check rows
+
+When flow3 checks a new ticket and it is not something flow3 should run, the ticket gets a row in Needs You
+instead of a build. This is the suitability check (ADR-0031), not a fit check.
+
+- **Not for flow3** (tag "not for flow3", heading "Not something to run in flow3"): the ticket is an experiment,
+  investigation or human action. The row shows "Looks like: <kind>" in the expanded block, with "Why:" and
+  "Try instead:". A declined ticket shows "You chose not to build this" instead.
+- **Copy prompt**: copies a prompt for continuing the work in Claude outside flow3.
+- **Run anyway**: starts the flow anyway (`python3 -m scripts.flow3 run-anyway <issue> --text-sha SHA`). It is offered only while the
+  flow is stopped as `not_fit`, and it uses the hash of the text you saw.
+- **Remove from queue**: drops the row (`python3 -m scripts.flow3 remove <issue>`). Offered only for a stopped `not_fit` flow.
+
+A row stays until you remove it. Tower never removes it automatically, even when the GitHub issue is closed.
+
+When the check cannot tell, the row asks "Should flow3 build this?" with **Build it**, **Don't build it**, or your
+own answer. Your answer applies only to the text the check judged; if the ticket changes, the check runs again.
+
+## Human steps rows
+
+A ticket whose issue has a `## Human steps` checklist (see [the flow3 guide](../v3/USING.md#human-steps)) shows
+the steps on its row and card. The row says **your turn (n/m)** on the board, where n is the steps done or
+dropped and m the total (plain **your turn** while only the panel waits), and the collapsed row says "3 things for you to do, 1 done" (3 is the total). Expanding it shows
+one count line, "1 of 3 done". A step dropped as no longer needed counts as finished and is named:
+"2 of 3 done (1 dropped)". The row, the card label and the checklist use the same count. A stopped card shows
+the checklist too when expanded.
+
+Each step shows what to do, what to bring back (**Bring back:**), and its timing: **before the build** (the
+default) or **before the merge**. Each open step has:
+
+- **Done**: a step that asks for something shows a "paste result here" box with "Paste the result to finish",
+  and **Done** works once there is text in it. A result is kept on this machine only. The box says "Don't paste secrets. This stays on this machine. It goes to this ticket's plan and build, and nowhere else. On a steps-only ticket the box says nothing will use the result."
+  A private key or a GitHub token is refused. Tower does not show a stored result again.
+- **Do it with Claude**: copies a prompt with the step and the ticket. Claude shows you what it will record and
+  waits for a clear yes. It then records the step with one command, which you can also run yourself.
+- **Drop...**: asks for a reason. On a steps-only ticket, dropping the last step also asks whether the ticket is
+  **Finished** or **Not happening**.
+
+A box ticked on GitHub shows "ticked in the issue". The step stays open until you click **Done** once.
+A step removed from the issue stays, marked "no longer in the issue", until you drop it. A done step can be
+**Reopen**ed while its gate has not passed.
+
+While a ticket waits on its steps or at the merge gate, the checklist refreshes from the issue about every two
+minutes. `step list` refreshes it at once.
+An edit to the issue adds steps and never completes or removes one, even while the ticket waits for you before
+the build or at the merge gate.
+
+**The steps panel.** It is asked when the check found steps the checklist does not list (on a `mixed` ticket
+too), or when a ticket with listed steps is an errand, or the check cannot tell, or the body is only the
+checklist. The panel asks **Is there also something to build?** with **Build it**, **Only these steps**, and **Don't build**, and
+**Confirm**. The check's extra steps appear in "The check found these steps", which you can keep or remove. A
+checklist-only ticket skips the check and goes straight to the panel. The answer applies only to the ticket
+text it was asked about.
+
 ## Merge gates
 
 Expanding a merge-gate card shows a recap above the buttons:
+
+- **Merge checklist.** A ticket with human steps shows the steps before the Merge button. While a step is
+  open, Merge is off: "Merge is off: 1 step left for you". Steps done here appear with their timing.
+- **Changed-code warning.** A step done before the merge is kept. If the code changed since you did it, it shows
+  "The code changed since you did this". It is only a reminder: you can merge anyway, or use **Reopen** and do
+  the step again, which means pasting the result again. Nothing is sent by this warning.
 
 - A verdict. Red: the base branch already has a commit naming the issue, or the branch conflicts with it.
   Amber: review findings left unfixed, a failed check, a branch that moved since ship, or something that
@@ -550,6 +789,21 @@ Expanding a merge-gate card shows a recap above the buttons:
   it only if it lists every finding exactly once. Without one (an older flow, or a failed call) each finding is
   its own bullet.
 - What changed, the check results, fixed findings, anything deferred or decided, and the files changed.
+
+**Issues waiting for your yes.** flow3 files nothing you did not ask for (#1290). Issues it wants to file are listed
+above the buttons, each with its reason, any open issues with a close title, and the choices: start now, blocked by this
+ticket, for later, or leave. The recommended choice is tagged and nothing is preselected; **Use the recommended choice
+for all** fills the rest. **Confirm merge** stays off until every one has a choice. If filing one fails, the merge does
+not go ahead, and the item shows the error so you can retry or leave it. A flow that stopped early shows the same list
+on its stop card with **Save these choices**, and **Put away** stays off until they are saved.
+
+"Start now" puts the issue in this queue and Tower starts it when a slot is free. "Blocked by this ticket" queues it with
+this ticket in its `requires`, so it waits until this ticket is done or closed. An issue that is already queued keeps
+what it waits for and gains this ticket.
+
+**Stopping a ticket others wait on.** A ticket is released only when what it requires is done or closed on GitHub, so
+stopping or putting away a ticket leaves the ones that require it waiting. **Stop** and **Put away** name them before
+the confirming click.
 
 **Conflicts.** A card whose branch conflicts with its base has no Merge button; Send back and Stop stay, and
 **Update from main** (the button names the base) takes Merge's place. It merges the base into the branch, runs the
@@ -649,6 +903,7 @@ recorded yet` instead of rows.
 | `$TOWER_HOME/<repo>/orchestrator.lock` | held while an orchestrator runs |
 | `$TOWER_HOME/<repo>/orchestrator.json` | the orchestrator's pid, running flag, last tick and last error, plus `last_tick_ms`, `last_read_ms` and `poll_secs` |
 | `$TOWER_HOME/<repo>/timings.jsonl` | tick and snapshot durations (bounded: trimmed to the newest 2000 records once it passes 2500) |
+| `$TOWER_HOME/card-feedback.jsonl` | "This card isn't helping" notes, one JSON line each, with a card snapshot; local only (`tower feedback` lists them) |
 
 ## Rollout: priority numbers (#1129)
 

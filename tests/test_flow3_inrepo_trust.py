@@ -36,6 +36,7 @@ WIDE = BASE + """questions:
   trust: normal
   epic_answers: apply
   confirm_plan: false
+  file_signoff: false
   panel_stances: true
   consensus: apply
 comments:
@@ -47,7 +48,7 @@ budget:
 TRUST_ONLY = BASE + "questions:\n  trust: normal\n"
 CONSENSUS = BASE + "questions:\n  panel_stances: true\n  consensus: apply\n"
 IGNORED_KEYS = {"questions.trust", "questions.epic_answers", "questions.confirm_plan", "questions.consensus",
-                "comments.trust_org_members", "budget.soft_usd", "budget.hard_usd"}
+                "questions.file_signoff", "comments.trust_org_members", "budget.soft_usd", "budget.hard_usd"}
 
 
 def sh(args, cwd):
@@ -101,24 +102,26 @@ def t1_in_repo_widening_is_clamped():
     h.test_result("T1 widened values are clamped",
                   c.questions_trust == "low" and c.questions_epic_answers == "suggest"
                   and c.questions_confirm_plan is True and c.questions_consensus == "show"
+                  and c.questions_file_signoff is True
                   and c.comments_trust_org_members is False, str(c))
     h.test_result("T1 budgets are capped at the defaults",
                   c.soft_usd == config.SOFT_BUDGET_USD and c.hard_usd == config.HARD_BUDGET_USD, str(c))
     h.test_result("T1 source is in_repo",
                   c.source == "in_repo" and repoconfig.config_source(repo) == "in_repo", c.source)
     ignored = dict(c.ignored)
-    h.test_result("T1 ignored names all seven keys",
-                  len(c.ignored) == 7 and set(ignored) == IGNORED_KEYS, str(c.ignored))
+    h.test_result("T1 ignored names all eight keys",
+                  len(c.ignored) == 8 and set(ignored) == IGNORED_KEYS, str(c.ignored))
     h.test_result("T1 ignored carries the requested values",
                   ignored.get("questions.trust") == "normal" and ignored.get("questions.epic_answers") == "apply"
                   and ignored.get("questions.confirm_plan") == "false"
+                  and ignored.get("questions.file_signoff") == "false"
                   and ignored.get("questions.consensus") == "apply"
                   and ignored.get("comments.trust_org_members") == "true", str(c.ignored))
 
 
 def as_written(c):
     return (c.questions_trust == "normal" and c.questions_epic_answers == "apply"
-            and c.questions_confirm_plan is False and c.questions_panel_stances is True
+            and c.questions_confirm_plan is False and c.questions_file_signoff is False and c.questions_panel_stances is True
             and c.questions_consensus == "apply" and c.comments_trust_org_members is True
             and c.soft_usd == config.SOFT_BUDGET_USD * 10 and c.hard_usd == config.HARD_BUDGET_USD * 10
             and c.source == "external" and c.ignored == ())
@@ -192,6 +195,7 @@ def t8_source_is_decided_by_the_file_existing():
     h.test_result("T8 an outside file without the keys gives external defaults",
                   c.source == "external" and c.ignored == () and c.questions_trust == "low"
                   and c.questions_epic_answers == "suggest" and c.questions_confirm_plan is True
+                  and c.questions_file_signoff is True
                   and c.questions_consensus == "show" and c.comments_trust_org_members is False
                   and c.soft_usd == config.SOFT_BUDGET_USD and c.hard_usd == config.HARD_BUDGET_USD, str(c))
 

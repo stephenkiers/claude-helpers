@@ -6,12 +6,13 @@ the fallback, so shipping never fails for want of prose. A re-ship after a send-
 already exists and reuses it.
 """
 
+import time
 from typing import Any, Dict, List, Optional, Set
 
-from scripts.flow3 import finding_summary, gitops, heal, prompts, questions, record, schemas, ticket_metrics
+from scripts.flow3 import finding_summary, gitops, heal, human_steps, prompts, questions, record, schemas, ticket_metrics
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import PullRequest
-from scripts.flow3.steps import implement, review
+from scripts.flow3.steps import implement, review, work
 from scripts.flow3.types import CallSpec, FlowStop, StageResult
 
 STAGE = "ship"
@@ -143,7 +144,7 @@ def _fallback(ctx: Ctx, plan: Dict[str, Any], diff_stat: str) -> Dict[str, str]:
     return {"title": title, "body": "\n".join(lines)}
 
 
-def _write_text(ctx: Ctx, plan: Dict[str, Any], diff_stat: str) -> Dict[str, Any]:
+def _write_text(ctx: Ctx, plan: Dict[str, Any], diff_stat: str, note: str = "") -> Dict[str, Any]:
     """The title and body, from one pr_text call; the rendered fallback on any failure."""
     try:
         units = _units(plan)
@@ -152,6 +153,8 @@ def _write_text(ctx: Ctx, plan: Dict[str, Any], diff_stat: str) -> Dict[str, Any
             goal=str(plan.get("goal") or "(no plan recorded)"),
             units="\n".join("- " + u for u in units) if units else "(no units recorded)",
             diff_stat=diff_stat, review_summary=_review_summary(ctx))
+        if note:
+            prompt += "\n\n" + note
         spec = CallSpec(role="pr_text", prompt=prompt, schema=schemas.PR_TEXT, cwd=ctx.worktree,
                         label="pr-text")
         out = heal.call(ctx, spec).output or {}
@@ -165,6 +168,46 @@ def _write_text(ctx: Ctx, plan: Dict[str, Any], diff_stat: str) -> Dict[str, Any
         fb = _fallback(ctx, plan, diff_stat)
         fb["source"] = "fallback"
         return {k: v for k, v in fb.items()}
+
+
+def _final_text(ctx: Ctx, plan: Dict[str, Any], diff_stat: str, note: str = "") -> Dict[str, Any]:
+    """The PR text exactly as it will be opened: the model's or the fallback's text, with the review list and the closing line."""
+    text = _write_text(ctx, plan, diff_stat, note)
+    text["body"] = _closes(_with_left(ctx, text["body"]), ctx.issue)
+    return text
+
+
+def _checked_text(ctx: Ctx, plan: Dict[str, Any], diff_stat: str) -> Dict[str, Any]:
+    """
+    The PR text, checked for a stored human-step result. A hit asks for the text once more, naming only the step
+    ids; a second hit stops the ship (resumable) without opening anything. The value itself is never named.
+    """
+    text = _final_text(ctx, plan, diff_stat)
+    hits = human_steps.private_hits(ctx.flow, "%s\n%s" % (text["title"], text["body"]))
+    if not hits:
+        return text
+    ctx.flow.event("private_hit", where="pr_text", steps=list(hits))
+    note = ("The text you wrote carried a stored result from human step %s. Write the title and body again without "
+            "any pasted result or value that came from a person." % ", ".join(hits))
+    text = _final_text(ctx, plan, diff_stat, note)
+    hits = human_steps.private_hits(ctx.flow, "%s\n%s" % (text["title"], text["body"]))
+    if hits:
+        raise FlowStop("environment", "the pull request text still carries a stored result for human step %s; no "
+                       "pull request was opened" % ", ".join(hits), tried=["asked for the text once more"],
+                       resumable=True)
+    return text
+
+
+def _refresh_steps(ctx: Ctx) -> None:
+    """
+    Read the issue again and add its new checklist steps, so they show at the merge gate. A failed read, or a
+    record that cannot be read, changes nothing: the store is left as it is and the merge line checks again.
+    """
+    fetched_at = time.time()  # before the read, so the stale-read guard works
+    try:
+        human_steps.sync(ctx.flow, ctx.provider.get_issue(ctx.issue), fetched_at=fetched_at)
+    except Exception as exc:  # noqa: BLE001 - a refresh never fails the ship
+        ctx.flow.event("human_steps_sync_failed", reason=str(exc)[:300])
 
 
 def _closes(body: str, issue: int) -> str:
@@ -184,23 +227,31 @@ def _merge_base_in(ctx: Ctx, base: str) -> Optional[bool]:
         implement.check_revisit(STAGE, questions.peek_answers(ctx, STAGE))
         decisions.append(questions.answers_for_prompt(questions.take_answers(ctx, STAGE)))
         ctx.flow.set_data("base_ask", {"rounds": rounds, "decisions": decisions})
+    # Questions the last run held back at the question-round cap: they are asked before the resolver runs again.
+    held = [q for q in state.get("questions") or [] if isinstance(q, dict)]
     synced = False
     while gitops.is_behind(ctx.worktree, "origin/" + base):
         try:
+            if held:
+                raise heal.Undecided(held, [str(f) for f in state.get("files") or []])
             synced = heal.sync_base(ctx, decisions="\n\n".join(decisions))
             break
         except heal.Undecided as ask:
+            held = []
             rounds += 1
             if rounds > MAX_QUESTION_ROUNDS:
-                ctx.flow.set_data("base_ask", {"decisions": decisions})  # a resume gets a fresh budget
-                raise FlowStop("conflict", "the conflicts in %s kept raising questions" % ", ".join(ask.files),
-                               tried=["answered %d rounds of questions" % (rounds - 1)])
+                # A resume gets a fresh budget and asks the questions still open first.
+                ctx.flow.set_data("base_ask", {"decisions": decisions, "questions": ask.questions, "files": ask.files})
+                raise work.question_cap_stop("conflict", "the conflicts in %s kept raising questions"
+                                             % ", ".join(ask.files), ask.questions, rounds - 1)
             auto, cards = questions.resolve(ctx, STAGE, ask.questions,
                                             repair=implement._local_repair(ask.questions))
             if cards:
                 ctx.flow.set_data("base_ask", {"waiting": True, "rounds": rounds, "decisions": decisions})
                 return None
             decisions.append(questions.answers_for_prompt(auto))
+            # The held questions are answered now: a stop further on must not ask them again.
+            ctx.flow.set_data("base_ask", {"rounds": rounds, "decisions": decisions})
     ctx.flow.set_data("base_ask", {})
     return synced
 
@@ -227,9 +278,9 @@ def run(ctx: Ctx) -> StageResult:
     title, source = "", ""
     if pr is None:
         plan = _plan(ctx)
-        text = _write_text(ctx, plan, _diff_stat(ctx))
+        text = _checked_text(ctx, plan, _diff_stat(ctx))
         title, source = text["title"][:_MAX_TITLE], text["source"]
-        pr = ctx.provider.open_pr(branch, base, title, _closes(_with_left(ctx, text["body"]), ctx.issue))
+        pr = ctx.provider.open_pr(branch, base, title, text["body"])
     else:
         if pr.state != "open":
             raise FlowStop("merge", "the pull request #%d for %s is already %s" % (pr.number, branch, pr.state),
@@ -251,4 +302,5 @@ def run(ctx: Ctx) -> StageResult:
         ])),
     ])
     record.journal(ctx.flow, "Shipped: %s PR #%d (%s)." % ("reused" if reused else "opened", pr.number, pr.url))
+    _refresh_steps(ctx)
     return StageResult("done", {})

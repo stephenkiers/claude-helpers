@@ -75,6 +75,9 @@ QUESTION: Schema = _obj(
                     "risk": _STR,
                     # affects: other tickets this option changes, {issue, how}; optional; the driver keeps only issues in the flow's sibling set (questions.filter_affects)
                     "affects": _arr(_obj({"issue": _INT, "how": _TEXT})),
+                    # adds_files: files this option adds to the asking worker's allowed list; optional. Only the fix
+                    # stage grants them; the driver drops an option whose files it cannot add (questions.check_adds)
+                    "adds_files": _arr(_TEXT),
                 },
                 required=["id", "label", "consequence"],
             ),
@@ -387,19 +390,23 @@ REVIEW_SCOUT: Schema = _obj(
     }
 )
 
-REVIEWER: Schema = _obj({"findings": _arr(_FINDING)})
+# Optional on every reviewer: its doubt about an answer in the person's own words, asked as a card before triage.
+_REVIEWER_ASKS: Dict[str, Schema] = {
+    "status": {"type": "string", "enum": ["done", "needs_answers"]}, "questions": QUESTIONS}
+REVIEWER: Schema = _obj({"findings": _arr(_FINDING), **_REVIEWER_ASKS}, required=["findings"])
 
 # Contrarian Carl reads the other reviewers' findings: his own findings, and the ones he disputes.
 REVIEW_CARL: Schema = _obj(
     {
         "findings": _arr(_FINDING),
         "challenges": _arr(_obj({"finding_id": _TEXT, "why": _TEXT}, required=["finding_id", "why"])),
+        **_REVIEWER_ASKS,
     },
     required=["findings"],
 )
 
 DEFER_KINDS = ("beyond_ticket", "non_goal", "not_worth_it")
-DEFER_OPTIONS = ("fix", "file_start", "file_it")
+DEFER_OPTIONS = ("fix", "file_start", "file_blocked", "file_it", "leave")
 
 VERIFIER: Schema = _obj(
     {
@@ -472,7 +479,7 @@ _FIX_REVIEW_FINDING: Schema = _obj(
     dict(_FINDING["properties"], security=_BOOL),
     required=list(_FINDING["required"]),
 )
-FIX_REVIEW: Schema = _obj({"findings": _arr(_FIX_REVIEW_FINDING)})
+FIX_REVIEW: Schema = _obj({"findings": _arr(_FIX_REVIEW_FINDING), **_REVIEWER_ASKS}, required=["findings"])
 
 FACT_SCOUT: Schema = _obj(
     {
@@ -608,8 +615,35 @@ VOICE: Schema = _obj(
         ),
         "directions": _arr(_obj({"text": _TEXT, "quote": _STR}, required=["text"])),
         "unplaced": _arr(_STR),  # things said that could not be placed, or contradictions
+        # Words about a card that are not an answer: new context, a concern, or a request to think again (#1359).
+        "feedback": _arr(_obj({"question_id": _TEXT, "text": _TEXT}, required=["question_id", "text"])),
     },
     required=["answers", "directions"],
+)
+
+# One open question put again after the human gave feedback on it (#1359): the whole new question, and what changed.
+REPOSE: Schema = _obj(
+    {
+        "question": QUESTION,
+        "what_changed": _TEXT,  # one or two plain sentences: what the feedback changed in the question
+    },
+    required=["question", "what_changed"],
+)
+
+# One typed answer read against its card (questions.read_free_text). `option_id` is one of the card's option ids, or ""
+# when the words name none. `clear` says the decision and the path are both plain from the words; `pivot` is set when
+# they change scope beyond the card. `directions` are instructions the words also give, beside the answer.
+READ_FREE_TEXT: Schema = _obj(
+    {
+        "option_id": _STR,
+        "instruction": _STR,  # the path in plain words, as the flow will carry it out
+        "clear": _BOOL,
+        "heard": _STR,  # what the reader understood the person to say
+        "plan_instead": _STR,  # what the flow will do instead, in plain words
+        "pivot": _STR,
+        "directions": _arr(_STR),
+    },
+    required=["option_id", "instruction", "clear", "heard", "plan_instead", "pivot", "directions"],
 )
 
 FINDING_SUMMARY = _obj({"problems": _arr(_obj({"headline": _TEXT, "points": _arr(_TEXT, 1),
@@ -627,6 +661,41 @@ PRINCIPLE_SUGGEST: Schema = _obj(
             )
         )
     }
+)
+
+# Whether a ticket asks flow3 to build something (suitability.py). The model says only the kind, a reason and the
+# human steps; the driver derives the verdict. "build" comes first so the fake model's default answer is fit.
+SUITABILITY: Schema = _obj(
+    {
+        "ticket_kind": {"type": "string",
+                        "enum": ["build", "experiment", "investigation", "human_action", "mixed", "unsure"]},
+        "reason": _STR,
+        # A human step: do (what the person does), bring_back (what they return with, '' when nothing), when (the gate).
+        "steps": _arr(_obj({"do": _TEXT, "bring_back": _STR,
+                            "when": {"type": "string", "enum": ["before_build", "before_merge"]}},
+                           required=["do", "bring_back", "when"])),
+    },
+    required=["ticket_kind", "reason", "steps"],
+)
+
+# The kinds a stop card may offer: the keys of stop_actions.KINDS, which imports this module's importers
+# (stop_card asserts that the two agree).
+STOP_ACTION_KINDS = ("recheck", "resume", "resume_note", "raise_budget", "abandon", "claude_prompt")
+
+# The card for a stop nobody planned for (stop_card.py). Python fills in every label.
+STOP_CARD: Schema = _obj(
+    {
+        "headline": _TEXT,
+        "why_blocked": _TEXT,
+        "why_matters": _TEXT,
+        "decision": _TEXT,
+        "options": _arr(_obj({"kind": {"type": "string", "enum": list(STOP_ACTION_KINDS)}, "effect": _TEXT}),
+                        min_items=2),
+        "recommended_kind": {"type": "string", "enum": list(STOP_ACTION_KINDS)},
+        "recommended_why": _TEXT,
+        "suggestion": _STR,
+    },
+    required=["headline", "why_blocked", "why_matters", "decision", "options", "recommended_kind", "recommended_why"],
 )
 
 BY_ROLE: Dict[str, Schema] = {
@@ -660,9 +729,13 @@ BY_ROLE: Dict[str, Schema] = {
     "proposer": PROPOSER,
     "resolver": PRINCIPLE_RESOLVER,
     "epic_matcher": EPIC_MATCHER,
+    "suitability": SUITABILITY,
+    "stop_card": STOP_CARD,
     "card_matcher": CARD_MATCHER,
     "dup_judge": DUP_JUDGE,
     "voice": VOICE,
+    "reposer": REPOSE,
+    "free_text_reader": READ_FREE_TEXT,
     "pr_text": PR_TEXT,
     "finding_summary": FINDING_SUMMARY,
 }

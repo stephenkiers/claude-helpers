@@ -78,6 +78,9 @@ def step(state: FlowState, event: Event, resume_command: str) -> Tuple[FlowState
             stop = make_stop("human", f"review and fix are still looping after {state.review_round} review rounds; "
                              "take over by hand", state.stage, resume_command)
             return dataclasses.replace(state, status="stopped", stop=stop), Action("stop", stop=stop)
+        if stage == "worktree" and bool(event.info.get("steps_only")):
+            # A ticket confirmed as steps-only: no plan, build, worktree or PR. Its steps decide when it is done.
+            return dataclasses.replace(state, stage="done", status="done"), Action("finish")
         if stage in _NEXT:
             return _run(state, _NEXT[stage])
         if stage == "review":
@@ -90,6 +93,10 @@ def step(state: FlowState, event: Event, resume_command: str) -> Tuple[FlowState
             new = dataclasses.replace(state, stage="merge_gate", status="merge_gate")
             return new, Action("merge_gate")
         if stage == "merge":
+            if event.info.get("human_steps"):
+                # A step still open before the merge: back to the merge gate, which refuses merge until it is done.
+                new = dataclasses.replace(state, stage="merge_gate", status="merge_gate")
+                return new, Action("merge_gate")
             if event.info.get("reship"):
                 # The branch left the approved commit: ship it again so the merge gate asks about the new head.
                 return _run(state, "ship")

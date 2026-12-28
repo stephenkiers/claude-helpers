@@ -12,13 +12,12 @@ The stage keeps its progress in data.implement and is safe to re-enter. It parks
 card is open and picks up from the saved phase when the answers arrive.
 """
 
-import json
 import re
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
-from scripts.flow3 import (config, entries, gitops, heal, plan_interfaces, prompts, questions, record, repoconfig,
-                           schemas, spec_weaken, voice)
+from scripts.flow3 import (config, entries, gitops, heal, human_steps, plan_interfaces, prompts, questions, record,
+                           repoconfig, schemas, spec_weaken, voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import work
 from scripts.flow3.types import Answer, CallResult, CallSpec, CheckRun, FlowStop, StageResult
@@ -96,7 +95,8 @@ def _unit_prompt(ctx: Ctx, plan: Dict[str, Any], unit: Dict[str, Any],
         steps="\n".join("%d. %s" % (n, s) for n, s in enumerate(unit.get("steps") or [], 1)) or "(none)",
         acceptance=_acceptance_text(plan, unit), interfaces=plan_interfaces.interfaces_text(plan),
         protected=work.list_text(work.protected_paths(ctx, role="implementer")), directions=voice.directions_text(ctx.flow),
-        handoffs=_handoffs_text(handoffs or [], str(unit["id"])))
+        handoffs=_handoffs_text(handoffs or [], str(unit["id"])),
+        human_results=human_steps.results_block(ctx.flow))
 
 
 def _heal_count(ctx: Ctx) -> int:
@@ -375,6 +375,8 @@ class _Stage:
         if not wanted or d.get("edits_done"):
             return False
         if d["phase"] == "waiting_edits":
+            if questions.put_back_typed(ctx, STAGE, {str(p["qid"]) for p in d["pending_edits"]}.__contains__):
+                return True
             answers = questions.take_answers(ctx, STAGE)
             self._settle_edits(answers)
             return False
@@ -388,21 +390,35 @@ class _Stage:
         if "edit_range" not in d:
             unit = {"id": EDITS_UNIT, "title": "Edit existing tests as the plan says", "files": files,
                     "steps": ["%s: %s" % (e["file"], e.get("why")) for e in wanted], "acceptance": []}
-            if "edit_base" not in d:
-                # Saved before the call: a stop that leaves the call's partial edit committed must not move
-                # the base to after that edit, or a re-entry would never judge it.
-                d["edit_base"] = gitops.head_sha(wt)
-            d["edit_scope"] = scope
-            self.save()
-            pre = str(d["edit_base"])
-            spec = work.worker_spec(ctx, "implementer", _unit_prompt(ctx, self.plan, unit), EDITS_UNIT)
-            result = heal.write_call(ctx, spec, work.allowed_with_released(ctx, files, role="implementer"), work.protected_paths(ctx, role="implementer"),
-                                     "flow3 #%d: edit existing tests" % ctx.issue,
-                                     done_when=lambda: work.unit_files_touched(ctx, files, pre))
-            if work.needs_answers(result):
-                raise FlowStop("implement", "the implementer asked questions while editing existing tests",
-                               evidence=json.dumps((result.output or {}).get("questions"))[:500])
-            d["edit_range"] = [pre, gitops.head_sha(wt)]
+            held = d.get("edit_questions") or {}
+            if held.get("questions"):
+                # The last run stopped at the question-round cap with these still open: ask them, on a fresh budget.
+                held["asked"] = 0
+                if self._edit_cards(files, str(held.get("prompt") or ""),
+                                    work.held_result("implementer", held.get("session"), held["questions"])):
+                    return True
+            elif held:
+                # #1397: the implementer's questions were put to the human as cards; resume it with the answers.
+                if self._edit_answers(files):
+                    return True
+            else:
+                if "edit_base" not in d:
+                    # Saved before the call: a stop that leaves the call's partial edit committed must not move
+                    # the base to after that edit, or a re-entry would never judge it.
+                    d["edit_base"] = gitops.head_sha(wt)
+                d["edit_scope"] = scope
+                self.save()
+                pre = str(d["edit_base"])
+                prompt = _unit_prompt(ctx, self.plan, unit)
+                spec = work.worker_spec(ctx, "implementer", prompt, EDITS_UNIT)
+                result = heal.write_call(ctx, spec, work.allowed_with_released(ctx, files, role="implementer"),
+                                         work.protected_paths(ctx, role="implementer"),
+                                         "flow3 #%d: edit existing tests" % ctx.issue,
+                                         done_when=lambda: work.unit_files_touched(ctx, files, pre))
+                if work.needs_answers(result) and self._edit_cards(files, prompt, result):
+                    return True
+            d.pop("edit_questions", None)
+            d["edit_range"] = [str(d["edit_base"]), gitops.head_sha(wt)]
             self.save()
         pre, post = d["edit_range"]
         if pre == post:
@@ -507,8 +523,11 @@ class _Stage:
             if not apply:
                 entry["kept"] = True  # the human kept the test: work.protected_paths guards it from now on (#812)
             d["test_edits"].append(entry)
-            record.journal(ctx.flow, "Edit to %s %s." % (p["file"], "applied after approval" if apply
-                                                           else "not applied; the test is unchanged"))
+            did = "applied after approval" if apply else "not applied; the test is unchanged"
+            if ans is not None and ans.option_id == questions.GO_AHEAD:
+                # Agreeing to another plan does not approve this edit; the plan reaches the units as a direction.
+                did += ". You agreed to this instead: %s" % ans.plan_instead
+            record.journal(ctx.flow, "Edit to %s %s." % (p["file"], did.rstrip(".")))
         d["pending_edits"] = []
         d["edits_done"] = True
         d.pop("edit_base", None)
@@ -600,6 +619,70 @@ class _Stage:
                                     % (listed, wt, again))
         return changed
 
+    def _edit_cards(self, files: List[str], prompt: str, result: CallResult) -> bool:
+        """
+        #1397: the implementer asked questions while editing existing tests. Each becomes an ordinary card
+        (its own options, recommendation and consequences); a question settled without a human is answered at
+        once. True when the stage parked for the human. More than MAX_QUESTION_ROUNDS rounds stops, with the open
+        questions saved for the next resume to ask.
+        """
+        ctx, d = self.ctx, self.d
+        while work.needs_answers(result):
+            pend = d.setdefault("edit_questions", {"asked": 0})
+            pend["asked"] = int(pend.get("asked") or 0) + 1
+            if pend["asked"] > MAX_QUESTION_ROUNDS:
+                pend.update(session=result.session_id, prompt=prompt, questions=work.asked_questions(result))
+                self.save()
+                raise work.question_cap_stop("implement", "the implementer kept asking questions while editing "
+                                             "existing tests", pend["questions"], pend["asked"] - 1)
+            pend["session"] = result.session_id
+            pend["prompt"] = prompt
+            self.save()
+            qs = [q for q in (result.output or {}).get("questions") or [] if isinstance(q, dict)]
+            message = "flow3 #%d: edit existing tests" % ctx.issue
+            auto, cards = questions.resolve(
+                ctx, STAGE, qs, owner={"unit": EDITS_UNIT, "files": list(files),
+                                       "unit_ids": [str(x["id"]) for x in ordered_units(self.plan)]},
+                propose=True,
+                repair=worker_repair(ctx, "implementer", result.session_id, prompt, list(files), message,
+                                     "implement-edits-repair"))
+            pend.pop("questions", None)
+            if cards:
+                self.park("waiting_edit_questions")
+                return True
+            result = self._resume_edits(files, questions.answers_for_prompt(auto))
+        return False
+
+    def _edit_answers(self, files: List[str]) -> bool:
+        """Resume the implementer with the answers to its existing-test questions. True when it parked again."""
+        ctx = self.ctx
+        # Answers kept from a resume that stopped before it returned: taking them again would give nothing.
+        text = self.d["edit_questions"].get("answers")
+        if text is None:
+            check_revisit(STAGE, questions.peek_answers(ctx, STAGE))
+            text = questions.answers_for_prompt(questions.take_answers(ctx, STAGE))
+        result = self._resume_edits(files, str(text))
+        return self._edit_cards(files, str(self.d["edit_questions"].get("prompt") or ""), result)
+
+    def _resume_edits(self, files: List[str], answers_text: str) -> CallResult:
+        ctx, d = self.ctx, self.d
+        pend = d["edit_questions"]
+        pre = str(d["edit_base"])
+        pend["answers"] = answers_text
+        self.save()
+        try:
+            result = work.resume_worker(ctx, "implementer", pend.get("session"), str(pend.get("prompt") or ""),
+                                        answers_text, files, "flow3 #%d: edit existing tests" % ctx.issue,
+                                        "edits-answers", done_when=lambda: work.unit_files_touched(ctx, files, pre))
+        except heal.Blocked:
+            # The answers are spent; a re-entry after this block runs the edit call afresh, as before #1397.
+            d.pop("edit_questions", None)
+            self.save()
+            raise
+        pend.pop("answers", None)
+        self.save()
+        return result
+
     def _owe(self, text: str) -> None:
         """A hand edit the flow did not stop for, listed in the step record at the merge gate."""
         if text not in self.d["owed_edits"]:
@@ -614,10 +697,14 @@ class _Stage:
         message = "flow3 #%d unit %s: %s" % (ctx.issue, uid, unit.get("title"))
         if pend.get("kind") == "judge" and pend.get("unit") == uid:
             return self._after_judge_answers(unit)
-        if pend.get("kind") == "worker" and pend.get("unit") == uid:
+        if pend.get("kind") == "worker" and pend.get("unit") == uid and pend.get("questions"):
+            # The last run stopped at the question-round cap with these still open: ask them, on a fresh budget.
+            u["asked"] = 0
+            result = work.held_result("implementer", pend.get("session"), pend["questions"])
+        elif pend.get("kind") == "worker" and pend.get("unit") == uid:
             check_revisit(STAGE, questions.peek_answers(ctx, STAGE))
             answers = questions.take_answers(ctx, STAGE)
-            result, blocked = work.guard_blocked(
+            answered, blocked = work.guard_blocked(
                 work.resume_worker, ctx, "implementer", pend.get("session"), prompt,
                 questions.answers_for_prompt(answers), unit["files"], message, "unit-%s-answers" % uid,
                 # done_when reads u['base']; it is set by `u['base'] = gitops.head_sha(self.wt)`
@@ -625,7 +712,7 @@ class _Stage:
                 done_when=lambda: work.unit_files_touched(ctx, unit["files"], str(u.get("base") or "")))
             if blocked:
                 return self._blocked(unit, blocked, final)
-            result = cast(CallResult, result)
+            result = cast(CallResult, answered)
             d["pending"] = {}
         else:
             u["base"] = gitops.head_sha(self.wt)
@@ -638,10 +725,12 @@ class _Stage:
                 return self._blocked(unit, stop, final)
         while work.needs_answers(result):
             u["asked"] += 1
+            qs = work.asked_questions(result)
             if u["asked"] > MAX_QUESTION_ROUNDS:
-                raise FlowStop("implement", "unit %s kept asking questions instead of finishing" % uid,
-                               tried=["answered %d rounds of questions" % (u["asked"] - 1)])
-            qs = [q for q in (result.output or {}).get("questions") or [] if isinstance(q, dict)]
+                d["pending"] = {"kind": "worker", "unit": uid, "session": result.session_id, "questions": qs}
+                self.save()
+                raise work.question_cap_stop("implement", "unit %s kept asking questions instead of finishing" % uid,
+                                             qs, u["asked"] - 1)
             auto, cards = questions.resolve(
                 ctx, STAGE, qs, owner=self._owner(unit), propose=True,
                 repair=worker_repair(ctx, "implementer", result.session_id, prompt, [str(f) for f in unit["files"]],
@@ -650,6 +739,7 @@ class _Stage:
                 d["pending"] = {"kind": "worker", "unit": uid, "session": result.session_id}
                 self.park("waiting_unit")
                 return True
+            d["pending"] = {}
             result_new, blocked = work.guard_blocked(
                 work.resume_worker, ctx, "implementer", result.session_id, prompt,
                 questions.answers_for_prompt(auto), unit["files"], message, "unit-%s-answers" % uid,
@@ -914,6 +1004,9 @@ class _Stage:
         return self._apply_judge_answers(unit, auto)
 
     def _after_judge_answers(self, unit: Dict[str, Any]) -> bool:
+        qid = str(self.d["pending"]["qid"])
+        if questions.put_back_typed(self.ctx, STAGE, lambda q: q == qid):
+            return True
         # A human answered the judge's card, so this resume begins a fresh attempt. The budget counts the
         # automatic rounds since the last human ruling; a stop at the cap is not a dead end for a human
         # who resumes the flow after it. (Nothing is parked at a cap stop, so that resume goes through run().)
@@ -950,9 +1043,14 @@ class _Stage:
             for f in row["files"]:
                 d["test_edits"].append({"file": f, "verdict": "weakens", "reason": row["reason"],
                                         "applied": str(f) in partial})
-            self._fix_code(unit, str(pend.get("failure") or "(none)"),
-                           "The spec tests are red. The human ruled the test right, so the code must satisfy it as "
-                           "written: %s" % row["reason"])
+            if ans is not None and ans.option_id == questions.GO_AHEAD:
+                lead = ('The spec tests are red. Asked about the test, the person said: "%s". They agreed to this plan: '
+                        "%s\nCarry that plan out in the code. The test files stay as they are. What the judge said of the "
+                        "test: %s" % (ans.text, ans.plan_instead, row["reason"]))
+            else:
+                lead = ("The spec tests are red. The human ruled the test right, so the code must satisfy it as "
+                        "written: %s" % row["reason"])
+            self._fix_code(unit, str(pend.get("failure") or "(none)"), lead)
         d["pending"] = {}
         d["phase"] = "units"
         self.save()
@@ -1301,6 +1399,11 @@ def _settle_blocked_card(ctx: Ctx, stage: "_Stage", answers: Optional[Dict[str, 
             ctx.flow.event("release", paths=files, stage=STAGE, via="card")
             record.journal(ctx.flow, "Released for one attempt (card): %s." % ", ".join(files))
             return True
+    if ans is not None and choice == questions.GO_AHEAD:
+        # Nothing is released. The agreed plan is a direction, so the attempt that starts now is told it.
+        record.journal(ctx.flow, "Nothing was released for the blocked file(s). The stage tries again with the plan you "
+                                 "agreed to: %s" % ans.plan_instead)
+        return False
     raise _rebuilt_stop(pend)
 
 
@@ -1324,6 +1427,10 @@ def run(ctx: Ctx) -> StageResult:
     result: Optional[StageResult] = None
     try:
         if stage.d.get("blocked_card"):
+            qid = str(stage.d["blocked_card"].get("qid"))
+            if questions.put_back_typed(ctx, STAGE, lambda q: q == qid):
+                result = StageResult("needs_human", {})
+                return result
             released = _settle_blocked_card(ctx, stage) or released
         try:
             result = _body(stage)

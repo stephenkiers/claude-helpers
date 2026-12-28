@@ -1,7 +1,18 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
-import { getFlowLog, holdPreview } from "../api";
-import { isPlacedHold, type StopBlocked } from "../types";
+import { type ReactNode, useState } from "react";
+import {
+  flowLogQuery,
+  heldStopQuery,
+  qk,
+  useInvalidateSnapshot,
+} from "../queries";
+import {
+  isPlacedHold,
+  type StopAction,
+  type StopBlocked,
+  type StopCard,
+  type StopCopy,
+} from "../types";
 import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
 import { HoldControl } from "./HoldControl";
@@ -18,11 +29,6 @@ export function evidenceText(evidence: unknown): string {
     : text;
 }
 
-/** Where a stop's flow is shown in full. */
-export function flowHref(repo: string, flow: string): string {
-  return `/flow/${encodeURIComponent(repo)}/${encodeURIComponent(flow)}`;
-}
-
 /** One check log of a flow, fetched only when it is mounted. */
 export function CheckLogView({
   repo,
@@ -33,10 +39,7 @@ export function CheckLogView({
   flow: string;
   name: string;
 }) {
-  const q = useQuery({
-    queryKey: ["flow-log", repo, flow, name],
-    queryFn: () => getFlowLog(repo, flow, name),
-  });
+  const q = useQuery(flowLogQuery(repo, flow, name));
   if (q.isError) return <p className="text-red-700">Log unavailable.</p>;
   if (!q.data) return <p className="text-slate-500">Loading log...</p>;
   return (
@@ -108,6 +111,58 @@ function BlockedDetail(props: {
   );
 }
 
+function CardLine(props: { title: string; testId: string; children: string }) {
+  return (
+    <div className="text-sm" data-testid={props.testId}>
+      <p className="font-medium text-slate-800">{props.title}</p>
+      <p className="whitespace-pre-wrap break-words text-slate-700">
+        {props.children}
+      </p>
+    </div>
+  );
+}
+
+/** The stop's own card (#1420): plain text only, since a model may have written it. */
+function CardText(props: { card: StopCard; actions?: StopAction[] | null }) {
+  const { card, actions } = props;
+  const pick = actions?.find((a) => a.recommended)?.label;
+  return (
+    <div className="space-y-2" data-testid="stop-card">
+      {card.source === "model" ? (
+        <p className="text-xs text-slate-600" data-testid="stop-written-by">
+          Written by a model: the headline, this text and what each action does.
+        </p>
+      ) : null}
+      <CardLine title="Why it stopped" testId="stop-why-blocked">
+        {card.why_blocked}
+      </CardLine>
+      <CardLine title="Why it matters" testId="stop-why-matters">
+        {card.why_matters}
+      </CardLine>
+      <CardLine title="Your decision" testId="stop-decision">
+        {card.decision}
+      </CardLine>
+      <CardLine title="Recommended" testId="stop-recommended">
+        {pick ? `${pick}. ${card.recommended_why}` : card.recommended_why}
+      </CardLine>
+      {card.suggestion ? (
+        <div
+          className="rounded border border-slate-300 bg-slate-50 p-2"
+          data-testid="stop-suggestion"
+        >
+          <CardLine title="The model suggests" testId="stop-suggestion-text">
+            {card.suggestion}
+          </CardLine>
+          <p className="mt-1 text-xs text-slate-600">
+            Nothing happens until you confirm it. A confirmed direction applies
+            to every later step.
+          </p>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 /** What a stop is: its stage, class, the whole reason and the evidence. Extend here, not per caller. */
 export function StopSummary(props: {
   stage: string;
@@ -120,6 +175,12 @@ export function StopSummary(props: {
   blocked?: StopBlocked | null;
   /** The latest refused resume and why, when one was refused. */
   lastRefusal?: string | null;
+  /** Plain wording from the server (#1396); without it the card leads with a generic headline. */
+  copy?: StopCopy | null;
+  /** The stop's own card; it takes the place of the fixed wording below the headline (#1420). */
+  card?: StopCard | null;
+  /** The stop's actions, to name the recommended one beside a card. */
+  actions?: StopAction[] | null;
 }) {
   const {
     stage,
@@ -131,47 +192,82 @@ export function StopSummary(props: {
     worktree,
     blocked,
     lastRefusal,
+    copy,
+    card,
+    actions,
   } = props;
+  const headline = copy?.headline || "This ticket stopped";
   return (
     <div className="space-y-2" data-testid="stop-summary">
-      <p className="text-sm text-amber-800">
-        Stopped at {stage.replace("_", " ")}
-        {cls ? ` (${cls})` : ""}: {reason ?? "stopped"}
+      <p
+        className="text-sm font-medium text-amber-900"
+        data-testid="stop-headline"
+      >
+        {headline}
       </p>
-      {worktree ? (
-        <p className="text-xs text-slate-600">
-          Worktree: <code>{worktree}</code>
+      {card ? <CardText card={card} actions={actions} /> : null}
+      {!card && copy?.what_happened ? (
+        <p className="text-sm text-slate-700">{copy.what_happened}</p>
+      ) : null}
+      {!card && copy?.recommended ? (
+        <p className="text-sm text-slate-800" data-testid="stop-recommended">
+          <span className="font-medium">Recommended:</span> {copy.recommended}
         </p>
+      ) : null}
+      {!card && copy?.choices?.length ? (
+        <ul
+          className="list-disc pl-5 text-sm text-slate-700"
+          data-testid="stop-choices"
+        >
+          {copy.choices.map((c) => (
+            <li key={c}>{c}</li>
+          ))}
+        </ul>
       ) : null}
       {blocked ? (
         <BlockedDetail blocked={blocked} repo={repo} flow={flow} />
       ) : null}
-      {lastRefusal ? (
-        <p
-          className="text-xs text-amber-800 whitespace-pre-wrap break-words"
-          data-testid="stop-last-refusal"
-        >
-          Last attempt: {lastRefusal}
-        </p>
-      ) : null}
-      {evidence ? (
-        <details className="text-xs text-slate-600">
-          <summary>Evidence</summary>
-          <pre className="max-h-48 overflow-auto whitespace-pre-wrap">
-            {evidenceText(evidence)}
-          </pre>
-        </details>
-      ) : null}
+      <details className="text-xs text-slate-600" data-testid="stop-details">
+        <summary>Details</summary>
+        <div className="mt-1 space-y-1">
+          <p className="text-amber-800 whitespace-pre-wrap break-words">
+            Stopped at {stage.replace("_", " ")}
+            {cls ? ` (${cls})` : ""}: {reason ?? "stopped"}
+          </p>
+          {worktree ? (
+            <p>
+              Worktree: <code>{worktree}</code>
+            </p>
+          ) : null}
+          {lastRefusal ? (
+            <p
+              className="text-amber-800 whitespace-pre-wrap break-words"
+              data-testid="stop-last-refusal"
+            >
+              Last attempt: {lastRefusal}
+            </p>
+          ) : null}
+          {evidence ? (
+            <div>
+              <p>Evidence</p>
+              <pre className="max-h-48 overflow-auto whitespace-pre-wrap">
+                {evidenceText(evidence)}
+              </pre>
+            </div>
+          ) : null}
+        </div>
+      </details>
     </div>
   );
 }
 
 /** Refresh the flow queries of one repo and the snapshot after a recovery command settles. */
-function useRefreshAfter(repo: string) {
+export function useRefreshAfter(repo: string) {
   const qc = useQueryClient();
+  const invalidateSnapshot = useInvalidateSnapshot();
   return () => {
-    void qc.invalidateQueries({ queryKey: ["flow", repo] });
-    void qc.invalidateQueries({ queryKey: ["snapshot"] });
+    void qc.invalidateQueries({ queryKey: qk.flowPrefix(repo) });
+    void invalidateSnapshot();
   };
 }
 
@@ -374,8 +470,7 @@ function HeldActions(props: {
 }) {
   const { repo, issue, uncovered } = props;
   const q = useQuery({
-    queryKey: ["held-stop", repo, issue],
-    queryFn: () => holdPreview(repo, "ticket", issue),
+    ...heldStopQuery(repo, issue),
     // A release, from here or from the CLI, shows up without a reload.
     refetchInterval: 5000,
   });

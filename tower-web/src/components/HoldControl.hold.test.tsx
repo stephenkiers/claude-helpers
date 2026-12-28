@@ -87,9 +87,9 @@ test("Confirm posts a hold command with scope and target", async () => {
   await screen.findByRole("dialog");
   fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
   await waitFor(() => expect(posts).toHaveLength(1));
-  expect(posts[0].repo).toBe("alpha");
-  expect(posts[0].kind).toBe("hold");
-  expect(posts[0].payload).toMatchObject({ scope: "epic", target: 10 });
+  expect(posts[0]?.repo).toBe("alpha");
+  expect(posts[0]?.kind).toBe("hold");
+  expect(posts[0]?.payload).toMatchObject({ scope: "epic", target: 10 });
 });
 
 test("a held control shows the badge with reason and Release posts release", async () => {
@@ -98,6 +98,6 @@ test("a held control shows the badge with reason and Release posts release", asy
   expect(document.body.textContent).toContain("freeze for release");
   fireEvent.click(screen.getByRole("button", { name: /Release/ }));
   await waitFor(() => expect(posts).toHaveLength(1));
-  expect(posts[0].kind).toBe("release");
-  expect(posts[0].payload).toMatchObject({ scope: "epic", target: 10 });
+  expect(posts[0]?.kind).toBe("release");
+  expect(posts[0]?.payload).toMatchObject({ scope: "epic", target: 10 });
 });

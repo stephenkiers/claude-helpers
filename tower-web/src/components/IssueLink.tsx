@@ -1,3 +1,5 @@
+import { issueUrl } from "../links";
+
 export function IssueLink(props: {
   issue: number;
   base?: string | null;
@@ -8,7 +10,7 @@ export function IssueLink(props: {
   if (typeof base === "string" && base.startsWith("https://")) {
     return (
       <a
-        href={base + issue}
+        href={issueUrl(base, issue)}
         target="_blank"
         rel="noreferrer"
         title={title}

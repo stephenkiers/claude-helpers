@@ -62,7 +62,7 @@ every file under `scripts/` into `~/.claude`.
 `$TOWER_HOME` (default `~/.claude/tower`):
 
 ```
-view.json                       which repos are shown and their colour; repos[repo] has shown (bool) and color (palette name or null); written only by the API's view command handler; POST /api/view body: shown? (boolean) and/or color? (palette name or null), at least one required, anything else is 400; unknown stored colours are dropped from the snapshot
+view.json                       which repos are shown and their colour; repos[repo] has shown (bool) and color (palette name, #rrggbb or null; hex is stored in lowercase); written only by the API's view command handler; POST /api/view body: shown? (boolean) and/or color? (palette name, #rrggbb or null), at least one required, anything else is 400; invalid stored colours are dropped from the snapshot
 token                           the API token, mode 0600
 <repo>/tickets.json.migrated    the pre-#675 registry, renamed after its one-time import
 <repo>/events.jsonl             append-only timeline
@@ -71,6 +71,7 @@ token                           the API token, mode 0600
 <repo>/receipts/<id>.json       what a reply did, card by card
 <repo>/precedents-retired.json  ids of decisions the human retired from suggestion
 <repo>/control.json             paused or not; orchestrator is the only writer
+card-feedback.jsonl             "This card isn't helping" notes (#1395); appended by the API, under a flock
 ```
 
 `$FLOW3_HOME/<repo>/tickets.json` (default `~/.claude/flow3/<repo>/tickets.json`):
@@ -94,8 +95,8 @@ If flow3 could not write a registry row when a flow was created (the registry lo
 
 - **Repos are sandboxed.** An orchestrator touches one repo's directory. Nothing reads another repo's
   decisions. The app shows all repos, but each request names its repo.
-- **One writer per file under `$TOWER_HOME`.** The API writes commands. The orchestrator writes everything
-  else. Two files under `$FLOW3_HOME` are shared, and Tower and flow3 both write them, always under a flock:
+- **One writer per file under `$TOWER_HOME`.** The API writes commands and `card-feedback.jsonl`. The
+  orchestrator writes everything else. Two files under `$FLOW3_HOME` are shared, and Tower and flow3 both write them, always under a flock:
   the ticket registry, through `scripts.flow3.tickets`, and the shutdown record, through
   `scripts.flow3.shutdown`. The shutdown record covers every repo; an orchestrator changes only its own
   repo's entries.
@@ -133,6 +134,7 @@ any row exists it is the flow's `last_activity`. A ticket is stale when it has w
 `TicketRow` (with `TicketHeader`) in `tower-web/src/components/` is the one ticket surface. The needs-you view
 renders it today. #673's shared ticket page should extend it rather than build a third ticket surface beside it
 and the Board card.
+`TicketRow` is split into `useTicketRow.ts` (its state, queries, commands and effects), `MergeGate.tsx` and `StopBox.tsx` (their markup), all in the same folder, with `TicketRow.tsx` keeping the export and props.
 
 ## Snapshot structure
 
@@ -173,7 +175,7 @@ the opposers of an option) and `Expert.stance`, from lane A's `questions.py`; ca
 - **Repos.** A chip per repo: show or hide (view only) and pause (the orchestrator starts nothing new).
 - **Disk.** Worktree sizes beside ticket state, with a suggested action. Nothing is deleted.
 - **Copy command.** Each ticket has the shell line that opens Claude in its worktree.
-- **Notifications.** A browser notification when a shown repo, or a priority-100 ticket anywhere, gains an item.
+- **Notifications.** A browser notification when a shown repo gains an item. Items come from the ticket row's `needs_you` (the same rule as the Board, the tab count and Needs you); hidden repos never notify, whatever the priority.
 
 ## Building it safely
 

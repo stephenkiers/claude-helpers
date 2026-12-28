@@ -1,7 +1,8 @@
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { getPrecedents } from "../api";
 import { useShownRepos } from "../components/useShownRepos";
+import { precedentsQuery, qk } from "../queries";
+import { formatDay } from "../time";
 import type { Decision } from "../types";
 import { useCommand } from "../useCommand";
 
@@ -22,7 +23,7 @@ function RetireCell(props: {
   const qc = useQueryClient();
   const cmd = useCommand(repo, {
     onSettled: () =>
-      void qc.invalidateQueries({ queryKey: ["precedents", repo] }),
+      void qc.invalidateQueries({ queryKey: qk.precedents(repo) }),
   });
   const failed = cmd.phase === "failed";
   useEffect(() => {
@@ -104,8 +105,7 @@ export function Precedents() {
   const anyPending = Object.keys(pending).length > 0;
   const qs = useQueries({
     queries: repos.map((repo) => ({
-      queryKey: ["precedents", repo],
-      queryFn: () => getPrecedents(repo),
+      ...precedentsQuery(repo),
       refetchInterval: anyPending ? PENDING_POLL_MS : false,
     })),
   });
@@ -228,7 +228,7 @@ export function Precedents() {
               className={d.retired ? "text-slate-400 line-through" : ""}
             >
               <td className="px-2 py-1">{d.repo}</td>
-              <td className="px-2 py-1">{d.ts.slice(0, 10)}</td>
+              <td className="px-2 py-1">{formatDay(d.ts)}</td>
               <td className="px-2 py-1">{d.issue ?? ""}</td>
               <td className="px-2 py-1">{d.kind ?? ""}</td>
               <td className="px-2 py-1">{(d.themes ?? []).join(", ")}</td>

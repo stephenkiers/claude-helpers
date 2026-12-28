@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from scripts.flow3 import gate_open, gitops, state
+from scripts.flow3 import gate_open, gitops, human_steps, state
 from scripts.flow3.paths import is_test_path
 from scripts.flow3.types import not_driver_activity
 # Kept importable here: not_driver_activity builds on it, and the engine must share the same predicate.
@@ -118,6 +118,7 @@ STOP_BUCKET: Dict[str, str] = {
     'config': 'person',
     'human': 'person',
     'held': 'person',
+    'not_fit': 'person',  # waits on a human in Needs You
     'split': 'idle',  # the flow ended on purpose; nobody is waited on
 }
 MACHINE_STOP_CLASSES: Tuple[str, ...] = tuple(c for c, b in STOP_BUCKET.items() if b == 'idle')
@@ -141,6 +142,7 @@ class FlowTimes:
     queue_wait_secs: Optional[float]
     check_unmeasured: int
     finished_ts: Optional[str]
+    asleep_secs: Optional[float] = None
 
 
 def _parse_ts(value: Any) -> Optional[datetime]:
@@ -205,6 +207,7 @@ def flow_times(events: Sequence[Mapping[str, Any]]) -> FlowTimes:
     limit_spans: List[Tuple[datetime, datetime]] = []
     call_spans: List[Tuple[datetime, datetime]] = []
     finished_ts: Optional[str] = None
+    slept_spans: List[Tuple[datetime, datetime]] = []
     check_sum = 0.0
     queue_sum = 0.0
     saw_check = False
@@ -230,6 +233,10 @@ def flow_times(events: Sequence[Mapping[str, Any]]) -> FlowTimes:
         if dt is None:
             continue
         kind = ev.get('kind')
+        # Sleep between events (during a check, say), stamped by the writer; counted like a call's.
+        slept_before = _number(ev.get('slept_before_ms'))
+        if mode == 'running' and slept_before is not None and slept_before > 0:
+            slept_spans.append((dt - timedelta(milliseconds=slept_before), dt))
         bookkeeping = not_driver_activity(ev)
 
         if kind == 'driver_start':
@@ -279,6 +286,11 @@ def flow_times(events: Sequence[Mapping[str, Any]]) -> FlowTimes:
             duration = _number(ev.get('duration_ms'))
             if duration is not None and duration >= 0:
                 call_spans.append((dt - timedelta(milliseconds=duration), dt))
+            # The record says how long the machine slept, not when; it is placed at the call's end so that
+            # parallel calls which slept through the same nap overlap and count once.
+            slept = _number(ev.get('slept_ms'))
+            if mode == 'running' and slept is not None and slept > 0:
+                slept_spans.append((dt - timedelta(milliseconds=slept), dt))
 
         elif kind == 'driver_died':
             if mode == 'running' and since is not None:
@@ -331,10 +343,16 @@ def flow_times(events: Sequence[Mapping[str, Any]]) -> FlowTimes:
 
     if not saw_transition:
         active = person = idle = None
+        asleep_total = None
     else:
-        active = buckets['running']
+        asleep = 0.0
+        if slept_spans:
+            first, last = min(s for s, _ in slept_spans), max(end for _, end in slept_spans)
+            asleep = min(_union_secs(slept_spans, first, last), buckets['running'])
+        active = buckets['running'] - asleep
         person = buckets['person']
-        idle = buckets['idle']
+        idle = buckets['idle'] + asleep
+        asleep_total = asleep
 
     return FlowTimes(
         active_secs=active,
@@ -344,6 +362,7 @@ def flow_times(events: Sequence[Mapping[str, Any]]) -> FlowTimes:
         queue_wait_secs=queue_sum if saw_queue else None,
         check_unmeasured=unmeasured,
         finished_ts=finished_ts,
+        asleep_secs=asleep_total,
     )
 
 
@@ -437,6 +456,10 @@ class TicketRow:
     followup_findings: Optional[int] = None
     followup_majors: Optional[int] = None
     regressions_at_gate: Optional[int] = None
+    asleep_secs: Optional[float] = None
+    # A steps-only finish: no build and no pull request. It is a finished ticket, not a failed or unbuilt run, and
+    # its build figures are left out of the medians.
+    steps_only: bool = False
 
 
 def _is_int(value: Any) -> bool:
@@ -531,6 +554,15 @@ class _Flow:
     doc: Optional[Dict[str, Any]]
     events: List[Dict[str, Any]]
     error: Optional[str]
+    steps_only: bool = False
+
+
+def _steps_only(flow_dir: Path) -> bool:
+    """True when the flow's human-steps record says it finished steps-only. A corrupt record reads as False."""
+    try:
+        return human_steps.load(state.FlowDir(flow_dir)).steps_only
+    except human_steps.StepError:
+        return False
 
 
 def _issue_prefix(name: str) -> int:
@@ -548,7 +580,8 @@ def _load_flow(repo: str, flow_dir: Path, abandoned: bool) -> _Flow:
         return _Flow(repo, flow_dir.name, issue, abandoned, None, [], str(exc) or type(exc).__name__)
     if _is_int(doc.get('issue')):
         issue = int(doc['issue'])
-    return _Flow(repo, flow_dir.name, issue, abandoned, doc, _read_events(flow_dir), None)
+    return _Flow(repo, flow_dir.name, issue, abandoned, doc, _read_events(flow_dir), None,
+                 steps_only=_steps_only(flow_dir))
 
 
 def _flow_dirs(home: Path, repo: Optional[str]) -> List[Tuple[str, Path, bool]]:
@@ -637,6 +670,8 @@ def _finished_row(key: Tuple[str, int], flows: List[_Flow], since: Optional[str]
         followup_findings=later_found,
         followup_majors=later_majors,
         regressions_at_gate=at_gate,
+        asleep_secs=_sum([t.asleep_secs for t in times]),
+        steps_only=fin.steps_only,
     )
 
 
@@ -672,7 +707,7 @@ def ticket_rows(home: Path, repo: Optional[str] = None, since: Optional[str] = N
 
 
 _HEADERS = ('repo#issue', 'finished', 'lines(code +a/-r, test +a/-r)', 'spend$', 'plan$', 'later_review$',
-            'later(found/major/at_gate)', 'active_h', 'you_h', 'idle_h', 'check_min', 'queue_min', 'tries', 'light',
+            'later(found/major/at_gate)', 'active_h', 'you_h', 'idle_h', 'asleep_min', 'check_min', 'queue_min', 'tries', 'light',
             'r0', 'flow3', 'title')
 
 
@@ -747,6 +782,7 @@ def _cells(row: TicketRow) -> List[str]:
         _hours(row.active_secs),
         _hours(row.person_wait_secs),
         _hours(row.idle_secs),
+        _minutes(row.asleep_secs),
         check,
         _minutes(row.queue_wait_secs),
         str(row.attempts),
@@ -779,6 +815,8 @@ def render(rows: List[TicketRow], sort: str = 'lines') -> str:
         return 'No finished flows found.\n'
     ok = sorted((r for r in rows if r.unreadable is None), key=_order_key(sort))
     bad = [r for r in rows if r.unreadable is not None]
+    # A steps-only finish has no build, so it stays in the table but not in the build medians.
+    built = [r for r in ok if not r.steps_only]
     table = [list(_HEADERS)] + [_cells(r) for r in ok + bad]
     last = len(_HEADERS) - 1
     widths = [max(len(row[i]) for row in table) for i in range(last)]
@@ -787,16 +825,16 @@ def render(rows: List[TicketRow], sort: str = 'lines') -> str:
         parts = [row[i].ljust(widths[i]) for i in range(last)] + [row[last]]
         out.append('  '.join(parts).rstrip())
     out.append('medians: spend$ %s  plan$ %s  active_h %s  you_h %s  idle_h %s  check_min %s  queue_min %s' % (
-        _median_text([r.cost_usd for r in ok], 1, '%.2f'),
-        _median_text([r.plan_cost_usd for r in ok], 1, '%.2f'),
-        _median_text([r.active_secs for r in ok], 3600, '%.1f'),
-        _median_text([r.person_wait_secs for r in ok], 3600, '%.1f'),
-        _median_text([r.idle_secs for r in ok], 3600, '%.1f'),
-        _median_text([r.check_secs for r in ok], 60, '%.1f'),
-        _median_text([r.queue_wait_secs for r in ok], 60, '%.1f'),
+        _median_text([r.cost_usd for r in built], 1, '%.2f'),
+        _median_text([r.plan_cost_usd for r in built], 1, '%.2f'),
+        _median_text([r.active_secs for r in built], 3600, '%.1f'),
+        _median_text([r.person_wait_secs for r in built], 3600, '%.1f'),
+        _median_text([r.idle_secs for r in built], 3600, '%.1f'),
+        _median_text([r.check_secs for r in built], 60, '%.1f'),
+        _median_text([r.queue_wait_secs for r in built], 60, '%.1f'),
     ))
-    out.append(_group_median_line('light', [r for r in ok if r.light is True]))
-    out.append(_group_median_line('non-light', [r for r in ok if r.light is False]))
+    out.append(_group_median_line('light', [r for r in built if r.light is True]))
+    out.append(_group_median_line('non-light', [r for r in built if r.light is False]))
     out.append('%d finished ticket(s)' % len(ok))
     return '\n'.join(out) + '\n'
 

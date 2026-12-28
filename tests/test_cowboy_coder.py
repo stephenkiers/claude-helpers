@@ -580,6 +580,17 @@ for inside, verb in ((True, "new-window"), (False, "new-session")):
                    shlex.split(record["stop"]) == ["tmux", "kill-pane", "-t", "%7"], record["stop"])
             expect(not fx.claude_log.exists(), "claude was called")
 
+with fixture(worktree_name="913 awake") as fx:
+    with case("launch: launch.sh holds the Mac awake before claude starts"):
+        run_dir = Path(fx.prepare()["run_dir"])
+        env = fx.env()
+        env["CLAUDE_CAFFEINATE_BIN"] = "/usr/bin/caffeinate"
+        fx.run("launch", "--run-dir", str(run_dir), "--name", "cowboy-abc", env=env)
+        lines = (run_dir / "launch.sh").read_text().splitlines()
+        held = [x for x in lines if x.startswith("/usr/bin/caffeinate -i -s -w $$ ")]
+        expect(held and lines.index(held[0]) < next(i for i, x in enumerate(lines) if x.startswith("exec claude")),
+               str(lines))
+
 with case("launch: a pane that died is not reported as launched"):
     with fixture() as fx:
         run_dir = fx.prepare()["run_dir"]

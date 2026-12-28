@@ -700,7 +700,7 @@ h.test_result("a finish with nothing open ships (after_last_review) and is marke
               str(res) + str(b.flow.data("finish")))
 
 # -- the must-do list and its pre-ship gate (#1176) --------------------------------------------
-from scripts.flow3 import mustdo  # noqa: E402
+from scripts.flow3 import human_steps, mustdo  # noqa: E402
 from scripts.flow3.types import Answer  # noqa: E402
 
 
@@ -730,8 +730,9 @@ cards = gate_cards(b)
 h.test_result("an open must-do item blocks ship with one card that lists it",
               b.parked.kind == "needs_human" and len(cards) == 1 and cards[0]["id"].startswith("mustdo-")  # type: ignore
               and "r0-1" in json.dumps(cards[0]), "%s %s" % (b.parked, cards))  # type: ignore[attr-defined]
-h.test_result("the card offers try again, file a follow-up, leave as-is and take over by hand",
-              [o["id"] for o in cards[0]["options"]] == ["retry", "file_it", "leave", "hand"], str(cards[0]["options"]))
+h.test_result("the card offers try again, file blocked, file for later, leave as-is and take over by hand",
+              [o["id"] for o in cards[0]["options"]] == ["retry", "file_blocked", "file_it", "leave", "hand"],
+              str(cards[0]["options"]))
 
 b = parked("gate-file")
 questions.apply_reply(b.ctx, "%s: file_it" % gate_cards(b)[0]["id"])
@@ -740,6 +741,90 @@ row = status(b)["r0-1"]
 h.test_result("file a follow-up files an issue and records the followup disposition with its number",
               res.kind == "done" and row["status"] == "dispositioned" and row["disposition"] == "followup"
               and isinstance(row["issue"], int), "%s %s" % (res, row))
+
+# #1290: timing, a filing that fails, and a crash halfway
+from scripts.flow3 import tickets  # noqa: E402
+from scripts.flow3.provider import ProviderError  # noqa: E402
+
+
+def queued(box: Box, issue: Any) -> Any:
+    row = next((r for r in tickets.load(box.ctx.repo) if r["issue"] == issue), None)
+    return None if row is None else list(row.get("requires") or [])
+
+
+for picked, label, wait in (("file_it", "file for later", None), ("file_blocked", "file blocked", "ticket"),
+                            ("file_start", "a saved start now", "ticket")):
+    b = parked("gate-%s" % picked)
+    b.ctx.provider.create_issue = lambda title, body: 900  # type: ignore[method-assign]
+    p = b.flow.data(fix.PROGRESS)
+    fix._apply_gate(b.ctx, p, Answer("x", picked, "", "human"), ["r0-1"])
+    row = status(b)["r0-1"]
+    h.test_result("%s queues %s" % (label, "the issue behind this ticket" if wait else "nothing"),
+                  row["issue"] == 900 and queued(b, 900) == ([b.ctx.issue] if wait else None), str(row))
+
+b = parked("gate-named")
+p = b.flow.data(fix.PROGRESS)
+fix._apply_gate(b.ctx, p, Answer("x", "file_blocked", "", "human", reason="use #4321"), ["r0-1"])
+row = status(b)["r0-1"]
+h.test_result("naming an existing issue with file blocked links it and queues it blocked",
+              row["issue"] == 4321 and "you named" in row["reason"] and queued(b, 4321) == [b.ctx.issue], str(row))
+
+b = parked("gate-file-fails")
+real_create = b.ctx.provider.create_issue
+
+
+def refuse(title: str, body: str) -> int:
+    raise ProviderError("no network")
+
+
+b.ctx.provider.create_issue = refuse  # type: ignore[method-assign]
+questions.apply_reply(b.ctx, "%s: file_blocked" % gate_cards(b)[0]["id"])
+res = fix.run(b.ctx)
+cards = gate_cards(b)
+h.test_result("a failed filing records nothing and asks again with the error and the draft",
+              res.kind == "needs_human" and status(b)["r0-1"]["status"] == "open" and len(cards) == 1
+              and "no network" in json.dumps(cards[0]) and "draft is at" in json.dumps(cards[0]), "%s %s" % (res, cards))
+b.ctx.provider.create_issue = real_create  # type: ignore[method-assign]
+questions.apply_reply(b.ctx, "%s: file_blocked" % cards[0]["id"])
+res = fix.run(b.ctx)
+h.test_result("a retry after a failed filing files it",
+              res.kind == "done" and isinstance(status(b)["r0-1"]["issue"], int), "%s %s" % (res, status(b)))
+
+b = parked("gate-refused")
+real_hits = human_steps.private_hits
+human_steps.private_hits = lambda flow, text: ("s1",)
+try:
+    questions.apply_reply(b.ctx, "%s: file_blocked" % gate_cards(b)[0]["id"])
+    res = fix.run(b.ctx)
+finally:
+    human_steps.private_hits = real_hits
+gate = b.flow.data(fix.PROGRESS)["gate"]
+h.test_result("a filing whose text is refused asks again with the reason, not replayed forever",
+              res.kind == "needs_human" and not gate.get("applying") and status(b)["r0-1"]["status"] == "open"
+              and "s1" in json.dumps(gate_cards(b)[0]), "%s %s" % (res, gate))
+
+b = parked("gate-crash")
+made: List[int] = []
+real_create = b.ctx.provider.create_issue
+
+
+def create_then_die(title: str, body: str) -> int:
+    made.append(real_create(title, body))
+    raise KeyboardInterrupt()
+
+
+b.ctx.provider.create_issue = create_then_die  # type: ignore[method-assign]
+questions.apply_reply(b.ctx, "%s: file_blocked" % gate_cards(b)[0]["id"])
+try:
+    fix.run(b.ctx)
+except KeyboardInterrupt:
+    pass
+b.ctx.provider.create_issue = real_create  # type: ignore[method-assign]
+h.test_result("a crash while filing keeps the answer", status(b)["r0-1"]["status"] == "open"
+              and bool(b.flow.data(fix.PROGRESS)["gate"].get("applying")), str(b.flow.data(fix.PROGRESS).get("gate")))
+res = fix.run(b.ctx)
+h.test_result("a resume uses the issue the crashed run created, and asks nothing again",
+              res.kind == "done" and status(b)["r0-1"]["issue"] == made[0] and len(made) == 1, "%s %s" % (res, made))
 
 b = parked("gate-leave-bare")
 questions.apply_reply(b.ctx, "%s: leave" % gate_cards(b)[0]["id"])
@@ -792,6 +877,64 @@ res = fix.run(b.ctx)
 h.test_result("a clean run with every must-do item fixed ships with no stop",
               res.kind == "done" and status(b)["r0-1"]["status"] == "fixed" and gate_cards(b) == [],
               "%s %s" % (res, status(b)))
+
+# -- #1232: typed words at the gate grant nothing; a follow-up card asks first -------------------------
+def read_words(plan: str, option: str = "", **extra: Any) -> Dict[str, Any]:
+    """The reader's scripted call for a typed answer."""
+    return {"role": "free_text_reader", "output": dict(
+        {"option_id": option, "instruction": plan, "clear": True, "heard": plan, "plan_instead": plan, "pivot": "",
+         "directions": []}, **extra)}
+
+
+b = parked("gate-words")
+gate_id = gate_cards(b)[0]["id"]
+before_open = mustdo.items(b.flow)
+b.script([read_words("Rename the helper back, then try the fix once more.")])
+questions.apply_reply(b.ctx, "%s: put the old helper name back first" % gate_id)
+res = fix.run(b.ctx)
+cards = gate_cards(b)
+h.test_result("typed words at the fix gate grant nothing: no item changes and no fix round runs",
+              res.kind == "needs_human" and mustdo.items(b.flow) == before_open
+              and [x["role"] for x in b.launches()] == ["free_text_reader"], "%s %s" % (res, b.launches()))
+h.test_result("the follow-up quotes the words, says what will be done instead, and offers go_ahead plus the originals",
+              [c["id"] for c in cards] == [gate_id + "-words-1"]
+              and '"put the old helper name back first"' in cards[0]["why"]
+              and "This is what we're going to do instead: Rename the helper back" in cards[0]["why"]
+              and [o["id"] for o in cards[0]["options"]] == ["go_ahead", "retry", "file_blocked", "file_it", "leave", "hand"],
+              str(cards))
+b.script([w("unit-a1-1", "src/a.py", "y = 2\n"), w("unit-sendback", "src/a.py", "y = 3\n"),
+          verdicts(("r0-1", True), ("sb1-1", True))])
+questions.apply_reply(b.ctx, "%s: go_ahead" % cards[0]["id"])
+res = fix.run(b.ctx)
+fixer = next((x["prompt"] for x in b.launches() if x["label"] == "unit-sendback"), "")
+h.test_result("go_ahead runs one more fix round whose fixer gets the exact words and the agreed plan",
+              res.kind == "done" and status(b)["r0-1"]["status"] == "fixed"
+              and "put the old helper name back first" in fixer and "Rename the helper back" in fixer,
+              "%s %s" % (res, b.labels()))
+
+b = parked("gate-words-file")
+gate_id = gate_cards(b)[0]["id"]
+b.script([read_words("File it as a follow-up.", "file_it")])
+questions.apply_reply(b.ctx, "%s: just file it for later" % gate_id)
+fix.run(b.ctx)
+row = status(b)["r0-1"]
+h.test_result("words that clearly name an option still wait: nothing is filed", row["status"] == "open", str(row))
+b.script([])
+questions.apply_reply(b.ctx, "%s-words-1: go_ahead" % gate_id)
+res = fix.run(b.ctx)
+h.test_result("go_ahead on words read as an option takes that option",
+              res.kind == "done" and status(b)["r0-1"]["disposition"] == "followup", "%s %s" % (res, status(b)))
+
+b = parked("gate-words-original")
+gate_id = gate_cards(b)[0]["id"]
+b.script([read_words("Something else.")])
+questions.apply_reply(b.ctx, "%s: do something else" % gate_id)
+fix.run(b.ctx)
+b.script([])
+questions.apply_reply(b.ctx, "%s-words-1: file_it" % gate_id)
+res = fix.run(b.ctx)
+h.test_result("an original option picked on the follow-up counts as the original card's answer",
+              res.kind == "done" and status(b)["r0-1"]["disposition"] == "followup", "%s %s" % (res, status(b)))
 
 # -- regressions after the last review round: the fix check also looks for what the fix broke ----------
 

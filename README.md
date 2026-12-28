@@ -42,6 +42,22 @@ claude
 file level, so your own personal files can live alongside these. It's idempotent. A no-Claude fallback
 is `./install.sh` (add `--with-zsh-keybindings` to opt into Option+Arrow word jumping).
 
+### Worktrees and Spotlight
+
+Worktrees hold thousands of short-lived files that Spotlight would otherwise index. An empty
+`.metadata_never_index` file in a repo's `worktrees/` folder is expected to make Spotlight skip everything below it (not yet measured on every macOS version).
+
+- **Written by:** `/setup-repo` for a new repo, and `./install.sh` (or `/setup-local`) for every existing
+  `<repos-root>/*/worktrees/` folder. `./install.sh --check` lists folders without it as `missing-marker:`.
+- **Not written by:** `/track-and-start`, the flow worktree steps, or `scripts/setup-pr-worktree.sh`. They
+  normally add a worktree to a folder that already has the marker. A single-repo checkout's first worktree
+  creates `worktrees/` with no marker until you run `./install.sh`; that is a known gap, left open on
+  purpose (#1212 originally asked for every creator to write it).
+- **Side effect:** Spotlight, Finder search and Alfred no longer find files under `worktrees/`.
+- **Limits:** network and synced volumes may ignore the marker, and only its presence is checked. Files
+  indexed earlier stay searchable until the index is rebuilt (`sudo mdutil -E <volume>` rebuilds the whole volume's index, so use it deliberately). If `worktrees/`
+  sits inside a checkout that does not ignore it, add `.metadata_never_index` to that repo's `.gitignore`.
+
 ## What's inside
 
 - **28 reviewer personas** (`reviewers/`) — character-driven experts (security, type safety,

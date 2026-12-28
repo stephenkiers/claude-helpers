@@ -1,7 +1,6 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
-import { controlOrchestrator } from "../api";
+import { useRepoControls } from "../mutations";
 import type { OrchestratorState } from "../types";
 import { OrchestratorControl } from "./OrchestratorControl";
 
@@ -41,12 +40,7 @@ export function OrchestratorNotice(props: {
   state: OrchestratorState | undefined;
 }) {
   const { repo, state } = props;
-  const qc = useQueryClient();
-  const control = useMutation({
-    mutationFn: (v: { action: "start" | "stop"; root?: string }) =>
-      controlOrchestrator(repo, v.action, v.root),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["snapshot"] }),
-  });
+  const { control } = useRepoControls();
   if (!state) return null;
   if (state.alive && !state.last_error) return null;
   const down = !state.alive;
@@ -73,7 +67,9 @@ export function OrchestratorNotice(props: {
                 repo={repo}
                 state={state}
                 busy={control.isPending}
-                onControl={(action, root) => control.mutate({ action, root })}
+                onControl={(action, root) =>
+                  control.mutate({ repo, action, root })
+                }
               />
             ) : (
               <p>

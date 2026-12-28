@@ -46,6 +46,9 @@ class Box:
         clone = TMP / name
         fresh_repo(TMP, self.origin, clone, {".claude/flow.yaml": "\n".join(yml) + "\n", "README.md": "hi\n"},
                    set_head=True)
+        # The merge gate reads the issue again for its checklist, so the issue has to exist.
+        (self.origin / "flow3" / "issues").mkdir(parents=True, exist_ok=True)
+        (self.origin / "flow3" / "issues" / "1.md").write_text("# Add feature X\n\nbody\n")
         self.flow = FlowDir.create(name, 1, "Add feature X", clone)
         branch = "flow3/1-add-feature-x"
         self.wt = TMP / (name + "-wt")

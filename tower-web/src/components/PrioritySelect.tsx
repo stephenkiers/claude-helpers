@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { usePriorityMutation } from "../mutations";
 import { PRESETS, toPriority } from "../priority";
 import type { Priority } from "../types";
-import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
 
 export function PrioritySelect(props: {
@@ -31,7 +31,7 @@ export function PrioritySelect(props: {
   onFailed.current = props.onFailed;
   // The same ticket, for the settle callback; written only in the change handler.
   const sentRef = useRef(sentTo);
-  const cmd = useCommand("", {
+  const cmd = usePriorityMutation({
     // A command that did not change anything (failed, expired, dry run) leaves nothing to wait for.
     onSettled: (rec) => {
       if (rec.status !== "ok") {
@@ -77,13 +77,7 @@ export function PrioritySelect(props: {
             sentRef.current = to;
             setSentTo(to);
             props.onChosen?.(p);
-            cmd.send(
-              {
-                kind: "set_priority",
-                payload: { issue: props.issue, priority: p },
-              },
-              props.repo,
-            );
+            cmd.setPriority(props.repo, props.issue, p);
           }}
         >
           {PRESETS.map((p) => (

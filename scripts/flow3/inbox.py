@@ -22,8 +22,9 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
-from scripts.flow3 import (agents, dead_driver, hold, mainsweep, paths, questions, record, reply_state, score, shutdown,
-                           state, tickets)
+from scripts.flow3 import (agents, budget_raise, dead_driver, hold, human_steps, mainsweep, paths, questions, recheck,
+                           record, reply_state, score, shutdown, signoff, state, stop_actions, stop_card, stop_copy,
+                           tickets)
 from scripts.flow3.split_status import finished_split
 from scripts.flow3.types import HUMAN_ANSWER
 from scripts.flow3.state import FlowDir
@@ -159,7 +160,8 @@ def build_row(flow: FlowDir, events: List[Dict[str, Any]],
     for row in events:
         if row.get("kind") == "budget_soft":
             soft = row
-    return {
+    out: Dict[str, Any] = {
+        "unsigned": len(signoff.open_in(doc)),
         "split_into": split_into(doc, st),
         "name": flow.name, "repo": str(doc.get("repo") or ""), "issue": int(doc.get("issue") or 0),
         "title": str(doc.get("title") or ""), "stage": st.stage, "status": st.status,
@@ -171,21 +173,45 @@ def build_row(flow: FlowDir, events: List[Dict[str, Any]],
         "over_soft_budget": bool(doc.get("budget_soft_noted")) or soft is not None,
         "soft_usd": soft.get("soft_usd") if soft else None,
     }
+    try:
+        if human_steps.load(flow).steps_only:  # a steps-only finish: no build, no pull request
+            out["steps_only"] = True
+    except human_steps.StepError:
+        pass  # the row stays; item_for and the steps view name the corrupt record
+    return out
+
+
+def steps_view(flow: FlowDir) -> Optional[Dict[str, Any]]:
+    """The flow's human-steps view, or None when it has none. A corrupt human steps record gives
+    {"error": <one line naming that record>}, never an exception: one bad record must not hide the flow or be
+    reported as a bad state.json."""
+    try:
+        return human_steps.view(flow)
+    except human_steps.StepError as exc:
+        return {"error": "the human steps record is corrupt: " + " ".join(str(exc).split())[:300]}
 
 
 def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
              now: Optional[datetime] = None) -> Optional[Tuple[str, Dict[str, Any]]]:
     """The inbox item for a flow waiting on the human, as (kind, dict); None for any other status.
 
-    kind is 'questions' (waiting_human), 'merge_gates' (merge_gate) or 'stops' (stopped, or a `running` flow
+    kind is 'human_steps' (a waiting_human flow parked on its steps, or whose steps panel waits), 'questions'
+    (waiting_human), 'merge_gates' (merge_gate) or 'stops' (stopped, or a `running` flow
     whose driver died: see `dead_driver`; `now`, default the current time, dates that rule's grace period).
-    A merge gate carries the shipped head (None unless it looks like a commit sha). A stop carries
+    A merge gate carries the shipped head (None unless it looks like a commit sha) and its steps view, which is
+    None when it has no steps. A stop carries
     its blocked record and the worktree's uncommitted files, read with git.
     Read-only: never writes under the flow home.
     """
     base = {"flow": row["name"], "repo": row["repo"], "issue": row["issue"], "title": row["title"],
             "stage": row["stage"]}
     if row["status"] == "waiting_human":
+        try:
+            book = human_steps.load(flow)
+        except human_steps.StepError:
+            return ("human_steps", _steps_item(flow, row, events, base))  # shown with the record's error, not hidden
+        if book.parked is not None or book.proposal is not None:
+            return ("human_steps", _steps_item(flow, row, events, base))
         batch = questions.open_batch(flow)
         item: Dict[str, Any] = dict(base)
         if batch is None:
@@ -214,11 +240,15 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
                     last_answer=last_human_answer(events, gate_at) if gate_at else "",
                     created=row["created"],
                     see="%s gate %d" % (DRIVER, row["issue"]),
-                    head=head if isinstance(head, str) and _HEAD_RE.fullmatch(head) else None)
+                    head=head if isinstance(head, str) and _HEAD_RE.fullmatch(head) else None,
+                    steps=steps_view(flow), followups=signoff.public_rows(flow), waited_on_by=waited_on_by(row))
         return ("merge_gates", item)
     if row["status"] == "stopped":
         stop = record.read_stop(flow) or {}
-        if stop.get("cls") == "split":  # finished on purpose: its sub-tickets carry the work, nothing to show
+        followups = signoff.public_rows(flow)
+        if stop.get("cls") == "split" and not followups:
+            # Finished on purpose: its sub-tickets carry the work. It has no merge gate, so it shows only while issues
+            # it found wait for a yes (#1290).
             return None
         item = dict(base)
         stop_event_at = last_ts(events, "stop")
@@ -227,7 +257,11 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
         if not (isinstance(wt, str) and wt):
             wt = flow.get("worktree")
         wt = wt if isinstance(wt, str) and wt else None
-        item.update(since=stopped_at, stale=record.head_moved_since(flow, parse_ts(stopped_at)),
+        stopped_ts = parse_ts(stopped_at)
+        # commits_since: commits after the stop's recorded head (time fallback), None when unknown (#1395).
+        commits = record.commits_since_stop(flow, stop, stopped_ts)
+        stale = commits > 0 if commits is not None else record.head_moved_since(flow, stopped_ts)
+        item.update(since=stopped_at, stale=stale, commits_since=commits,
                     blocked=blocked_view(stop.get("blocked"), stop.get("released")), worktree=wt,
                     dirty=record.uncommitted(wt or ""),
                     git_in_progress=record.git_in_progress(flow), last_refusal=last_refusal(stop.get("tried")),
@@ -236,10 +270,83 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
                     resume_command=str(stop.get("resume_command") or ""),
                     last_answer=last_human_answer(events, stop_event_at) if stop_event_at else "")
         item["dirty_protected"] = record.protected_dirty(flow, item["dirty"])
+        if item["cls"] == "not_fit":
+            # The check's view: looks-like, reason, suggestion and the copy prompt (built in code, see record.not_fit_view).
+            item["suitability"] = record.not_fit_view(flow) or {}
+        item["copy"] = stop_copy.describe(item["cls"], item["reason"])  # plain wording (#1396)
+        headline = stop_actions.headline_for(stop)
+        if headline:
+            item["copy"]["headline"] = headline
+        item["actions"] = stop_actions.actions_for(item["cls"], item["reason"], stop,
+                                                   raised_usd=budget_raise.raised_usd(flow))
+        item["card"] = stop_card.view(stop)  # the stop's own card, None for the fixed wording (#1420)
+        item["followups"], item["waited_on_by"] = followups, waited_on_by(row)
+        if item["cls"] == "split":
+            item["copy"] = stop_copy.split_unsigned(len(followups))
+            # Its sub-tickets carry the work, so there is nothing to resume: the way forward is answering the list.
+            item["actions"] = [dict(x, recommended=False) for x in item["actions"] if x["kind"] != "resume"]
+        item["made_at"] = str(stop.get("head") or "")  # the commit the stop, and any action it proposes, was made at
+        item["recheck"] = recheck_view(recheck.current(flow, stop_event_at))  # #1398
+        item["flow_dir"] = str(flow.path)
+        item["steps"] = steps_view(flow)  # the steps panel shows on a stopped card too; None when it has no steps
+        # The run lock is only probed when a recheck marked itself, so a plain read takes no lock.
+        if recheck.running_marked(flow) and is_busy(flow, "stopped"):
+            item["recheck_running"] = True
         return ("stops", item)
     if row["status"] == "running":
         return _dead_driver_item(flow, row, events, base, now or datetime.now(timezone.utc))
     return None
+
+
+def waited_on_by(row: Mapping[str, Any]) -> Optional[List[int]]:
+    """The queued tickets that wait on this one (tickets.waiting_on); None when the registry could not be read."""
+    try:
+        return list(tickets.waiting_on(str(row["repo"]), int(row["issue"])))
+    except Exception:
+        return None
+
+
+def _unsigned_lines(item: Mapping[str, Any]) -> List[str]:
+    """The issues waiting for a yes on one inbox item, and the command that answers them."""
+    rows = item.get("followups") or []
+    if not rows:
+        return []
+    out = ["    issues waiting for your yes (%d):" % len(rows)]
+    out += ["      %s %s (recommended: %s)" % (r["id"], r["title"], r["recommended"]) for r in rows]
+    return out + ["    see and answer them: %s signoff %s" % (DRIVER, item["issue"])]
+
+
+def _waiting_lines(item: Mapping[str, Any]) -> List[str]:
+    """The warning for a stop that other tickets wait on."""
+    waiting = item.get("waited_on_by")
+    text = ("Could not check which tickets wait on this one." if waiting is None
+            else tickets.waiting_text(int(item["issue"]), waiting))
+    return ["    " + text] if text else []
+
+
+def recheck_view(rec: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    """What a stop card shows of a `flow3 recheck` run against this stop; None when there is none (#1398)."""
+    if not rec:
+        return None
+    return {"at": str(rec.get("at") or ""), "ok": bool(rec.get("ok")), "summary": recheck.summary(rec),
+            "first_errors": [str(e) for e in rec.get("first_errors") or []], "tree": str(rec.get("tree") or ""), "changed": bool(rec.get("changed")),
+            "output": str(rec.get("output") or ""), "command": str(rec.get("command") or "")}
+
+
+def _steps_item(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
+                base: Dict[str, Any]) -> Dict[str, Any]:
+    """The inbox item for a flow waiting on the human's steps: the steps view (steps, panel question and the open
+    gate) and the time it was parked, and `ready`: nothing is left for the person, so the flow can be resumed.
+    The view never holds a pasted result."""
+    item: Dict[str, Any] = dict(base)
+    try:
+        book = human_steps.load(flow)
+        gate, ready = book.parked or "", human_steps.resumable(flow) and questions.open_batch(flow) is None
+    except human_steps.StepError:
+        gate, ready = "", False  # a corrupt record blocks every gate, so the flow is never ready
+    item.update(since=last_ts(events, "park") or row["last_activity"], steps=steps_view(flow) or {},
+                gate=gate, cards=[], markdown="", note="", last_answer="", answered_at="", ready=ready)
+    return item
 
 
 def _dead_driver_item(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]], base: Dict[str, Any],
@@ -256,12 +363,20 @@ def _dead_driver_item(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str,
     wt = flow.get("worktree")
     wt = wt if isinstance(wt, str) and wt else None
     item = dict(base)
-    item.update(since=row["last_activity"] or row["created"], stale=False, blocked=None, worktree=wt,
+    item.update(since=row["last_activity"] or row["created"], stale=False, commits_since=None, blocked=None,
+                worktree=wt,
                 dirty=record.uncommitted(wt or ""), git_in_progress=record.git_in_progress(flow),
                 last_refusal=None, cls="driver-died", reason=dead_driver.describe(last, tail),
                 evidence=str(log) if log.is_file() else None, resume_command=resume_command(flow), log_tail=tail,
                 last_answer="")
     item["dirty_protected"] = record.protected_dirty(flow, item["dirty"])
+    item["copy"] = stop_copy.describe(stop_copy.DRIVER_DIED)
+    item["actions"] = stop_actions.actions_for(stop_copy.DRIVER_DIED)
+    item["card"] = None  # no stop was recorded, so nothing wrote one
+    item["made_at"] = ""  # no stop was recorded, so there is no commit to compare with
+    item["recheck"] = None
+    item["followups"], item["waited_on_by"] = signoff.public_rows(flow), waited_on_by(row)
+    item["flow_dir"] = str(flow.path)
     return ("stops", item)
 
 
@@ -350,7 +465,7 @@ def _failed_read(flow: FlowDir, events: List[Dict[str, Any]]) -> str:
     return "its question, stop or ship records"
 
 
-_SECTION_KIND = {"questions": "question", "merge_gates": "merge_gate", "stops": "stop"}
+_SECTION_KIND = {"questions": "question", "merge_gates": "merge_gate", "stops": "stop", "human_steps": "human_steps"}
 
 
 def _waiting_secs(item: Mapping[str, Any], moment: datetime) -> float:
@@ -374,8 +489,9 @@ def collect(repo: Optional[str], now: Optional[datetime] = None, *,
     waiting_q: List[Dict[str, Any]] = []
     gates: List[Dict[str, Any]] = []
     stops: List[Dict[str, Any]] = []
+    steps_waiting: List[Dict[str, Any]] = []
     alerts: List[Dict[str, Any]] = []
-    groups = {"questions": waiting_q, "merge_gates": gates, "stops": stops}
+    groups = {"questions": waiting_q, "merge_gates": gates, "stops": stops, "human_steps": steps_waiting}
     today_cost = 0.0
     today_flows = 0
     for flow in FlowDir.all(repo):
@@ -426,9 +542,13 @@ def collect(repo: Optional[str], now: Optional[datetime] = None, *,
         group.sort(key=lambda r: score.order_key(
             int(r["score"]), kind, len(r.get("cards") or []) if kind == "question" else 0, _waiting_secs(r, moment)))
     return {"generated": moment.isoformat(), "repo": repo, "flows": flows, "questions": waiting_q,
-            "merge_gates": gates, "stops": stops, "alerts": alerts, "main_red": mainsweep.red_lines(repo),
+            "merge_gates": gates, "stops": stops, "human_steps": steps_waiting, "alerts": alerts,
+            "main_red": mainsweep.red_lines(repo),
             "hidden_repos": sorted(hidden),
             "today": {"date": today, "cost_usd": round(today_cost, 4), "flows": today_flows}}
+
+
+_WHEN_LABEL = {"before_build": "before the build", "before_merge": "before the merge"}
 
 
 def _held_label(held: Mapping[str, Any], waiting: bool) -> str:
@@ -496,6 +616,8 @@ def _flow_line(row: Dict[str, Any]) -> str:
         line += "\n    not restarted: %s" % row["shutdown_skip"]
     elif status != "running" and _parked_while_draining(row):
         line += "\n    parked for the restart: waiting for Tower once the shutdown ends"
+    if row.get("unsigned"):
+        line += "\n    %d issue(s) wait for your yes: %s signoff %s" % (row["unsigned"], DRIVER, row["issue"])
     if row["over_soft_budget"]:
         soft = row.get("soft_usd")
         line += "\n    over its soft budget%s (the flow keeps going)" % (" of $%.2f" % float(soft) if soft else "")
@@ -519,6 +641,18 @@ def status_table(data: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _card_lines(headline: Any, card: Mapping[str, Any], actions: Sequence[Mapping[str, Any]]) -> List[str]:
+    """A stop's own card as text: what is wrong, why, what to decide, and the recommended action (#1420)."""
+    pick = next((a["label"] for a in actions if a.get("recommended")), "")
+    out = ["    %s" % headline, "    Why: %s %s" % (card["why_blocked"], card["why_matters"]),
+           "    Decide: %s" % card["decision"],
+           "    Recommended: %s. %s" % (pick, card["recommended_why"])]
+    if card.get("suggestion"):
+        out.append("    The model suggests (not applied):")
+        out += ["      %s" % line for line in card["suggestion"].splitlines()]
+    return out
+
+
 def render(data: Dict[str, Any]) -> str:
     """The inbox as text."""
     banner = shutdown_banner()  # `status` prints its own line, so the banner is not part of `status_table`
@@ -527,9 +661,10 @@ def render(data: Dict[str, Any]) -> str:
     if red:  # a red regression sweep of the default branch (#792): loud, above everything else
         out += ["DEFAULT BRANCH RED (%d)" % len(red)] + ["  " + line for line in red] + [""]
     qs, gates, stops = data["questions"], data["merge_gates"], data["stops"]
+    steps_waiting = data.get("human_steps") or []
     hidden = data.get("hidden_repos") or []
     hidden_line = ("Hidden in Tower, not listed: %s. Use --repo NAME to see one." % ", ".join(hidden)) if hidden else ""
-    if not (qs or gates or stops):
+    if not (qs or gates or stops or steps_waiting):
         out.append("Nothing is waiting for you.")
         if hidden_line:
             out += ["", hidden_line]
@@ -547,19 +682,46 @@ def render(data: Dict[str, Any]) -> str:
                    % (DRIVER, q["issue"]))
     if not qs:
         out.append("  (none)")
+    out += ["", "YOUR STEPS (%d)" % len(steps_waiting)]
+    for s in steps_waiting:
+        view = s.get("steps") or {}
+        out.append("  #%s %s (waiting since %s, score %s)" % (s["issue"], s["title"], s["since"][:19],
+                                                              s.get("score", 0)))
+        out.append("    %d of %d done" % (int(view.get("done") or 0), int(view.get("total") or 0)))
+        for step in view.get("steps") or []:
+            if step.get("status") == "open":
+                out.append("    [ ] %s (%s)" % (step.get("text"), _WHEN_LABEL.get(step.get("when"), step.get("when"))))
+                out.append("        done: %s step done %s %s   (paste the result on stdin)"
+                           % (DRIVER, s["issue"], step.get("id")))
+        if view.get("proposal") is not None:
+            out.append("    confirm what to build: %s step confirm %s --build build|steps_only|dont_build"
+                       % (DRIVER, s["issue"]))
+    if not steps_waiting:
+        out.append("  (none)")
     out += ["", "MERGE GATES (%d)" % len(gates)]
     for g in gates:
         out.append("  #%s %s (waiting since %s, score %s)" % (g["issue"], g["title"], g["since"][:19],
                                                               g.get("score", 0)))
         out.append("    see the gate screen: %s" % g["see"])
         out.append("    then: %s merge %d --merge | --send-back NOTES | --stop" % (DRIVER, g["issue"]))
+        out += _unsigned_lines(g)
     if not gates:
         out.append("  (none)")
     out += ["", "STOPS (%d)" % len(stops)]
     for s in stops:
         out.append("  #%s %s (stopped %s, score %s)" % (s["issue"], s["title"], s["since"][:19], s.get("score", 0)))
+        copy = s.get("copy") or {}
+        card = s.get("card")
+        if card:
+            out += _card_lines(copy.get("headline"), card, s.get("actions") or [])
+        elif copy.get("headline"):
+            out.append("    %s. %s" % (copy["headline"], copy.get("recommended", "")))
         out.append("    class: %s" % s["cls"])
-        out.append("    why:   %s" % s["reason"])
+        if s["cls"] == "not_fit":
+            # Not a resume: the choices are run anyway, remove, or edit the ticket and run again.
+            out += ["    " + line if line else "" for line in record.not_fit_lines(s.get("suitability"), int(s["issue"]), DRIVER)]
+        else:
+            out.append("    why:   %s" % s["reason"])
         out.append("    evidence: %s" % (s["evidence"] or "none recorded"))
         tail = s.get("log_tail") or []
         if tail:
@@ -567,7 +729,9 @@ def render(data: Dict[str, Any]) -> str:
             out += ["      %s" % line for line in tail[-8:]]
         if s.get("stale"):
             out.append("    note: %s" % record.STALE_NOTE)
-        out.append("    resume: %s" % s["resume_command"])
+        out += _unsigned_lines(s) + _waiting_lines(s)
+        if s["cls"] not in ("not_fit", "split"):
+            out.append("    resume: %s" % s["resume_command"])
     if not stops:
         out.append("  (none)")
     if hidden_line:

@@ -382,3 +382,48 @@ test("a rejected option is hidden, listed at the end, and can be restored", asyn
   );
   expect(onRejected).toHaveBeenLastCalledWith([]);
 });
+
+const STILL_OPEN = "Sent, but this question is still open.";
+
+test("a sent-back card shows what was heard instead of the generic line", () => {
+  const heard = "This is what I heard: keep both";
+  const { rerender } = render(
+    <Card card={base} sentOpen={{ text: "x" }} onDraft={() => {}} />,
+  );
+  expect(screen.getByText(STILL_OPEN)).toBeInTheDocument();
+  for (const sentOpen of [{ text: "x" }, undefined]) {
+    rerender(
+      <Card
+        card={{ ...base, open_reason: heard }}
+        sentOpen={sentOpen}
+        onDraft={() => {}}
+      />,
+    );
+    expect(screen.getByText(heard)).toBeInTheDocument();
+    expect(screen.queryByText(STILL_OPEN)).toBeNull();
+  }
+});
+
+test("an earlier answer in the epic is shown as context, own words named as such", () => {
+  const note = {
+    issue: 9,
+    question: "Which store?",
+    answer_text: "neither, ask me later",
+  };
+  const { rerender } = render(
+    <Card
+      card={{ ...base, earlier: { ...note, free_text: true } }}
+      onDraft={() => {}}
+    />,
+  );
+  expect(screen.getByText("Your own words on #9")).toBeInTheDocument();
+  expect(screen.getByText(/neither, ask me later/)).toBeInTheDocument();
+  expect(
+    screen.getByText(/Nothing is applied until you answer/),
+  ).toBeInTheDocument();
+  expect(
+    screen.getAllByRole("button", { name: /^Select this option/ }),
+  ).toHaveLength(2);
+  rerender(<Card card={{ ...base, earlier: note }} onDraft={() => {}} />);
+  expect(screen.getByText("Your answer on #9")).toBeInTheDocument();
+});

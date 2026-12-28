@@ -5,7 +5,13 @@ import type { QuestionCard } from "./types";
  * An answer picked on screen and not sent yet: an option (maybe with text), or the human's own words.
  * `sent` marks the words of a card a send left open: they stay on screen but are not a pick.
  */
-export type Draft = { option?: string; text?: string; sent?: boolean };
+export type Draft = {
+  option?: string;
+  text?: string;
+  sent?: boolean;
+  /** The words are feedback: the question is put again with them, not answered. */
+  feedback?: boolean;
+};
 
 export type Drafts = Record<string, Draft>;
 
@@ -42,6 +48,7 @@ export function composeReply(
     const d = drafts[draftKey(c)];
     if (!d || !isPicked(d)) return [];
     const words = d.text ? oneLine(d.text) : "";
+    if (d.feedback) return words ? [`${c.id}: feedback: ${words}`] : [];
     const value = d.option
       ? words
         ? `${d.option} — ${words}`
@@ -143,6 +150,55 @@ export function useRejected(repo: string, issue: number) {
       });
     },
   };
+}
+
+/** The draft key for one human step's typed result: repo, ticket and step id. */
+export function stepDraftKey(
+  repo: string,
+  issue: number,
+  stepId: string,
+): string {
+  return `tower:step:${repo}#${issue}:${stepId}`;
+}
+
+// The shapes flow3 refuses as secrets (scripts/flow3/human_steps.py _SECRET_PATTERNS), so a draft that matches
+// is never written to browser storage. A hint only: the server's check is the one that decides.
+const SECRET_SHAPES: RegExp[] = [
+  /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/,
+  /\bgh[pousr]_[A-Za-z0-9]{36,}\b/,
+  /\bgithub_pat_[A-Za-z0-9_]{22,}\b/,
+  /\bsk-[A-Za-z0-9_-]{20,}\b/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /-----BEGIN PGP PRIVATE KEY BLOCK-----/,
+  /\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}\b/,
+  /\bxox[abeoprs]-[A-Za-z0-9-]{10,}/,
+  /\bAIza[0-9A-Za-z_-]{35}\b/,
+  /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/,
+  /\b[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/,
+];
+
+/** Whether text has the shape of a secret (a key, a token, a URL with a password). */
+export function looksSecret(text: string): boolean {
+  return SECRET_SHAPES.some((re) => re.test(text));
+}
+
+/** The typed text of a step, or "" when none is kept. */
+export function readStepDraft(key: string): string {
+  try {
+    return localStorage.getItem(key) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+/** Keep (or, with "", forget) a step's typed text. */
+export function writeStepDraft(key: string, text: string): void {
+  try {
+    if (text) localStorage.setItem(key, text);
+    else localStorage.removeItem(key);
+  } catch {
+    // Storage full or blocked: the text still lives in this tab.
+  }
 }
 
 function sendKey(repo: string, issue: number): string {

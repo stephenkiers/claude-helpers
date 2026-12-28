@@ -18,6 +18,7 @@ Assumed interface (the scope leaves these open; the implementation must conform 
                        title, stage, since, cards (full open card dicts), markdown, note)
         "merge_gates": collect(repo)["merge_gates"] (each has flow, repo, issue, since, ...)
         "stops":       collect(repo)["stops"] (each has flow, repo, issue, since, cls, reason, ...)
+        "human_steps": list of human-steps items, one per flow of that repo with steps or a waiting proposal
       An unreadable flow becomes a row IN "flows" with row["status"] == "unreadable", row["name"] the
       flow directory name, row["repo"] the repo, and row["error"] a non-empty one-line string. It never
       appears in questions, merge_gates or stops. snapshot() never raises for a bad flow directory.
@@ -139,8 +140,8 @@ snap_a = reader.snapshot("alpha")
 snap_b = reader.snapshot("beta")
 h.test_result("snapshot is JSON-serialisable plain data", bool(json.dumps(snap_a)))
 h.test_result("snapshot carries the repo name", snap_a.get("repo") == "alpha")
-h.test_result("snapshot has flows, questions, merge_gates and stops",
-              all(isinstance(snap_a.get(k), list) for k in ("flows", "questions", "merge_gates", "stops")))
+h.test_result("snapshot has flows, questions, merge_gates, stops and human_steps",
+              all(isinstance(snap_a.get(k), list) for k in ("flows", "questions", "merge_gates", "stops", "human_steps")))
 h.test_result("alpha flows are exactly its four flows", len(snap_a["flows"]) == 4 and
               all(r.get("repo") == "alpha" for r in snap_a["flows"]),
               repr(names(snap_a["flows"])))

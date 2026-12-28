@@ -29,11 +29,12 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional, Sequence, Set, Tuple
 
-from scripts.flow3 import (comments as issue_comments, config, consensus, entries, heal, north_star, plan_split,
-                           principles, prompts, questions, record, schemas, siblings, split_record, voice)
+from scripts.flow3 import (comments as issue_comments, config, consensus, entries, heal, human_steps, north_star,
+                           plan_split, principles, prompts, questions, record, schemas, siblings, split_record, voice)
 from scripts.flow3.retry import MAX_RESUMABLE_ATTEMPTS, counts_as_attempt
 from scripts.flow3.context import Ctx
-from scripts.flow3.steps import common, plan_beyond, plan_split_step
+from scripts.flow3.steps import common, plan_beyond, plan_split_step, work
+from scripts.flow3.tower_live import tower_live
 from scripts.flow3.types import (ABSENT_CALL, ABSENT_CAP, ABSENT_NO_OUTPUT, ABSENT_NO_POSITIONS, ABSENT_PROMPT,
                                  ABSENT_ROSTER, ABSENT_SKIPS, AbsentCode, Answer, CallResult, CallSpec, FlowStop,
                                  StageResult, absent_code, absent_text)
@@ -297,6 +298,7 @@ def _inputs(ctx: Ctx, d: Dict[str, Any]) -> Dict[str, str]:
         "directions": directions,
         "siblings": sib_text,
         "siblings_tag": sib_tag,
+        "human_results": human_steps.results_block(ctx.flow),
     }
 
 
@@ -372,6 +374,7 @@ def _run_experts(ctx: Ctx, d: Dict[str, Any], inp: Dict[str, str]) -> None:
             "plan_expert", expert=name, persona=common.persona_text(entries[name]), title=inp["title"],
             body=inp["body"], comments=inp["comments"], comments_tag=inp["comments_tag"],
             principles=inp["principles"], directions=inp["directions"], file_map=inp["file_map"],
+            human_results=inp["human_results"],
             extra=nick_extra if name.lower() == ALWAYS_SEATED else "")
         return _output(_call(ctx, _spec(ctx, "plan_expert", prompt, name)), "%s expert" % name)
 
@@ -411,7 +414,8 @@ def _run_carl(ctx: Ctx, d: Dict[str, Any], inp: Dict[str, str]) -> None:
         prompt = prompts.render(
             "plan_carl", expert=name, persona=common.persona_text(entry), title=inp["title"], body=inp["body"],
             comments=inp["comments"], comments_tag=inp["comments_tag"], principles=inp["principles"],
-            directions=inp["directions"], file_map=inp["file_map"], advice=_advice_text(d))
+            directions=inp["directions"], file_map=inp["file_map"], advice=_advice_text(d),
+            human_results=inp["human_results"])
         d["advice"][name] = _output(_call(ctx, _spec(ctx, "plan_carl", prompt, name)), "%s expert" % name)
     if name not in d["chosen"]:
         d["chosen"].append(name)
@@ -481,7 +485,7 @@ def _first_synthesis(ctx: Ctx, d: Dict[str, Any], inp: Dict[str, str]) -> None:
         "plan_synthesis", title=inp["title"], body=inp["body"], comments=inp["comments"],
         comments_tag=inp["comments_tag"], principles=inp["principles"],
         directions=inp["directions"], file_map=inp["file_map"], advice=_advice_text(d),
-        siblings=inp["siblings"], siblings_tag=inp["siblings_tag"])
+        siblings=inp["siblings"], siblings_tag=inp["siblings_tag"], human_results=inp["human_results"])
     _take(ctx, d, _call(ctx, _spec(ctx, "plan_synthesis", prompt, "synthesis")), "plan synthesis")
 
 
@@ -510,6 +514,21 @@ def _resume(ctx: Ctx, d: Dict[str, Any], template: str, **values: str) -> None:
         # _take saves it. A call that failed leaves them unsent, so a restart sends them again (#1217).
         d["reused_sent"] = list(d.get("reused_sent") or []) + list(d.pop("reused_pending", None) or [])
     _take(ctx, d, result, "plan synthesis")
+
+
+def _is_gate(d: Dict[str, Any], waiting: str, qid: str) -> bool:
+    """
+    True when an answer to this card would grant something, so words typed on it come back as a follow-up card
+    (#1232): the split card, a finding beyond the ticket, and a synthesis question that decides whether the draft
+    plan written beside it is kept. Any other plan question takes the words as they are.
+    """
+    if waiting == "split":
+        return qid == plan_split.SPLIT_ID
+    if waiting != "synthesis":
+        return False
+    syn = d.get("syn") or {}
+    asked = {str(q.get("id")) for q in syn.get("questions") or [] if isinstance(q, dict)}
+    return qid.startswith("beyond-") or (isinstance(syn.get("plan"), dict) and qid in asked)
 
 
 def _keep_draft(ctx: Ctx, d: Dict[str, Any], answers: Dict[str, Answer]) -> bool:
@@ -558,8 +577,9 @@ def _note_answers(d: Dict[str, Any], answers: Dict[str, Answer]) -> None:
             who = consensus.panel_label(a.consensus_experts)
         else:
             who = questions.source_label(a.source)
+        reason = "; ".join(x for x in (a.reason, "agreed plan: %s" % a.plan_instead if a.plan_instead else "") if x)
         d.setdefault("qa", []).append({"id": qid, "question": asked.get(qid, ""), "answer": a.text,
-                                       "by": who, "reason": a.reason, "source": a.source, "option": a.option_id})
+                                       "by": who, "reason": reason, "source": a.source, "option": a.option_id})
 
 
 def _qa_text(d: Dict[str, Any]) -> str:
@@ -593,15 +613,33 @@ def _repeat_key(q: Dict[str, Any]) -> str:
     return "%s\n%s" % (q.get("id"), _norm_text(q.get("question")))
 
 
+def _own_words(a: Dict[str, Any]) -> bool:
+    """True when a recorded answer (a `qa` row) is the person's own words, with no option chosen."""
+    return a.get("source") == "human" and not a.get("option") and bool(_norm_text(a.get("answer")))
+
+
+def _doubts_words(a: Dict[str, Any], q: Dict[str, Any]) -> bool:
+    """
+    True when q quotes the typed answer `a`, words the answered question did not already hold: the synthesis doubts
+    that answer, as its prompt tells it to, and the person must see the doubt.
+    """
+    if not _own_words(a):
+        return False
+    words = re.compile(r"(?<!\w)%s(?!\w)" % re.escape(_norm_text(a.get("answer"))), re.IGNORECASE)
+    text = _norm_text("%s\n%s" % (q.get("question") or "", q.get("context") or ""))
+    return bool(words.search(text)) and not words.search(_norm_text(a.get("question")))
+
+
 def _is_repeat(d: Dict[str, Any], q: Dict[str, Any], answered: Dict[str, Dict[str, Any]]) -> bool:
     """
     True when q is a question already answered: the same id and the same question text, or the same content
     (_fingerprint) as a question whose rebuttal round rewrote it into the card that was answered. Ids are
     free-form model output (a generic "q1", or an id reused after a confirm revision), so an answered id asking
-    something else is a new question and is asked as one (#1217).
+    something else is a new question and is asked as one (#1217). So is a doubt about an answer in the person's own
+    words, even under the old question's text (_doubts_words).
     """
     a = answered.get(str(q.get("id")))
-    if a is None or not _norm_text(a.get("question")):
+    if a is None or not _norm_text(a.get("question")) or _doubts_words(a, q):
         return False
     asked = _norm_text(a.get("question"))
     if asked == _norm_text(q.get("question")):
@@ -615,6 +653,14 @@ def _reused_text(ids: List[str], answered: Dict[str, Dict[str, Any]]) -> str:
     blocks: List[str] = []
     for qid in ids:
         a = answered[qid]
+        if _own_words(a):
+            blocks.append("\n".join([
+                "Question %s (already answered earlier, in the person's own words; follow them, and ask again only to "
+                "doubt them, in a question that quotes them)" % qid,
+                '  The person answered in their own words (this is the decision): "%s"' % a.get("answer", ""),
+                "  Decided by: %s" % a.get("by", ""),
+            ] + (["  Reading: %s" % a["reason"]] if a.get("reason") else [])))
+            continue
         blocks.append("\n".join([
             "Question %s (already answered earlier; do not ask it again)" % qid,
             "  Chosen option: %s" % (a.get("option") or "(not recorded)"),
@@ -2055,6 +2101,8 @@ def run(ctx: Ctx) -> StageResult:
             batch = questions.open_batch(ctx.flow)
             if batch is not None and any(c.get("status") == "open" for c in batch.get("cards") or []):
                 return StageResult("needs_human")
+            if questions.put_back_typed(ctx, "plan", lambda qid: _is_gate(d, str(waiting), qid)):
+                return StageResult("needs_human")
             answers = questions.take_answers(ctx, "plan")
             d["waiting"] = None
             took_answers = True
@@ -2090,7 +2138,11 @@ def run(ctx: Ctx) -> StageResult:
                                              "confirm question is asked again: %s" % (hint, hint))
                     _save(ctx, d)
             elif waiting == "split":
-                plan_split_step.take_answer(ctx, d, answers, lambda dd: _save(ctx, dd))
+                if plan_split_step.take_answer(ctx, d, answers, lambda dd: _save(ctx, dd)):
+                    _note_answers(d, answers)
+                    d["validation_sent"] = False  # the plan is new, and an oversized one is offered a split again
+                    d.pop("confirmed", None)
+                    _resume(ctx, d, "plan_synthesis_answers", answers=questions.answers_for_prompt(answers))
             elif waiting == "split_ready":
                 plan_split_step.take_ready_answers(ctx, d, answers, lambda dd: _save(ctx, dd))
             elif waiting == "inherit_edit":
@@ -2129,7 +2181,7 @@ def run(ctx: Ctx) -> StageResult:
         syn = d["syn"]
         qs = [q for q in syn.get("questions") or [] if isinstance(q, dict)]
         plan_beyond.auto_decide(ctx, d, lambda dd: _save(ctx, dd))  # file or leave without a card (#1066)
-        extra = plan_beyond.pending(d)
+        extra = plan_beyond.pending(d, ctx.issue, tower_live(ctx.repo))
         qs, repeat_step = _drop_answered(ctx, d, qs, extra)
         if repeat_step:
             continue  # the synthesis output changed: read it again
@@ -2141,10 +2193,10 @@ def run(ctx: Ctx) -> StageResult:
             if qs and d["q_rounds"] >= limit:
                 d["stopped_on"] = STOP_ROUNDS
                 _save(ctx, d)
-                raise FlowStop("runner", "the plan synthesis still needs answers after %d question rounds. A plain "
-                               "resume asks its new questions anyway, as one more round; to steer the plan "
-                               "first, say what you want and then resume" % d["q_rounds"],
-                               tried=["answered %d batches of questions" % d["q_rounds"]])
+                raise FlowStop("runner", "the plan synthesis still needs answers after %d question rounds. Still open: "
+                               "%s. A plain resume asks its new questions anyway, as one more round; to steer the plan "
+                               "first, say what you want and then resume" % (d["q_rounds"], work.named_questions(qs)),
+                               tried=["answered %d batches of questions" % d["q_rounds"]], resumable=True)
             if qs:
                 qs = _deliberate(ctx, d, qs, inp)
                 d["q_rounds"] += 1

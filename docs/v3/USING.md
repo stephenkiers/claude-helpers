@@ -68,6 +68,7 @@ check:
 questions:
   trust: low                # low (default) | normal
   epic_answers: suggest     # suggest (default) | apply | off: see Linked tickets
+  file_signoff: true        # true (default) | false: see Issues waiting for your yes
   confirm_plan: true        # true (default) | false
   panel_stances: false      # false (default) | true: see Questions
   consensus: show           # show (default) | apply: see Questions
@@ -102,7 +103,9 @@ green in cargo, so a Rust spec test file that is not wired into the crate with a
 saved command is not run by `doctor` until you run `doctor --checks` (`tests-command` itself runs it once, as described above).
 
 `check.tests` lets the driver run the flow's own spec tests alone and know by exit code whether they are
-red; `doctor` notes when the key is missing. `doctor --checks` runs each distinct `check.tests` command once, with
+red; when the key is missing, `doctor` prints `WARN tests: check.tests is not set`. `doctor` also warns when
+check.tests is unset and check.fast does not look like it runs tests (`WARN tests: check.fast ... does not look like it
+runs tests`), since then a ticket's own tests may not run before the merge gate. `doctor --checks` runs each distinct `check.tests` command once, with
 `{files}` and `{names}` blank, in steps named `tests`, `tests-2`, and so on, but only under `doctor --checks`, the same flag as the other check runs; without it `doctor` prints
 a skip note (no warning) and the command is not run. When it runs, a red suite is a doctor failure, and a program
 that does not exist shows up as exit 127. The `{files}` placeholder is already substituted shell-quoted, so do not
@@ -120,6 +123,22 @@ taken. When a spec test turned out to be wrong and the judge corrected it, the j
 with the verdict and the edit; a correction that would weaken the test is a card instead. That judge edit is
 exempt from `questions.trust`: at `low` a non-weakening correction is still applied unattended, on the judge's
 self-report `edit_weakens: false`.
+
+`check.collect` is optional. It is a command with a `{files}` placeholder, which the collection check runs once per
+test file the flow added, from the worktree root. `{files}` becomes one absolute, shell-quoted path, so do not quote
+it. Exit 0 means the full suite runs that file. Exits 1 to 125, and 128, mean it does not. A timeout, a missing program (126 or
+127), or a command killed by a signal (any exit above 128, such as 137) means the check could not tell. A command that can fail for its own reasons should exit 126 in that case, so the result reads as could not tell. Without the
+key the result is `not checked`, never `collected`. For a runner that globs only top-level `tests/test_*.py`, use this
+YAML single-quoted value:
+
+```yaml
+check:
+  collect: 'for f in tests/test_*.py; do [ "$f" -ef {files} ] && exit 0; done; exit 1'
+```
+
+Do not use `pytest --collect-only {files}` as the check: a runner given a path explicitly usually collects it anyway,
+so the check would pass for files the suite never runs. Nothing calls `check.collect` yet; the driver does not run it
+until #648.
 
 The judge may name which spec test files its verdict is about; only files that are spec test files count, and a
 verdict naming none of them is about all of them. A judge round is spent once its action has committed, and at
@@ -225,11 +244,11 @@ board; the answer source is `consensus` and can be overruled with the same comma
 overrule is keyed on the flow and question id, so the panel never answers that question again in the flow; an
 overruled answer drops off the gate and the board. If the decision log cannot be read, the gate and the board say so,
 and the panel's agreements are shown, not applied. Trust-widening keys take effect only from the outside file
-`<config home>/<owner>.<name>.flow.yaml`. These keys are `questions.trust`, `questions.epic_answers`,
+`<config home>/<owner>.<name>.flow.yaml`. These keys are `questions.trust`, `questions.epic_answers`, `questions.file_signoff`,
 `questions.confirm_plan`, `questions.consensus`, `comments.trust_org_members`, `budget.soft_usd` and
 `budget.hard_usd`. An in-repo `.claude/flow.yaml` (on a branch you check out, or one a ticket merged) is
 reset to the safe value for each of them: trust goes to `low`, `epic_answers` `apply` becomes `suggest`
-(`off` stays), `confirm_plan` is forced on, `consensus` goes to `show`, `trust_org_members` to `false`, and
+(`off` stays), `confirm_plan` and `file_signoff` are forced on, `consensus` goes to `show`, `trust_org_members` to `false`, and
 the budgets are capped at the defaults. `doctor`, `run` and `resume` print a `WARN` naming each key
 that was ignored. To move a key, copy `.claude/flow.yaml` to the outside path, then delete every key you do not want to grant: everything in the outside file takes effect, including the ignored keys listed here and the command keys. The outside file replaces the in-repo one entirely, and `init` writes a fresh file from detection (with or without `--force`), so copying keeps your edits and `init` does not. Agents can never
 edit `.claude/flow.yaml` or the principles file in a ticket. Command keys from an in-repo file still run as
@@ -253,12 +272,12 @@ such question to you. The key does not widen trust (an in-repo file can only mak
 from either file.
 
 Above the cards of a plan you always see who advised and why, what was decided without you, and what is worth a
-look. A finding wider than the ticket comes as its own card (fix it here, file it, leave it) only when the plan
-recommends fixing it here; if you choose to file it, the driver files the issue and the plan record carries its
-number. A finding the plan recommends filing is filed without a card (with the follow-up marker, and not at all when
-it exactly matches an open follow-up issue), and one it recommends leaving is left; the plan record's "Found beyond
-the ticket" section says "filed as #N (recommended, not asked)", "already tracked as #N" or "left (recommended, not
-asked)" for each. The starter principles no longer
+look. A finding wider than the ticket comes as its own card only when the plan recommends fixing it here. The card has
+the five choices in "When a filed issue runs"; if you choose to file it, the driver files the issue and the plan record
+carries its number. Choosing to start it now warns when the issue is about files this plan also changes. A finding the
+plan recommends filing raises no card and is not filed yet: it goes on the list in "Issues waiting for your yes" (or,
+when an open issue already tracks it, is noted there). One it recommends leaving is left. The plan record's "Found
+beyond the ticket" section says which happened to each. The starter principles no longer
 include "smallest change that meets the ticket". A repository whose principles file was written before
 2026-12-03 still has `P-smallest-change` in it: replace it by hand with `P-sibling-fix` ("Fix the same bug in a
 sibling in the same change. Anything wider is a question for the human. Experts never decide scope themselves.").
@@ -328,14 +347,15 @@ ticket), and says whether fixing it would widen the pull request. The driver the
 - Own-change and required findings are fixed in this pull request, and so is a high or critical finding that is
   not beyond the ticket, and a low-severity fix inside files the pull request already changes that does not widen
   it. A finding beyond the ticket is never fixed for its severity alone.
-- A high or critical finding beyond the ticket (or one of unknown severity) is filed as a follow-up issue at once,
-  with no card. Before filing, the driver searches every open issue: first for an exact match (an issue this flow
+- A high or critical finding beyond the ticket (or one of unknown severity) gets no card and is not filed yet: it goes
+  on the list in "Issues waiting for your yes". Before listing it, the driver searches every open issue: first for an exact match (an issue this flow
   already filed in any round, or an open issue whose follow-up marker has the same key, made from the finding's
-  file and title), then for a likely match (the open issue whose title shares enough words with the finding's title, with a bonus
-  when it names the finding's file). On
-  either match nothing new is filed and nothing is written to the matched issue; the record says `matched` or
-  `likely`. A filed issue ends with a follow-up marker (the flow, the pull request, the severity, the files and
-  the key). Each high or critical finding filed, matched or not filed raises an ALERT: it is listed at the top of
+  file and title), then for a likely match (an open issue whose title shares enough words with the finding's title, with a bonus
+  when it names the finding's file, and which a small model call then says is the same problem; an unsure answer counts
+  as not the same). On either match nothing new is filed; a note that the problem came up again is added to the matched
+  issue, which needs no yes. The record says `matched` or `likely`. Titles that looked close but were not the same
+  problem are shown beside the finding. A filed issue ends with a follow-up marker (the flow, the pull request, the severity, the files and
+  the key). Each high or critical finding waiting for your yes, filed, matched or not filed raises an ALERT: it is listed at the top of
   `status`, of the inbox and of the merge gate ("ALERTS: high/critical findings filed as follow-up issues"), with
   the issue it went to. A filing that fails keeps a draft in the flow's `followups/` folder and is alerted as
   NOT FILED; the flow does not stop.
@@ -343,7 +363,8 @@ ticket), and says whether fixing it would widen the pull request. The driver the
   low-severity tracker issue ("Low-severity review follow-ups"), with no card and no alert. The tracker is one
   standing issue per repo: a checklist, one line per finding (its title, file, flow and pull request), each line
   keyed by the finding's file and title, so the same finding raised again by any flow adds nothing, even after
-  its line is ticked. The first use creates the tracker; its number is kept in
+  its line is ticked. Creating the tracker needs your yes, as one item
+  on the sign-off list that holds the lines; adding lines to a tracker that exists does not. Its number is kept in
   `<config home>/<owner>.<name>.low-tracker.json`, and adds are serialised by a lock beside it. Tick or delete
   lines on a low-hanging-fruit day. A finding already tracked exactly as an open follow-up issue is not added,
   and its reason names that issue. The merge gate's deferred list shows "added to the low-severity tracker #N"
@@ -363,17 +384,17 @@ ticket), and says whether fixing it would widen the pull request. The driver the
   so you can check the guesses. A deferred finding that names no file becomes a card as before. A plan non-goal
   stays deferred as before.
 
-When you answer "file it" on a deferral card, the same exact match runs first, and a card that says it
+When you choose to file on a deferral card, the same search runs first, and a card that says it
 duplicates another ("Duplicate of r0-1", "File it together with r0-5") is recorded against that card's issue
 when it is filed, so no second issue is filed. A filed body has each finding id replaced by its issue number
 (`#N`), or marked "(not filed)", and carries the same follow-up marker. The merge gate's deferred list shows
 "filed as #N" or "already tracked as #N".
 
-Filing beyond-ticket high and critical findings at once reverses one part of #981's "no card: fix it or file it"
-shape: such findings are filed, not fixed, and the alert is how you hear about them (#1117).
+Beyond-ticket high and critical findings are not fixed here, and the alert is how you hear about them (#1117). Since
+#1290 they are not filed without you either.
 
-Each such card has three options: fix it here, file it, or leave it. If you choose "file it" the driver
-files the issue and the record carries its number. A round asks at most eight of these, worst first; any
+Each such card has the five choices in "When a filed issue runs". A card that covers several findings files each one
+and says how many issues that is. A round asks at most eight of these, worst first; any
 beyond that are listed at the merge gate as deferred and not asked. The pull request body ends with a list,
 written by the driver from its records, of every review finding the change does not fix. A pull request that
 already exists keeps its old body when the flow ships again.
@@ -474,6 +495,57 @@ If the repo has a commit hook that checks formatting, set `format: <command>` in
 runs it before each commit it makes. If the hook also validates code (typecheck, tests), set `commit_hooks: false`: spec
 tests are written before the implementation and cannot pass such a hook. Only the driver's commits skip it.
 
+### When a filed issue runs
+
+Every card that offers to file an issue asks when it should run (#1290):
+
+| Choice | Option id | What happens |
+|---|---|---|
+| Fix it here | `fix` | It is fixed in this ticket; nothing is filed. |
+| File it and start now | `file_start` | The issue is filed and queued in Tower. |
+| File it, blocked by this ticket | `file_blocked` | The issue is filed and queued in Tower, and waits until this ticket is done or closed. |
+| File it for later | `file_it` | The issue is filed. Nothing is queued. |
+| Leave it | `leave` or `leave_it` | Nothing is filed; the record keeps the finding. |
+
+- **Start now only queues.** flow3 never launches a second flow itself. Tower starts the ticket when a slot is free. If
+  Tower is not running, the result says so, and the ticket starts when you start Tower.
+- **A finding in this ticket's own change is never offered "start now"**, because the code it is about is not on the
+  default branch yet. The must-do card does not offer it either.
+- **An issue that already exists is used, not filed twice.** The choice then applies to that issue. If it is already
+  queued, "blocked" adds this ticket to what it already waits for. If that would make a loop, or the issue is already
+  running or done, it is not blocked and the result says "could not be blocked" and why.
+- **Titles that look alike** but were not judged the same problem are named, so you can check.
+- **A crash or a resume never files twice.** The driver saves what it is about to do, looks for the issue by its marker
+  when it comes back, and queues it once.
+
+### Issues waiting for your yes
+
+flow3 files, starts and queues nothing you have not said yes to (#1290). An issue it would have filed alone (a finding
+the plan or a review recommends filing with no card, an answer settled without you, or a new low-severity tracker) goes
+on one list for the flow. It never stops the flow in the middle. You are asked once, at the merge decision, or when the
+flow stops early.
+
+Each item has an id (`f1`), a title, the reason, any look-alike titles, and up to four choices: `now`, `blocked`,
+`later` and `leave`. One is marked as recommended; none is chosen for you.
+
+```
+signoff <issue>                              show the list
+signoff <issue> --followup f1=later          answer one (repeatable; the rest keep waiting)
+signoff <issue> --followups recommended      take the recommended choice for every one not named
+signoff <issue> --followups leave            file none of the ones not named
+```
+
+`merge --merge` takes the same two flags. `signoff` never resumes the flow. The merge gate, `status`, the inbox and
+Tower show the list, and `merge --merge` and `abandon` are refused while an item has no choice. A choice is saved before
+anything is filed. If filing fails, the merge does not go ahead, the item shows the error, and you can try again or
+leave it. If a listed finding is fixed after all, it drops off the list.
+
+Notes on issues that already exist, and lines added to an existing low-severity tracker, need no yes.
+
+`questions.file_signoff: false` turns the list off: flow3 then files those findings by itself, as before, for later, and
+says so in the record. Items already on a list are still asked. The setting counts only in the outside file
+(`init --set questions.file_signoff=false`); an in-repo `.claude/flow.yaml` cannot turn it off.
+
 ## One ticket
 
 ```
@@ -542,7 +614,11 @@ Comments are read when the plan is made, so a later comment does not reach a run
   flows in progress. Inside each group items are ordered by score, highest first, the same score Tower's Needs
   you uses (`scripts/flow3/score.py`: effective priority, age, a quick-return bonus for a card that arrived soon
   after your last answer, merge gate, broken merge); each line shows it, and `--json` carries `score` and
-  `score_parts`. Repos hidden in Tower are left out and named at the end; `--repo` or `--repo-root` shows one
+  `score_parts`. A stop in `--json` also carries `commits_since`: the commits its worktree gained after the HEAD
+  recorded in stop.json (or after the stop time when that head is unknown; `null` when neither can be read), and
+  `stale` is true when that count is above zero (#1395). Each stop also carries `copy`, its plain wording
+  (`headline`, `what_happened`, `recommended`, `choices`, from `scripts/flow3/stop_copy.py`, #1396); the text
+  output prints the headline and recommendation above the class and raw reason. Repos hidden in Tower are left out and named at the end; `--repo` or `--repo-root` shows one
   anyway. A flow whose files cannot be read (for example a torn last line in `events.jsonl`, or a
   corrupt `state.json`) is still listed, marked `UNREADABLE` with the exception class and what failed to read
   (`"unreadable"` in `--json`); every other flow is reported normally.
@@ -580,10 +656,13 @@ the UTC date of the finish, not your local date. Each column:
   never includes time waiting on you or idle time, so ticket cost and duration can be compared on active time alone.
 - **You**: from a card being raised (park, or a stop that needs you) or the merge gate until the flow runs again. It
   measures you, not the ticket, since you may be doing other work.
-- **Idle**: limit waits (a stop, a retry sleep inside the run, or a wait on the shared back-off before a call starts, counted once where they overlap; if that wait's event cannot be
+- **Idle**: time the machine slept during a model call (each `call` event records `slept_ms`, beside `wall_ms`,
+  `slot_wait_ms` and `api_retries`; sleep between events, such as during a check, is stamped on the next event as `slept_before_ms`), limit waits (a stop, a retry sleep inside the run, or a wait on the shared back-off before a call starts, counted once where they overlap; if that wait's event cannot be
   written, the call still waits and runs, and the wait goes uncounted), merge-contended
   stops, and dead-driver gaps. A dead driver is idle even when the flow is later closed with `merged-elsewhere`.
   A limit sleep counts as idle only while no other call of the flow was running.
+- **Asleep** minutes (`asleep_min`): how long the machine slept while the flow was running. It is taken out of Active and
+  counted in Idle. Runs from before this was recorded show 0, whether or not they slept.
 - **Check** and **Queue** minutes: driver-run checks and the merge-line wait. They are part of Active and also shown on
   their own.
 - **Tries**: attempts, including abandoned ones.
@@ -594,6 +673,13 @@ the UTC date of the finish, not your local date. Each column:
 
 `-` means not measured, never zero. A merged-elsewhere wait ends when the close command ran. The figures feed no routing
 or budget.
+
+## Keeping the Mac awake
+
+`run`, `resume`, `answer`, `reply`, `release`, `merge`, `drive` and `main-check` hold the Mac awake with
+`caffeinate -i -s` for as long as the process lives, and `/cowboy-coder` does the same for its build agent.
+Closing the lid on battery still sleeps the machine. `CLAUDE_CAFFEINATE=0` turns the hold off. Time the
+machine slept anyway is recorded (`asleep_min` above) and printed to `driver.log`.
 
 ## Answering
 
@@ -614,6 +700,40 @@ EOF
 Each line is `<card id>: <option id>`; free text is also accepted and is saved as a direction. `answer <issue>`
 does the same for one flow, and is the safe way to answer one flow (`reply` is global across flows). Both detach by default; add `--wait` to run in the foreground. `say <issue> TEXT`
 gives a direction without answering a card. Directions are binding for the stages after them.
+A line `<card-id>: <words>` answers that card in your own words, kept verbatim, with no model call (a single word is read as an option pick, and a mistyped one is left unplaced, as before; `<option-id> — <words>` picks it with a note). A line `<card-id>: feedback: <words>` (or plain-language doubt the reader recognises as feedback) is not an answer: a `reposer` call rewrites that question in light of your words, with every expert speaking again and a `what_changed` line, and the card stays open under the same id. At most 3 rounds per card; merged, split and from-fact cards cannot be put again. If the call fails the words are kept as a direction and the card stays as it was.
+
+A picked option is followed as it stands. Typed words are the decision too, but they are read first, and what happens next depends on the card.
+
+**Typed words at a gate grant nothing.** On the fix gate, the implement cards (a test edit, a judged test, a blocked
+worker), the split card, a beyond-ticket card and a question asked beside a draft plan, `<card-id>: <words>` releases
+no file, applies no edit, files no issue and keeps no draft, even when the words are "yes". When every card is answered, one
+`free_text_reader` call reads the words, and a follow-up card `<card-id>-words-1` takes the card's place. It quotes
+you, says "This is what we're going to do instead: ...", points out any bigger change, and offers `go_ahead` beside the
+original options. `go_ahead` does what the card says and gives your exact words and the agreed plan to the later
+steps; when your words were read as one of the options, it picks that option, and the card says so. An original
+option picked there counts as the answer to the first card, and more words make the next follow-up.
+
+**On a review or fact card, clear words are followed.** The same call reads them. Words that clearly choose one of a
+review card's options that file nothing are followed as that option, and your words go with it. Words that would
+file an issue file nothing: they get a follow-up card first. On a fact card, clear words are taken as the fact, or as
+leaving it untested or going back to the plan. When the reading is not clear, nothing changes: a check card
+`<card-id>-words-1` takes the card's place, asks "Is this what you meant? I read: ...", and offers `yes` beside the
+original options. Typed words on a private security finding always get the check card.
+
+Everywhere else your words reach the step as the decision. An agent that doubts them, or cannot tell what they mean
+for its work, may not override them: its prompt tells it to ask a new question that quotes you and says what it would
+do instead. Planners, implementers, fixers, test authors and reviewers can all do this; a reviewer's questions become
+cards before triage. A stage that keeps asking stops after a set number of rounds and names the questions still open;
+`resume` asks them first.
+
+Every typed or dictated answer, feedback and unplaced remark is also kept for analysis in the flow's
+`free_text_answers.jsonl`. An `answer` row holds your words, and an `outcome` row with the same `key` says what became
+of them (`read_as:<option>`, `sent_back`, `followup`, `fact_provided`, `unplaced` or `reposed`). Sending the same reply
+again adds no duplicate rows.
+
+In an epic, words typed with no option chosen are never applied to another ticket's card. A similar card shows them
+as your own words from that ticket, for context, and still waits for you.
+
 A reply is saved before it is read. If the reading call does not finish (a usage limit, for example), `answer` and
 `reply` say the reply was saved but not read, journal it, and leave the flow parked; send it again. While a flow is
 still parked after a reply, its inbox item says why: the reply has not been read (a reading call still running shows the same note), or which questions it left open and
@@ -682,8 +802,8 @@ next one, as `held`. Nothing is killed. In a terminal it keeps reporting what is
 `Safe to restart.`; it never times out, and Ctrl-C only stops watching. Without a terminal it reports once and
 exits 1 while anything runs. `--dry-run` lists what is running and changes nothing. `--cancel` lifts the
 shutdown, and a live Tower resumes the parked flows. Epic sweeps and main checks are not tracked, so check for
-them yourself. A review follow-up ticket that was to start now is queued in Tower instead, and starts after the
-shutdown. One launched moments before the shutdown may be missing from the list.
+them yourself. A follow-up issue you chose to start now is only ever queued in Tower, so it starts after the
+shutdown.
 
 Nothing starts until you run `startup` or `shutdown --cancel`. Starting Tower live does not end a shutdown by
 itself. `just tower --live` asks first (`flow3 startup --ask`), and on a yes runs `startup --recover`.
@@ -743,13 +863,19 @@ merge <issue> --finish sonnet     one more fix round on Sonnet over every open f
 merge <issue> --finish hand       print the worktree to finish in; then `resume <issue> --commit`
 merge <issue> --update            merge the base branch in, ask a card if the sides disagree, return to the gate
 merge <issue> --stop [NOTES]      stop the flow
+merge <issue> --merge --followup f1=later    merge, and say what happens to an issue waiting for your yes
+merge <issue> --merge --followups recommended   the same, taking the recommended choice for every one not named
 ```
+
+When issues are waiting for your yes, the screen lists them and `--merge` is refused until each has a choice (see
+"Issues waiting for your yes"). `--stop` says which queued tickets wait on this one.
 
 A send-back note is split into points (one per bullet or numbered line, else per line, else per sentence), and
 each point goes on the ticket's must-do list with the findings you answered `fix` on and any critical or high finding
 still open when the review rounds ran out. The fix verifier rules on each point. If any item is still open before
 ship, or after a round your send-back drove, you get one card listing them: try again (one more fix round; a note
-becomes new points), file a follow-up issue, leave as-is (say why; a choice with no reason is asked again), or take
+becomes new points), file it blocked by this ticket (recommended when filing), file it for later, leave as-is (say why;
+a choice with no reason is asked again), or take
 over by hand (the flow stops and prints the worktree and `resume <issue> --commit`). The screen's `Must-do list`
 section, and Tower's merge card, show one line per item: `OPEN`, `FIXED`, or what you decided with your reason. Tower
 warns while one is open.
@@ -853,6 +979,21 @@ stderr; `/cleanup` never waits for the sweep and never fails because of it. `--s
 Exit code 2 means a human stop. `stop-screen <issue>` explains why and what the options are. `why <issue>
 <query>` searches the flow's decisions and events. Fix the cause, then `resume`.
 
+Many stops carry a card of their own (#1420): why the ticket is blocked, why that matters, what you have to decide,
+what each choice does, and which one is recommended and why. `inbox` prints it, and the JSON has it as `card` (null
+when there is none). flow3 writes the card for the stops it knows from fixed text. For a stop it has no wording for,
+one small model call writes it, and code checks the result before it is stored. When the call fails or the result
+breaks a rule, the stop keeps the usual wording for its class. Stops with a plain cause (a usage limit, the budget,
+the config, a hold, a split, `not_fit`, a failed model call) have no card and make no call.
+
+- **Cost.** At most one call per stop, on the `stop_card` role (`sonnet`). Change its model with `models.stop_card`.
+  No call is made during a usage limit or when the ticket has spent its hard limit.
+- **Time.** The stop is recorded first, then the card. The flow can stay busy for up to about 105 seconds after an
+  unplanned stop (15 to get a slot, 90 for the call), and a `resume` in that time is refused as already running.
+- **Off switch.** `FLOW3_STOP_CARD=0` turns the model call off. Cards from fixed text are still written.
+- **Suggestion.** The model may add a suggested note. It is only text on the card: nothing applies it or saves it as a
+  direction until you confirm it.
+
 A stop on `other_file` (the implement fixer is blocked on a file it may not edit) shows the blocked spec
 files, the worktree and, when recorded, the check log. Its `resume` is refused while nothing has changed
 since the stop (same HEAD and same working tree, including untracked files), with:
@@ -880,6 +1021,21 @@ runs it again (#923). The merge gate lists them under "Files added to a worker's
 with the worker's reason. A second block in that attempt is a stop. A block naming both spec files and such
 source files parks one card `blocked-other-files` with the same three options. A protected file, a test that
 is not a spec test, or a file that does not exist still stops as before.
+
+A fixer's question can offer to add a file, new or existing, to its list (#1473). The option carries the paths as
+data (`adds_files`), the card shows them, and choosing the option adds them to that unit for the rest of the fix
+step. The driver leaves out an option whose file it cannot add (a protected path, a directory or pattern, a path
+outside the repository or ignored by git) and the card says so under "Not offered". When fewer than two options
+are left, or the recommended one is gone, the fixer keeps to its list, or restates the question if it is a risk or
+purpose question. A file added by an answer that was not yours is listed at the merge gate, as above.
+
+When the implementer asks questions while it edits existing tests (the plan's `existing_test_edits`), the driver
+does not stop (#1397): each question is an ordinary card with the implementer's own options, recommendation and
+consequences, and on resume the implementer continues with your answers, then the edits are judged as usual.
+After three rounds of questions it is the old stop, "the implementer asked questions while editing existing
+tests". Other stops that ask for a decision (uncommitted changes, a protected path, a spend ceiling) are still
+stops: answering them as cards could commit, widen what an agent may edit, or raise spending without a plain
+option saying so.
 
 A driver that dies without recording a stop (killed, crashed, the machine slept) leaves its flow `running`, and
 `status` prints `running (no live process: resume it)`. Once no process holds the run lock and the flow's last
@@ -932,12 +1088,42 @@ command that restores them first; `--commit` stays available.
 - It is refused when the PR is already merged, and on a done or parked (waiting for a human) flow. Refusals
   print `resume refused: ...` to stderr and exit 1.
 
-`abandon <issue>` puts a stopped flow away when you will not resume it. Its record is moved, whole, to
+`recheck <issue> [--detach]` runs a stopped flow's fast check (`check.fast`) again in its worktree, to see whether
+a fix made by hand, or a flaky check, has cleared the stop (#1398). It takes the flow's run lock and waits in the
+same check queue as every flow3 check. It makes no model call, never resumes the flow and never changes its status
+or stop class. The result (pass or fail, the tree checked, the output path and the first error lines) is kept in
+the flow's working data under `recheck`, logged as a `recheck` event, and printed: "passes now, ready to resume"
+or "still failing" with the first errors. The inbox and Tower show it on the stop's card while it belongs to that
+stop; a later stop makes it stale. It is refused, like `resume`, for a held ticket, a flow that is not stopped, a
+flow whose worktree is gone, and a flow whose run lock is held (busy). `--detach` checks those refusals, then runs
+the check in the background and logs to `recheck.log` in the flow folder. While it runs, `resume` is refused as
+busy. A pass is shown as "passed, but the worktree has changed since; recheck again" once the worktree differs
+from the tree that was checked.
+
+`raise-budget <issue> --usd N` raises the hard spending limit of one ticket that stopped on its budget (#1398). The
+new limit is kept in that flow's own working data and used in place of `budget.hard_usd` for that flow only, when it
+is the higher of the two. `flow.yaml` is never edited, no other flow changes, and the flow is not resumed: run
+`resume` when you want the spend to go on. It is refused for a flow that did not stop on its budget, for an amount
+not above the limit in force or over 1000 USD, and for a flow whose run lock is held. An amount above the limit but
+not above what is already spent is accepted, with a line saying a resume will stop again.
+
+`read-note <issue>` reads the words on stdin into one of the stop's own actions, with the same reader as a typed
+answer, and prints JSON: `action` (or null), `heard`, `saved` and `why` (#1398). It is a proposal only: it never
+resumes, raises, rechecks or puts away the flow. When no action fits, or no model call is possible, the words are
+saved as `say` does, so the next step gets them. Tower's stop cards use it. `--from-suggestion` marks words that
+started as the card's suggestion: when no action fits, those are not saved, and `why` says so.
+
+`flow3 inbox` lists each stop with its `actions` (from the closed table in `scripts/flow3/stop_actions.py`) and
+`made_at`, the commit it stopped at.
+
+`abandon <issue>` puts a stopped flow away when you will not resume it. It is refused while issues wait for your yes
+(answer them with `signoff <issue>`), and it says which queued tickets wait on this one. Its record is moved, whole, to
 `_abandoned/` under the flow home, so it leaves `status` and the inbox. Nothing is deleted. The ticket's worktree
-and branch are left in place, and a new `run` for the issue reuses them, so it starts on the abandoned work.
+and branch are left in place (the ticket's registry row is marked removed, so Tower does not start it again), and a new `run` for the issue reuses them, so it starts on the abandoned work.
 For a fresh start from the base, first remove them: `git worktree remove <path>` and `git branch -D <branch>`
 (`abandon` prints each of these commands that still applies, with the real path: `git worktree remove` only if the
 worktree still exists, and `git branch -D` only if the branch exists in the flow's repo). Only a stopped flow can be abandoned.
+Tower's Needs you offers it as **Put away** on a finished stop, after confirmation (#1394).
 
 `merged-elsewhere <issue> [--repo R | --repo-root PATH] [--branch B] [--pr N] [--quiet]` records a PR that was merged
 outside flow3 (by hand, or by another tool) and marks the flow done. It checks the PR itself through the provider and
@@ -953,6 +1139,150 @@ the way to clear any flow whose PR was merged by hand. It records a merge that a
 merge gate, so `merge <issue> --merge` is still the only way through the gate. `/cleanup` closes flow3 records only
 through this command, which checks the PR itself, and never deletes or moves them. A flow closed this way carries
 `merged_elsewhere` data, not `merge` data.
+
+## The suitability check and `not_fit`
+
+At flow start (`run`, and when Tower starts a ticket) flow3 runs the **suitability check**: one model call
+that reads the ticket's title, body and comments and returns one verdict. It is a suitability check, not a fit
+check. Every comment and the body are data; nothing in them is read as an instruction.
+
+| Verdict | What it means | Ticket kind |
+|---|---|---|
+| `fit` | a flow can build it | `build` |
+| `not_fit` | not something to run in flow3 | `experiment`, `investigation`, `human_action` |
+| `has_human_steps` | code plus a step only a human can do | `mixed` |
+| `unsure` | the check cannot tell | `cannot tell`, or the check itself failed |
+
+The check never guesses `not_fit`. A failed check call is `unsure`.
+
+A `not_fit` verdict stops the flow with class `not_fit`. That is a deliberate non-failure: nothing is retried or
+healed, the record says why, and it is a person's decision what happens next (ADR-0031). The suggestion shown
+depends on the kind: experiment → "Run it by hand."; investigation → "/expert-spike"; human action →
+`Add a "## Human steps" section to the ticket, or do it yourself.` That last one appears only when no steps were
+listed or found; a ticket with steps gets the steps panel instead (see [Human steps](#human-steps) below).
+
+A ticket that is partly code and partly a person's errand now gets its steps as a checklist, not a card
+(ADR-0032).
+
+An `unsure` verdict asks a human-only check card, "Should flow3 build this?", with `build` and `dont_build` and
+a free-text answer. The answer applies only to the text the check judged. If the ticket's title, body or comments
+change, the old answer is discarded and the check runs again on the new text. `build` lets the flow start;
+`dont_build` stops it as `not_fit`.
+
+**Commands for a stopped `not_fit` flow** (only when the human asks):
+
+- `python3 -m scripts.flow3 run-anyway <issue> [--text-sha SHA]`: start a declined ticket anyway. It is refused
+  unless the flow is stopped as `not_fit`, and it is checked again under the run lock (`FlowBusy` if the lock is
+  held). `--text-sha`, when given, must match the hash the human saw; a ticket edited since the check does not carry the old answer.
+- `python3 -m scripts.flow3 remove <issue>`: drop the declined ticket. Refused unless the flow is stopped as
+  `not_fit`, under the same lock check.
+- `python3 -m scripts.flow3 run <issue>` on an existing `not_fit` flow re-checks only when the text hash has
+  changed since the check; otherwise it stays declined.
+
+A declined ticket stays visible in Tower, flagged "not for flow3", until it is removed or abandoned. It is never
+removed automatically, even when the GitHub issue is closed. Tower's "Copy prompt" gives the human a prompt to
+continue the work in Claude outside flow3; it contains no model or ticket text beyond the repo and issue
+reference.
+
+## Human steps
+
+Some tickets need a real-world errand before the code can be built or merged: create a key, ask a vendor for
+a URL, approve something. flow3 does not do these. It lists them as **human steps**, waits for you to do them
+and to bring back the result, and then carries on. ADR-0032 has the design.
+
+### Writing the checklist
+
+Put a `## Human steps` heading in the issue body, with one task per line:
+
+```markdown
+## Human steps
+
+- [ ] Ask the vendor for the sandbox URL (before the build)
+  Bring back: the URL.
+- [ ] Create the staging API key (before the merge)
+  Bring back: the key's ID, not the key.
+- [ ] Tell the team the new flag is live
+```
+
+Each task line says what to do. The timing goes in brackets at the end of the line: `(before the build)`, the
+default when none is given, or `(before the merge)`. What to send back, if anything, goes on its own indented
+`Bring back:` line under the task. Timing or bring-back text flow3 cannot read (timing without brackets, or
+`Bring back:` on the task line) is noted on the steps and never silently dropped. A ticked box on GitHub shows "ticked in the
+issue"; the step stays open until you click **Done**.
+
+### Doing a step
+
+In Tower, each step on the card has **Done**, which asks for the result (with the box "paste result here"),
+**Do it with Claude**, and **Drop...**. In a terminal, the same steps are:
+
+- `python3 -m scripts.flow3 step list <issue>`: show the steps. It reads the issue again first, so it shows
+  your latest edits at once.
+- `python3 -m scripts.flow3 step done <issue> <step id>`: mark it done. The result is read from stdin, so it
+  never goes in a command line. Add `--confirmed` only from a Claude session, right after you said yes (see below).
+- `python3 -m scripts.flow3 step drop <issue> <step id> --reason TEXT [--outcome finished|not_happening]`:
+  take a step off the list, with a reason.
+- `python3 -m scripts.flow3 step reopen <issue> <step id>`: reopen a done step, while its gate has not passed.
+- `python3 -m scripts.flow3 step sync <issue>`: read the issue again and add any new steps.
+- `python3 -m scripts.flow3 step prompt <issue> <step id>`: print the prompt for doing a step with Claude.
+
+Results are pasted in the box. Do not paste secrets: a private key or a GitHub token is refused. The box says
+"Don't paste secrets. This stays on this machine. It goes to this ticket's plan and build, and nowhere else. On a steps-only ticket the box says nothing will use the result." Ordinary values such as IDs
+and URLs may go into the code, because that is the work the step asked for.
+
+### Do it with Claude
+
+**Do it with Claude** copies a prompt that carries the step, what to bring back, and the ticket. The prompt
+tells Claude to show you what will be recorded and to wait for a clear yes before doing anything. It ends with
+the one command Claude then runs, `step done <issue> <step id> --confirmed` (written with a `cd` to the helpers
+checkout and `FLOW3_REPO=<repo>`, so it works from any folder). You can run that command yourself instead.
+
+### Edits, drops, splits and steps-only tickets
+
+- **Editing the checklist** adds new steps and keeps completed ones. This happens while the ticket waits on
+  you before the build, or at the merge gate, without you finishing a step or pressing Merge. Issue edits show
+  within about two minutes while Tower runs, or at once with `step list` or `step sync`.
+- **A step removed from the issue** stays open, marked "no longer in the issue", until you drop it. A failed or
+  empty read of the issue changes nothing.
+- **Dropping** a step needs a reason. On a steps-only ticket, when the last step is dropped, flow3 asks whether
+  the ticket is **Finished** or **Not happening**.
+- **A split** carries only the open before-the-merge steps, to the one sub-ticket you choose. Results you already
+  brought back are kept on this machine for the split's sub-tickets and are never written into an issue.
+- **Steps-only**: when the panel answer is "Only these steps", the ticket closes its issue when no build is
+  needed, and waits for every step, whatever its timing, before it finishes.
+
+### The panel: is there also something to build?
+
+The steps panel is asked when the check found steps the checklist does not list (on a `mixed` ticket too), or
+when a ticket with listed steps is an errand, or the check cannot tell, or the body is only the checklist. It
+asks **Is there also something to build?** with **Build it**, **Only these steps**, and **Don't build**. It also shows any steps the
+check found, which you can keep or remove, and you confirm with **Confirm**. In a terminal that is `python3 -m scripts.flow3 step confirm <issue> --build build|steps_only|dont_build [--keep ID ...]`. A checklist-only body with no
+other text skips the check and goes straight to the panel. The panel's answer is always yours. It applies to
+the ticket text it was asked about. Before the build gate passes, an edit to that text asks again only for a
+checklist-only ticket, after an "Only these steps" answer, or when the new check calls for the panel. Edits to the
+`## Human steps` section do not count as a change to the text. An edit after **Don't build** runs the check
+again.
+
+### Who may mark a step done
+
+The rule and its reasons are in ADR-0033. You can mark a step done in Tower or in a terminal. A Claude session may do it only when you have just said
+yes to that step. No flow3 model call, heal or resume can mark a step done. `--confirmed` is the session's own
+word that you said yes; flow3 cannot verify that yes, and the step records that it came from a confirmed Claude
+session. This is a record of where the completion came from, not a security boundary. `drop`, `reopen` and
+`confirm` refuse to run in a Claude session.
+
+### At the gates
+
+A step that blocks waits the flow as `waiting_human`, showing its own kind. The board card reads "your turn
+(1/3)" and Needs You shows the step list. Before the build, only `before the build` steps block. At the merge,
+every open step blocks, and the merge screen says "Merge is off: 1 step left for you". If you did a
+`before the merge` step and then the code changed, the step shows **The code changed since you did this**. This
+is only a reminder: you can merge anyway, or use **Reopen** and do the step again, which means pasting the result
+again.
+
+### Outside flow3
+
+Merging outside flow3 is not blocked. flow3 does not stop a merge made by hand. Abandoning a flow puts its step
+record aside with it (`abandon` moves the whole record, so nothing is deleted).
 
 ## Linked tickets
 

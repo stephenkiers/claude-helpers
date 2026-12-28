@@ -235,3 +235,60 @@ test("picking brings the next open question to the top, then the reply box", () 
   pick();
   expect(seen).toEqual(["card-alpha-12-q2", "replybox-alpha-12"]);
 });
+
+// Reply to q1 in words, then wait for the receipt that says they were passed on.
+async function replied() {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      const body = String(url).startsWith("/api/receipt")
+        ? {
+            command: "c1",
+            issue: 12,
+            ok: true,
+            cards: [
+              {
+                card: "q1",
+                question: "Question q1?",
+                before: "open",
+                after: "answered",
+                answer: "do it in two",
+              },
+            ],
+            entries: [
+              { question_id: "q1", how: "own_words", text: "do it in two" },
+            ],
+          }
+        : { id: "c1", status: "ok", receipt_id: "c1" };
+      return new Response(JSON.stringify(body), { status: 200 });
+    }),
+  );
+  const view = render(row(entry()));
+  fireEvent.change(screen.getByRole("textbox", { name: "Reply" }), {
+    target: { value: "q1: do it in two" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
+  await screen.findByText(/passed on as written/);
+  return view;
+}
+
+test("the receipt stays when a card follows up on the words, and says what became of them", async () => {
+  const { rerender } = await replied();
+  const next = { id: "q1-words-1", followup_of: "q1" };
+  rerender(row(entry({ cards: [card(next)] })));
+  expect(screen.getByRole("listitem")).toHaveTextContent(
+    /do it in two \(nothing done yet, a follow-up question/,
+  );
+  rerender(
+    row(entry({ cards: [card({ ...next, open_reason: "I heard: two" })] })),
+  );
+  expect(screen.getByRole("listitem")).toHaveTextContent(/not clear enough/);
+  expect(screen.getByText("I heard: two")).toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: "Reply" })).toBeEnabled();
+});
+
+test("the receipt goes when an unrelated question arrives", async () => {
+  const { rerender } = await replied();
+  rerender(row(entry({ cards: [card({ id: "q7" })] })));
+  await waitFor(() => expect(screen.queryByText(/do it in two/)).toBeNull());
+});

@@ -1,15 +1,16 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
-import { getReceipt, holdPreview } from "../api";
-import { useCommand, errorText } from "../useCommand";
+import { holdPreviewQuery, useReceipt } from "../queries";
 import {
-  isPlacedHold,
   type CommandInput,
   type Hold,
   type HoldPreview,
   type HoldScope,
+  isPlacedHold,
 } from "../types";
+import { errorText, useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
+import { TicketTitle } from "./TicketTitle";
 
 interface Props {
   repo: string;
@@ -42,7 +43,11 @@ function TicketList(props: {
       <ul>
         {props.tickets.map((c) => (
           <li key={c.issue}>
-            #{c.issue} {c.title}
+            <TicketTitle
+              variant="plain"
+              issue={c.issue}
+              title={c.title ?? ""}
+            />
           </li>
         ))}
       </ul>
@@ -63,8 +68,7 @@ export function HoldControl({ repo, scope, target, held }: Props) {
   const cmd = useCommand(repo);
 
   const preview = useQuery({
-    queryKey: ["hold-preview", repo, scope, target],
-    queryFn: () => holdPreview(repo, scope, target),
+    ...holdPreviewQuery(repo, scope, target),
     enabled: open && !held,
     retry: false,
     // A background refetch would unmount the open form and move focus to Cancel.
@@ -73,11 +77,9 @@ export function HoldControl({ repo, scope, target, held }: Props) {
   });
 
   const receiptId = cmd.record?.receipt_id ?? null;
-  const receipt = useQuery({
-    queryKey: ["receipt", repo, receiptId],
-    queryFn: () => getReceipt(repo, receiptId ?? ""),
-    enabled: receiptId !== null,
-    retry: false,
+  const receipt = useReceipt(repo, receiptId, {
+    enabled: true,
+    pollUntilData: false,
   });
 
   const view = !open

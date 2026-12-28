@@ -1,13 +1,10 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { Draft } from "../drafts";
-import type { CardOption, QuestionCard } from "../types";
+import { formatDay } from "../time";
+import type { CardOption, EarlierAnswer, QuestionCard } from "../types";
 import { pickImpact } from "./cardView";
 import { OptionCard } from "./OptionCard";
 import { RichText, sentences } from "./RichText";
-
-function day(ts: string): string {
-  return ts.slice(0, 10);
-}
 
 /** A tinted block with a coloured heading, so context and impact are told apart at a glance. */
 function Panel(props: {
@@ -48,6 +45,26 @@ function ImpactText({ text }: { text: string }) {
   );
 }
 
+/** An earlier answer in the same epic, shown as context. It never answers this card. */
+function Earlier({ note }: { note: EarlierAnswer }) {
+  const from =
+    note.source === "stated"
+      ? "Your stated rule"
+      : `${note.free_text ? "Your own words" : "Your answer"} on #${note.issue}`;
+  return (
+    <div className="text-sm text-slate-700">
+      <p>
+        <span className="font-medium">{from}</span>
+        {note.question && note.source !== "stated" && ` (${note.question})`}: “
+        {note.answer_text}”
+      </p>
+      <p className="text-slate-500">
+        From earlier in this epic. Nothing is applied until you answer.
+      </p>
+    </div>
+  );
+}
+
 /** The folded view of a picked card: the question, the pick under it, and "Hard to undo". */
 function PickedSummary(props: {
   card: QuestionCard;
@@ -74,7 +91,11 @@ function PickedSummary(props: {
           </span>
           <span className="block">
             <span className="font-semibold">
-              {chosen ? chosen.label : "Your answer"}
+              {chosen
+                ? chosen.label
+                : draft.feedback
+                  ? "Ask again"
+                  : "Your answer"}
             </span>
             {draft.text && <span>: {draft.text}</span>}
           </span>
@@ -228,9 +249,13 @@ export function Card(props: {
   }
 
   const impact = pickImpact(card);
-  const ownPicked = Boolean(draft && !draft.option);
+  const ownPicked = Boolean(draft && !draft.option && !draft.feedback);
+  const feedbackPicked = Boolean(draft?.feedback);
   const ownText =
-    own ?? (ownPicked ? (draft?.text ?? "") : (sentOpen?.text ?? ""));
+    own ??
+    (ownPicked || feedbackPicked
+      ? (draft?.text ?? "")
+      : (sentOpen?.text ?? ""));
   const ownId = `own-answer-${card.id}`;
 
   return (
@@ -247,11 +272,19 @@ export function Card(props: {
         ))}
       </h4>
 
-      {sentOpen && (
+      {card.what_changed && (
         <p className="text-sm font-medium text-blue-800">
-          Sent, but this question is still open.
+          Asked again with your feedback. What changed: {card.what_changed}
         </p>
       )}
+
+      {(card.open_reason || sentOpen) && (
+        <p className="whitespace-pre-line text-sm font-medium text-blue-800">
+          {card.open_reason || "Sent, but this question is still open."}
+        </p>
+      )}
+
+      {card.earlier && <Earlier note={card.earlier} />}
 
       <div className="grid gap-3 md:grid-cols-2">
         {card.why && (
@@ -343,6 +376,16 @@ export function Card(props: {
             buttonClassName={`w-full cursor-pointer rounded-lg px-3 py-2 text-sm font-medium text-white disabled:opacity-50 ${ownPicked ? "bg-green-700" : "bg-blue-600"}`}
             onUse={() => settle({ text: ownText.trim() }, true)}
           />
+          <button
+            type="button"
+            className={`w-full cursor-pointer rounded-lg border px-3 py-2 text-sm font-medium disabled:opacity-50 ${feedbackPicked ? "border-green-700 text-green-800" : "border-slate-400"}`}
+            disabled={disabled || ownText.trim() === ""}
+            onClick={() =>
+              settle({ text: ownText.trim(), feedback: true }, true)
+            }
+          >
+            Ask again with this
+          </button>
         </fieldset>
       </div>
 
@@ -385,7 +428,8 @@ export function Card(props: {
         <ul className="text-sm italic text-slate-600">
           {card.similar.map((s) => (
             <li key={s.key}>
-              {day(s.ts)}: {s.question ?? ""} {s.answer_text ?? s.reason ?? ""}
+              {formatDay(s.ts)}: {s.question ?? ""}{" "}
+              {s.answer_text ?? s.reason ?? ""}
             </li>
           ))}
         </ul>

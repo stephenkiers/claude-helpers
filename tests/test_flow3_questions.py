@@ -514,7 +514,7 @@ h.test_result("fast path: an interpretation is saved beside the reply", len(inte
 ctx = fresh_batch()
 spoken = {"answers": [], "directions": [], "unplaced": ["could not tell"]}
 script([{"role": "voice", "output": spoken}])
-res = questions.apply_reply(ctx, "t1: zzz")
+res = questions.apply_reply(ctx, "zzz for the first one")
 h.test_result("an unknown option id is not the fast path", len(invocations("voice")) == 1 and res["complete"] is False
               and res["still_open"] == ["t1", "t2"] and "could not tell" in res["summary"])
 
@@ -1411,4 +1411,263 @@ for kind in ("risk", "purpose"):
     auto_k2, human_k2 = questions.resolve(ctx_k, "review", [q("l2", kind, low_stakes="low severity, in a.py", risk="It can lose data.")])
     h.test_result("low stakes: a %s question is still asked" % kind,
                   "l2" not in auto_k2 and [c.get("id") for c in human_k2] == ["l2"], "%r / %r" % (auto_k2, human_k2))
+# #1232: a line "card: words" closes that card with the words kept verbatim, no model call.
+ctx = fresh_batch()
+script([])
+res = questions.apply_reply(ctx, "t1: Forbid exactly the five, and add a note\nsaying why.")
+batch = questions.open_batch(ctx.flow)
+ans = {c["id"]: c.get("answer") for c in batch["cards"]}
+h.test_result("#1232 a free-text line answers its card verbatim, with no voice call",
+              res["answered"] == ["t1"] and res["still_open"] == ["t2"] and not invocations("voice")
+              and "saying why" in json.dumps(ans["t1"]), "%r / %r" % (res, ans))
+
+# #1232: option picks and free text in one reply.
+ctx = fresh_batch()
+script([])
+res = questions.apply_reply(ctx, "t1: a\nt2: Neither; split it in two.")
+h.test_result("#1232 a pick and a free-text answer in one reply both land",
+              res["answered"] == ["t1", "t2"] and res["complete"] is True and not invocations("voice"), "%r" % (res,))
+
+# #1359: feedback puts the card again with what changed; the card stays open under the same id.
+ctx = fresh_batch()
+new_q = q("t1", "architecture", rec="b")
+script([{"role": "reposer", "output": {"question": new_q, "what_changed": "Now recommends B, since the feedback showed A breaks CI."}}])
+res = questions.apply_reply(ctx, "t1: feedback: option A breaks CI, rethink")
+batch = questions.open_batch(ctx.flow)
+card = [c for c in batch["cards"] if c["id"] == "t1"][0]
+h.test_result("#1359 feedback re-poses the card: same id, still open, what changed recorded",
+              res.get("reposed") == ["t1"] and "t1" in res["still_open"] and card["status"] == "open"
+              and card["recommended"] == "b" and "breaks CI" in card["what_changed"]
+              and len(card["feedback_rounds"]) == 1 and "Put again" in res["summary"], "%r / %r" % (res, card))
+
+# #1359: a failed re-pose keeps the card unchanged and keeps the words.
+ctx = fresh_batch()
+script([{"role": "reposer", "mode": "api_error", "status": 404}])
+res = questions.apply_reply(ctx, "t1: feedback: please look again")
+h.test_result("#1359 a failed re-pose leaves the card open and says so",
+              res.get("reposed") == [] and "t1" in res["still_open"] and "could not be put again" in res["summary"], "%r" % (res,))
+
+
+def typed_rows(c):
+    """The telemetry rows as (card, entry, text, outcome or None), in the order written."""
+    rows = record.read_free_text_rows(c.flow)
+    outcomes = {r["key"]: r["outcome"] for r in rows if r["kind"] == "outcome"}
+    return [(r["question_id"], r["entry"], r["text"], outcomes.get(r["key"])) for r in rows if r["kind"] == "answer"]
+
+
+h.test_result("telemetry: feedback that could not be used is kept as unplaced",
+              typed_rows(ctx) == [("t1", "own", "please look again", "unplaced")], typed_rows(ctx))
+
+# Telemetry: words typed on a card, words that pick an option, and a bare pick (which is not a typed answer).
+ctx = fresh_batch()
+script([])
+reply = "t1: a \u2014 but keep it small\nt2: b"
+questions.apply_reply(ctx, reply)
+row = record.read_free_text_rows(ctx.flow)[0]
+h.test_result("telemetry: words on a pick are kept with what they were read as; a bare pick is not",
+              typed_rows(ctx) == [("t1", "own", "but keep it small", "read_as:a")]
+              and row["reading"] == {"option_id": "a"} and row["stage"] == "plan"
+              and (ctx.flow.path / row["human"]).read_text() == reply, typed_rows(ctx))
+
+# Telemetry: resending a reply adds nothing, even though its answered card is closed and the rest is read by a model.
+ctx = fresh_batch()
+script([])
+questions.apply_reply(ctx, "t1: Neither; split it in two.")
+first = typed_rows(ctx)
+script([{"role": "voice", "output": {"answers": [], "directions": [], "unplaced": ["t1 is not open"]}}])
+questions.apply_reply(ctx, "t1: Neither; split it in two.")
+h.test_result("telemetry: the same reply sent again adds no row",
+              first == [("t1", "own", "Neither; split it in two.", None)] and typed_rows(ctx) == first
+              and len(invocations("voice")) == 1, typed_rows(ctx))
+
+# Telemetry: a dictated reply, split by the voice call; one part answers a card and one part has no place.
+ctx = fresh_batch()
+spoken = {"answers": [{"question_id": "t1", "option_id": "", "answer": "Do neither", "reason_quote": "two jobs",
+                       "confidence": "high"},
+                      {"question_id": "t2", "option_id": "a", "answer": "Maybe A", "confidence": "low"}],
+          "directions": [], "unplaced": ["something about colours"]}
+script([{"role": "voice", "output": spoken}] * 2)
+reply = "neither for the first, two jobs. the other, A maybe. and colours"
+questions.apply_reply(ctx, reply)
+first = typed_rows(ctx)
+h.test_result("telemetry: a split answer and each unplaced item are kept",
+              sorted(first) == [("", "split", reply, "unplaced"), ("t1", "split", "Do neither", None),
+                                ("t2", "split", reply, "unplaced")], first)
+rows = [r for r in record.read_free_text_rows(ctx.flow) if r["kind"] == "answer"]
+h.test_result("telemetry: the voice reading is stored as data, and an unplaced row says why",
+              [r["reading"] for r in rows if r["question_id"] == "t1"]
+              == [{"option_id": "", "answer": "Do neither", "reason_quote": "two jobs"}]
+              and [r["note"] for r in rows if r["question_id"] == ""] == ["something about colours"], rows)
+questions.apply_reply(ctx, reply)
+h.test_result("telemetry: the same dictated reply sent again adds no row", typed_rows(ctx) == first, typed_rows(ctx))
+
+# Telemetry: words addressed to a card that could not be used are kept as typed, not as the driver's note.
+ctx = fresh_batch()
+script([])
+questions.apply_reply(ctx, "t1: use the first way\nt1: no, use the second way")
+h.test_result("telemetry: two answers to one card keep both sets of words",
+              typed_rows(ctx) == [("t1", "own", "use the first way\nno, use the second way", "unplaced")], typed_rows(ctx))
+
+# Telemetry: feedback that puts the question again.
+ctx = fresh_batch()
+script([{"role": "reposer", "output": {"question": q("t1", "architecture", rec="b"), "what_changed": "Now B."}}])
+questions.apply_reply(ctx, "t1: feedback: option A breaks CI, rethink")
+h.test_result("telemetry: feedback that puts the card again is recorded as reposed, beside the card_reposed event",
+              typed_rows(ctx) == [("t1", "own", "option A breaks CI, rethink", "reposed")]
+              and [e["question"] for e in ctx.flow.events() if e["kind"] == "card_reposed"] == ["t1"], typed_rows(ctx))
+
+
+# -- #1232: reading typed answers, follow-up and check cards ---------------------------------------------
+def reading(option="", clear=True, **extra):
+    return dict({"option_id": option, "instruction": "do it in two steps", "clear": clear, "heard": "two steps",
+                 "plan_instead": "Split the work in two steps.", "pivot": "", "directions": []}, **extra)
+
+
+def reader_call(**kw):
+    return {"role": "free_text_reader", "output": reading(**kw)}
+
+
+def typed(ctx, words="two steps please"):
+    """t1 answered in words (t2 by a pick), read back from the batch as the step would see it."""
+    questions.apply_reply(ctx, "t1: %s\nt2: b" % words)
+    return next(c for c in questions.open_batch(ctx.flow)["cards"] if c["id"] == "t1")
+
+
+def as_answer(card):
+    raw = card["answer"]
+    return Answer(card["id"], "", raw["text"], "human", verbatim_path=raw.get("verbatim_path") or "")
+
+
+for label, call, gated, want_clear, want_option, want_outcome in (
+        ("a clear option", dict(option="a"), False, True, "a", "read_as:a"),
+        ("clear words with no option", dict(), False, True, "", "read_as:own_words"),
+        ("unclear words", dict(clear=False), False, False, "", "sent_back"),
+        ("an option the card does not have", dict(option="zzz", instruction=""), False, False, "", "sent_back"),
+        ("any words on a gated card", dict(option="a"), True, True, "a", "followup")):
+    ctx = fresh_batch()
+    card = typed(ctx)
+    script([reader_call(**call)])
+    got = questions.read_free_text(ctx, "plan", card, as_answer(card), gated=gated)
+    h.test_result("reader: %s is recorded as %s" % (label, want_outcome),
+                  got["clear"] is want_clear and got["option_id"] == want_option
+                  and typed_rows(ctx) == [("t1", "own", "two steps please", want_outcome)], "%r %r" % (got, typed_rows(ctx)))
+
+ctx = fresh_batch()
+card = typed(ctx)
+follow = questions.followup_card(card, as_answer(card), reading(pivot="This drops the importer."))
+originals = [o["id"] for o in card["options"]]
+h.test_result("follow-up card: quotes the words, says the plan and the pivot, and is always asked",
+              follow["id"] == "t1-words-1" and '"two steps please"' in follow["why"]
+              and "This is what we're going to do instead: Split the work in two steps." in follow["why"]
+              and "This drops the importer." in follow["why"] and follow["must_ask"] is True
+              and follow["no_low_stakes"] is True and [o["id"] for o in follow["options"]] == ["go_ahead"] + originals,
+              repr(follow))
+again = questions.followup_card(follow, as_answer(dict(card, id="t1-words-1")), reading())
+h.test_result("a typed answer on a follow-up makes the next one, with one go_ahead and the same originals",
+              again["id"] == "t1-words-2" and [o["id"] for o in again["options"]] == ["go_ahead"] + originals, repr(again))
+check = questions.clarify_card(card, as_answer(card), reading(clear=False))
+h.test_result("check card: asks whether the reading is what was meant, with yes plus the originals",
+              check["decision"] == "Is this what you meant? I read: two steps"
+              and [o["id"] for o in check["options"]] == ["yes"] + originals and check["must_ask"] is True, repr(check))
+after_check = questions.followup_card(check, as_answer(dict(card, id="t1-words-1")), reading())
+h.test_result("Tower's fields: both cards name the card they came from; only a check card says what was heard",
+              (follow["followup_of"], follow.get("open_reason")) == ("t1", None)
+              and (check["followup_of"], check["open_reason"]) == ("t1", "This is what I heard: two steps")
+              and (after_check["followup_of"], after_check.get("open_reason")) == ("t1-words-1", None), repr(after_check))
+h.test_result("Tower's fields are the driver's: a model cannot set them",
+              not {"open_reason", "followup_of"} & set(questions.strip_driver_fields(check)))
+
+ctx = fresh_batch()
+script([])
+reply = "t1: yes please\nt2: b"
+questions.apply_reply(ctx, reply)
+script([reader_call()])
+put = questions.put_back_typed(ctx, "plan", lambda qid: qid == "t1")
+batch = questions.open_batch(ctx.flow)
+h.test_result("put back: the typed card becomes its follow-up in the same batch and the other answer is kept",
+              put is True and [(c["id"], c["status"]) for c in batch["cards"]] == [("t1-words-1", "open"), ("t2", "answered")]
+              and not questions.peek_answers(ctx, "plan"), repr(batch))
+script([])
+res = questions.apply_reply(ctx, reply)
+h.test_result("the same reply sent again neither answers the follow-up nor makes a second one",
+              [c["id"] for c in questions.open_batch(ctx.flow)["cards"]] == ["t1-words-1", "t2"]
+              and "t1-words-1" in res["still_open"] and invocations("free_text_reader") == []
+              and "Already taken" in res["summary"], repr(res))
+questions.apply_reply(ctx, "t1-words-1: go_ahead")
+got = questions.take_answers(ctx, "plan") or {}
+h.test_result("go_ahead comes back under the original question id with the words and the agreed plan",
+              {"t1", "t2"} <= set(got) and "t1-words-1" not in got and got["t1"].option_id == "go_ahead" and got["t1"].words == "yes please"
+              and got["t1"].plan_instead == "Split the work in two steps.", repr(got))
+
+ctx = fresh_batch()
+script([])
+questions.apply_reply(ctx, "t1: two steps\nt2: b")
+h.test_result("put back: a card that is not a gate is left as answered, with no model call",
+              questions.put_back_typed(ctx, "plan", lambda qid: False) is False and invocations() == [])
+script([{"role": "free_text_reader", "mode": "api_error", "status": 404}])
+try:
+    questions.put_back_typed(ctx, "plan", lambda qid: qid == "t1")
+    failed = False
+except FlowStop:
+    failed = True
+card = next(c for c in questions.open_batch(ctx.flow)["cards"] if c["id"] == "t1")
+h.test_result("put back: a failed read is a stop that keeps the typed answer in the batch",
+              failed and card["status"] == "answered" and card["answer"]["text"] == "two steps", repr(card))
+
+
+# How a reply was taken, card by card, for Tower's receipt.
+def entries(reply, calls=(), then=None):
+    """reply_entries for one reply to a fresh t1/t2 batch, as {card: (how, text)}. `then(ctx)` runs after it."""
+    c = fresh_batch()
+    before = copy.deepcopy(questions.open_batch(c.flow)["cards"])
+    script(list(calls))
+    questions.apply_reply(c, reply)
+    if then is not None:
+        then(c)
+    got = questions.reply_entries(c.flow, before, questions.open_batch(c.flow)["cards"])
+    return {e["question_id"]: (e["how"], e["text"]) for e in got}
+
+
+def step_reads(action):
+    """The step reading t1's typed answer: `action` is what it decides (questions.FOLLOW, CLARIFY, FOLLOWUP)."""
+    def run(c):
+        script([reader_call(option="a", clear=action != questions.CLARIFY)])
+        questions.settle_typed(c, "plan", lambda card, r: (action, "a" if action == questions.FOLLOW else ""))
+    return run
+
+
+label_b = next(o["label"] for o in follow["options"] if o["id"] == "b")
+unquoted_reply = {"role": "voice", "output": {
+    "answers": [{"question_id": "t1", "option_id": "b", "answer": label_b, "reason_quote": "",
+                 "confidence": "high"}], "directions": [], "unplaced": []}}
+h.test_result("plain words a model turned into an option are reported as read, even with no quote",
+              entries("the second colour please", [unquoted_reply]).get("t1") == ("read_as", label_b), "")
+voice_reply = {"role": "voice", "output": {
+    "answers": [{"question_id": "t1", "option_id": "b", "answer": label_b, "reason_quote": "the second one for colours",
+                 "confidence": "high"}], "directions": [], "unplaced": []}}
+repose_reply = {"role": "reposer", "output": {"question": q("t1", "architecture", rec="b"), "what_changed": "Now B."}}
+for label, taken, wanted in (
+        ("a bare pick, and an untouched card", entries("t1: b"), {"t1": ("option", label_b)}),
+        ("typed words nobody has read yet", entries("t1: two steps\nt2: b"),
+         {"t1": ("own_words", "two steps"), "t2": ("option", label_b)}),
+        ("typed words read clearly as an option", entries("t1: the first\nt2: b", then=step_reads(questions.FOLLOW)),
+         {"t1": ("read_as", "the first"), "t2": ("option", label_b)}),
+        ("typed words sent back", entries("t1: hmm, maybe\nt2: b", then=step_reads(questions.CLARIFY)),
+         {"t1": ("sent_back", "hmm, maybe"), "t2": ("option", label_b)}),
+        ("typed words at a gate", entries("t1: yes please\nt2: b", then=step_reads(questions.FOLLOWUP)),
+         {"t1": ("followup", "yes please"), "t2": ("option", label_b)}),
+        ("feedback", entries("t1: feedback: think again", [repose_reply]), {"t1": ("reposed", "think again")}),
+        ("a dictated pick", entries("I would take the second one for colours", [voice_reply]),
+         {"t1": ("read_as", "the second one for colours")})):
+    h.test_result("reply entries: %s" % label, taken == wanted, "%r, wanted %r" % (taken, wanted))
+picked_words = entries("t1: a \u2014 but keep it small")
+h.test_result("reply entries: a named option with a remark is a pick, and keeps the remark",
+              picked_words["t1"][0] == "option" and "but keep it small" in picked_words["t1"][1], repr(picked_words))
+
+shown = questions.answers_for_prompt({"t1": Answer("t1", "", "Do neither", "human")})
+h.test_result("answers_for_prompt labels typed words as the decision",
+              'The person answered in their own words (this is the decision): "Do neither"' in shown, shown)
+shown = questions.answers_for_prompt({"t1": got["t1"]})
+h.test_result("answers_for_prompt shows the agreed plan under the words",
+              '(this is the decision): "yes please"' in shown and "Split the work in two steps." in shown, shown)
 h.summarize_and_exit()
