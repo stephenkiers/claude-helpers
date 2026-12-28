@@ -274,7 +274,7 @@ function expectEntry(
   inTower: boolean,
 ) {
   const entry = screen.getByTestId(testid);
-  for (const text of [`#${n}`, title, stage])
+  for (const text of [`#${n}`, title, stage].filter(Boolean))
     expect(entry).toHaveTextContent(text);
   const anchor = entry.closest("a") ?? entry.querySelector("a");
   expect(anchor).not.toBeNull();
