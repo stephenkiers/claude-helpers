@@ -171,7 +171,7 @@ h.test_result("a ticket the tower never recorded is priority 30", res["top"][0][
 res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 3)])})
 e = res["top"][0]
 h.test_result("one entry per ticket holds all of its open cards",
-              len(res["top"]) == 1 and e["kind"] == "question" and e["issue"] == 1 and e["repo"] == "alpha"
+              len(res["top"]) == 1 and e["kind"] == "decision" and e["issue"] == 1 and e["repo"] == "alpha"
               and [c["id"] for c in e["cards"]] == ["q0", "q1", "q2"], str(res))
 
 res = run({"alpha": snap("alpha", gates=[gate("alpha", 1)], stops=[stop("alpha", 2)])})

@@ -1,4 +1,4 @@
-// Board pinning follows the server's needs_you, not the flow status alone.
+// Board pinning follows the server's needs entries, not the flow status alone.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -66,7 +66,26 @@ const snapshot = {
       flow(14),
     ],
   },
-  needs: { top: [], rest: {} },
+  needs: {
+    top: [],
+    rest: {},
+    entries: [
+      {
+        repo: "alpha",
+        issue: 11,
+        flow: null,
+        kind: "problem",
+        status: "launch_failed",
+      },
+      {
+        repo: "alpha",
+        issue: 12,
+        flow: "12-thing-aaaa",
+        kind: "decision",
+        status: "waiting_human",
+      },
+    ],
+  },
   counts: {},
   tickets: {
     alpha: [

@@ -24,7 +24,7 @@ import { useInFlight } from "../inflight";
 import { PRIORITY_URGENT } from "../priority";
 import { matchesQuery, type SearchFields } from "../search";
 import { ticketIndex, ticketKey } from "../ticketRef";
-import { needsYouKind } from "../ticketStatus";
+import { needsYouKind, searchKind } from "../ticketStatus";
 import {
   type NeedsEntry,
   type NeedsYouKind,
@@ -76,7 +76,7 @@ function otherFields(repo: string, row: TicketRowData): SearchFields {
     stage: row.stage ?? "",
     repo,
     epic: row.epic ?? null,
-    kind,
+    kind: kind ? searchKind(kind) : null,
     status: kind ? ROW_STATUS[kind] : null,
     reason: null,
   };
@@ -107,7 +107,7 @@ function needsFields(e: NeedsEntry): SearchFields {
     stage: e.stage ?? "",
     repo: e.repo,
     epic: e.epic ?? null,
-    kind: e.kind,
+    kind: searchKind(e.kind),
     // A ticket on its human steps is a waiting_human flow.
     status: e.status === "human_steps" ? "waiting_human" : e.status,
     reason: e.reason,

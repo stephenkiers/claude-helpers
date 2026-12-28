@@ -52,12 +52,16 @@ function ticket(issue: number, over: Partial<TicketRow> = {}): TicketRow {
   };
 }
 
-async function show(flows: ReadableFlowRow[], tickets: TicketRow[]) {
+async function show(
+  flows: ReadableFlowRow[],
+  tickets: TicketRow[],
+  entries: unknown[] = [],
+) {
   const snapshot = {
     repos: ["alpha"],
     view: { repos: {} },
     flows: { alpha: flows },
-    needs: { top: [], rest: {} },
+    needs: { top: [], rest: {}, entries },
     counts: {},
     tickets: { alpha: tickets },
   } as unknown as Snapshot;
@@ -130,6 +134,13 @@ test("a draining shutdown keeps cards that wait on the human pinned", async () =
       } as Partial<ReadableFlowRow>),
     ],
     [],
+    [12, 13, 14].map((issue) => ({
+      repo: "alpha",
+      issue,
+      flow: `${issue}-thing-aaaa`,
+      kind: "problem",
+      status: "stopped",
+    })),
   );
   const pinned = screen.getByTestId("column-needs_action");
   for (const issue of [12, 13, 14]) {

@@ -45,7 +45,8 @@ function entry(over: Partial<NeedsEntry> = {}): NeedsEntry {
   return {
     repo: "alpha",
     issue: 12,
-    kind: "merge_gate",
+    kind: "merge",
+    status: "merge_gate",
     priority: 30,
     cards: [],
     waiting_secs: 60,
@@ -132,7 +133,8 @@ test("the merge gate's steps panel stays closed while the card is collapsed", ()
 
 test("a stopped card shows the steps panel when expanded and not when collapsed", () => {
   const stop = entry({
-    kind: "stop",
+    kind: "problem",
+    status: "stopped",
     cls: "failed",
     steps: steps([step("aaaa1111", "open")]),
   });
@@ -144,7 +146,7 @@ test("a stopped card shows the steps panel when expanded and not when collapsed"
 });
 
 test("a stopped card without steps shows no panel", () => {
-  render(row(entry({ kind: "stop", cls: "failed" })));
+  render(row(entry({ kind: "problem", status: "stopped", cls: "failed" })));
   expect(screen.queryByText(/of \d+ done/)).toBeNull();
 });
 

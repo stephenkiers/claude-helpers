@@ -13,8 +13,8 @@ import { flowUrl } from "../links";
 import { useInvalidateSnapshot, useReceipt } from "../queries";
 import {
   type FlowNeedsEntry,
-  hasFlow,
   type Hold,
+  hasFlow,
   isNotFit,
   isPlacedHold,
   type NeedsEntry,
@@ -519,9 +519,7 @@ export function TicketRow(props: {
         {entry.status === "ready_to_close" && (
           <>
             <p className="text-sm">{entry.reason}</p>
-            {!readOnly && (
-              <CloseEpic repo={entry.repo} issue={entry.issue} />
-            )}
+            {!readOnly && <CloseEpic repo={entry.repo} issue={entry.issue} />}
           </>
         )}
         {entry.kind === "decision" && (

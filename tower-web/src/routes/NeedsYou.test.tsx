@@ -314,7 +314,15 @@ test("hiding a repo removes all its tickets, priority 100 included", () => {
 });
 
 test("a stop in a hidden repo is not shown", () => {
-  const top = [entry({ repo: "alpha", issue: 4, kind: "problem", status: "stopped", cards: [] })];
+  const top = [
+    entry({
+      repo: "alpha",
+      issue: 4,
+      kind: "problem",
+      status: "stopped",
+      cards: [],
+    }),
+  ];
   render(ui(snap(top, { view: { repos: { alpha: { shown: false } } } })));
   expect(screen.queryByTestId("ticket-alpha-4")).toBeNull();
 });
@@ -324,7 +332,16 @@ test("a hidden repo with a stop shows neither the stop nor its orchestrator bann
   await renderInRouter(
     ui(
       snap(
-        [entry({ repo: "beta", issue: 7, kind: "problem", status: "stopped", cards: [], reason })],
+        [
+          entry({
+            repo: "beta",
+            issue: 7,
+            kind: "problem",
+            status: "stopped",
+            cards: [],
+            reason,
+          }),
+        ],
         {
           view: { repos: { beta: { shown: false } } },
           orchestrators: {
@@ -343,7 +360,16 @@ test("the orchestrator banner shows for a shown repo with a stop", async () => {
   await renderInRouter(
     ui(
       snap(
-        [entry({ repo: "beta", issue: 7, kind: "problem", status: "stopped", cards: [], reason })],
+        [
+          entry({
+            repo: "beta",
+            issue: 7,
+            kind: "problem",
+            status: "stopped",
+            cards: [],
+            reason,
+          }),
+        ],
         {
           orchestrators: {
             beta: { alive: false, last_tick: null, last_error: "lock held" },
@@ -374,7 +400,13 @@ test("a repo that is shown keeps all its tickets", () => {
 });
 
 function mergeGate() {
-  render(ui(snap([entry({ kind: "merge", status: "merge_gate", cards: [], issue: 20 })])));
+  render(
+    ui(
+      snap([
+        entry({ kind: "merge", status: "merge_gate", cards: [], issue: 20 }),
+      ]),
+    ),
+  );
   return within(screen.getByTestId("ticket-alpha-20"));
 }
 
@@ -647,7 +679,8 @@ test("a stop shows its reason and a Resume button that sends resume", async () =
     ui(
       snap([
         entry({
-          kind: "problem", status: "stopped",
+          kind: "problem",
+          status: "stopped",
           cards: [],
           issue: 30,
           reason: "check failed twice",
@@ -683,7 +716,8 @@ test("every entry is a row, beyond the top tickets, and there is no counts block
   const top = [entry({ issue: 1 }), entry({ issue: 2 }), entry({ issue: 3 })];
   const stop = entry({
     issue: 6,
-    kind: "problem", status: "stopped",
+    kind: "problem",
+    status: "stopped",
     cards: [],
     reason: "late stop",
   });
@@ -1086,7 +1120,8 @@ test("a merge-gate row's tag row shows merge gate", () => {
   const entries = [
     entry({
       issue: 1,
-      kind: "merge", status: "merge_gate",
+      kind: "merge",
+      status: "merge_gate",
       cards: [],
     }),
   ];
@@ -1249,7 +1284,8 @@ test("kind:merge filters by kind, and status: matches the Board vocabulary", () 
   const entries = [
     entry({
       issue: 1,
-      kind: "merge", status: "merge_gate",
+      kind: "merge",
+      status: "merge_gate",
       title: "MG ticket",
     }),
     entry({
@@ -1260,7 +1296,8 @@ test("kind:merge filters by kind, and status: matches the Board vocabulary", () 
     }),
     entry({
       issue: 3,
-      kind: "problem", status: "stopped",
+      kind: "problem",
+      status: "stopped",
       title: "Stop ticket",
     }),
   ];
@@ -1620,7 +1657,13 @@ test("a set-aside ticket with new work does not take over from the selected one"
   await userEvent.click(rowToggle(screen.getByTestId("ticket-alpha-1")));
   expect(expandedOf(2)).toBe("true");
   const fresh = [
-    entry({ issue: 1, kind: "problem", status: "stopped", reason: "broke", cards: [] }),
+    entry({
+      issue: 1,
+      kind: "problem",
+      status: "stopped",
+      reason: "broke",
+      cards: [],
+    }),
     entry({ issue: 2 }),
   ];
   rerender(

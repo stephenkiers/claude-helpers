@@ -76,7 +76,7 @@ h.test_result("they land in the finished group", sorted(finished) == [1, 3, 5, 6
 h.test_result("finished entries are not counted in top or rest",
               len(res["top"]) == 2 and res["rest"] == {}, str(res["top"]) + str(res["rest"]))
 h.test_result("waiting_issues (the ticket read model's rule) leaves finished work out",
-              needs.waiting_issues(s) == {2: "stop", 4: "stop"}, str(needs.waiting_issues(s)))
+              needs.waiting_issues(s) == {2: "problem", 4: "problem"}, str(needs.waiting_issues(s)))
 h.test_result("a closed issue says why",
               finished[1]["group"] == "finished" and finished[1]["group_why"] == "Its issue is closed.",
               str(finished[1]))

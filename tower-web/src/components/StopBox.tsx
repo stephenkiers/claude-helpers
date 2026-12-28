@@ -1,8 +1,8 @@
 import { flowUrl } from "../links";
-import type { NeedsEntry } from "../types";
+import type { FlowNeedsEntry } from "../types";
 import { StopActions, StopSummary } from "./StopDetail";
 
-export function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
+export function StopBox(props: { entry: FlowNeedsEntry; disabled?: boolean }) {
   const { entry, disabled } = props;
   return (
     <div className="space-y-2">

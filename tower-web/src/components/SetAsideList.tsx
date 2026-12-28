@@ -45,7 +45,7 @@ export function SetAsideList(props: {
             {e.group_why ? (
               <p className="text-xs text-slate-600">{e.group_why}</p>
             ) : null}
-            {e.group === "waiting" && e.kind === "stop" ? (
+            {e.group === "waiting" && e.kind === "problem" ? (
               <StopWays entry={e} />
             ) : (
               <>
@@ -54,7 +54,7 @@ export function SetAsideList(props: {
                     repo={e.repo}
                     issue={e.issue}
                     info={e.put_away}
-                    flow={e.flow}
+                    flow={e.flow ?? ""}
                     followups={e.followups}
                     waitedOnBy={e.waited_on_by}
                   />

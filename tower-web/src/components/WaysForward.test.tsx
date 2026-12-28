@@ -13,7 +13,8 @@ function entry(over: Partial<NeedsEntry> = {}): NeedsEntry {
   return {
     repo: "alpha",
     issue: 12,
-    kind: "stop",
+    kind: "problem",
+    status: "stopped",
     priority: 30,
     cards: [],
     waiting_secs: 60,
@@ -392,7 +393,11 @@ test("words that name no action are saved, and the card says where they go", asy
 
 test("a note at the merge gate is only saved, and never merges", async () => {
   serve();
-  render(ui([entry({ kind: "merge_gate", cls: null, reason: null })]));
+  render(
+    ui([
+      entry({ kind: "merge", status: "merge_gate", cls: null, reason: null }),
+    ]),
+  );
   expect(screen.getByTestId("card-note").textContent).toContain(
     "This never merges",
   );

@@ -109,7 +109,8 @@ test("a ticket that is already an entry, or in a hidden repo, is not listed", as
   const entry: NeedsEntry = {
     repo: "alpha",
     issue: 12,
-    kind: "stop",
+    kind: "problem",
+    status: "stopped",
     priority: 30,
     cards: [],
     waiting_secs: 60,
@@ -177,7 +178,8 @@ test("a row with stored priority 30 and effective 100 shows Urgent and counts as
   const entry: NeedsEntry = {
     repo: "alpha",
     issue: 15,
-    kind: "stop",
+    kind: "problem",
+    status: "stopped",
     priority: 30,
     cards: [],
     waiting_secs: 60,

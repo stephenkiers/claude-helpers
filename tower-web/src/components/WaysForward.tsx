@@ -200,7 +200,7 @@ function control(
           repo={repo}
           issue={issue}
           info={entry.put_away}
-          flow={entry.flow}
+          flow={entry.flow ?? ""}
           followups={entry.followups}
           waitedOnBy={entry.waited_on_by}
           disabled={disabled}
@@ -287,7 +287,7 @@ export function WaysForward(props: {
           repo={entry.repo}
           issue={entry.issue}
           info={entry.put_away}
-          flow={entry.flow}
+          flow={entry.flow ?? ""}
           followups={entry.followups}
           waitedOnBy={entry.waited_on_by}
           disabled={disabled}

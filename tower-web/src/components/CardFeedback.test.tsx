@@ -12,7 +12,8 @@ function entry(over: Partial<NeedsEntry> = {}): NeedsEntry {
   return {
     repo: "alpha",
     issue: 12,
-    kind: "stop",
+    kind: "problem",
+    status: "stopped",
     priority: 30,
     cards: [],
     waiting_secs: 60,
@@ -128,7 +129,7 @@ test("This card isn't helping posts one line with the card snapshot", async () =
 });
 
 test("a question card offers feedback too, and Cancel posts nothing", async () => {
-  render(ui([entry({ kind: "question", cls: null, reason: null, issue: 9 })]));
+  render(ui([entry({ kind: "decision", cls: null, reason: null, issue: 9 })]));
   await userEvent.click(
     screen.getByRole("button", { name: "This card isn't helping" }),
   );

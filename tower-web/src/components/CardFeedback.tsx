@@ -39,7 +39,11 @@ export function CardFeedback(props: { entry: NeedsEntry; disabled?: boolean }) {
       await postCardFeedback(
         entry.repo,
         entry.issue,
-        entry.kind,
+        entry.kind === "merge"
+          ? "merge_gate"
+          : entry.kind === "decision"
+            ? "question"
+            : "stop",
         text.trim(),
         entry,
       );

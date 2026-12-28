@@ -139,7 +139,16 @@ test("a live row shows how long it has waited and keeps its priority enabled", (
 const HINT = /use Send back with/;
 
 function gateRow(head: string | null, flow = "7-old") {
-  return row(entry({ kind: "merge", status: "merge_gate", issue: 7, flow, head, cards: [] }));
+  return row(
+    entry({
+      kind: "merge",
+      status: "merge_gate",
+      issue: 7,
+      flow,
+      head,
+      cards: [],
+    }),
+  );
 }
 
 // Send a merge whose POST is refused with `error`, and wait for the refusal to show.
