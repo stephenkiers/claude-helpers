@@ -26,7 +26,10 @@ const SOME_UNMEASURED = "Some repos have not been measured yet.";
 
 type Repo = { row: RepoTimings; alive: boolean };
 
-async function show(repos: Record<string, Repo>) {
+async function show(
+  repos: Record<string, Repo>,
+  { noTimings = false }: { noTimings?: boolean } = {},
+) {
   const names = Object.keys(repos);
   const entries = Object.entries(repos);
   const snapshot: Snapshot = {
@@ -41,10 +44,12 @@ async function show(repos: Record<string, Repo>) {
         { alive: r.alive, last_tick: null, last_error: null },
       ]),
     ),
-    timings: {
-      snapshot_ms: 38,
-      repos: Object.fromEntries(entries.map(([n, r]) => [n, r.row])),
-    },
+    timings: noTimings
+      ? undefined
+      : {
+          snapshot_ms: 38,
+          repos: Object.fromEntries(entries.map(([n, r]) => [n, r.row])),
+        },
   };
   vi.stubGlobal(
     "fetch",
@@ -92,6 +97,27 @@ test("unmeasured and stopped repos each have their own status line", async () =>
     "beta: orchestrator not running, so its numbers below are from its last run",
   );
   expect(screen.queryByRole("heading", { name: /^Slow reads:/ })).toBeNull();
+});
+
+test("with no repos reported, shows the snapshot line and no summary", async () => {
+  const { container } = await show({});
+
+  expect(await screen.findByText(/^Snapshot: /)).toBeInTheDocument();
+  for (const sentence of [NONE_SLOW, ALL_STOPPED, SOME_UNMEASURED]) {
+    expect(container).not.toHaveTextContent(sentence);
+  }
+  expect(screen.queryByRole("heading", { name: /^Slow reads:/ })).toBeNull();
+});
+
+test("with no timings at all, shows 'Snapshot: not yet measured' and no summary", async () => {
+  const { container } = await show({}, { noTimings: true });
+
+  expect(
+    await screen.findByText("Snapshot: not yet measured"),
+  ).toBeInTheDocument();
+  for (const sentence of [NONE_SLOW, ALL_STOPPED, SOME_UNMEASURED]) {
+    expect(container).not.toHaveTextContent(sentence);
+  }
 });
 
 test.each<[string, Record<string, Repo>, string]>([
