@@ -113,7 +113,23 @@ export function useSetAside() {
       return next;
     });
   }, []);
-  return { isAside, setAside, release };
+  // A ready-to-close epic has no start time or card ids to compare, so its mark would outlive the work it was
+  // set aside for. Drop an `information` mark once its ticket is no longer in the server's list. Only that kind:
+  // the other marks compare their own start time or cards, and a brief read failure must not reopen them.
+  const releaseGone = useCallback((entries: readonly NeedsEntry[]) => {
+    const present = new Set(entries.map(keyOf));
+    setMarks((prev) => {
+      const gone = Object.keys(prev).filter(
+        (k) => prev[k].kind === "information" && !present.has(k),
+      );
+      if (gone.length === 0) return prev;
+      const next = { ...prev };
+      for (const k of gone) delete next[k];
+      writeAside(next);
+      return next;
+    });
+  }, []);
+  return { isAside, setAside, release, releaseGone };
 }
 
 /** The first row that is live and not set aside; undefined when there is none. */

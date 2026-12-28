@@ -1678,6 +1678,36 @@ test("a set-aside ticket with new work does not take over from the selected one"
   expect(screen.queryByText(/set aside/)).toBeNull();
 });
 
+test("a set-aside ready-to-close epic is open again when it becomes ready again", async () => {
+  const readyEpic = (issue: number) =>
+    entry({
+      issue,
+      kind: "information",
+      status: "ready_to_close",
+      reason: "every requirement is met",
+      flow: null,
+      stage: null,
+      since: null,
+      cards: [],
+    });
+  const withList = (list: NeedsEntry[]) =>
+    snap(list, {
+      needs: { top: list, rest: {}, entries: list },
+    } as Partial<Snapshot>);
+  const { rerender } = render(
+    ui(withList([readyEpic(1), entry({ issue: 2 })])),
+  );
+  await userEvent.click(rowToggle(screen.getByTestId("ticket-alpha-1")));
+  expect(
+    within(screen.getByTestId("ticket-alpha-1")).getByText(/set aside/),
+  ).toBeInTheDocument();
+  // The epic gains a requirement and leaves the list, then becomes ready again.
+  rerender(ui(withList([entry({ issue: 2 })])));
+  rerender(ui(withList([readyEpic(1), entry({ issue: 2 })])));
+  expect(expandedOf(1)).toBe("true");
+  expect(screen.queryByText(/set aside/)).toBeNull();
+});
+
 // Spec 18 (#1129): priority is not searched on Needs You either.
 test("searching urgent or priority:urgent does not match an entry by its priority alone", () => {
   render(

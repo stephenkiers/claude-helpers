@@ -155,6 +155,11 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   const [openByHand, setOpenByHand] = useState<ReadonlySet<string>>(new Set());
   const aside = useSetAside();
   const jump = useJump();
+  const { releaseGone } = aside;
+  // A ready-to-close epic that leaves the list drops its set-aside mark, so it comes back open (see focus.ts).
+  useEffect(() => {
+    releaseGone(serverList);
+  }, [snapshot, releaseGone]);
 
   // Tickets with a command on its way. Their rows stay mounted but hidden, so a failure brings back the
   // typed text and the error.
