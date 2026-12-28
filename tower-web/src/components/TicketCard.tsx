@@ -79,9 +79,11 @@ export function TicketCard({
   const placed = heldBy.find(isPlacedHold);
   // An epic is held through its members, so its card's control is the epic hold.
   const holdScope = item.isEpic ? "epic" : "ticket";
-  const holdOnCard = heldBy.find(
-    (h) => h.scope === holdScope && h.target === item.issue,
-  );
+  // A split parent's card can carry a hold placed before Start (ticket scope) or after (epic scope), so the
+  // hold is found by this card's scope first, then by the other scope on the same issue.
+  const holdOnCard =
+    heldBy.find((h) => h.scope === holdScope && h.target === item.issue) ??
+    heldBy.find((h) => h.scope !== holdScope && h.target === item.issue);
   const done = item.stage === "done" || item.status === "done";
   const needs = item.needsYou;
   const waiting = needs !== null && needs !== "information";
@@ -226,7 +228,7 @@ export function TicketCard({
       {done ? null : (
         <HoldControl
           repo={item.repo}
-          scope={holdScope}
+          scope={holdOnCard?.scope ?? holdScope}
           target={item.issue}
           held={holdOnCard}
         />

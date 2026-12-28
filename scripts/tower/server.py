@@ -156,10 +156,12 @@ def _attach_split_cards(repo: str, raw_rows: List[Dict[str, Any]], flows: List[D
                         out_rows: List[Dict[str, Any]]) -> None:
     """Set ``split`` on each flow row whose ``split_into`` is non-empty: its split card, or None.
 
-    The card is built from the raw ticket rows and the flows; the saved issue states are read once per repo.
+    The card is built from the raw ticket rows and the flows; the saved issue states are read once per repo, and
+    the flow dirs are scanned once per repo (the parent to finished-split flow map is built on the first split row).
     A failure on one row logs one warning and leaves that row's card None.
     """
     states: Optional[Dict[int, str]] = None
+    flow_map: Optional[Dict[int, FlowDir]] = None
     for row in out_rows:
         if not row.get("split_into"):
             continue
@@ -170,7 +172,10 @@ def _attach_split_cards(repo: str, raw_rows: List[Dict[str, Any]], flows: List[D
         try:
             if states is None:
                 states = orchestrator.saved_issue_states(repo)
-            card = splitstart.card(repo, issue, raw_rows, flows, states)
+            if flow_map is None:
+                flow_map = splitstart.split_flow_map(repo)
+            fd = flow_map.get(issue)
+            card = None if fd is None else splitstart.card_for_flow(repo, issue, fd, raw_rows, flows, states)
             row["split"] = card if card is not None and card.get("flow") == row.get("name") else None
         except Exception as exc:
             log.warning("tower: split card for #%s in %s failed: %s", issue, repo, exc_line(exc))

@@ -123,6 +123,9 @@ Adding a ticket looks for what it needs, using the checkout recorded for the rep
   code blocks are ignored). The `#N` must follow the phrase directly, so `Needs a decision on #5` is not read
   as a requirement.
 
+Pressing Start on a split parent reads the same two sources for every open part, including parts whose order
+was recorded at the split.
+
 Each open requirement Tower does not hold is listed with its title, and so are its own requirements,
 all the way down. `tower add` asks once for the whole list; `y` or `yes` accepts, anything else (or no
 input) declines, and `--yes` accepts without asking. The Board's **Add ticket** form shows the same list
@@ -196,9 +199,12 @@ requirement is met; until then it shows `running`.
 A flow that finished as a split (it stopped with `split` and filed its parts) does not count as a running
 flow. Its card on the Board is a split-parent card. It lists each part with its state (`not_queued`,
 `waiting`, `queued`, `running`, `needs_you`, `stopped`, `split`, `launch_failed` or `done`) and what it waits
-for. **Start** queues every open part at once; closed parts are skipped and listed as skipped. Before it
-queues anything, Tower reads the parent and its parts from GitHub. If something cannot be read, Start refuses
-and queues nothing, so the order is never guessed. When the order is read at Start, the card says so.
+for. **Start** queues every open part at once. Parts already closed on GitHub are not queued and show as done
+on the card. Parts already running, done or failed to launch keep their state and are not queued again. Before
+it queues anything, Tower reads the parent and its parts from GitHub, and for every open part it reads the
+blocked-by links on GitHub as well as the recorded order and the body lines. If something cannot be read, Start
+refuses and queues nothing, so the order is never guessed. The refusal names the cause. When the order is read
+at Start, the card says so.
 
 Pressing Start makes the parent a queued epic, so the parent then goes through the same epic handling as
 above: it waits for its parts and shows **Close** when they are all met. Close then works as for any epic.

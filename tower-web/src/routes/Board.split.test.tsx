@@ -3,7 +3,13 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { TOKEN_KEY } from "../api";
-import type { ReadableFlowRow, Snapshot, SplitCard, TicketRow } from "../types";
+import type {
+  Hold,
+  ReadableFlowRow,
+  Snapshot,
+  SplitCard,
+  TicketRow,
+} from "../types";
 import { Board } from "./Board";
 
 const NOTE = "The order of these parts is read from GitHub when you press Start.";
@@ -78,11 +84,15 @@ async function flush(ms = 0) {
   });
 }
 
-async function show(split: SplitCard, rows: TicketRow[]) {
+async function show(
+  split: SplitCard,
+  rows: TicketRow[],
+  flowOver: Partial<ReadableFlowRow> = {},
+) {
   current = {
     repos: ["alpha"],
     view: { repos: {} },
-    flows: { alpha: [splitFlow(split)] },
+    flows: { alpha: [{ ...splitFlow(split), ...flowOver }] },
     needs: { top: [], rest: {} },
     counts: {},
     tickets: { alpha: rows },
@@ -181,6 +191,47 @@ test("a split parent ready to close is one Needs action card with the Close butt
     card.getByRole("button", { name: "Close issue #30" }),
   ).toBeInTheDocument();
   expect(card.queryByRole("button", { name: "Start" })).toBeNull();
+});
+
+function hold(scope: "ticket" | "epic"): Hold {
+  return { id: `h-${scope}`, repo: "alpha", scope, target: 30, reason: "", placed_at: "", placed_by: "" };
+}
+
+test("a ready split parent shows Close and Start when a part is still missing from its requires", async () => {
+  await show(started({ can_start: true }), [parentRow("ready_to_close")]);
+  const card = onlyCardIn("needs_action");
+  expect(card.getByRole("button", { name: "Close issue #30" })).toBeInTheDocument();
+  expect(card.getByRole("button", { name: "Start" })).toBeInTheDocument();
+});
+
+test("a placed hold on a startable split parent keeps its card out of Needs action", async () => {
+  await show(splitCard(), [], { held_by: [hold("ticket")] });
+  expect(screen.queryAllByTestId("card-alpha-30")).toHaveLength(1);
+  expect(
+    within(screen.getByTestId("column-needs_action")).queryByTestId("card-alpha-30"),
+  ).toBeNull();
+});
+
+test("an epic hold placed after Start shows Held on the split card and can be released", async () => {
+  await show(started(), [{ ...parentRow("queued"), held_by: [hold("epic")] }]);
+  const card = within(screen.getByTestId("card-alpha-30"));
+  expect(card.getByTestId("held-alpha-30")).toHaveTextContent("Held · epic");
+  fireEvent.click(card.getByRole("button", { name: "Release" }));
+  await flush(10);
+  expect(postedCommands()).toContainEqual(
+    expect.objectContaining({ kind: "release", payload: expect.objectContaining({ scope: "epic" }) }),
+  );
+});
+
+test("a ticket hold placed before Start can be released on the split card with scope ticket", async () => {
+  await show(started(), [{ ...parentRow("queued"), held_by: [hold("ticket")] }]);
+  const card = within(screen.getByTestId("card-alpha-30"));
+  expect(card.getByTestId("held-alpha-30")).toHaveTextContent("Held · ticket");
+  fireEvent.click(card.getByRole("button", { name: "Release" }));
+  await flush(10);
+  expect(postedCommands()).toContainEqual(
+    expect.objectContaining({ kind: "release", payload: expect.objectContaining({ scope: "ticket" }) }),
+  );
 });
 
 test.each([

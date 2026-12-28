@@ -677,7 +677,12 @@ class Orchestrator:
         return out
 
     def _start_split(self, cid: str, issue: int) -> dict[str, Any]:
-        """Turn a finished split parent into an epic over its parts, queueing the open ones. Writes a receipt."""
+        """Turn a finished split parent into an epic over its parts, queueing the open ones. Writes a receipt.
+
+        ``queued`` lists only the parts whose row is now a queued Tower row. A part already running, done or
+        failed to launch keeps its state and is not queued again, so it is left out of ``queued``. Closed parts
+        are not queued either; they are in ``skipped``.
+        """
         try:
             plan = splitstart.plan(self.repo, issue, addplan.provider_for(self.repo))
             if plan["error"]:
@@ -685,8 +690,11 @@ class Orchestrator:
             else:
                 tickets.convert_split(self.repo, plan["parent"], plan["title"], plan["parts"],
                                       children=plan["children"])
-                out = {"ok": True, "error": None, "queued": [p["issue"] for p in plan["parts"]],
-                       "skipped": plan["skipped"]}
+                now_rows = {r.get("issue"): r for r in tickets.load(self.repo)}
+                queued = [p["issue"] for p in plan["parts"]
+                          if (now_rows.get(p["issue"]) or {}).get("state") == "queued"
+                          and (now_rows.get(p["issue"]) or {}).get("source") == "tower"]
+                out = {"ok": True, "error": None, "queued": queued, "skipped": plan["skipped"]}
         except Exception as exc:  # the receipt is still written, so the human sees what happened
             out = {"ok": False, "error": _one_line(exc)}
         self._receipt(cid, "start_split", issue, out)
@@ -875,11 +883,21 @@ class Orchestrator:
         you can set finished work aside without a GitHub call of its own (#1394).
 
         Also asks for each unfinished split parent (a flow with a non-empty ``split_into``, whose registry
-        row is not done): its own issue and its parts. Merged numbers are left out. No call when there are
-        none. A raised lookup is logged and returns cached result briefly (back off, do not demote). The
-        result, or the error, is saved for the server when it differs from what is saved.
+        row is not done): its own issue and its parts. A parent whose saved state is ``closed`` is asked
+        about alone, its parts left out; it stays asked about, so a reopened parent is seen, and its parts are
+        asked about again on the next tick. Parts wanted for another reason (a live row's requires) are asked
+        about as before. A missing or unreadable saved file counts as nothing known. Merged numbers are left
+        out. No call when there are none. A raised lookup is logged and returns cached result briefly (back off,
+        do not demote). The result, or the error, is saved for the server when it differs from what is saved.
         """
         merged = {f.get("issue") for f in flows if f.get("status") == "done"}
+        try:
+            saved_doc = read_json(_issue_states_path(self.repo), {})
+            saved = saved_doc.get("states") if isinstance(saved_doc, dict) else None
+            saved = saved if isinstance(saved, dict) else {}
+        except (OSError, ValueError):
+            saved = {}
+        closed_saved = {int(k) for k, v in saved.items() if str(k).isdigit() and v == "closed"}
         wanted: set[int] = set()
         for tk in rows:
             if tk.get("state") in ("done", "removed"):
@@ -894,7 +912,8 @@ class Orchestrator:
             parent = f.get("issue")
             if not isinstance(kids, list) or not kids or not isinstance(parent, int) or parent in done_rows:
                 continue
-            for n in [parent, *kids]:
+            targets = [parent] if parent in closed_saved else [parent, *kids]
+            for n in targets:
                 if isinstance(n, int) and not isinstance(n, bool) and n not in merged:
                     wanted.add(n)
         # A split parent's flow stays stopped for good, so once its row is done it is not asked about again.

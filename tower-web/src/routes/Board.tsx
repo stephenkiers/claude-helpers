@@ -156,10 +156,18 @@ function buildItems(snap: Snapshot): BoardItem[] {
           (t) => t.issue === r.issue && t.state !== "removed",
         );
         const ready = parentRow?.state === "ready_to_close";
+        // A hold on the parent is either scope: the flow row carries an epic hold only once the parent is an
+        // epic, and the parent's ticket row carries a ticket hold placed before Start. Merged, without duplicates.
+        const flowHeld = r.held_by ?? [];
+        const held = [
+          ...flowHeld,
+          ...(parentRow?.held_by ?? []).filter(
+            (h) => !flowHeld.some((x) => x.scope === h.scope && x.target === h.target),
+          ),
+        ];
         // Start and Close are the human's move, unless a placed hold covers the parent. "information"
         // pins the card without a question or stop badge.
-        const yourMove =
-          (split.can_start || ready) && !(r.held_by ?? []).some(isPlacedHold);
+        const yourMove = (split.can_start || ready) && !held.some(isPlacedHold);
         items.push({
           key: `${rrepo}/${r.name}`,
           repo: rrepo,
@@ -169,7 +177,8 @@ function buildItems(snap: Snapshot): BoardItem[] {
           priority: toPriority(r.priority),
           priorityReason: liveRow(rrepo, r.issue)?.priority_reason,
           created: typeof r.created === "string" ? r.created : "",
-          status: split.can_start ? "split" : ready ? "ready_to_close" : null,
+          // Close wins over Start: a ready parent shows Close even when a part is still missing from its requires.
+          status: ready ? "ready_to_close" : split.can_start ? "split" : null,
           needsYou: yourMove ? "information" : null,
           isEpic: split.started,
           stage: "queued",
@@ -177,7 +186,7 @@ function buildItems(snap: Snapshot): BoardItem[] {
           stale: false,
           baseSecs: null,
           split,
-          held: r.held_by ?? [],
+          held,
           ...links(rrepo, r.issue),
         });
         continue;

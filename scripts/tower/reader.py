@@ -428,7 +428,8 @@ def _split_plan(fd: FlowDir) -> Optional[Dict[str, Any]]:
 
 
 def _split_children(split: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Filed children as {number, title, depends_on}; depends_on is None when the record has no list (legacy)."""
+    """Filed children as {number, title, depends_on}; depends_on is None (unknown) when the record has no list,
+    or when the list holds anything that is not an int."""
     if split is None:
         return []
     filed = split.get("filed")

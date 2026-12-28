@@ -8,6 +8,8 @@ never writes; the `start_split` command queues what `plan` returns.
 
 from __future__ import annotations
 
+import logging
+import time
 from typing import Any, Optional, TypedDict
 
 from scripts.flow3 import split_record, split_status
@@ -15,6 +17,12 @@ from scripts.flow3.state import FlowDir
 from scripts.flow3.tickets import SplitPartInput
 
 from . import addplan, reader, tickets
+from .util import exc_line
+
+log = logging.getLogger("tower")
+
+START_BUDGET_SECS = 60.0  # all the GitHub reads of one Start; past it Start refuses, so a slow GitHub cannot hold the tick
+START_READ_TIMEOUT_SECS = 20.0  # each issue read while Start runs (the provider's get_issue timeout)
 
 
 class StartPlan(TypedDict):
@@ -26,13 +34,17 @@ class StartPlan(TypedDict):
     error: Optional[str]
 
 
-def split_flow(repo: str, parent: int) -> Optional[FlowDir]:
-    """The newest finished-split flow dir of ``parent`` (by created, then name), or None. Unreadable dirs are skipped."""
-    best: Optional[tuple[str, str, FlowDir]] = None
+def split_flow_map(repo: str) -> dict[int, FlowDir]:
+    """Each parent's newest finished-split flow dir, from one pass over the flow dirs of ``repo``.
+
+    The newest is the one with the latest ``created``, then the greatest name. Unreadable dirs are skipped.
+    """
+    best: dict[int, tuple[str, str, FlowDir]] = {}
     for fd in reader._flow_dirs(repo):
         try:
             doc = fd.load()
-            if doc.get("issue") != parent:
+            issue = doc.get("issue")
+            if not isinstance(issue, int) or isinstance(issue, bool):
                 continue
             state = fd.flow_state()
             stop_cls = state.stop.cls if state.stop is not None else None
@@ -42,9 +54,24 @@ def split_flow(repo: str, parent: int) -> Optional[FlowDir]:
             continue
         created = doc.get("created")
         key = (created if isinstance(created, str) else "", fd.name)
-        if best is None or key > (best[0], best[1]):
-            best = (key[0], key[1], fd)
-    return best[2] if best is not None else None
+        cur = best.get(issue)
+        if cur is None or key > (cur[0], cur[1]):
+            best[issue] = (key[0], key[1], fd)
+    return {issue: entry[2] for issue, entry in best.items()}
+
+
+def split_flow(repo: str, parent: int) -> Optional[FlowDir]:
+    """The newest finished-split flow dir of ``parent`` (by created, then name), or None. Unreadable dirs are skipped."""
+    return split_flow_map(repo).get(parent)
+
+
+def _parts_from_flow(repo: str, parent: int, flow: FlowDir) -> list[split_record.SplitChild]:
+    """The parts of ``parent`` whose finished-split flow dir is ``flow``: the split record when it has children,
+    else the flow's `plan.split.filed`."""
+    rec = split_record.read(repo, parent)
+    if rec is not None and rec["children"]:
+        return list(rec["children"])
+    return reader._split_children(reader._split_plan(flow))  # type: ignore[return-value]
 
 
 def parts_of(repo: str, parent: int) -> Optional[list[split_record.SplitChild]]:
@@ -55,10 +82,7 @@ def parts_of(repo: str, parent: int) -> Optional[list[split_record.SplitChild]]:
     flow = split_flow(repo, parent)
     if flow is None:
         return None
-    rec = split_record.read(repo, parent)
-    if rec is not None and rec["children"]:
-        return list(rec["children"])
-    return reader._split_children(reader._split_plan(flow))  # type: ignore[return-value]
+    return _parts_from_flow(repo, parent, flow)
 
 
 def _error_plan(parent: int, title: str, children: list[int], error: str) -> StartPlan:
@@ -76,7 +100,12 @@ def _state(issue: Any) -> str:
 
 
 def plan(repo: str, parent: int, provider: Any) -> StartPlan:
-    """What pressing Start on ``parent``'s split card would queue. Reads only; never writes."""
+    """What pressing Start on ``parent``'s split card would queue. Reads only; never writes.
+
+    A failed read refuses Start with its cause, logged and returned. Each read of the provider is bounded: the
+    provider's issue read gets START_READ_TIMEOUT_SECS (restored afterwards), and the whole plan refuses once
+    START_BUDGET_SECS has passed, before the next read.
+    """
     if tickets.issue_flow_status(repo, parent) != "split":
         return _error_plan(parent, "", [], "#%d is not a finished split, so it cannot be started." % parent)
     parts = parts_of(repo, parent)
@@ -89,10 +118,33 @@ def plan(repo: str, parent: int, provider: Any) -> StartPlan:
     row = next((t for t in tickets.load(repo) if t.get("issue") == parent), None)
     if row is not None and row.get("state") == "done":
         return _error_plan(parent, "", children, "#%d is already done, so it cannot be started." % parent)
+    deadline = time.monotonic() + START_BUDGET_SECS
+    has_timeout = hasattr(provider, "read_timeout_secs")
+    saved_timeout = provider.read_timeout_secs if has_timeout else None
+    if has_timeout:
+        provider.read_timeout_secs = START_READ_TIMEOUT_SECS
+    try:
+        return _read_plan(repo, parent, parts, children, provider, deadline)
+    finally:
+        if has_timeout:
+            provider.read_timeout_secs = saved_timeout
+
+
+def _read_plan(repo: str, parent: int, parts: list[split_record.SplitChild], children: list[int], provider: Any,
+               deadline: float) -> StartPlan:
+    """The GitHub reads of ``plan``: the parent, each part, then the blocked-by links of each open part."""
+    def too_slow(title: str) -> StartPlan:
+        return _error_plan(parent, title, children,
+                           "GitHub was too slow to read #%d, so nothing was queued. Press Start again." % parent)
+
+    if time.monotonic() > deadline:
+        return too_slow("")
     try:
         pissue = provider.get_issue(parent)
-    except Exception:
-        return _error_plan(parent, "", children, "Could not read #%d from GitHub, so it cannot be started." % parent)
+    except Exception as exc:
+        cause = exc_line(exc)
+        log.warning("tower: %s: Start for #%d could not read #%d: %s", repo, parent, parent, cause)
+        return _error_plan(parent, "", children, "Could not read #%d, so it cannot be started: %s" % (parent, cause))
     pstate = _state(pissue)
     title = str(getattr(pissue, "title", "") or "") or "Issue %d" % parent
     if pstate == "closed":
@@ -104,10 +156,15 @@ def plan(repo: str, parent: int, provider: Any) -> StartPlan:
     skipped: list[int] = []
     for part in parts:
         number = part["number"]
+        if time.monotonic() > deadline:
+            return too_slow(title)
         try:
             issue = provider.get_issue(number)
-        except Exception:
-            return _error_plan(parent, title, children, "Could not read part #%d from GitHub, so #%d cannot be started." % (number, parent))
+        except Exception as exc:
+            cause = exc_line(exc)
+            log.warning("tower: %s: Start for #%d could not read part #%d: %s", repo, parent, number, cause)
+            return _error_plan(parent, title, children,
+                               "Could not read part #%d, so #%d cannot be started: %s" % (number, parent, cause))
         state = _state(issue)
         if state == "closed":
             skipped.append(number)
@@ -123,13 +180,20 @@ def plan(repo: str, parent: int, provider: Any) -> StartPlan:
         for dep in list(depends_on or []) + addplan.body_requirements(str(getattr(issue, "body", "") or "")):
             if dep != number:
                 requires[dep] = None
-        if depends_on is None:
-            try:
-                for dep in provider.blocked_by(number):
-                    if dep != number:
-                        requires[int(dep)] = None
-            except Exception:
-                return _error_plan(parent, title, children, "Could not read the blocked-by links of part #%d, so #%d cannot be started." % (number, parent))
+        if time.monotonic() > deadline:
+            return too_slow(title)
+        try:
+            links = provider.blocked_by(number)
+        except Exception as exc:
+            cause = exc_line(exc)
+            log.warning("tower: %s: Start for #%d could not read the blocked-by links of part #%d: %s",
+                        repo, parent, number, cause)
+            return _error_plan(parent, title, children,
+                               "Could not read the blocked-by links of part #%d, so #%d cannot be started: %s"
+                               % (number, parent, cause))
+        for dep in links:
+            if dep != number:
+                requires[int(dep)] = None
         out.append({"issue": number, "title": part_title, "requires": list(requires)})
     return {"parent": parent, "title": title, "parts": out, "children": children, "skipped": skipped, "error": None}
 
@@ -193,6 +257,9 @@ def _part_state(number: int, row: Optional[dict[str, Any]], rows_flows: list[dic
         if unmet:
             return "waiting", unmet
         return "queued", []
+    if st == "ready_to_close":
+        # An epic part waiting for a person to close it: nothing Start does changes it.
+        return "needs_you", []
     return "not_queued", []
 
 
@@ -205,11 +272,19 @@ def card(repo: str, parent: int, rows: list[dict], flows: list[dict], states: di
     fd = split_flow(repo, parent)
     if fd is None:
         return None
+    return card_for_flow(repo, parent, fd, rows, flows, states)
+
+
+def card_for_flow(repo: str, parent: int, fd: FlowDir, rows: list[dict], flows: list[dict],
+                  states: dict[int, str]) -> Optional[SplitCard]:
+    """``card`` for a parent whose finished-split flow dir ``fd`` is already known (see ``split_flow_map``).
+
+    The server finds every parent's flow dir in one pass and calls this for each, so a snapshot scans the flow
+    dirs once per repo rather than twice per parent.
+    """
     if any(f.get("issue") == parent and not f.get("split_into") for f in flows):
         return None
-    children = parts_of(repo, parent)
-    if children is None:
-        return None
+    children = _parts_from_flow(repo, parent, fd)
 
     by_issue: dict[int, dict[str, Any]] = {}
     for r in rows:
