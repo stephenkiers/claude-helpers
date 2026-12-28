@@ -516,8 +516,9 @@ def status(repo_root: Path, cfg: Any, out: Any = None) -> int:
                                           " (checked %s)" % state["checked_at"] if state.get("checked_at") else ""))
     _say(out, "Merges since: %s" % ("unknown" if merges is None else merges))
     _say(out, "check.sweep_every: %d%s" % (every, " (off)" if every <= 0 else ""))
-    _say(out, "Due: %s" % {DUE: "yes", LOST: "yes (the last green sweep is no longer in the history)",
-                           FIRST: "no (the next merge records the starting point)"}.get(decision, "no"))
+    due = "no" if every <= 0 else {DUE: "yes", LOST: "yes (the last green sweep is no longer in the history)",
+                                   FIRST: "no (the next merge records the starting point)"}.get(decision, "no")
+    _say(out, "Due: %s" % due)
     _say(out, "Running: %s" % ("yes" if is_running(Path(repo_root)) else "no"))
     if isinstance(state.get("red"), dict):
         _say(out, "")
