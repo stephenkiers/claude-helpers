@@ -461,6 +461,7 @@ class TicketRow:
     followup_majors: Optional[int] = None
     regressions_at_gate: Optional[int] = None
     asleep_secs: Optional[float] = None
+    superseded: bool = False
 
 
 def _is_int(value: Any) -> bool:
@@ -615,7 +616,8 @@ def _finished_row(key: Tuple[str, int], flows: List[_Flow], since: Optional[str]
     if not done:
         return None
     fin = done[-1]
-    finished = _date_of(flow_times(fin.events).finished_ts)
+    fin_times = flow_times(fin.events)
+    finished = _date_of(fin_times.finished_ts)
     if since is not None and (finished is None or finished < since):
         return None
 
@@ -654,7 +656,8 @@ def _finished_row(key: Tuple[str, int], flows: List[_Flow], since: Optional[str]
         check_secs=_sum([t.check_secs for t in times]),
         queue_wait_secs=_sum([t.queue_wait_secs for t in times]),
         check_unmeasured=sum(t.check_unmeasured for t in times),
-        merged_elsewhere=any(ev.get('kind') == 'merged_elsewhere' for ev in fin.events),
+        merged_elsewhere=fin_times.terminal_kind == 'merged_elsewhere',
+        superseded=fin_times.terminal_kind == 'superseded',
         code_head=code_head,
         unreadable=None,
         followup_review_cost_usd=_sum([s.followup_review_cost_usd if s else None for s in spends]),
@@ -690,7 +693,7 @@ def ticket_rows(home: Path, repo: Optional[str] = None, since: Optional[str] = N
             repo=flow.repo, issue=flow.issue, title=flow.dir_name, finished=None, attempts=1,
             lines=None, lines_at=None, review_lines=None, light=None, cost_usd=None, plan_cost_usd=None,
             unpriced_calls=0, active_secs=None, person_wait_secs=None, idle_secs=None, check_secs=None,
-            queue_wait_secs=None, check_unmeasured=0, merged_elsewhere=False, code_head=None,
+            queue_wait_secs=None, check_unmeasured=0, merged_elsewhere=False, superseded=False, code_head=None,
             unreadable=flow.error,
         ))
     return rows
@@ -759,7 +762,8 @@ def _cells(row: TicketRow) -> List[str]:
     check = _minutes(row.check_secs)
     if row.check_unmeasured > 0:
         check += ' (%d untimed)' % row.check_unmeasured
-    title = _printable(row.title)[:40] + (' (elsewhere)' if row.merged_elsewhere else '')
+    suffix = ' (superseded)' if row.superseded else (' (elsewhere)' if row.merged_elsewhere else '')
+    title = _printable(row.title)[:40] + suffix
     light = '-' if row.light is None else ('yes' if row.light else 'no')
     return [
         ref,
@@ -812,17 +816,22 @@ def render(rows: List[TicketRow], sort: str = 'lines') -> str:
     for row in table:
         parts = [row[i].ljust(widths[i]) for i in range(last)] + [row[last]]
         out.append('  '.join(parts).rstrip())
-    out.append('medians: spend$ %s  plan$ %s  active_h %s  you_h %s  idle_h %s  check_min %s  queue_min %s' % (
-        _median_text([r.cost_usd for r in ok], 1, '%.2f'),
-        _median_text([r.plan_cost_usd for r in ok], 1, '%.2f'),
-        _median_text([r.active_secs for r in ok], 3600, '%.1f'),
-        _median_text([r.person_wait_secs for r in ok], 3600, '%.1f'),
-        _median_text([r.idle_secs for r in ok], 3600, '%.1f'),
-        _median_text([r.check_secs for r in ok], 60, '%.1f'),
-        _median_text([r.queue_wait_secs for r in ok], 60, '%.1f'),
-    ))
-    out.append(_group_median_line('light', [r for r in ok if r.light is True]))
-    out.append(_group_median_line('non-light', [r for r in ok if r.light is False]))
+    measured = [r for r in ok if not r.superseded]
+    left_out = len(ok) - len(measured)
+    overall = 'medians: spend$ %s  plan$ %s  active_h %s  you_h %s  idle_h %s  check_min %s  queue_min %s' % (
+        _median_text([r.cost_usd for r in measured], 1, '%.2f'),
+        _median_text([r.plan_cost_usd for r in measured], 1, '%.2f'),
+        _median_text([r.active_secs for r in measured], 3600, '%.1f'),
+        _median_text([r.person_wait_secs for r in measured], 3600, '%.1f'),
+        _median_text([r.idle_secs for r in measured], 3600, '%.1f'),
+        _median_text([r.check_secs for r in measured], 60, '%.1f'),
+        _median_text([r.queue_wait_secs for r in measured], 60, '%.1f'),
+    )
+    if left_out > 0:
+        overall += '  (%d superseded left out)' % left_out
+    out.append(overall)
+    out.append(_group_median_line('light', [r for r in measured if r.light is True]))
+    out.append(_group_median_line('non-light', [r for r in measured if r.light is False]))
     out.append('%d finished ticket(s)' % len(ok))
     return '\n'.join(out) + '\n'
 
