@@ -406,8 +406,9 @@ h.test_result("the judge's test-edit stop carries the failing test names",
               "%s %s" % (stop and stop.reason, stop and stop.failing_tests))
 
 # The fast check is red with no file a fixer may change: the stop names the failing test.
+# Two reds: these boxes pin the confirm re-run on, so one red would be followed by a pass and no stop.
 b = mkbox("i-fast-nofixer", mkplan(two=False))
-b.results("fail")
+b.results("fail", "fail")
 raised = None
 try:
     implement._Stage(b.ctx)._check_with_fixer([])
