@@ -34,6 +34,16 @@ a.poll([stop(1)])
 sent.clear()
 h.test_result("a stop that cleared and returned is announced again", a.poll([stop(1), stop(2)]) == 1, str(sent))
 
+# A repo hidden and shown again brings back several items at once: one summary, not one alert each.
+sent.clear()
+a = StopAlerter(lambda t, b: sent.append((t, b)))
+a.poll([stop(1)])
+sent.clear()
+a.poll([stop(1)])  # repo beta is hidden: it shows no entries
+n = a.poll([stop(1)] + [dict(stop(i), repo="beta", flow="b%d" % i) for i in range(1, 5)])
+h.test_result("a repo shown again with several items sends one summary", n == 4 and len(sent) == 1
+              and "4 tickets" in sent[0][0], str(sent))
+
 class _Done(BaseException):
     """Ends the otherwise endless alert loop once the snapshots run out."""
 

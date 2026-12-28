@@ -6,7 +6,8 @@ counts: a question, a merge gate, a stop, a failed launch, a ready-to-close epic
 stop is the one exception). The first poll
 announces one summary for every item already waiting (a restart must not fire a burst); later polls
 announce each new item once. An item that clears and returns (a new ``since``) is announced again. No
-re-alert while it waits. An item held on purpose by a hold is not announced.
+re-alert while it waits. A ``held`` stop that a hold still covers is not announced; a question, merge gate
+or other stop on a held ticket still is.
 """
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ def macos_notify(title: str, body: str) -> None:
 
 
 GRACE_POLLS = 3  # polls in a row a repo may show no entries before its remembered items are dropped
+BURST_LIMIT = 3  # more fresh items than this in one poll are announced as one summary
 
 
 def _item_title(e: dict[str, Any]) -> str:
@@ -67,8 +69,10 @@ class StopAlerter:
         entries = list(entries)
         failed_repos = set(repo_errors)
         failed_flows = set(unreadable)
-        # A held flow is parked on purpose: it is not a failure and never alerts. A held item that no hold
-        # covers any more (an empty `held_by`) is stranded, and alerts like any other item.
+        # Only a flow's `held` stop is parked on purpose: it is silent while a hold still covers it (a
+        # non-empty `held_by`). Questions, gates, other stops, failed launches, ready epics and human steps
+        # on a held ticket still alert, as they still wait on a person. A `held` stop that no hold covers
+        # any more (an empty `held_by`) is stranded, and alerts like any other item.
         # A not_fit stop waits for a person in Needs You; it is not a failure and never alerts.
         items = [e for e in entries
                  if e.get("cls") != "not_fit" and not (e.get("cls") == "held" and e.get("held_by") != [])]
@@ -90,7 +94,8 @@ class StopAlerter:
         if not fresh:
             self._primed = True
             return 0
-        if not self._primed:
+        if not self._primed or len(fresh) > BURST_LIMIT:
+            # The first poll, or a burst (e.g. a hidden repo shown again), gets one summary, not one alert each.
             self._primed = True
             count = len(fresh)
             self._notify("Tower: %d ticket%s %s" % (count, "" if count == 1 else "s",
@@ -99,6 +104,6 @@ class StopAlerter:
             return count
         for e in fresh:
             title = _item_title(e)
-            body = ("%s: %s" % (e.get("repo"), e.get("reason") or title))[:140]
+            body = ("%s: %s" % (e.get("repo"), e.get("reason") or e.get("title") or "Open Tower to see it."))[:140]
             self._notify(title, body)
         return len(fresh)

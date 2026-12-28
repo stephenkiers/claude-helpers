@@ -17,7 +17,7 @@ from scripts.tower.stop_alert import StopAlerter  # noqa: E402
 h = Harness("Tower stop alert, all kinds")
 
 KINDS = {"waiting_human": "decision", "merge_gate": "merge", "stopped": "problem",
-         "launch_failed": "problem", "ready_to_close": "information"}
+         "launch_failed": "problem", "ready_to_close": "information", "human_steps": "your_steps"}
 
 
 def entry(status, issue, since="2026-01-02T10:00:00+00:00", **extra):
@@ -48,14 +48,15 @@ def run(name, a, sent, polled, expected):
 # T9: one summary first, then one notification per newly added item, none on a repeat.
 a, sent = alerter()
 board = [entry(status, issue) for issue, status in enumerate(KINDS, start=1)]
-run("T9 the first poll sends one summary for all kinds", a, sent, board, ["Tower: 5 tickets need you"])
+run("T9 the first poll sends one summary for all kinds", a, sent, board, ["Tower: 6 tickets need you"])
 run("T9 repeating the first poll sends none", a, sent, board, [])
 for status, issue, title in (
         ("waiting_human", 11, "Tower: #11 has a question"),
         ("merge_gate", 12, "Tower: #12 is ready to merge"),
         ("stopped", 13, "Tower: #13 stopped at implement"),
         ("launch_failed", 14, "Tower: #14 failed to launch"),
-        ("ready_to_close", 15, "Tower: #15 is ready to close")):
+        ("ready_to_close", 15, "Tower: #15 is ready to close"),
+        ("human_steps", 16, "Tower: #16 has steps for you")):
     board = board + [entry(status, issue)]
     run("T9 a new %s is announced once" % status, a, sent, board, [title])
     run("T9 repeating the poll with the new %s sends none" % status, a, sent, board, [])
@@ -72,7 +73,7 @@ run("T10 a question back with a new since is announced", a, sent,
 # T10: a repo briefly showing nothing.
 a, sent = alerter()
 board = [entry(status, issue) for issue, status in enumerate(KINDS, start=1)]
-run("T10 the board is summarised once", a, sent, board, ["Tower: 5 tickets need you"])
+run("T10 the board is summarised once", a, sent, board, ["Tower: 6 tickets need you"])
 for n in range(1, stop_alert.GRACE_POLLS):
     run("T10 empty poll %d sends nothing" % n, a, sent, [], [])
 run("T10 the same items after a short gap are not announced", a, sent, board, [])
@@ -91,5 +92,14 @@ run("T10 a covered held stop is left out of the summary", a, sent,
     [entry("waiting_human", 1), held[0]], ["Tower: 1 ticket needs you"])
 run("T10 a newly added covered held stop is not announced", a, sent,
     [entry("waiting_human", 1)] + held, [])
+
+# r0-1: a question with no reason has its ticket title in the body, not the notification title.
+bodies = []
+a = StopAlerter(lambda title, body: bodies.append(body))
+a.poll([entry("merge_gate", 20)])
+bodies.clear()
+a.poll([entry("merge_gate", 20), entry("waiting_human", 21)])
+h.test_result("T11 a question with no reason shows the ticket title in its body",
+              bodies == ["alpha: T21"], str(bodies))
 
 h.summarize_and_exit()
