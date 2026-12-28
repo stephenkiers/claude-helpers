@@ -45,6 +45,16 @@ export function claudePrompt(entry: NeedsEntry): string {
     facts.push(`In short: ${asData(entry.copy.headline)}`);
   if (entry.copy?.what_happened)
     facts.push(`What happened: ${asData(entry.copy.what_happened)}`);
+  const failing = entry.copy?.failing;
+  if (failing && failing.names.length > 0) {
+    const count =
+      failing.more > 0
+        ? ` and ${failing.at_least ? "at least " : ""}${failing.more} more`
+        : "";
+    facts.push(
+      `Failing tests: ${asData(failing.names.join("; "))}${count}`,
+    );
+  }
   if (entry.card) {
     facts.push(
       `Why it stopped: ${asData(entry.card.why_blocked)} ${asData(entry.card.why_matters)}`,
