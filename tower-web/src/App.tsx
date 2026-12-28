@@ -6,9 +6,9 @@ import {
   Link,
   Navigate,
   Outlet,
-  redirect,
   type RouterHistory,
   RouterProvider,
+  redirect,
   useNavigate,
   useParams,
   useRouter,
@@ -37,9 +37,9 @@ import { Orchestrators } from "./routes/Orchestrators";
 import { Precedents } from "./routes/Precedents";
 import { Running } from "./routes/Running";
 import { Timings } from "./routes/Timings";
-import { slowRepos } from "./slowReads";
 import { TicketPage } from "./routes/ticket/TicketPage";
 import { parseIssue, parseTicketSearch } from "./routes/ticket/ticketModel";
+import { slowRepos } from "./slowReads";
 import { isReadable } from "./types";
 
 const queryClient = new QueryClient();
