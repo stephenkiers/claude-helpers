@@ -164,6 +164,9 @@ def _attach_split_cards(repo: str, raw_rows: List[Dict[str, Any]], flows: List[D
         if not row.get("split_into"):
             continue
         issue = row.get("issue")
+        if not isinstance(issue, int):
+            row["split"] = None
+            continue
         try:
             if states is None:
                 states = orchestrator.saved_issue_states(repo)
