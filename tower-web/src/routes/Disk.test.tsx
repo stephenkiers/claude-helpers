@@ -21,7 +21,13 @@
 //   - There is NO delete control: no button or link whose name matches /delete|remove|clean|rm\b/i. The view is
 //     a report; the "remove" suggestion is plain text.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { beforeEach, expect, test, vi } from "vitest";
 import { Disk } from "./Disk";
 
@@ -124,6 +130,9 @@ test("table has the report columns", async () => {
 
 test("rows are sorted by size, largest first, unknown size last", async () => {
   render(ui());
+  await bodyRows();
+  expect(screen.queryByText(/15-vanished-eeee/)).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: /gone worktree/ }));
   const rows = await bodyRows();
   const order = [
     "12-huge",
@@ -141,6 +150,9 @@ test("rows are sorted by size, largest first, unknown size last", async () => {
 
 test("each row shows its suggestion", async () => {
   render(ui());
+  await bodyRows();
+  expect(screen.queryByText(/15-vanished-eeee/)).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: /gone worktree/ }));
   const rows = await bodyRows();
   expect(rows[0]).toHaveTextContent("remove");
   expect(rows[1]).toHaveTextContent("drop build output");
@@ -209,6 +221,32 @@ test("a repo with no worktrees says so", async () => {
   expect(
     await screen.findByText("No worktrees found for the repos shown."),
   ).toBeInTheDocument();
+});
+
+test("a failed repo is not reported as all gone when another repo has only gone rows", async () => {
+  fetchMock.mockImplementation(async (url: unknown) => {
+    const u = String(url);
+    if (u.startsWith("/api/snapshot")) {
+      return json({
+        repos: ["alpha", "beta"],
+        view: { repos: {} },
+        flows: {},
+        needs: { top: [], rest: {} },
+        counts: {},
+      });
+    }
+    if (u.startsWith("/api/disk")) {
+      const repo = new URL(u, "http://x").searchParams.get("repo");
+      if (repo === "beta") return json({ error: "beta disk failed" }, 500);
+      return json([disk("15-vanished-eeee", 0, "gone")]);
+    }
+    return json({ error: `unexpected ${u}` }, 404);
+  });
+  const { container } = render(ui());
+  await waitFor(() => {
+    expect(container.querySelector("p.text-red-700")).not.toBeNull();
+  });
+  expect(screen.queryByText(/every worktree here is gone/)).toBeNull();
 });
 
 test("a slow report shows a loading row", async () => {
