@@ -316,6 +316,13 @@ def _clean_name(raw: str) -> str:
             elif depth == 0 and name.startswith(" - ", i):
                 name = name[:i]
                 break
+        else:
+            # No depth-0 " - " was found. A still-open '[' (an unmatched bracket in a parameter) would hide a message,
+            # so cut after the first "] - " instead. A bare " - " here is part of a truncated id, not a message.
+            if depth > 0:
+                j = name.find("] - ", name.index("::"))
+                if j != -1:
+                    name = name[:j + 1]
     kept = []
     for ch in name:
         cat = unicodedata.category(ch)

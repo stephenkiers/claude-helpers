@@ -127,6 +127,8 @@ VIEWS = (
     ("a dash inside brackets before a message",
      ["tests/test_a.py::test_x[a - b] - assert 1 == 2", "tests/test_a.py::test_x[a - c]"],
      view(["tests/test_a.py::test_x[a - b]", "tests/test_a.py::test_x[a - c]"])),
+    ("an unbalanced bracket does not keep a message",
+     ["tests/t.py::test_p[[] - boom"], view(["tests/t.py::test_p[[]"])),
     ("empty names are dropped", ["", "  ", "\u202e", "a"], view(["a"])),
     ("no entries", [], None),
     ("no usable names", ["", " \n ", "\u202e"], None),
