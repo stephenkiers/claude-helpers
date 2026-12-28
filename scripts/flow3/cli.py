@@ -160,6 +160,8 @@ def _parser() -> argparse.ArgumentParser:
     g.add_argument("--status", action="store_true", help="show the last green sweep and whether one is due; run nothing")
     g.add_argument("--start-if-due", action="store_true",
                    help="start a due sweep in the background and return at once; always exits 0 (run by /cleanup)")
+    g.add_argument("--fix-ticket", dest="fix_ticket", type=int, default=None, metavar="N",
+                   help="mark ticket N as the one fixing main's red (0 clears the mark); main must be recorded red")
 
     p = sub.add_parser("tests-command", help="save the command that runs one kind of spec test file")
     p.add_argument("pattern", help="which test files, e.g. '*.rs'")
@@ -665,6 +667,8 @@ def cmd_main_check(args: Any) -> int:
     root = _root(args)
     if getattr(args, "start_if_due", False):
         return _main_check_start_if_due(root)
+    if getattr(args, "fix_ticket", None) is not None:
+        return _main_check_fix_ticket(root, int(args.fix_ticket))
     try:
         cfg = repoconfig.load(root)
     except ConfigError as exc:
@@ -673,6 +677,23 @@ def cmd_main_check(args: Any) -> int:
     if args.status:
         return mainsweep.status(root, cfg)
     return mainsweep.run(root, cfg, force=bool(args.force))
+
+
+def _main_check_fix_ticket(root: Path, issue: int) -> int:
+    """`main-check --fix-ticket N`: mark N as fixing main's red, or 0 to clear. 1 when main is not recorded red or the
+    save failed."""
+    if issue < 0:
+        print("main-check: --fix-ticket takes a ticket number, or 0 to clear the mark", file=sys.stderr)
+        return 1
+    if not mainsweep.set_fix_ticket(root, issue):
+        print("main-check: main is not recorded red, or the mark could not be saved; nothing changed.",
+              file=sys.stderr)
+        return 1
+    if issue:
+        print("Marked #%d as the ticket fixing main." % issue)
+    else:
+        print("Cleared the fix ticket: no ticket is marked as fixing main.")
+    return 0
 
 
 def _main_check_start_if_due(root: Path) -> int:
@@ -2226,7 +2247,17 @@ def _merge_hold(flow: FlowDir) -> Optional[str]:
         print("flow3: could not read the repo's flow.yaml, so the merge is not held for a red sweep: %s" % exc,
               file=sys.stderr)
         return None
-    return mainsweep.current_hold(root, every, sys.stderr)
+    hold = mainsweep.current_hold(root, every, sys.stderr)
+    if hold is None:
+        return None
+    red = mainsweep.current_red(root, every) or {}
+    try:
+        ticket = int(red.get("fix_ticket") or 0)
+    except (TypeError, ValueError):
+        ticket = 0
+    if ticket > 0 and ticket == int(flow.get("issue") or 0):
+        return None  # the marked fix ticket may be built, repaired and merged while main is red
+    return "%s %s" % (hold, mainsweep.fix_line(red))
 
 
 def _choices(flow: FlowDir, args: Any) -> Dict[str, str]:
@@ -2383,6 +2414,8 @@ def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
                            % (red, DRIVER, shlex.quote(str(flow.get("repo_root")))))
         # The head is carried on the event and written by the driver under its run lock (see engine._run_flow).
         _refuse_if_busy(flow)
+        # Every merge decision writes its override, so an old --while-red never carries over to a later merge.
+        flow.set_data("merge_override", {"while_red": bool(args.while_red)})
         _signoff_before_merge(flow, args, expect, build_ctx)
         if red:
             record.journal(flow, "The human merged while the default branch was red (--while-red): %s" % red)

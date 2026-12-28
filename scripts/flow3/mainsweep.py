@@ -17,9 +17,11 @@ The rules (`decide`, `sweep_due`, `next_state`, `red_report`, `merge_hold`) are 
 trigger for a caller with only a repo root and a config (`main-check --start-if-due`, run by `/cleanup`).
 """
 
+import contextlib
 import json
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
@@ -32,6 +34,9 @@ from scripts.workflow.fsutil import LockHeld, atomic_write_text, nonblocking_flo
 DEFAULT_EVERY = 5
 MODE = "sweep"
 SUSPECTS_SHOWN = 50
+# The short write lock on the state file: retried every WRITE_TRY_SECS for at most WRITE_WAIT_SECS.
+WRITE_TRY_SECS = 0.1
+WRITE_WAIT_SECS = 10.0
 
 # What `decide` returns.
 OFF, FIRST, LOST, DUE, NOT_DUE = "off", "first", "lost", "due", "not-due"
@@ -80,8 +85,12 @@ def next_state(prev: Dict[str, Any], tip: str, outcome: str, suspects: List[str]
         state.pop("red", None)
         state.pop("lost_anchor", None)
     elif outcome == "red":
-        state["red"] = {"tip": tip, "suspects": list(suspects), "output_path": output_path, "at": now,
-                        "merges": len(suspects) if merges is None else merges}
+        red = {"tip": tip, "suspects": list(suspects), "output_path": output_path, "at": now,
+               "merges": len(suspects) if merges is None else merges}
+        old = prev.get("red")
+        if isinstance(old, dict) and old.get("fix_ticket"):
+            red["fix_ticket"] = old["fix_ticket"]  # the ticket fixing main stays marked while main is red
+        state["red"] = red
     elif outcome == "lost":
         state["lost_anchor"] = str(prev.get("last_green") or "")
     else:
@@ -102,6 +111,23 @@ def red_report(base: str, red: Dict[str, Any]) -> str:
         lines.append("  ... and %d more" % (len(suspects) - SUSPECTS_SHOWN))
     lines.append("Output: %s" % (red.get("output_path") or "(not recorded)"))
     return "\n".join(lines)
+
+
+def fix_line(red: Dict[str, Any]) -> str:
+    """
+    The line that says main is frozen and which ticket is fixing it (`red.fix_ticket`), or that none is marked.
+    The base branch name is `red.base` (default main). Pure.
+    """
+    base = str(red.get("base") or "main")
+    name = base[:1].upper() + base[1:]
+    try:
+        ticket = int(red.get("fix_ticket") or 0)
+    except (TypeError, ValueError):
+        ticket = 0
+    if ticket > 0:
+        return "%s is frozen: no merges until #%d has merged and a check of %s is green." % (name, ticket, base)
+    return ("%s is frozen: no merges until it is green. No ticket is marked as fixing it; mark one with "
+            "main-check --fix-ticket N." % name)
 
 
 def inbox_line(state: Dict[str, Any]) -> Optional[str]:
@@ -164,6 +190,184 @@ def write_state(path: Path, state: Dict[str, Any]) -> None:
     atomic_write_text(path, json.dumps(state, indent=1, sort_keys=True) + "\n")
 
 
+class StateBusy(RuntimeError):
+    """The state's short write lock could not be taken within WRITE_WAIT_SECS."""
+
+
+def _write_lock_path(state: Path) -> Path:
+    return state.with_name(state.name[:-len(".json")] + ".write.lock")
+
+
+@contextlib.contextmanager
+def _write_lock(path: Path) -> Any:
+    """
+    The short lock that every state write takes. It is retried every WRITE_TRY_SECS for at most WRITE_WAIT_SECS,
+    then StateBusy. It is held only around the read and the write of the state, never while a check runs.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = _write_lock_path(path)
+    deadline = time.monotonic() + WRITE_WAIT_SECS
+    while True:
+        cm = nonblocking_flock(lock)
+        try:
+            cm.__enter__()
+        except LockHeld:
+            if time.monotonic() >= deadline:
+                raise StateBusy("the default-branch sweep state is locked by another process; try again") from None
+            time.sleep(WRITE_TRY_SECS)
+            continue
+        break
+    try:
+        yield
+    finally:
+        cm.__exit__(None, None, None)
+
+
+def _update_state(path: Path, change: Callable[[Dict[str, Any]], Optional[Dict[str, Any]]]
+                  ) -> Optional[Dict[str, Any]]:
+    """
+    Read the state file again under the write lock, apply `change` to what was just read, and write the result.
+    `change` returns the new state, or None for no write. Returns the state written, or None.
+    """
+    with _write_lock(path):
+        state = change(read_json_object(path) or {})
+        if state is None:
+            return None
+        write_state(path, state)
+        return state
+
+
+def _outcome_state(repo_root: Path, prev: Dict[str, Any], tip: str, outcome: str, suspects: List[str], now: str,
+                   output_path: str = "", merges: Optional[int] = None,
+                   extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """
+    The state after a sweep result, applied to `prev` (what was just read). A green, first or red result for a tip
+    that is an ancestor of the saved red's tip keeps the saved red: a green or first one only moves `last_green`.
+    Otherwise `next_state` applies, and `extra` is merged into a new red. Other outcomes are `next_state`'s.
+    """
+    red = prev.get("red")
+    if (outcome in ("green", "first", "red") and isinstance(red, dict) and red.get("tip")
+            and red["tip"] != tip and _is_ancestor(repo_root, tip, str(red["tip"]))):
+        state = dict(prev)
+        state["checked_at"] = now
+        if outcome in ("green", "first"):
+            state["last_green"] = tip
+        return state
+    state = next_state(prev, tip, outcome, suspects, now, output_path, merges)
+    if outcome == "red" and extra:
+        state["red"].update(extra)
+    return state
+
+
+def _record(repo_root: Path, path: Path, base: str, tip: str, outcome: str, suspects: List[str],
+            output_path: str = "", merges: Optional[int] = None, extra: Optional[Dict[str, Any]] = None
+            ) -> Dict[str, Any]:
+    """Every sweep state write: `_outcome_state` on the state read again under the write lock."""
+    now = _now()
+    ident = _identity(repo_root, base)
+    written = _update_state(path, lambda cur: _outcome_state(
+        repo_root, {**cur, **ident}, tip, outcome, suspects, now, output_path, merges, extra))
+    return written or {}
+
+
+def _merged_list(old: Any, new: List[str]) -> List[str]:
+    out = [str(x) for x in old] if isinstance(old, list) else []
+    for item in new:
+        if item not in out:
+            out.append(item)
+    return out
+
+
+def _merged_names(old: Any, new: Dict[str, List[str]]) -> Dict[str, List[str]]:
+    out: Dict[str, List[str]] = {}
+    if isinstance(old, dict):
+        out = {str(k): [str(x) for x in v] for k, v in old.items() if isinstance(v, list)}
+    for key, values in new.items():
+        merged = out.setdefault(key, [])
+        merged.extend(v for v in values if v not in merged)
+    return out
+
+
+def report_red(repo_root: Path, base: str, tip: str, files: List[str], names: Dict[str, List[str]],
+               output_path: str, by: str) -> bool:
+    """
+    Save that main's full check failed on `tip`, from any flow, without the sweep's run lock. A red already saved
+    is kept with its `fix_ticket`, and the new files and names are merged into it. True only once the file is written.
+    False, never raising, with no origin, when the write lock wait ran out, or on a file error.
+    """
+    try:
+        path = state_path(Path(repo_root))
+        if path is None:
+            return False
+        ident = _identity(repo_root, base)
+        now = _now()
+
+        def change(cur: Dict[str, Any]) -> Dict[str, Any]:
+            state = {**cur, **ident}
+            old = state.get("red")
+            if isinstance(old, dict) and old.get("tip"):
+                red = dict(old)
+            else:
+                _decision, _merges, suspects = _position(Path(repo_root), state, tip, DEFAULT_EVERY, False)
+                red = {"tip": tip, "suspects": list(suspects), "output_path": output_path, "at": now,
+                       "merges": len(suspects), "by": by}
+            red["base"] = base
+            red["files"] = _merged_list(red.get("files"), list(files))
+            red["names"] = _merged_names(red.get("names"), dict(names))
+            state["red"] = red
+            return state
+
+        return _update_state(path, change) is not None
+    except Exception:
+        return False
+
+
+def current_red(repo_root: Path, every: int) -> Optional[Dict[str, Any]]:
+    """The saved red (with `fix_ticket` when marked), or None: when `every` is 0 or less, when there is no red,
+    or when the state cannot be read."""
+    try:
+        if every <= 0:
+            return None
+        path = state_path(Path(repo_root))
+        if path is None or not path.exists():
+            return None
+        state = read_json_object(path)
+        if state is None:
+            return None
+        red = state.get("red")
+        return dict(red) if isinstance(red, dict) else None
+    except Exception:
+        return None
+
+
+def set_fix_ticket(repo_root: Path, issue: int) -> bool:
+    """
+    Mark ticket `issue` as the one fixing main's red (`red.fix_ticket`); 0 clears the mark. False when main is not
+    recorded red, when `issue` is negative, or when the save failed. Never raises.
+    """
+    try:
+        if issue < 0:
+            return False
+        path = state_path(Path(repo_root))
+        if path is None:
+            return False
+
+        def change(cur: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+            red = cur.get("red")
+            if not isinstance(red, dict):
+                return None
+            red = dict(red)
+            if issue:
+                red["fix_ticket"] = int(issue)
+            else:
+                red.pop("fix_ticket", None)
+            return {**cur, "red": red}
+
+        return _update_state(path, change) is not None
+    except Exception:
+        return False
+
+
 def current_hold(repo_root: Path, every: int, err: Any = None) -> Optional[str]:
     """
     `merge_hold` for this repo's sweep state file. Fails open: a state that cannot be read never holds a merge,
@@ -215,6 +419,7 @@ def red_lines(repo: Optional[str] = None) -> List[str]:
         line = inbox_line(state)
         if line:
             lines.append(line)
+            lines.append(fix_line(state["red"]))
     return lines
 
 
@@ -262,6 +467,13 @@ def _position(repo_root: Path, state: Dict[str, Any], tip: str, every: int, forc
         base = gitops.git(["merge-base", last, tip], repo_root, check=False)
         if base:
             merges, suspects = _since(repo_root, base, tip)
+    red = state.get("red")
+    red_tip = str(red.get("tip") or "") if isinstance(red, dict) else ""
+    if red_tip and every > 0 and not force:
+        # Main is red: a new tip is due, the red tip is not (run `--force` to check it again).
+        return (DUE if tip != red_tip else NOT_DUE), merges, suspects
+    if red_tip and not last:
+        return DUE, merges, suspects  # a saved red never leads to FIRST
     return decide(last, ancestor, merges, every, force), merges, suspects
 
 
@@ -320,7 +532,7 @@ def start_if_due_at(repo_root: Path, cfg: Any, spawner: Optional[Spawner] = None
         tip = _tip(root, cfg.base)
         decision, merges, _suspects = _position(root, state, tip, every, False)
         if decision == FIRST:
-            write_state(path, next_state({**state, **_identity(root, cfg.base)}, tip, "first", [], _now()))
+            _record(root, path, cfg.base, tip, "first", [])
             return StartResult(NOT_DUE, every, 0, first_tip=tip)
         if decision not in (DUE, LOST):
             return StartResult(NOT_DUE, every, merges)
@@ -384,8 +596,23 @@ def _say(out: Any, text: str) -> None:
     print(text, file=out)
 
 
-def _check_tip(repo_root: Path, cfg: Any, tip: str, out_dir: Path, err: Any) -> Any:
-    """Run the install (if any) and the full check on a throwaway detached worktree of the tip."""
+def _name_red(result: Any, wt: Path, cfg: Any) -> Tuple[List[str], Dict[str, List[str]]]:
+    """The failing test files and their test names of a red full check, read while the worktree still exists."""
+    if result.ok:
+        return [], {}
+    from scripts.flow3 import failing_files  # imported here: failing_files imports the flow modules
+    try:
+        named = failing_files.name_files(failing_files._text(result), failing_files._truncated(result), wt, cfg)
+    except Exception:  # naming is a help for the repair, never a reason to lose the red
+        return [], {}
+    return list(named.files), {k: list(v) for k, v in named.names.items()}
+
+
+def _check_tip(repo_root: Path, cfg: Any, tip: str, out_dir: Path, err: Any) -> Tuple[Any, List[str], Dict[str, List[str]]]:
+    """
+    Run the install (if any) and the full check on a throwaway detached worktree of the tip. Returns the check's
+    result and, when it is red, the failing files and names found in its log (`_name_red`).
+    """
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     with scratch.scratch_dir("flow3-main-check-", repo_root, err=err) as tmp:
         wt = tmp / "tip"
@@ -396,8 +623,10 @@ def _check_tip(repo_root: Path, cfg: Any, tip: str, out_dir: Path, err: Any) -> 
             if not inst.ok:
                 raise SweepFault("the install command failed on the tip (exit %d); see %s"
                                  % (inst.exit_code, inst.output_path))
-        return checks.run(cfg.check_full, wt, MODE, cfg.check_timeout_secs, out_dir / ("%s-full.log" % stamp),
-                          agents_dir=scratch.agents_dir(tmp))
+        result = checks.run(cfg.check_full, wt, MODE, cfg.check_timeout_secs, out_dir / ("%s-full.log" % stamp),
+                            agents_dir=scratch.agents_dir(tmp))
+        files, names = _name_red(result, wt, cfg)
+        return result, files, names
 
 
 def run(repo_root: Path, cfg: Any, force: bool = False, out: Any = None, err: Any = None) -> int:
@@ -441,7 +670,7 @@ def _locked(repo_root: Path, cfg: Any, path: Path, every: int, force: bool, out:
     state = {**(read_json_object(path) or {}), **_identity(repo_root, base)}
     decision, merges, suspects = _position(repo_root, state, tip, every, force)
     if decision == FIRST:
-        write_state(path, next_state(state, tip, "first", [], _now()))
+        _record(repo_root, path, base, tip, "first", [])
         _say(out, "No green sweep recorded yet: %s at %s is the starting point (assumed green)." % (base, tip[:12]))
         return 0
     if decision in (OFF, NOT_DUE):
@@ -449,29 +678,34 @@ def _locked(repo_root: Path, cfg: Any, path: Path, every: int, force: bool, out:
              % (merges, str(state.get("last_green"))[:12], every))
         return 0
     if decision == LOST:
-        state = next_state(state, tip, "lost", [], _now())
-        write_state(path, state)
+        state = _record(repo_root, path, base, tip, "lost", [])
         _say(out, "The last green sweep %s is no longer in %s's history; checking the tip."
              % (state["lost_anchor"][:12], base))
     repo = state["repo"]
     tree = gitops.tree_id(repo_root, tip)
-    if checks.pass_on_record(repo, tree, [cfg.check_full]):
-        write_state(path, next_state(state, tip, "green", [], _now()))
+    red_now = state.get("red")
+    same_red = isinstance(red_now, dict) and str(red_now.get("tip") or "") == tip
+    if not same_red and checks.pass_on_record(repo, tree, [cfg.check_full]):  # a red tip is always checked again
+        _record(repo_root, path, base, tip, "green", [])
         _say(out, "Green: the full check already passed on %s's tree at %s (recorded pass reused; nothing run)."
              % (base, tip[:12]))
         return 0
     out_dir = repo_dir(repo) / "main-check"
-    result = _check_tip(repo_root, cfg, tip, out_dir, err)
+    result, files, names = _check_tip(repo_root, cfg, tip, out_dir, err)
     if result.ok:
         checks.record_pass(repo, result.tree or tree, cfg.check_full)
-        write_state(path, next_state(state, tip, "green", [], _now()))
+        _record(repo_root, path, base, tip, "green", [])
         _say(out, "Green: the full check passed on %s at %s." % (base, tip[:12]))
         return 0
-    red_state = next_state(state, tip, "red", suspects, _now(), output_path=result.output_path,
-                           merges=merges if merges is not None else len(suspects))
+    extra: Dict[str, Any] = {"base": base}
+    if files:
+        extra["files"] = files
+    if names:
+        extra["names"] = names
     if result.timed_out:
-        red_state["red"]["timed_out"] = True
-    write_state(path, red_state)
+        extra["timed_out"] = True
+    red_state = _record(repo_root, path, base, tip, "red", suspects, output_path=result.output_path,
+                        merges=merges if merges is not None else len(suspects), extra=extra)
     _say(err, red_report(base, red_state["red"]))
     return 1
 
@@ -503,6 +737,7 @@ def status(repo_root: Path, cfg: Any, out: Any = None) -> int:
     if isinstance(state.get("red"), dict):
         _say(out, "")
         _say(out, red_report(cfg.base, state["red"]))
+        _say(out, fix_line(state["red"]))
     return 0
 
 
@@ -520,4 +755,5 @@ def doctor_line(repo_root: Path, every: int) -> str:
 
 __all__ = ["sweep_due", "decide", "next_state", "red_report", "inbox_line", "merge_hold", "current_hold",
            "start_if_due", "start_if_due_at", "start_line", "StartResult", "spawn_log", "run", "status",
-           "doctor_line", "red_lines", "state_path", "is_running", "DEFAULT_EVERY", "MODE"]
+           "doctor_line", "red_lines", "state_path", "is_running", "DEFAULT_EVERY", "MODE",
+           "fix_line", "report_red", "current_red", "set_fix_ticket", "StateBusy"]
