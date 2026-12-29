@@ -60,7 +60,8 @@ Extra tests: `tests/test_tower_requires_unit.py`. The adversary pass fixed three
 
 Decisions: the lookup covers requirements of all live tickets; a closed or merged PR number counts as closed; an unknown number stays unmet; `required_by` ignores removed rows and self.
 
-Known limits: a closed-unmerged PR or a "not planned" issue counts as met; the board shows saved states without their age; one `gh` call per tick (about 720 an hour); a non-integer requirement is dropped silently.
+Known limits (2026-12 note: a closed issue with no merged pull request is no longer met. Strict met now blocks it
+as `closed-unmerged`, and `deps.strict_closed: false` in `flow.yaml` rolls back to the earlier rule); the board shows saved states without their age; one `gh` call per tick (about 720 an hour); a non-integer requirement is dropped silently.
 
 ### #784: pull in requirements and import GitHub links
 

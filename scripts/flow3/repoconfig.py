@@ -35,7 +35,7 @@ DRIVER = "python3 -m scripts.flow3"
 _MODELS = ("haiku", "sonnet", "opus", "fable")
 _PROVIDERS = ("github", "local")
 _TOP_KEYS = ("base", "provider", "install", "format", "commit_hooks", "check", "merge", "protected_paths", "principles",
-             "budget", "models", "questions", "comments", "plan", "tests")
+             "budget", "models", "questions", "comments", "plan", "tests", "deps")
 _CHECK_KEYS = ("fast", "full", "tests", "timeout_secs", "base", "per_unit", "confirm_red", "max_concurrent",
                "max_concurrent_short", "sweep_every", "collect")
 _QUESTION_KEYS = ("trust", "epic_answers", "confirm_plan", "panel_stances", "consensus", "stakes", "file_signoff")
@@ -44,6 +44,7 @@ _EPIC_ANSWERS = ("apply", "suggest", "off")
 _CONSENSUS = ("show", "apply")
 _COMMENT_KEYS = ("trust_org_members",)
 _PLAN_KEYS = ("split_over_units",)
+_DEPS_KEYS = ("strict_closed",)
 # RepoConfig field -> dotted key, for every setting that widens trust. A flow.yaml in the repo cannot set these;
 # clamp_in_repo caps them, so only the file outside the repo can.
 TRUST_WIDENING: Dict[str, str] = {
@@ -66,6 +67,7 @@ NOT_WIDENING: Tuple[str, ...] = (
     "check_tests_by_pattern", "check_collect", "questions_panel_stances", "plan_split_over_units", "tests_guard",
     # low is the default, so a file can only keep it or turn it off: it never widens trust past the default.
     "questions_stakes",
+    "deps_strict_closed",
 )
 _TRUST = ("low", "normal")
 Trust = Literal["low", "normal"]
@@ -188,6 +190,9 @@ class RepoConfig:
     # A plan with more units than this is offered a split into linked tickets (scripts/flow3/plan_split.py).
     # 0 turns it off. The plan stage acts on it in steps/plan_split_step.py.
     plan_split_over_units: int = 5
+    # True (default): an issue closed without a merged pull request that reached origin/<base> is not met.
+    # False: a closed issue counts as met (`why: closed`) on every path.
+    deps_strict_closed: bool = True
     # The `tests:` mapping for the inform-only test guard at the merge gate (scripts/testctl/guard.py):
     # `caps.<id>` and `large_markers`. Validated by testctl's own parser; {} keeps the defaults.
     tests_guard: Dict[str, Any] = dataclasses.field(default_factory=dict)
@@ -452,6 +457,10 @@ def parse(text: str) -> RepoConfig:
     if isinstance(split_over, bool) or not isinstance(split_over, int) or split_over < 0:
         raise ConfigError("plan.split_over_units: expected a non-negative integer (0 turns the split offer off)")
 
+    dps = _mapping(raw.get("deps"), "deps")
+    _no_unknown(dps, _DEPS_KEYS, "deps.")
+    strict_closed = _bool(dps, "strict_closed", "deps.strict_closed", True)
+
     cmt = _mapping(raw.get("comments"), "comments")
     _no_unknown(cmt, _COMMENT_KEYS, "comments.")
     comments_trust = _bool(cmt, "trust_org_members", "comments.trust_org_members", False)
@@ -507,7 +516,8 @@ def parse(text: str) -> RepoConfig:
                       questions_consensus=cast(Consensus, consensus),
                       questions_stakes=cast(Stakes, stakes),
                       comments_trust_org_members=comments_trust,
-                      plan_split_over_units=split_over, tests_guard=dict(tests_guard or {}))
+                      plan_split_over_units=split_over, deps_strict_closed=strict_closed,
+                      tests_guard=dict(tests_guard or {}))
 
 
 def external_config_file(repo_root: Path) -> Path:
@@ -1057,6 +1067,81 @@ def doctor(repo_root: Path, run_checks: bool = False) -> DoctorReport:
     return dataclasses.replace(rep, lines=rep.lines + notes)
 
 
+def _deps_lines(repo_root: Path, cfg: RepoConfig) -> List[str]:
+    """The dependency lines for doctor (#1197): WARN for dangling and cyclic requirements, closed-unmerged or
+    unverified ones, and disagreeing sources; note for backfilled done ones. Never raises, never changes ok."""
+    try:
+        from scripts.flow3 import deps, merge_evidence, provider, tickets
+        repo = repo_name(repo_root)
+        rows = tickets.load_strict(repo)
+        flows = tickets.flow_rows(repo)
+        live = [r for r in rows if r.get("state") != "removed"]
+        # Done rows stay as evidence and known issues; their reads, lookups and warnings are skipped (#1197).
+        active = [r for r in live if r.get("state") != "done"]
+        requires = sorted({n for r in active for n in tickets.requires_of(r)})
+        prov = provider.for_repo(repo_root, cfg)
+        states: Dict[int, str] = {}
+        readable_known = True
+        warnings: List[str] = []
+        if requires:
+            try:
+                states = dict(prov.issue_states(requires))
+            except Exception as exc:  # noqa: BLE001 - doctor reports what it could not check, it does not stop
+                readable_known = False
+                reason = " ".join(str(exc).split())[:300] or type(exc).__name__
+                warnings.append("WARN deps: could not check requirement states: %s" % reason)
+        merged: List[int] = []
+        unverified: Dict[int, str] = {}
+        if cfg.deps_strict_closed:
+            closed = merge_evidence.needs_merge_check(requires, states, flows, rows)
+            if closed:
+                checked = merge_evidence.merge_evidence(prov, repo_root, cfg.base, closed)
+                merged, unverified = checked["merged"], checked["unverified"]
+        ev = deps.evidence(flows=flows, rows=rows, states=states, merged=merged, unverified=unverified,
+                           strict=cfg.deps_strict_closed)
+        conflicts: Dict[int, List[Any]] = {}
+        unread_tickets: set = set()
+        for row in active:
+            ticket = row.get("issue")
+            if not isinstance(ticket, int):
+                continue
+            own = merge_evidence.stored_edges(active, ticket)
+            is_epic = own["epic"]
+            body: Optional[str] = None
+            links: Optional[List[int]] = None
+            subs: Optional[List[int]] = None
+            try:
+                body = prov.get_issue(ticket).body
+            except Exception:  # noqa: BLE001 - a read that fails is not read: None, so no conflict is claimed
+                body = None
+                unread_tickets.add(ticket)
+            try:
+                links = [int(n) for n in prov.blocked_by(ticket)]
+            except Exception:  # noqa: BLE001
+                links = None
+                unread_tickets.add(ticket)
+            if is_epic:
+                try:
+                    subs = [int(n) for n in prov.sub_issues(ticket)]
+                except Exception:  # noqa: BLE001
+                    subs = None
+                    unread_tickets.add(ticket)
+            read = deps.read_edges(ticket, stored=own["stored"],
+                                   stored_source=own["stored_source"], body=body, links=links,
+                                   sub_issues=subs, epic=is_epic)
+            if read["conflicts"]:
+                conflicts[ticket] = list(read["conflicts"])
+        if unread_tickets:
+            names = ", ".join("#%d" % n for n in sorted(unread_tickets))
+            warnings.append("WARN deps: could not read every dependency source for %s; disagreements there may be "
+                            "missed" % names)
+        return warnings + deps.doctor_lines(rows=live, ev=ev, conflicts=conflicts, readable=list(states),
+                                            readable_known=readable_known)
+    except Exception as exc:  # noqa: BLE001 - the dependency check never fails doctor
+        reason = " ".join(str(exc).split())[:300] or type(exc).__name__
+        return ["WARN deps: could not check requirements: %s" % reason]
+
+
 def _doctor_body(repo_root: Path, run_checks: bool) -> DoctorReport:
     lines: List[str] = []
     try:
@@ -1066,6 +1151,7 @@ def _doctor_body(repo_root: Path, run_checks: bool) -> DoctorReport:
     lines.append("ok   config: %s parsed" % config_file(repo_root))
     # Warnings only: they never change ok.
     lines.extend(ignored_lines(cfg, repo_root))
+    lines.extend(_deps_lines(repo_root, cfg))
     command_line = in_repo_command_line(cfg, repo_root)
     if command_line:
         lines.append(command_line)

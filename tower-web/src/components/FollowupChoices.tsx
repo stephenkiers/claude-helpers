@@ -227,7 +227,8 @@ export function dependentsText(
     ? names[0]
     : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
   return (
-    `${who} ${one ? "waits" : "wait"} on #${issue}. ${one ? "It stays" : "They stay"} blocked until ` +
-    `#${issue} is done or its issue is closed, even if unmerged.`
+    `${who} ${one ? "waits" : "wait"} on #${issue}. ${one ? "It stays" : "They stay"} blocked ` +
+    `until #${issue}'s work is merged (closing it unmerged does not release them unless ` +
+    "`deps.strict_closed: false`)."
   );
 }
