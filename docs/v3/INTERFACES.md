@@ -295,9 +295,13 @@ def run(spec: CallSpec, flow: Optional[FlowDir] = None, overrides: Optional[Mapp
 def build_argv(spec: CallSpec, model: str) -> List[str]
 def parse_events(stdout: str) -> Optional[Dict[str, Any]]            # the last "result" event, or None
 def rate_limit_info(stdout: str) -> Optional[Dict[str, Any]]
-def note_limit(until_epoch: float) -> None                           # shared back-off file under flow_home()
-def limit_wait_remaining() -> float
+def note_limit(until_epoch: float, cwd: Optional[Path] = None) -> None  # back-off file per login under flow_home()
+def limit_wait_remaining(cwd: Optional[Path] = None) -> float            # cwd picks the login (account.py)
 ```
+
+`account.py` sets the child's `CLAUDE_CONFIG_DIR` from the `claude_config_dirs` map in
+`~/.claude/preferences.yaml`, matched on the git common dir of `spec.cwd` (else the folder), longest prefix
+first. The call's `meta.json` records the value as `config_dir`.
 
 One launch, no retries (healing is `heal.call`). The binary is `$FLOW3_CLAUDE_BIN`, else `claude`.
 `run` takes a shared slot (file locks under `flow_home()/slots/`, count `$FLOW3_SLOTS` or
