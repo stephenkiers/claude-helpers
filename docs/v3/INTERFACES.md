@@ -963,9 +963,13 @@ def run_unit(ctx: Ctx, unit: Dict[str, Any], role: str, prompt: str, message: st
     # one write_call for the unit (allowed = unit["files"], protected = protected_paths(ctx)), then
     # heal.check(ctx, "fast", fixer=check_fixer(ctx, allowed)); returns the implementer's result
 def protected_paths(ctx: Ctx) -> List[str]          # cfg.protected_paths + flow.get("protected")
-def check_fixer(ctx: Ctx, allowed: Sequence[str]) -> Callable[[CheckRun, int], None]
-    # round 1: fixer on the cheap model with the trimmed failure; round 2: the stronger model
+def check_fixer(ctx: Ctx, allowed: Sequence[str], judge: bool = True, limits: str = "") -> Callable[[CheckRun, int], None]
+    # round 1: fixer on the cheap model with the trimmed failure; round 2: the stronger model.
+    # limits: the text from fixer_limits(ctx) (the spirit of the change and its recorded decisions), passed
+    # to the fixer; judge=False skips the judge's first look (ship's ticket-test fixer uses it)
 ```
+
+Ship's ticket-test proof (`work.prove_ticket_tests(ctx, fixer=None)`) returns `None` without ticket test files, else `{"ok", "tree", "reused", "command", "files", "fixed"}`. It calls the fixer at most once, and raises `FlowStop("check", resumable)` when the tests are not green. `work.collection_candidates(ctx)` and `work.changed_since_base(ctx)` list the files the collection check and the fixer's limits look at.
 
 Read-only helpers shared by every stage: `steps/common.py` (built)
 
