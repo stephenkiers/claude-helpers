@@ -1459,6 +1459,28 @@ finally:
     detach.launch_detached = real_launch
 
 
+# drive --detach keeps --while-red and --expect-head for a merge decision; without them neither is passed on.
+drv_repo = dd_repo("drv-r13")
+dd_flow("drv-r13", 47, drv_repo, "stopped", stage="merge_gate")
+drv_launched = []
+drv_real_launch = detach.launch_detached
+detach.launch_detached = lambda argv, log: drv_launched.append(list(argv)) or 12346
+try:
+    drv_rc, drv_err = dd_call(["drive", "drv-r13", "47", "merge_decision", "--decision", "merge",
+                               "--while-red", "--expect-head", "abc", "--detach"], [])
+    drv_with = drv_launched[-1] if drv_launched else []
+    drv_rc2, drv_err2 = dd_call(["drive", "drv-r13", "47", "merge_decision", "--decision", "merge", "--detach"], [])
+    drv_without = drv_launched[-1] if len(drv_launched) > 1 else []
+finally:
+    detach.launch_detached = drv_real_launch
+h.test_result("drive merge_decision --detach passes --while-red and --expect-head to the child driver",
+              drv_rc == 0 and "--while-red" in drv_with and drv_with[drv_with.index("--expect-head") + 1] == "abc",
+              "rc=%s argv=%r err=%r" % (drv_rc, drv_with, drv_err))
+h.test_result("drive merge_decision --detach without the flags passes neither to the child driver",
+              drv_rc2 == 0 and "--while-red" not in drv_without and "--expect-head" not in drv_without,
+              "rc=%s argv=%r err=%r" % (drv_rc2, drv_without, drv_err2))
+
+
 # main-check --start-if-due (/cleanup's trigger): one line, exit 0 in every case; nothing without a flow3 config.
 sweep_repo = make_repo("swp")
 sweep_cfg = sweep_repo / ".claude" / "flow.yaml"

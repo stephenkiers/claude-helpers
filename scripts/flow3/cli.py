@@ -3049,6 +3049,9 @@ def cmd_drive(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
         _refuse_open_steps(flow)
     if args.detach:
         extra = [args.event, "--decision", args.decision, "--notes", args.notes]
+        if args.event == "merge_decision":
+            extra += ["--while-red"] if args.while_red else []
+            extra += ["--expect-head", args.expect_head] if args.expect_head else []
         extra += ["--release"] if args.release else []
         extra += ["--commit"] if args.commit else []
         for path in args.paths:
