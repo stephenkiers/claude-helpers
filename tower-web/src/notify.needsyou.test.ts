@@ -67,12 +67,13 @@ test("updateTitle sets the count, clears it at zero, and raises no notification"
   const ctor = vi.fn();
   vi.stubGlobal(
     "Notification",
-    Object.assign(
-      function () {
+    class {
+      static permission = "granted";
+      static requestPermission = vi.fn();
+      constructor() {
         ctor();
-      },
-      { permission: "granted", requestPermission: vi.fn() },
-    ),
+      }
+    },
   );
   document.title = "Tower";
 

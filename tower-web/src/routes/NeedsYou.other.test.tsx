@@ -102,7 +102,8 @@ test("a ready epic is a card with a Close button, ranked by priority", async () 
   const stop = (issue: number, score: number): NeedsEntry => ({
     repo: "alpha",
     issue,
-    kind: "stop",
+    kind: "problem",
+    status: "stopped",
     priority: score,
     score,
     cards: [],

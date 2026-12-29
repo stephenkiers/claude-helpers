@@ -31,7 +31,8 @@ function entry(info: PutAway): NeedsEntry {
   return {
     repo: "alpha",
     issue: 12,
-    kind: "stop",
+    kind: "problem",
+    status: "stopped",
     priority: 30,
     cards: [],
     waiting_secs: 60,

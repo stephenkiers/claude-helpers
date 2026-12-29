@@ -105,12 +105,7 @@ function ConfirmButton(props: {
             type="button"
             className={BUTTON}
             disabled={
-              disabled ||
-              unsigned ||
-              changed ||
-              blocked ||
-              cmd.busy ||
-              cmd.sent
+              disabled || unsigned || changed || blocked || cmd.busy || cmd.sent
             }
             onClick={() =>
               cmd.send({

@@ -115,7 +115,8 @@ export function needsEntry(over: Partial<NeedsEntry> = {}): NeedsEntry {
   return {
     repo: "alpha",
     issue: 12,
-    kind: "question",
+    kind: "decision",
+    status: "waiting_human",
     priority: 30,
     cards: [questionCard("q1")],
     waiting_secs: 60,

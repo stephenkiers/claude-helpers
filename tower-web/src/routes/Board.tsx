@@ -5,8 +5,8 @@ import type { BoardItem } from "../components/TicketCard";
 import { keyOf } from "../focus";
 import { usePendingPriorities } from "../mutations";
 import { boardNeedsYou } from "../needsYouView";
-import { useLiveSnapshot } from "../queries";
 import { effectivePriority, toPriority } from "../priority";
+import { useLiveSnapshot } from "../queries";
 import { matchesQuery } from "../search";
 import { ticketIndex, ticketKey } from "../ticketRef";
 import type { Marker } from "../ticketStatus";
@@ -88,8 +88,7 @@ function splitCards(snap: Snapshot): Map<string, BoardItem | null> {
         ),
       ];
       // Start and Close are the human's move, unless a placed hold covers the parent.
-      const yourMove =
-        (split.can_start || ready) && !held.some(isPlacedHold);
+      const yourMove = (split.can_start || ready) && !held.some(isPlacedHold);
       let marker: Marker = { tag: "none" };
       if (row?.blocked === true) {
         marker = {

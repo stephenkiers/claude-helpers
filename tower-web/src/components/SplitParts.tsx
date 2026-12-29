@@ -40,7 +40,10 @@ export function SplitParts(props: { repo: string; card: SplitCard }) {
               className="rounded border border-slate-400 px-3 py-1 disabled:opacity-50"
               disabled={cmd.busy || cmd.sent}
               onClick={() =>
-                cmd.send({ kind: "start_split", payload: { issue: card.parent } })
+                cmd.send({
+                  kind: "start_split",
+                  payload: { issue: card.parent },
+                })
               }
             >
               Start

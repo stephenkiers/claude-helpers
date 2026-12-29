@@ -135,8 +135,10 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   const jump = useJump();
   const { releaseGone } = aside;
   // A ready-to-close epic that leaves the list drops its set-aside mark, so it comes back open (see focus.ts).
+  // It is opened by hand, not selected: another ticket may hold the selection by then.
   useEffect(() => {
-    releaseGone(needsEntries(snapshot));
+    const gone = releaseGone(needsEntries(snapshot));
+    if (gone.length > 0) setOpenByHand((prev) => new Set([...prev, ...gone]));
   }, [snapshot, releaseGone]);
 
   const selectedEntry = selected && lastSeen.get(selected.key);

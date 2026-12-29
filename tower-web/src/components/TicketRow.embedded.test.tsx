@@ -8,7 +8,8 @@ import { TicketRow } from "./TicketRow";
 const base: NeedsEntry = {
   repo: "alpha",
   issue: 12,
-  kind: "question",
+  kind: "decision",
+  status: "waiting_human",
   priority: 30,
   cards: [
     {
@@ -53,7 +54,8 @@ function show(entry: NeedsEntry, embedded: boolean) {
 
 const stop: NeedsEntry = {
   ...base,
-  kind: "stop",
+  kind: "problem",
+  status: "stopped",
   cards: [],
   cls: "refused",
   reason: "It stopped",

@@ -30,7 +30,8 @@ function entry(repo: string, issue: number): NeedsEntry {
   return {
     repo,
     issue,
-    kind: "stop",
+    kind: "problem",
+    status: "stopped",
     priority: 30,
     cards: [],
     waiting_secs: 0,

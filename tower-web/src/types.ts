@@ -486,7 +486,13 @@ export interface MergeRepairView {
   what_failed: string;
   /** The Comparison flow3 made of main and the branch (verdict, reason, ...), or null. */
   comparison: Record<string, unknown> | null;
-  rounds: { n: number; pre: string; post: string; judged: boolean; result: string }[];
+  rounds: {
+    n: number;
+    pre: string;
+    post: string;
+    judged: boolean;
+    result: string;
+  }[];
   /** The repair's diff as plain text; never render it as HTML. */
   diff: string;
   diff_truncated: boolean;

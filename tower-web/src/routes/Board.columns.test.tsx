@@ -205,22 +205,32 @@ test("old done cards collapse to a count, except one that still needs you", asyn
   const done = (issue: number) =>
     flowRow({ issue, stage: "done", status: "done", in_state_secs: WEEK });
   await show(
-    asking([needsEntry({ issue: 1, kind: "stop", flow: "1-thing-aaaa" })], {
-      flows: { alpha: [done(1), done(2), done(3)] },
-      tickets: {
-        alpha: [
-          ticketRow({
-            issue: 1,
-            state: "launched",
-            ticket_state: "done",
-            needs_you: true,
-            needs_you_kind: "problem",
-          }),
-          ticketRow({ issue: 2, state: "launched", ticket_state: "done" }),
-          ticketRow({ issue: 3, state: "launched", ticket_state: "done" }),
-        ],
+    asking(
+      [
+        needsEntry({
+          issue: 1,
+          kind: "problem",
+          status: "stopped",
+          flow: "1-thing-aaaa",
+        }),
+      ],
+      {
+        flows: { alpha: [done(1), done(2), done(3)] },
+        tickets: {
+          alpha: [
+            ticketRow({
+              issue: 1,
+              state: "launched",
+              ticket_state: "done",
+              needs_you: true,
+              needs_you_kind: "problem",
+            }),
+            ticketRow({ issue: 2, state: "launched", ticket_state: "done" }),
+            ticketRow({ issue: 3, state: "launched", ticket_state: "done" }),
+          ],
+        },
       },
-    }),
+    ),
   );
   expect(placed()).toEqual(["done alpha-1"]);
   expect(screen.getByTestId("done-collapsed")).toHaveTextContent(
