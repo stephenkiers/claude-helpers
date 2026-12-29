@@ -881,7 +881,7 @@ recorded yet` instead of rows.
 | Path | What |
 |---|---|
 | `$TOWER_HOME/token` | the API token (mode 0600) |
-| `$TOWER_HOME/view.json` | which repos are shown |
+| `$TOWER_HOME/view.json` | which repos are shown, and their colours |
 | `$FLOW3_HOME/<repo>/tickets.json` | the shared ticket registry (Tower and flow3 rows, priorities); flow3 owns it |
 | `$TOWER_HOME/<repo>/tickets.json.migrated` | the pre-#675 Tower ticket file, renamed after import |
 | `$TOWER_HOME/<repo>/events.jsonl` | the timeline |
@@ -893,6 +893,18 @@ recorded yet` instead of rows.
 | `$TOWER_HOME/<repo>/orchestrator.json` | the orchestrator's pid, running flag, last tick and last error, plus `last_tick_ms`, `last_read_ms` and `poll_secs` |
 | `$TOWER_HOME/<repo>/timings.jsonl` | tick and snapshot durations (bounded: trimmed to the newest 2000 records once it passes 2500) |
 | `$TOWER_HOME/card-feedback.jsonl` | "This card isn't helping" notes, one JSON line each, with a card snapshot; local only (`tower feedback` lists them) |
+
+## When a settings file is bad
+
+A settings file that Tower cannot read, or that is not the right kind of JSON, is never overwritten. What you see depends on the file:
+
+- **`view.json`**: Tower shows default colours and every repo visible. Saves of the view are refused with `Not saved: view.json cannot be read or is not valid`.
+- **`<repo>/control.json`**: `Cannot start new tickets: Tower cannot tell whether this repo is paused` is shown for that repo. Running flows and other commands carry on. Pausing the repo or changing its checkout path is refused.
+- **`<repo>/precedents-retired.json`**: retiring or restoring a decision fails.
+
+A bad `control.json` also holds that repo's orchestrator at start. On a restart, `tower up` prints `not started: <repo>: ...` for each such repo, and the page shows the same error. After you repair the file, press Start, or restart Tower.
+
+To recover, repair the JSON or its permissions, or rename the file to keep a copy, then try again. A running orchestrator needs no restart. Renaming a `control.json` means defaults apply: the repo is no longer paused, and if no orchestrator is running you must give its checkout path again.
 
 ## Rollout: priority numbers (#1129)
 
