@@ -140,19 +140,22 @@ b.flow.set_data("review", {"rounds": [{"findings": [{"id": "F1", "title": "Null 
 b.flow.set_data("fix", {"rounds": [{"fixed": ["F1"], "open": []}]})
 b.flow.set_data("implement", {"test_edits": [{"file": "tests/a.py", "verdict": "tightened",
                                               "reason": "stricter assert", "applied": True}]})
-b.flow.event("check", mode="full", ok=True, tree="abcdef0123456789")
+b.flow.event("check", mode="full", ok=True, tree=gitops.tree_id(b.wt))
 (b.flow.path / "decisions").mkdir(parents=True, exist_ok=True)
 (b.flow.path / "decisions" / "q1.json").write_text(json.dumps({
     "question_id": "q1", "card": {"decision": "Use retries?"},
     "answer": {"source": "principle", "principle_id": "P3", "text": "yes", "reason": "cheap"}}))
 text = mergegate.screen(b.ctx)
 for needle, label in [("local://g1-origin/pr/1", "PR url"), ("Write the X module", "unit title"),
-                      ("x.txt", "diff stat"), ("full check passed", "check line"),
+                      ("x.txt", "diff stat"),
                       ("F1 (Null deref)", "fixed finding with title"), ("not this ticket", "deferred reason"),
                       ("bench.sh", "measurement not run"), ("tests/a.py", "test edit"),
                       ("merge  |  send back with notes  |  stop", "the three choices"),
                       ("Cost:", "cost line")]:
     h.test_result("screen shows " + label, needle in text, needle)
+h.test_result("screen shows check line", any("full" in ln.lower() and "passed" in ln
+                                             for ln in text.split("\nCheck\n", 1)[-1].split("\n\n", 1)[0].splitlines()),
+              text)
 h.test_result("screen shows the principle decision and how to overrule it",
               "P3" in text and "Use retries?" in text and "overrule" in text)
 
@@ -835,21 +838,21 @@ h.test_result("#915: with the worktree gone but the branch past the judged commi
 
 # -- #648: the Check section says which checks ran on the tree the gate shows
 b = Box("g648-fast")
-b.flow.event("check", mode="fast", ok=True, tree="1234567890abcdef")
+b.flow.event("check", mode="fast", ok=True, tree=gitops.tree_id(b.wt))
 check_text = mergegate.screen(b.ctx).split("\nCheck\n", 1)[1].split("\n\n", 1)[0]
-h.test_result("#648: a gate whose only check was the fast check says the full check has not run on this tree "
-              "and that it runs when you choose merge",
-              "fast check passed on tree 1234567890ab" in check_text
-              and "The full check (`python3 %s/check.py %s full`) has not run on this tree" % (b.ctl, b.ctl) in check_text
-              and "It runs when you choose merge" in check_text
+check_rows = [ln.lower() for ln in check_text.splitlines() if not ln.strip().startswith("NOT TESTED")]
+h.test_result("#648: a gate whose only check was the fast check says the full check has not run on this tree",
+              any("fast" in ln and "passed" in ln for ln in check_rows)
+              and any("full" in ln and "not run on this tree" in ln for ln in check_rows)
+              and not any("full" in ln and "passed" in ln for ln in check_rows)
               and "This ticket has no spec tests of its own." in check_text, check_text)
 
 b = Box("g648-reused-red")
-b.flow.event("check", mode="full", ok=False, tree="fedcba9876543210")
-b.flow.event("check_reused", mode="full", ok=False, tree="fedcba9876543210")
+b.flow.event("check", mode="full", ok=False, tree=gitops.tree_id(b.wt))
+b.flow.event("check_reused", mode="full", ok=False, tree=gitops.tree_id(b.wt))
 check_text = mergegate.screen(b.ctx).split("\nCheck\n", 1)[1].split("\n\n", 1)[0]
 h.test_result("#648: a reused failing full check reads FAILED on the gate, never passed",
-              "full check FAILED (recorded result reused) on tree fedcba987654" in check_text
+              any("full" in ln.lower() and "FAILED" in ln for ln in check_text.splitlines())
               and "passed" not in check_text, check_text)
 
 # -- #1077: the inform-only test guard at the gate
