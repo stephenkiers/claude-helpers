@@ -127,6 +127,7 @@ def _cmd_up(args: argparse.Namespace, out: IO[str], make_server: Optional[Callab
             gateway_factory: Optional[Callable[[bool], Any]]) -> int:
     if len(args.repo) != len(args.repo_root):
         raise _UsageError("each --repo needs a matching --repo-root (%d vs %d)" % (len(args.repo), len(args.repo_root)))
+    skipped: list[tuple[str, str]]
     if args.repo:
         pairs, skipped = list(zip(args.repo, args.repo_root)), []
     else:
