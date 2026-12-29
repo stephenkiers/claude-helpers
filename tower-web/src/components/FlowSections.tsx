@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 import { prUrl, ticketHref } from "../links";
 import { useCheckQueue } from "../queries";
 import { formatAgo, formatExact, formatOptionalDuration } from "../time";
@@ -114,16 +114,29 @@ export function LinkList({
 function SuiteScanLine({ scan }: { scan: SuiteScan }) {
   // Seen and assumed both read as passed (green); missing is the one to look at (amber).
   const tone = scan.state === "missing" ? "text-amber-800" : "text-green-700";
+  const tipId = useId();
   return (
-    <div className="text-sm">
+    <div className="group text-sm">
       <p
         data-testid="suite-scan"
-        title={scan.tooltip}
+        title={scan.tooltip || undefined}
         tabIndex={0}
         className={tone}
+        aria-describedby={scan.tooltip ? tipId : undefined}
       >
         {scan.line}
       </p>
+      {scan.tooltip ? (
+        // Hidden until the line has focus; a tap on the line focuses it too.
+        <span
+          id={tipId}
+          role="tooltip"
+          data-testid="suite-scan-tooltip"
+          className="hidden text-xs text-slate-700 group-focus-within:block"
+        >
+          {scan.tooltip}
+        </span>
+      ) : null}
       {scan.hint ? (
         <p className="text-xs text-slate-500">{scan.hint}</p>
       ) : null}

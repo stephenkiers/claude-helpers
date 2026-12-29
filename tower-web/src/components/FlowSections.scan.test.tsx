@@ -73,6 +73,25 @@ test("a missing file is amber and has no hint", () => {
   expect(checks.queryByText(/print test file names/i)).toBeNull();
 });
 
+test("the scan line is described by its tooltip text, shown on focus", () => {
+  const checks = show(assumed);
+  const scan = checks.getByTestId("suite-scan");
+  const describedBy = scan.getAttribute("aria-describedby");
+  expect(describedBy).toBeTruthy();
+  const tip = checks.getByTestId("suite-scan-tooltip");
+  expect(tip).toHaveAttribute("id", describedBy);
+  expect(tip).toHaveTextContent(assumed.tooltip);
+  expect(tip.className).toContain("hidden");
+  expect(tip.className).toContain("group-focus-within:block");
+});
+
+test("no tooltip means no description link", () => {
+  const checks = show({ ...missing, tooltip: "" });
+  const scan = checks.getByTestId("suite-scan");
+  expect(scan).not.toHaveAttribute("aria-describedby");
+  expect(checks.queryByTestId("suite-scan-tooltip")).toBeNull();
+});
+
 test("nothing shows when there is no scan", () => {
   const checks = show();
   expect(checks.queryByTestId("suite-scan")).toBeNull();
