@@ -267,7 +267,7 @@ text = repoconfig.render({"check": {"full": "just check"}})
 rt = repoconfig.parse(text)
 h.test_result("template without tests: commented example, trust low",
               rt.check_tests is None and rt.questions_trust == "low" and "# tests:" in text and "trust: \"low\"" in text
-              and "lets the driver measure" in text, text)
+              and "a ticket with test files stops until it is set" in text, text)
 
 # doctor
 def write_cfg(repo, check, extra=""):
