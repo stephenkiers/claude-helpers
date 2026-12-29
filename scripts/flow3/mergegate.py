@@ -18,6 +18,7 @@ from scripts.flow3 import (
     check_attempts, checks, config, finding_dedupe, finding_summary, gate_checks, gitops, heal, human_steps, main_red,
     mainsweep, mustdo, north_star, panel_decided, record, repair_record, repoconfig, signoff, suite_scan, ticket_metrics,
 )
+from scripts.flow3 import testpaths
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import BaseMoved, ProviderError
 from scripts.flow3.steps import common
@@ -78,6 +79,9 @@ def shown_tree(flow: Any) -> str:
     return ""
 
 
+CHECK_UNREADABLE = "the record could not be read"
+
+
 def check_section(flow: Any, *, repo: str, has_tests_command: bool, full_command: str) -> List[str]:
     """
     The `Check` section: what ran on the shown tree, and what did not. A read error shows `not run on this tree`
@@ -95,9 +99,9 @@ def check_section(flow: Any, *, repo: str, has_tests_command: bool, full_command
                                        full_on_record=full_on_record,
                                        has_spec_files=bool(_d(flow.data("spec_tests")).get("files")),
                                        has_tests_command=has_tests_command, full_command=full_command)
-    except Exception:  # noqa: BLE001 - the screen still shows, with the checks marked as not run
+    except Exception as exc:  # noqa: BLE001 - the screen still shows, with the checks marked as not run
         return ["  %s the full suite (`%s`) has no green result on this tree." % (gate_checks.BANNER, full_command),
-                "  check not run on this tree (the record could not be read)"]
+                "  check not run on this tree (%s: %s)" % (CHECK_UNREADABLE, type(exc).__name__)]
 
 
 TEST_BUDGET_FILE = "test_budget.json"
@@ -697,6 +701,27 @@ def _clear_merge_passed(ctx: Ctx) -> None:
     human_steps.leave_gate(ctx.flow, "before_merge")
 
 
+def _as_list(value: Any) -> List[Any]:
+    return value if isinstance(value, list) else []
+
+
+def _known_uncollected(ctx: Ctx) -> List[str]:
+    """Test files the flow knows the runner does not collect: the ship's list, and the ticket tests' collection record."""
+    names = [str(f) for f in _as_list(_d(ctx.flow.data("gate_checks")).get("uncollected"))]
+    collection = _d(_d(ctx.flow.data("ticket_tests")).get("collection"))
+    for row in _as_list(collection.get("uncollected")):
+        path = row.get("path") if isinstance(row, dict) else row
+        if path:
+            names.append(str(path))
+    return sorted(set(names))
+
+
+def _names_a_test(ctx: Ctx, work: Any, path: str) -> bool:
+    """A candidate the suite's output should name: it still exists, it is not a helper, and it holds tests."""
+    return ((ctx.worktree / path).is_file() and not testpaths.is_support_path(path)
+            and not work._holds_no_tests(ctx, path))
+
+
 def _scan_suite(ctx: Ctx, full: Any) -> Optional[suite_scan.Scan]:
     """
     Whether the green full run's output names the ticket's test files (suite_scan). None when there are no candidates
@@ -704,11 +729,10 @@ def _scan_suite(ctx: Ctx, full: Any) -> Optional[suite_scan.Scan]:
     """
     try:
         from scripts.flow3.steps import work  # lazy: the work step is not needed to merge
-        files = work.collection_candidates(ctx)
+        files = [f for f in work.collection_candidates(ctx) if _names_a_test(ctx, work, f)]
         if not files:
             return None
-        uncollected = [str(f) for f in _d(ctx.flow.data("gate_checks")).get("uncollected") or []]
-        return suite_scan.scan_run(files, full, ctx.flow.events(), uncollected=uncollected)
+        return suite_scan.scan_run(files, full, ctx.flow.events(), uncollected=_known_uncollected(ctx))
     except Exception as exc:  # noqa: BLE001 - the scan informs; it must never stop the merge
         record.journal(ctx.flow, "The full suite's output could not be checked for the ticket's test files: %s."
                        % type(exc).__name__)

@@ -25,7 +25,7 @@ os.environ["TOWER_HOME"] = str(TMP / "tower")
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import mergegate  # noqa: E402
+from scripts.flow3 import gate_checks, mergegate  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.tower import reader  # noqa: E402
 
@@ -118,10 +118,28 @@ def test_unreviewed_fix_at_ship_is_a_warning() -> None:
     assert any("not reviewed" in w.lower() for w in recap["warnings"]), recap["warnings"]
 
 
+def test_unreadable_check_record_is_a_warning() -> None:
+    real = gate_checks.check_lines
+
+    def boom(*args: Any, **kwargs: Any) -> List[str]:
+        raise RuntimeError("record broke")
+
+    gate_checks.check_lines = boom  # type: ignore[assignment]
+    try:
+        recap = recap_of(5, GREEN)
+    finally:
+        gate_checks.check_lines = real  # type: ignore[assignment]
+    lines = [ln for s in recap["sections"] if s["title"] == "Check" for ln in s["lines"]]
+    assert lines and lines[0].startswith("NOT TESTED"), lines
+    assert recap["level"] == "warn", recap
+    assert any(mergegate.CHECK_UNREADABLE in w and "RuntimeError" in w for w in recap["warnings"]), recap["warnings"]
+
+
 if __name__ == "__main__":
     make_repo()
     for test in (test_banner_alone_is_not_a_warning, test_failed_row_is_a_warning,
-                 test_tests_not_run_on_this_tree_is_a_warning, test_unreviewed_fix_at_ship_is_a_warning):
+                 test_tests_not_run_on_this_tree_is_a_warning, test_unreviewed_fix_at_ship_is_a_warning,
+                 test_unreadable_check_record_is_a_warning):
         try:
             test()
             h.test_result(test.__name__, True)

@@ -151,7 +151,57 @@ def raising_scan_then_quiet_suite() -> None:
                   and bool(scan.get("hint")) and scan["hint"] in record, "%s\n%s" % (scan, record))
 
 
-for test in (missing_after_reused_fast_pass, raising_scan_then_quiet_suite):
+MISNAMED = "tests/check_widget.py"
+
+
+def _scan_of(b: Box) -> dict:
+    return b.flow.data("merge").get("suite_scan") or {}
+
+
+def _warnings_of(b: Box) -> str:
+    return " ".join(b.flow.data("merge").get("warnings") or [])
+
+
+def uncollected_ship_record_is_missing() -> None:
+    b = Box("uncollected", "5 passed in 0.10s\n")
+    b.flow.set_data("gate_checks", {"uncollected": [TICKET]})
+    mergegate.run(b.ctx)
+    suite, warnings = _scan_of(b), _warnings_of(b)
+    h.test_result("T11: a ticket file the ship record says the runner does not collect is missing, not assumed",
+                  suite.get("state") == "missing" and suite.get("missing") == [TICKET] and "test_ticket.py" in warnings,
+                  "%s\n%s" % (suite, warnings))
+
+
+def misnamed_file_the_flow_knows_is_missing() -> None:
+    b = Box("misnamed", "5 passed in 0.10s\n")
+    wt = Path(b.ctx.worktree)
+    (wt / MISNAMED).write_text("def test_widget():\n    pass\n")
+    gitops.commit_all(wt, "Add a misnamed test file")
+    b.flow.set_data("ticket_tests", {"collection": {"uncollected": [
+        {"path": MISNAMED, "reason": "its name matches no python_files pattern"}]}})
+    mergegate.run(b.ctx)
+    suite = _scan_of(b)
+    h.test_result("T11: a misnamed test file the flow knows the runner skips is missing, with check.collect unset",
+                  suite.get("state") == "missing" and suite.get("missing") == [MISNAMED], str(suite))
+
+
+def helpers_and_removed_spec_files_are_not_expected() -> None:
+    b = Box("helpers", "tests/test_ticket.py PASSED\n")
+    wt = Path(b.ctx.worktree)
+    (wt / "tests" / "conftest.py").write_text("import pytest\n")
+    (wt / "tests" / "test_shapes.py").write_text("SHAPES = []\n")
+    gitops.commit_all(wt, "Add helper files")
+    b.flow.set_data("spec_tests", {"files": [TICKET, "tests/conftest.py", "tests/test_shapes.py",
+                                             "tests/test_gone.py"]})
+    mergegate.run(b.ctx)
+    suite = _scan_of(b)
+    h.test_result("T11: a conftest, a helper with no tests and a removed spec file are not named, so no warning",
+                  suite.get("state") == "seen" and suite.get("files") == [TICKET] and not suite.get("missing"),
+                  str(suite))
+
+
+for test in (missing_after_reused_fast_pass, raising_scan_then_quiet_suite, uncollected_ship_record_is_missing,
+             misnamed_file_the_flow_knows_is_missing, helpers_and_removed_spec_files_are_not_expected):
     try:
         test()
     except Exception:  # noqa: BLE001 - includes a FlowStop from the merge

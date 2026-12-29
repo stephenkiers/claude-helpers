@@ -132,4 +132,58 @@ def _reused() -> None:
     assert suite_scan.output_of(run("", mode="full", reused=True), [legacy]) == old
 
 
+@case("T10 a same-named file in another folder, or a folder whose name ends with the ticket's, is missing")
+def _folder_boundaries() -> None:
+    cases = [
+        ("tests/test_a.py", "mytests/test_a.py PASSED\ntests/test_other.py PASSED\n", "missing"),
+        ("tests/test_a.py", "integration_tests/test_a.py PASSED\ntests/test_other.py PASSED\n", "missing"),
+        ("tests/test_a.py", "/test_a.py PASSED\ntests/test_other.py PASSED\n", "missing"),
+        ("app/[id]/page.test.tsx", "other/[id]/page.test.tsx PASSED\ntests/test_other.py PASSED\n", "missing"),
+        ("app/[id]/page.test.tsx", "tests/test_other.py PASSED\napp/[id]/page.test.tsx PASSED\n", "seen"),
+        ("app/[id]/page.test.tsx", "tests/test_other.py PASSED\n/repo/app/[id]/page.test.tsx PASSED\n", "seen"),
+        ("test_a.py", "tests/test_other.py PASSED\n/repo/test_a.py PASSED\n", "missing"),
+        ("test_a.py", "tests/test_other.py PASSED\ntest_a.py PASSED\n", "seen"),
+    ]
+    wrong = []
+    for path, text, state in cases:
+        got = suite_scan.scan([path], text)
+        if got.state != state:
+            wrong.append((path, text, got))
+    assert not wrong, wrong
+
+
+@case("T10 a file flagged uncollected that the output names is seen")
+def _uncollected_but_named() -> None:
+    got = suite_scan.scan_run([A], run(log("named.log", "tests/test_a.py PASSED\n")), [], uncollected=[A])
+    assert (got.state, list(got.missing)) == ("seen", []), got
+
+
+@case("T10 a second suite's names after a warnings summary count; names only inside the summary do not")
+def _warnings_summary() -> None:
+    later = ("tests/test_other.py PASSED\n"
+             "=========================== warnings summary ===========================\n"
+             "tests/test_other.py::test_w\n"
+             "  /x: DeprecationWarning: old\n"
+             "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n"
+             "=========================== 1 passed in 0.10s ===========================\n"
+             "tests/test_a.py PASSED\n")
+    only_in_summary = ("5 passed in 0.10s\n"
+                       "=========================== warnings summary ===========================\n"
+                       "tests/test_a.py::test_w\n"
+                       "  /x: DeprecationWarning: old\n"
+                       "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n")
+    got = suite_scan.scan([A], later)
+    gone = suite_scan.scan([A], only_in_summary)
+    assert got.state == "seen", got
+    assert gone.state == "assumed", gone
+
+
+@case("T10 an assumed scan's hint asks for names only when the output named none")
+def _hints() -> None:
+    no_names = suite_scan.scan_run([A], run(log("hint-quiet.log", "5 passed\n")), [])
+    empty = suite_scan.scan_run([A], run(log("hint-empty.log", "")), [])
+    assert "prints the test file names" in no_names.hint(), no_names.hint()
+    assert empty.hint() and "prints the test file names" not in empty.hint(), empty.hint()
+
+
 h.summarize_and_exit()

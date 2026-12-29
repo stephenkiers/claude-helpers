@@ -18,11 +18,21 @@ from scripts.flow3 import checks, testpaths
 READ_CAP = 16 * 1024 * 1024
 _TOKEN = re.compile(r"[A-Za-z0-9_@./+-]+")
 _NAME_CHAR = r"[A-Za-z0-9_@.+-]"
-_PATH_BEFORE = re.compile(r"[A-Za-z0-9_@./+-]*$")
+# The characters a folder in a path may hold: the token pattern, and brackets such as `app/[id]/`.
+_PATH_BEFORE = re.compile(r"[A-Za-z0-9_@./+$()\[\]-]*$")
+_CLOSER = {"(": ")", "[": "]"}
 # A command a tool echoes before running it. The files it names were asked for, which does not show that they ran.
 _ECHO = re.compile(r"^\s*[$>+] ")
-# pytest names files in its warnings summary even when it lists no files for the run itself.
+# pytest names files in its warnings summary even when it lists no files for the run itself. The summary runs from
+# its header to the `-- Docs:` footer, or to the next pytest section header.
 _WARNINGS_SUMMARY = re.compile(r"^=+ warnings summary")
+_SECTION = re.compile(r"^=+ .+ =+\s*$")
+_DOCS = re.compile(r"^-- Docs:")
+NO_NAMES_WHY = "Its output names no test files."
+_PRINT_HINT = ("If check.full prints the test file names, the flow can confirm them: make the suite list the files "
+               "it runs.")
+_UNREAD_HINT = ("The flow could not read the suite's output, so it could not confirm the names. See the check output "
+                "of this merge.")
 
 
 @dataclass
@@ -53,8 +63,7 @@ class Scan:
 
     def hint(self) -> str:
         if self.state == "assumed":
-            return ("If check.full prints the test file names, the flow can confirm them: make the suite list the files "
-                    "it runs.")
+            return _PRINT_HINT if self.why == NO_NAMES_WHY else _UNREAD_HINT
         return ""
 
     def data(self) -> Dict[str, Any]:
@@ -76,23 +85,41 @@ def _lists_files(lines: Sequence[str]) -> bool:
     return False
 
 
+def _unopened(before: str) -> str:
+    """`before` without an opening bracket that never closes, such as the `(` of `(app/`."""
+    while before[:1] in _CLOSER and before.count(before[0]) > before.count(_CLOSER[before[0]]):
+        before = before[1:]
+    return before
+
+
+def _starts_path(text: str, start: int) -> bool:
+    """True when nothing before `start` continues a path or a name: the start of the text, or a character that is
+    neither a name character nor a slash."""
+    return start == 0 or not (re.fullmatch(_NAME_CHAR, text[start - 1]) or text[start - 1] == "/")
+
+
 def _mentioned(path: str, text: str) -> bool:
     """
     True when the text names the file: by its repo path, an absolute path, a path relative to a package folder, or its
-    bare name. The same name in another folder does not count.
+    bare name. The same name in another folder does not count, nor does a root-level file's name after any folder.
     """
     p = PurePosixPath(path)
     folder = "" if str(p.parent) == "." else str(p.parent) + "/"
     for m in re.finditer(r"(?<!%s)%s(?![A-Za-z0-9_+-])" % (_NAME_CHAR, re.escape(p.name)), text):
         found = _PATH_BEFORE.search(text, max(0, m.start() - 4096), m.start())
-        before = re.sub(r"^(?:\.{1,2}/)+", "", found.group(0) if found else "")
-        absolute = before.startswith("/")
-        if not before or before == folder or (absolute and before.endswith("/" + folder)):
+        before = _unopened(re.sub(r"^(?:\.{1,2}/)+", "", found.group(0) if found else ""))
+        if not before or before == folder:
             return True
-        # A path relative to a package folder. Of a folder with characters outside the token pattern, such as `[id]`,
-        # only the tail is in `before`, so the text itself is compared too.
-        if folder and (folder.endswith("/" + before.lstrip("/")) or text.endswith(folder, 0, m.start()) and not absolute
-                       and not before.endswith("/" + folder)):
+        if before.startswith("/"):
+            # An absolute path: the folder must be its tail. A root-level file has no folder: no absolute path names it.
+            if folder and before.endswith("/" + folder):
+                return True
+            continue
+        # A path relative to a package folder. A tail that is only slashes (left after a bracketed folder) names none.
+        if folder and before.strip("/") and folder.endswith("/" + before):
+            return True
+        # A folder with characters the path pattern does not take: its text is compared, from a path boundary only.
+        if folder and text.endswith(folder, 0, m.start()) and _starts_path(text, m.start() - len(folder)):
             return True
     return False
 
@@ -103,13 +130,22 @@ def scan(files: Sequence[str], text: str) -> Scan:
     if not wanted:
         return Scan("seen", [])
     lines: List[str] = []
+    in_summary = False
     for line in checks.strip_ansi(text).splitlines():
+        if in_summary:
+            if _DOCS.match(line):
+                in_summary = False
+                continue
+            if not _SECTION.match(line):
+                continue
+            in_summary = False  # a new section header: read on from it
         if _WARNINGS_SUMMARY.match(line):
-            break
+            in_summary = True
+            continue
         if not _ECHO.match(line):
             lines.append(line)
     if not _lists_files(lines):
-        return Scan("assumed", wanted, why="Its output names no test files.")
+        return Scan("assumed", wanted, why=NO_NAMES_WHY)
     body = "\n".join(lines)
     gone = [f for f in wanted if not _mentioned(f, body)]
     if gone:

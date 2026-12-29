@@ -160,7 +160,8 @@ def _verdict(facts: Dict[str, Any], base: str, issue: int, sections: List[Dict[s
             for ln in section["lines"]:
                 if ln.startswith(gate_checks.BANNER):  # the banner says the suite has not passed; it is not a warning
                     continue
-                if "FAILED" in ln or "tests check not run on this tree" in ln or "was not reviewed" in ln:
+                if ("FAILED" in ln or "tests check not run on this tree" in ln or "was not reviewed" in ln
+                        or mergegate.CHECK_UNREADABLE in ln):
                     warn.append(ln)
         if section["title"] == "Must-do list":
             still = [ln for ln in section["lines"] if ln.startswith("- OPEN:")]
