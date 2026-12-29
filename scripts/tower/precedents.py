@@ -30,6 +30,7 @@ def _overlay_path(repo: str) -> Path:
 
 
 def _retired_keys(repo: str) -> List[str]:
+    """Lenient read of the retired keys, for reading only. Never use this to decide what to write back."""
     try:
         data = store.read_json(_overlay_path(repo), [])
     except (OSError, ValueError):
@@ -80,10 +81,14 @@ def load(repo: str) -> List[Dict[str, Any]]:
 
 
 def set_retired(repo: str, key: str, retired: bool) -> None:
-    """Retire (True) or restore (False) one decision for suggestion. Writes only under TOWER_HOME."""
+    """Retire (True) or restore (False) one decision for suggestion. Writes only under TOWER_HOME.
+
+    Raises store.UnreadableJson, before writing anything, when precedents-retired.json cannot be read,
+    is not valid JSON, or is not a list. The file is left unchanged in that case.
+    """
     path = _overlay_path(repo)
     with store.locked(path.parent / "precedents-retired.lock"):
-        keys = _retired_keys(repo)
+        keys = [k for k in store.read_json_strict(path, [], list) if isinstance(k, str)]
         if retired:
             if key in keys:
                 return
