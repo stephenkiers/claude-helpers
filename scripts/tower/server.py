@@ -70,7 +70,7 @@ MISSING_DIST_PAGE = b"Tower web app is not built: run `npm run build` in tower-w
 # A repo with any of these cannot be removed (an unreadable flow might be a live one).
 LIVE_STATUSES = frozenset({"running", "waiting_human", "merge_gate", "unreadable"})
 OPEN_STATUSES = frozenset({"pending", "running"})
-ENRICH_LIMIT = 3  # Enrichment (similar decisions) is capped at the first 3 entries; also needs.queue's top.
+ENRICH_LIMIT = 3  # Enrichment (similar decisions) is capped at each repo's first 3 entries; also needs.queue's top.
 # Card.tsx's muted line repeats this number; tests/test_tower_server_extra.py checks they agree.
 # Entries with these statuses have no cards to enrich, so they do not use an enrichment slot.
 _NO_ENRICH_STATUSES = frozenset({"launch_failed", "ready_to_close"})
@@ -531,13 +531,15 @@ class TowerApp:
                 entry = model.get(issue) if isinstance(issue, int) else None
                 if entry is not None:
                     row.update(entry)
-        queue = needs.queue(healed, ticket_rows, view, now, top=ENRICH_LIMIT, with_entries=True)
-        enriched_slots = 0  # counts only entries that take an enrichment slot (not failed launches or ready epics)
+        # An empty view: every repo's entries are sent, and each browser window filters them (tower-web windowView.ts).
+        queue = needs.queue(healed, ticket_rows, {"repos": {}}, now, top=ENRICH_LIMIT, with_entries=True)
+        # Per repo, only entries that take an enrichment slot (not failed launches or ready epics) are counted.
+        enriched_slots: Dict[Any, int] = {}
         for entry in queue.get("entries") or []:
             repo = entry.get("repo")
             takes_slot = entry.get("status") not in _NO_ENRICH_STATUSES
-            if takes_slot and enriched_slots < ENRICH_LIMIT:
-                enriched_slots += 1
+            if takes_slot and enriched_slots.get(repo, 0) < ENRICH_LIMIT:
+                enriched_slots[repo] = enriched_slots.get(repo, 0) + 1
                 entry["cards"] = [dict(card, similar=precedents.similar(repo, card, now=now))
                                   for card in entry.get("cards") or [] if isinstance(card, dict)]
                 entry["enriched"] = True
