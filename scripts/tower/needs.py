@@ -20,8 +20,8 @@ saying the pull request is already merged) or ``waiting`` (a ``dependency`` stop
 in ``waiting_on``, not on the human; #1397). Only ``needs`` items are
 waiting items, so the ticket read model and the counts leave the others out. With ``with_entries=True`` the
 queue also returns them, sorted oldest first, as ``finished`` and ``waiting`` lists of entries that carry
-``group``, ``group_why`` and ``put_away`` (whether ``flow3 abandon`` can put the flow away, what it would drop, and if not, why
-and the command to copy). An issue whose state is unknown stays in ``needs``.
+``group``, ``group_why`` and ``put_away`` (whether ``flow3 abandon`` can put the flow away, what it would
+drop, and if not, why and the command to copy). An issue whose state is unknown stays in ``needs``.
 """
 from __future__ import annotations
 
