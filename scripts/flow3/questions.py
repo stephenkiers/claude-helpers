@@ -63,6 +63,8 @@ Repair = Callable[[List[Dict[str, Any]]], List[Dict[str, Any]]]
 # Who asked: {"unit", "files", "other_files", "unit_ids"} for a question from a worker on one unit. A step that
 # can add a file to that unit's list also sets "cannot_add": a function from a path to why it cannot be added, or "",
 # and may set "releasable": a function that is true for a protected spec test the human (alone) may release.
+# It may also set "about": a function from a question to {"findings", "files"}, what the question concerns, which is
+# stored on its card (flow_rulings.relevant reads it).
 Owner = Dict[str, Any]
 
 # What the driver does for each kind of bookkeeping question. The text is what the worker is told.
@@ -2059,6 +2061,9 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
         card["unit"] = str((owner or {}).get("unit") or "")
         card["earlier"] = dict(o.earlier) if o.earlier else None
         card["epic_checked"] = o.epic_checked
+        about = (owner or {}).get("about")
+        if about is not None:
+            card["about"] = about(o.question)
         return card
 
     waiting = [o for o in outcomes if o.answer is None]
@@ -2879,7 +2884,7 @@ def _repose(ctx: Ctx, card: Dict[str, Any], feedback: str, rel: str) -> Tuple[Op
         return None, "the new version offers a file the driver cannot add: %s" % _refused_text(question["refused_options"])
     new = build_card(ctx, stage, question, bearing=list((card.get("before") or {}).get("principles") or []),
                      revisit=card.get("revisit"), purpose=str((card.get("ticket") or {}).get("purpose") or ""))
-    for key in ("glossary", "unit", "earlier", "epic_checked", "covers", "refused_options"):
+    for key in ("glossary", "unit", "earlier", "epic_checked", "covers", "refused_options", "about"):
         if key in card:
             new[key] = card[key]
     new["what_changed"] = changed

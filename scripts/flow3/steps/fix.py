@@ -579,7 +579,18 @@ class _Stage:
         owner = {"unit": str(unit["id"]), "cannot_add": self.cannot_add, "releasable": self.releasable}
         card = questions.build_card(self.ctx, STAGE, questions.check_adds(question, owner))
         card["unit"] = str(unit["id"])
+        card["about"] = {"findings": [str(i) for i in unit["ids"]], "files": [path]}
         return card
+
+    def _about(self, unit: Doc, q: Doc) -> Dict[str, List[str]]:
+        """
+        What a worker's question concerns: the unit's findings, and the files its options add or protected files it
+        names, else the files the unit may change.
+        """
+        files = [str(f) for o in q.get("options") or [] if isinstance(o, dict) for f in o.get("adds_files") or []]
+        files += questions.protected_named(self.ctx, q)
+        return {"findings": [str(i) for i in unit["ids"]],
+                "files": list(dict.fromkeys(_norm_path(f) for f in files or unit["files"]))}
 
     def _park_asks(self) -> None:
         """Park on the follow-up cards. The progress is saved first, so a crash in between puts the same cards again."""
@@ -850,7 +861,8 @@ class _Stage:
                                              % uid, qs, u["asked"] - 1)
             auto, cards = questions.resolve(ctx, STAGE, qs, owner={
                 "unit": uid, "files": [str(f) for f in unit["files"]], "unit_ids": [uid],
-                "cannot_add": self.cannot_add, "releasable": self.releasable}, propose=True,
+                "cannot_add": self.cannot_add, "releasable": self.releasable,
+                "about": lambda q: self._about(unit, q)}, propose=True,
                 repair=implement_stage.worker_repair(ctx, "fixer", result.session_id, prompt,
                                                      [str(f) for f in unit["files"]], message, "fix-unit-%s-repair" % uid))
             if cards:

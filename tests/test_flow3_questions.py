@@ -1352,6 +1352,49 @@ h.test_result("reuse: a must_ask card without a rule match is never settled by t
               "r1-4" not in auto_n and [c.get("id") for c in human_n] == ["r1-4"]
               and invocations("epic_matcher") == [], "%r / %r" % (auto_n, human_n))
 
+# ---- the human's answers a fix unit needs (#1553) ----
+ctx_v = make_ctx(with_principles=False, title="Relevant answers")
+_about = {"findings": ["r0-1"], "files": ["src/a.py"]}
+
+
+def _decided(qid: str, option: str = "b", source: Any = "human", **card: Any) -> None:
+    record.write_decision(ctx_v.flow, {"id": qid, "decision": "Decide %s?" % qid, "kind": "risk",
+                                       "options": q("x")["options"], **card},
+                          Answer(qid, option, "Option " + option.upper(), source), "fix")
+
+
+def _relevant(ids: List[str], files: List[str]) -> List[Any]:
+    return [(r["id"], r["answer"]) for r in flow_rulings.relevant(ctx_v.flow, ctx_v.repo, ids, files)]
+
+
+_decided("w1", about=_about)
+_decided("old")  # a card stored before cards said what they were about
+_decided("r0-1")
+for _src in ("principle", "driver", "assumed", "fact"):
+    _decided("w-" + _src, source=_src, about=_about)
+_decided("w2", about=_about)
+_decided("merged", "split", about=_about)
+h.test_result("#1553: a unit gets the human's answers on its findings, newest first, and nobody else's",
+              _relevant(["r0-1"], []) == [("w2", "b"), ("r0-1", "b"), ("w1", "b")], repr(_relevant(["r0-1"], [])))
+h.test_result("#1553: a shared file is enough, and an unrelated unit gets nothing",
+              _relevant(["r0-7"], ["src/a.py"]) == [("w2", "b"), ("w1", "b")]
+              and _relevant(["r0-7"], ["src/z.py"]) == [], repr(_relevant(["r0-7"], ["src/a.py"])))
+h.test_result("#1553: a worker's question about a finding is not the ruling on the finding",
+              (flow_rulings.by_finding(flow_rulings.rulings_of(ctx_v.flow), "r0-1") or {}).get("id") == "r0-1")
+principles.mark_overruled(ctx_v.repo, ctx_v.flow.name, "w1", "a", "First thought.")
+principles.mark_overruled(ctx_v.repo, ctx_v.flow.name, "w1", "b", "Second thought.")
+principles.mark_overruled(ctx_v.repo, ctx_v.flow.name, "w1", "a", "It broke.")
+principles.mark_overruled(ctx_v.repo, ctx_v.flow.name, "w-driver", "a", "My call.")
+_rows_v = {r["id"]: r for r in flow_rulings.relevant(ctx_v.flow, ctx_v.repo, ["r0-1"], [])}
+h.test_result("#1553: an overruled answer is there once, in its latest form, and an overruled driver answer is the human's",
+              _rows_v["w1"]["answer"] == "a" and _rows_v["w1"]["reason"] == "It broke."
+              and _rows_v["w1"]["answer_text"] == "Option A"
+              and _rows_v["w-driver"]["answer"] == "a" and _relevant(["r0-1"], [])[0][0] == "w-driver", repr(_rows_v))
+_decided("q-w2", "a", about=_about, asked_again={"id": "w2"})
+h.test_result("#1553: the answer to a question asked again replaces the earlier one",
+              ("q-w2", "a") in _relevant(["r0-1"], []) and "w2" not in dict(_relevant(["r0-1"], [])),
+              repr(_relevant(["r0-1"], [])))
+
 # Low stakes (#1118): a question the asking step marked low_stakes is settled with its recommendation, no card.
 ctx_l = make_ctx(with_principles=False)
 script([])
