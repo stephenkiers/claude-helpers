@@ -6,8 +6,8 @@ import type { TicketId } from "../../needsYouView";
 
 /**
  * The line above the Board's columns: how many tickets need you. A ticket can need you and have no card
- * (an epic that is not ready to close, a closed split parent), so "Needs me only" cannot show it and the
- * line names it.
+ * (an epic that was not made by a split and is not ready to close, or a closed split parent that Tower has
+ * marked done), so "Needs me only" cannot show it and the line names it.
  */
 export function NeedsYouLine({
   count,

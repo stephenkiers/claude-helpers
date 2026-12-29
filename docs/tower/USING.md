@@ -720,11 +720,12 @@ Disk sizes are measured only when Disk is opened. Running and Timings use the sn
 
   Cards are in the order Tower would launch them: highest effective priority first (the number after
   inheritance), then oldest first. Click a card to open its ticket page, where you also change its priority.
-  The line **N need you** counts the tickets of all shown repos that need you, whatever the filters say, and the
-  same tickets that **Needs me only** shows. It leaves out blocked tickets, because their blocker comes first. A
-  ticket that needs you but has no card (an epic that is not ready to close, or a closed split ticket whose
-  proposed issues wait for your answer) is counted too, and the line names it beside the number, with a link. A
-  split ticket that only waits for Start is in neither, so look for its **Start** button in Not started.
+  The line **N need you** counts the tickets of all shown repos that need you, whatever the filters say. With no
+  other filter set, **Needs me only** shows the counted tickets that have a card. It leaves out blocked tickets,
+  because their blocker comes first. A ticket that needs you but has no card (an epic that was not made by a split
+  and is not ready to close, or a closed split ticket that Tower has marked done and whose proposed issues still
+  wait for your answer) is counted too, and the line names it beside the number, with a link. A split ticket that
+  only waits for Start is in neither, so look for its **Start** button in Not started.
 
   **Filters:** search, **Epic**, **Minimum priority** (a slider and a number box, compared with the effective
   priority), and the checkboxes **Needs me only**, **Blocking** and **Blocked**. A ticket must pass all of them.
