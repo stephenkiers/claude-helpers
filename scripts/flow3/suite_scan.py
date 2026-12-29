@@ -19,7 +19,7 @@ READ_CAP = 16 * 1024 * 1024
 _TOKEN = re.compile(r"[A-Za-z0-9_@./+-]+")
 _NAME_CHAR = r"[A-Za-z0-9_@.+-]"
 # The characters a folder in a path may hold: the token pattern, and brackets such as `app/[id]/`.
-_PATH_BEFORE = re.compile(r"[A-Za-z0-9_@./+$()\[\]-]*$")
+_PATH_BEFORE = re.compile(r"[A-Za-z0-9_@./+$()\[\]-]*\Z")
 _CLOSER = {"(": ")", "[": "]"}
 # A command a tool echoes before running it. The files it names were asked for, which does not show that they ran.
 _ECHO = re.compile(r"^\s*[$>+] ")
