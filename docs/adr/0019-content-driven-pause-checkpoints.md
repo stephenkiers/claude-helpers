@@ -377,3 +377,12 @@ Phase 1 adds telemetry instrumentation and a benchmark protocol to measure the e
 **Benchmark protocol.** The measurement protocol runs in two phases: Phase 1 (this change) adds instrumentation; Phase 2 builds and runs benchmarks on proposals qualifying after the Phase 1 merge. Phase 1 baseline and candidates are established as follows: (a) the human records `base_sha` and `plan_sha256` in a `fixture.json`, along with `expected_units` and `target_config`; (b) proposals list threshold requirements and stages to measure; (c) two runs per side (before and after an optimization) are executed with `scripts/bench-implement.py run --tooling-sha <sha> --batch <before|after> --runs 2`; (d) thresholds are committed in `proposals.json` before measuring the baseline, and only proposals meeting their thresholds are built in Phase 2. Each run produces a JSON record with `tooling_sha`, `base_sha`, `fixture_version`, `started_at`, `ended_at`, `stages` (a dict mapping stage name to elapsed seconds), `units`, `job_count`, `load` (min/mean/max), `serial_test_loop_seconds`, and other metrics. Valid runs have `valid: true` and no entries in `invalid_reasons`.
 
 **Unchanged.** The command's ledger contract (`/implement-with-haiku`'s recorded STEP_ID and round sequence), the pause checkpoint mechanics (`--pause`, `round1-join`), and the fix-loop contract all remain as defined in prior amendments to this ADR.
+
+## Amendment (2026-12-28): a human answer releases a flow3 spec test to the fixer that asked (#624)
+
+In flow3 a fixer may offer, in a question's `adds_files`, to edit one of the flow's own protected spec tests. Only a human
+answer releases the file, for the unit that asked and for later attempts at the same findings. No other answer source can,
+and paths protected by `flow.yaml` or always protected are never released. An answer that names no file is read by one small call, and
+an unclear one is asked about once more; still unclear means no. Permission is for the approved change, not for the file: a judge call compares the
+edit with the approval, and an edit that drops a check the human did not approve is put back, with the finding left
+open at the merge gate. A check the human agreed to drop stays dropped, which keeps "the spec was wrong" a human ruling.

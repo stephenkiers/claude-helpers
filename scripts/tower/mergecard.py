@@ -124,7 +124,7 @@ def _fixed(flow: FlowDir) -> List[str]:
     auto = sorted({str(p) for r in flow.data("fix").get("rounds") or [] for p in r.get("spec_auto_edited") or []})
     if auto:
         lines.append("Spec test files a fixer edited under an automatic release: " + ", ".join(auto))
-    return lines
+    return lines + mergegate.approved_spec_edits(flow.data("fix").get("rounds") or [])
 
 
 def _unfixed(flow: FlowDir) -> Dict[str, Any]:

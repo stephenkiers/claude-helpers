@@ -419,6 +419,16 @@ kept) and the finding reaches the merge gate open, with the reason "spec test ed
 and the merge gate name the spec files a fixer did edit this way. A path listed under `protected_paths` in
 `flow.yaml` is never released.
 
+You can also approve an edit to one of the flow's own spec tests by answering a fixer's question (#624). The option
+says in plain words that it lets the fixer edit that protected test, and such a question is always yours: no
+principle, default, panel or earlier answer can settle it. The file is released to the unit that asked, until it
+ends (a park keeps it), and to a second attempt at the same finding. You may answer in your own words: flow3
+reads whether they approve the edit, and if it cannot tell it asks once, "May the fixer edit <file> to <change>?". An
+answer that is still unclear counts as no. After the fixer, the edit is compared with what you approved. A check you
+agreed to drop stays dropped; an edit that drops one you did not mention is put back, the unit's other edits are
+kept, and the finding reaches the merge gate open with the reason. The merge gate lists each such edit with the
+question it came from and what you approved.
+
 `check.max_concurrent: <n>` in `flow.yaml` limits how many checks of this repo run at once on this machine.
 Many sessions in different worktrees can each start a check that is itself parallel, and several at once make
 timing tests fail. Every check waits for a turn: the queue is per repo, shared by all of its worktrees, and waiters are
@@ -1168,7 +1178,8 @@ is not a spec test, or a file that does not exist still stops as before.
 
 A fixer's question can offer to add a file, new or existing, to its list (#1473). The option carries the paths as
 data (`adds_files`), the card shows them, and choosing the option adds them to that unit for the rest of the fix
-step. The driver leaves out an option whose file it cannot add (a protected path, a directory or pattern, a path
+step. The driver leaves out an option whose file it cannot add (a protected path other
+than one of the flow's own spec tests, see above, a directory or pattern, a path
 outside the repository or ignored by git) and the card says so under "Not offered". When fewer than two options
 are left, or the recommended one is gone, the fixer keeps to its list, or restates the question if it is a risk or
 purpose question. A file added by an answer that was not yours is listed at the merge gate, as above.

@@ -28,8 +28,9 @@ from _template_repo import fresh_repo  # noqa: E402
 
 from scripts.flow3 import context, gitops, heal, mergegate, questions, runner  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
-from scripts.flow3.steps import fix  # noqa: E402
-from scripts.flow3.types import Answer, FlowStop  # noqa: E402
+from scripts.flow3.steps import fix, work  # noqa: E402
+from scripts.flow3.types import ANSWER_SOURCES, Answer, FlowStop  # noqa: E402
+from scripts.tower import mergecard  # noqa: E402
 
 _REAL_SLEEPS = (heal._sleep, runner._sleep)  # restored before the summary
 heal._sleep = lambda s: None  # type: ignore[assignment]
@@ -226,6 +227,278 @@ for offered, kept in ((NEW, True), ("src/other.py", False)):
     h.test_result("a card put again %s" % ("keeps the checked file" if kept else "cannot offer an unchecked file"),
                   (new is not None and new["options"][0].get("adds_files") == [NEW]) if kept
                   else (new is None and "has not checked" in why_not), "%s %s" % (new, why_not))
+
+# -- the human approves an edit to one of the flow's own spec tests (#624) -----------------------------------
+SPEC = "tests/spec_test.py"
+OLD = "def test_status():\n    assert status() == 200\n\n\ndef test_body():\n    assert body() == 'hi'\n"
+EDITED = OLD.replace("200", "404")
+DROPPED = "def test_status():\n    assert status() == 404\n"
+WITHIN = {"role": "approval_judge", "output": {"verdict": "within_approval"}}
+BEYOND = {"role": "approval_judge", "output": {"verdict": "beyond_approval",
+                                               "no_longer_proven": "Nothing checks the page text."}}
+
+
+def spec_box(name: str, protected: str = SPEC) -> Box:
+    """A box whose flow has a committed spec test, protected like the ones the spec tests stage writes."""
+    box = Box(name, [finding("r0-1", "src/a.py")])
+    for rel in (protected, "src/a.py"):
+        (box.clone / rel).parent.mkdir(parents=True, exist_ok=True)
+        (box.clone / rel).write_text(OLD if rel == protected else "old\n")
+    gitops.commit_all(box.clone, "spec test")
+    box.flow.set("protected", [protected])
+    return box
+
+
+def spec_question(**over: Any) -> Dict[str, Any]:
+    return question("q1", SPEC, question="May I change %s to expect 404?" % SPEC, options=[
+        {"id": "a", "label": "Change the test", "consequence": "The status check expects 404 instead of 200.",
+         "adds_files": [SPEC]},
+        {"id": "b", "label": "Leave the test alone", "consequence": "The finding stays open."}], **over)
+
+
+def reads(verdict: str, change: str = "Expect 404 instead of 200", label: str = "approval-q1") -> Dict[str, Any]:
+    return {"role": "approval_reader", "label": label,
+            "output": {"files": [{"file": SPEC, "verdict": verdict, "change": change},
+                                 {"file": "golden/x.txt", "verdict": "approved", "change": "Anything"}]}}
+
+
+def edits(text: str, **more: Any) -> Dict[str, Any]:
+    return {"role": "fixer", "label": "unit-a1-1-answers", "output": DONE,
+            "write_files": {"src/a.py": "fixed\n", SPEC: text}, **more}
+
+
+def at_head(box: Box, path: str = SPEC) -> str:
+    return gitops.git(["show", "HEAD:" + path], box.clone).strip() + "\n"
+
+
+def asked_box(name: str, q: Any = None) -> Box:
+    box = spec_box(name)
+    box.script([asks("unit-a1-1", q or spec_question())])
+    fix.run(box.ctx)
+    return box
+
+
+def gate(box: Box) -> str:
+    return "\n".join(mergegate._findings(box.ctx))
+
+
+def round_of(box: Box) -> Dict[str, Any]:
+    return dict((box.flow.data("fix").get("rounds") or [{}])[-1])
+
+
+b = asked_box("spec-pick", spec_question(kind="fact"))
+card = (open_cards(b) or [{}])[0]
+h.test_result("a question that offers a protected spec test is the human's, and the card says what the option allows",
+              card.get("kind") == "risk" and card.get("must_ask") is True
+              and "lets the fixer edit the protected test %s" % SPEC in (b.flow.path / "questions.md").read_text(), str(card))
+res = run_answered(b, "q1: a", edits(EDITED), WITHIN, VERIFY)
+h.test_result("the approved edit to the spec test is in HEAD when the unit ends, with no stop",
+              getattr(res, "kind", "") == "done" and at_head(b) == EDITED and at_head(b, "src/a.py") == "fixed\n"
+              and round_of(b).get("fixed") == ["r0-1"], "%s %s" % (res, round_of(b)))
+told = b.launches()[0]["prompt"]
+judged = next(x["prompt"] for x in b.launches() if x["role"] == "approval_judge")
+h.test_result("the worker is told the file is now on its list", "Added to your allowed files: %s" % SPEC in told, told)
+h.test_result("the judge sees what was approved, without the driver's own release sentence",
+              "expects 404 instead of 200" in judged and "lets the fixer edit" not in judged, judged)
+h.test_result("the merge gate lists the approved edit with its question and what was approved",
+              "Spec test %s edited as you approved at question q1" % SPEC in gate(b) and "404 instead of 200" in gate(b), gate(b))
+h.test_result("the release is over once the unit has finished",
+              work.released_paths(b.flow) == [] and SPEC in work.protected_paths(b.ctx, role="fixer"))
+
+# -- only the human releases one -----------------------------------------------------------------------------
+b = spec_box("spec-sources")
+got = {}
+for source in [x for x in ANSWER_SOURCES if x != "human"]:
+    more: Dict[str, Any] = {"ruling_id": "R1"} if source in ("epic", "reused") else {}
+    more = {"consensus_experts": ("x", "y", "z")} if source == "consensus" else more
+    stage = fix._Stage(b.ctx, {"log": [], "units": {}})
+    unit = {"id": "a1-1", "files": ["src/a.py"], "ids": ["r0-1"]}
+    out = stage.grant(unit, {"q1": Answer("q1", "a", "Change the test", source, adds_files=(SPEC,), **more)})
+    got[source] = (unit["files"] == ["src/a.py"] and not unit.get("release") and not stage.p.get("answer_release")
+                   and out["q1"].adds_files == () and "only the person" in out["q1"].reason
+                   and work.released_paths(b.flow) == [])
+h.test_result("the same option chosen by anything but the human releases nothing", all(got.values()), str(got))
+
+# -- paths flow.yaml protects, and always-protected ones, are never released ----------------------------------
+b = spec_box("spec-golden", "golden/spec_test.py")
+b.flow.set("protected", ["golden/spec_test.py", ".claude/flow.yaml"])
+stage = fix._Stage(b.ctx, {"log": [], "units": {}})
+unit = {"id": "a1-1", "files": ["src/a.py"], "ids": ["r0-1"]}
+both = ("golden/spec_test.py", ".claude/flow.yaml")
+stage.grant(unit, {"q1": Answer("q1", "a", "Change them", "human", adds_files=both)})
+h.test_result("a human answer never releases a flow.yaml-protected or always-protected path",
+              unit["files"] == ["src/a.py"] and not unit.get("release") and work.released_paths(b.flow) == []
+              and all("protected path" in stage.cannot_add(f) for f in both), str(unit))
+
+# -- answers in the human's own words -------------------------------------------------------------------------
+b = asked_box("spec-words")
+res = run_answered(b, "q1: yes, the test should say 404 now", reads("approved"), edits(EDITED), WITHIN, VERIFY)
+h.test_result("an approval in the human's own words releases the test, and no other file the reader names",
+              getattr(res, "kind", "") == "done" and at_head(b) == EDITED
+              and [r["file"] for r in round_of(b)["spec_approved_edited"]] == [SPEC], "%s %s" % (res, b.roles()))
+b = asked_box("spec-refuse")
+res = run_answered(b, "q1: no, the code is what is wrong here", reads("not_approved"), edits(EDITED), edits(EDITED))
+h.test_result("a refusal in the human's own words releases nothing: the test is not changed",
+              isinstance(res, FlowStop) and res.cls == "protected" and at_head(b) == OLD
+              and work.released_paths(b.flow) == [], "%s %s" % (res, b.roles()))
+b = asked_box("spec-other-option")
+res = run_answered(b, "q1: b", reads("not_approved"), {"role": "fixer", "output": DONE, "write_files": {"src/a.py": "x\n"}}, VERIFY)
+h.test_result("the option that leaves the test alone releases nothing",
+              getattr(res, "kind", "") == "done" and at_head(b) == OLD and "approval_judge" not in b.roles(), str(res))
+
+# -- an unclear answer asks once ------------------------------------------------------------------------------
+for name, first in (("unclear", reads("unclear")), ("broken", {"role": "approval_reader", "mode": "api_error"})):
+    b = asked_box("spec-" + name)
+    res = run_answered(b, "q1: whatever is right", *([first] * (1 if name == "unclear" else 6)))
+    cards = open_cards(b)
+    h.test_result("%s: one follow-up card asks about the file, and the flow parks" % name,
+                  getattr(res, "kind", "") not in ("", "done") and [c["id"] for c in cards] == ["q1-edit-1"]
+                  and "May the fixer edit %s to " % SPEC in str(cards[0]) and option_ids(cards[0]) == ["allow", "leave"]
+                  and bool(cards[0].get("recommended")) and "fixer" not in b.roles(), "%s %s" % (res, cards))
+    res = fix.run(b.ctx)
+    h.test_result("%s: resuming before the card is answered asks nothing more" % name,
+                  getattr(res, "kind", "") != "done" and [c["id"] for c in open_cards(b)] == ["q1-edit-1"], str(res))
+    res = run_answered(b, "q1-edit-1: allow", edits(EDITED), WITHIN, VERIFY)
+    h.test_result("%s: allowing it on the follow-up card releases the test" % name,
+                  getattr(res, "kind", "") == "done" and at_head(b) == EDITED
+                  and b.roles() == ["fixer", "approval_judge", "fix_verify"], "%s %s" % (res, b.roles()))
+b = asked_box("spec-unclear-twice")
+run_answered(b, "q1: whatever is right", reads("unclear"))
+res = run_answered(b, "q1-edit-1: hmm, up to you", reads("unclear", label="approval-q1-edit-1"),
+                   {"role": "fixer", "output": DONE, "write_files": {"src/a.py": "x\n"}}, VERIFY)
+h.test_result("a second unclear answer counts as no: nothing more is asked and the unit goes on",
+              getattr(res, "kind", "") == "done" and open_cards(b) == [] and at_head(b) == OLD
+              and "did not approve an edit to %s" % SPEC in next(x["prompt"] for x in b.launches() if x["role"] == "fixer"),
+              "%s %s" % (res, b.roles()))
+
+# -- the edit is compared with the approval --------------------------------------------------------------------
+b = asked_box("spec-beyond")
+no = {"role": "fix_verify", "output": {"results": [{"finding_id": "r0-1", "addressed": True, "evidence": "ok"}]}}
+res = run_answered(b, "q1: a", edits(DROPPED), BEYOND, no)
+h.test_result("an edit that drops a check nobody approved is put back, and the other edits stay",
+              getattr(res, "kind", "") == "done" and at_head(b) == OLD and at_head(b, "src/a.py") == "fixed\n",
+              "%s %s" % (res, at_head(b)))
+h.test_result("its finding reaches the merge gate open, with the reason and the question",
+              round_of(b)["open"] == ["r0-1"] and round_of(b)["fixed"] == []
+              and "Nothing checks the page text." in round_of(b)["reasons"]["r0-1"]
+              and "put back: the edit went beyond what you approved at question q1" in gate(b), gate(b))
+h.test_result("Tower's merge card lists the same line", any("put back" in x and "question q1" in x for x in mergecard._fixed(b.flow)),
+              str(mergecard._fixed(b.flow)))
+b = asked_box("spec-removal")
+res = run_answered(b, "q1: a and drop the body check, it is obsolete", reads("approved", "Drop the body check"),
+                   edits(DROPPED), WITHIN, VERIFY)
+h.test_result("a check the human agreed to drop stays dropped",
+              getattr(res, "kind", "") == "done" and at_head(b) == DROPPED, "%s %s" % (res, b.roles()))
+for name, text, want in (("harmless", EDITED, EDITED), ("dropping", DROPPED, OLD)):
+    b = asked_box("spec-nojudge-" + name)
+    res = run_answered(b, "q1: a", edits(text), *([{"role": "approval_judge", "mode": "api_error"}] * 6), VERIFY)
+    h.test_result("with no ruling from the judge, a %s edit is %s" % (name, "kept" if want == text else "put back"),
+                  getattr(res, "kind", "") == "done" and at_head(b) == want, "%s %s" % (res, b.roles()))
+
+# -- the release across a crash, a park, a stop and a second attempt --------------------------------------------
+b = asked_box("spec-crash")
+real_call, during = heal.write_call, []
+
+
+def crashing(*_a: Any, **_k: Any) -> Any:
+    during.append(work.released_paths(b.ctx.flow))
+    raise RuntimeError("crashed")
+
+
+heal.write_call = crashing  # type: ignore[assignment]
+questions.apply_reply(b.ctx, "q1: a")
+try:
+    fix.run(b.ctx)
+except RuntimeError:
+    pass
+finally:
+    heal.write_call = real_call  # type: ignore[assignment]
+h.test_result("a crash while the fixer runs ends the release", during == [[SPEC]] and work.released_paths(b.flow) == [], str(during))
+b.script([edits(EDITED), WITHIN, VERIFY])
+res = fix.run(context.build(b.flow))
+h.test_result("the resumed unit still has the approved test, and is told so again",
+              getattr(res, "kind", "") == "done" and at_head(b) == EDITED
+              and "Added to your allowed files: %s" % SPEC in b.launches()[0]["prompt"],
+              "%s %s" % (res, b.roles()))
+
+b = asked_box("spec-park")
+res = run_answered(b, "q1: a", asks("unit-a1-1-answers", question("q2", NEW)))
+h.test_result("a park keeps the release", getattr(res, "kind", "") != "done" and work.released_paths(b.flow) == [SPEC], str(res))
+b.ctx = context.build(b.flow)
+res = run_answered(b, "q2: b", {**edits(EDITED), "label": None}, WITHIN, VERIFY)
+h.test_result("the unit resumed after the park can still make the approved edit",
+              getattr(res, "kind", "") == "done" and at_head(b) == EDITED, "%s %s" % (res, b.roles()))
+
+b = asked_box("spec-attempt2")
+res = run_answered(b, "q1: a", {"role": "fixer", "output": DONE, "write_files": {"src/a.py": "one\n"}}, not_yet,
+                   {**edits(EDITED), "label": "unit-a2-1"}, WITHIN, VERIFY)
+h.test_result("a second attempt at the finding may still make the approved edit",
+              getattr(res, "kind", "") == "done" and at_head(b) == EDITED, "%s %s" % (res, b.roles()))
+b = asked_box("spec-stop")
+res = run_answered(b, "q1: a", {"role": "fixer", "output": DONE, "write_files": {"golden/x.txt": "no\n"}},
+                   {"role": "fixer", "output": DONE, "write_files": {"golden/x.txt": "no\n"}})
+h.test_result("a stop ends the release", isinstance(res, FlowStop) and work.released_paths(b.flow) == [], str(res))
+
+# -- a stop or a crash part way through asking or checking ------------------------------------------------------
+b = asked_box("spec-judge-stop")
+questions.apply_reply(b.ctx, "q1: a")
+b.script([edits(EDITED)])
+real_heal = heal.call
+
+
+def out_of_budget(ctx: Any, spec: Any, *a: Any, **k: Any) -> Any:
+    if spec.role == "approval_judge":
+        raise FlowStop("budget", "spent")
+    return real_heal(ctx, spec, *a, **k)
+
+
+heal.call = out_of_budget  # type: ignore[assignment]
+try:
+    stopped: Any = fix.run(b.ctx)
+except FlowStop as exc:
+    stopped = exc
+finally:
+    heal.call = real_heal  # type: ignore[assignment]
+b.script([BEYOND])
+res = fix.run(context.build(b.flow))
+h.test_result("a budget stop at the judge is a stop, and the resume judges the same edit without a new fixer call",
+              getattr(stopped, "cls", "") == "budget" and getattr(res, "kind", "") == "done" and at_head(b) == OLD
+              and b.roles() == ["approval_judge"], "%s %s %s" % (stopped, res, b.roles()))
+
+b = asked_box("spec-card-crash")
+questions.apply_reply(b.ctx, "q1: whatever is right")
+b.script([reads("unclear")])
+real_save = questions.save_human_cards
+
+
+def no_save(*_a: Any, **_k: Any) -> Any:
+    raise RuntimeError("crashed")
+
+
+questions.save_human_cards = no_save  # type: ignore[assignment]
+try:
+    fix.run(b.ctx)
+except RuntimeError:
+    pass
+finally:
+    questions.save_human_cards = real_save  # type: ignore[assignment]
+b.script([])
+b.ctx = context.build(b.flow)
+fix.run(b.ctx)
+h.test_result("a crash before the follow-up card is saved asks the same card, without reading the answer again",
+              [c["id"] for c in open_cards(b)] == ["q1-edit-1"] and b.roles() == [], "%s %s" % (open_cards(b), b.roles()))
+res = run_answered(b, "q1-edit-1: leave", {"role": "fixer", "output": DONE, "write_files": {"src/a.py": "x\n"}}, VERIFY)
+h.test_result("leaving the test alone on the follow-up card releases nothing",
+              getattr(res, "kind", "") == "done" and at_head(b) == OLD and "approval_judge" not in b.roles(), str(res))
+
+# -- a question about no protected test -------------------------------------------------------------------------
+b = asked_box("spec-unrelated", question("q1", NEW))
+card = (open_cards(b) or [{}])[0]
+res = run_answered(b, "q1: put it wherever you like", {"role": "fixer", "output": DONE, "write_files": {"src/a.py": "x\n"}}, VERIFY)
+h.test_result("a question that names no protected test makes no extra call and says nothing about protected tests",
+              getattr(res, "kind", "") == "done" and b.roles() == ["fixer", "fix_verify"]
+              and "protected test" not in json.dumps(card) and round_of(b)["spec_approved_edited"] == [], "%s %s" % (res, b.roles()))
+
 
 if __name__ == "__main__":
     heal._sleep, runner._sleep = _REAL_SLEEPS
