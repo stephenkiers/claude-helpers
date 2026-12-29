@@ -237,7 +237,7 @@ _CARDS: Dict[str, _Text] = {
         {"resume": "Do this once {dependency} is merged."}),
 }
 
-_STAGE_WORDS = {"merge_gate": "the merge gate", "merge_repair": "the repair after merge"}
+_STAGE_WORDS = {"merge_gate": "the merge gate", "merge_repair": "the repair before merge"}
 # The freeze sentence main_red/mainsweep put in a base-red reason: "<Main> is frozen: ..." up to the resume sentence.
 _FREEZE_RE = re.compile(r"\S+ is frozen: .*?(?= A resume |$)")
 
