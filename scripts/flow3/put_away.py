@@ -14,7 +14,7 @@ import json
 from datetime import datetime
 from typing import Any, Dict, List, Mapping, Optional
 
-from scripts.flow3 import agents, dead_driver, human_steps, questions, record
+from scripts.flow3 import agents, dead_driver, human_steps, questions
 from scripts.flow3.state import FlowDir
 
 __all__ = ["ACCEPTED", "CHANGED_TEXT", "refusal", "summary", "needs_yes", "needs_step_choice", "lines"]
