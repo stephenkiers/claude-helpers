@@ -33,17 +33,18 @@ class LeaseRejected(GitError):
 _UNQUOTED = ["-c", "core.quotePath=false"]
 
 
-def git(args: List[str], cwd: Path, check: bool = True) -> str:
+def git(args: List[str], cwd: Path, check: bool = True, errors: Optional[str] = None) -> str:
     """
     Run `git <args>` in cwd and return stripped stdout.
 
     Raises GitError (with stderr) when check is true and git exits non-zero. With check false the
-    stdout is returned whatever the exit code.
+    stdout is returned whatever the exit code. errors is passed to the text decoding of the output
+    (None keeps the strict default).
     """
     try:
         proc = subprocess.run(["git"] + _UNQUOTED + list(args), cwd=str(cwd), stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              universal_newlines=True)
+                              universal_newlines=True, errors=errors)
     except OSError as exc:
         raise GitError("git %s: %s" % (" ".join(args), exc))
     if check and proc.returncode != 0:
@@ -479,13 +480,14 @@ def _staged_markers(cwd: Path) -> bool:
     return "leftover conflict marker" in done.stdout
 
 
-# An added line that opens or closes a conflict, as `git diff -U0` prints it. A lone "=======" is not one.
-_ADDED_MARKER = re.compile(r"\+(<{7,}|>{7,})( |$)")
+# An added line that opens, closes or leaves a diff3/zdiff3 base (`|||||||`) of a conflict, as `git diff -U0`
+# prints it. A lone "=======" is not one.
+_ADDED_MARKER = re.compile(r"\+(<{7,}|\|{7,}|>{7,})( |$)")
 
 
 def _staged_conflict(cwd: Path) -> bool:
-    """True when _staged_markers finds a marker and the staged diff (against HEAD) adds an opening or closing
-    conflict line. The rebase functions use this, so a legitimate line of '=======' (a Markdown underline) does
+    """True when _staged_markers finds a marker and the staged diff (against HEAD) adds an opening, base or closing
+    conflict line (<<<<<<<, |||||||, >>>>>>>). The rebase functions use this, so a legitimate line of '=======' (a Markdown underline) does
     not block them. GitError when git cannot print the staged diff."""
     if not _staged_markers(cwd):
         return False
@@ -632,7 +634,7 @@ def rebase_continue(cwd: Path) -> Tuple[bool, List[str]]:
     finished, or (False, files) when paths are still unmerged or the next commit conflicts. GitError when no
     rebase is in progress, when a conflict marker is staged, or when git fails. It never aborts, so a
     GitError can leave the rebase in progress. A lone '=======' line (a Markdown underline, for example) is
-    allowed; staged content with full conflict text (<<<<<<< or >>>>>>> lines) is still refused.
+    allowed; staged content with conflict text (<<<<<<<, ||||||| or >>>>>>> lines) is still refused.
     """
     if _rebase_dir(cwd) is None:
         raise GitError("no rebase is in progress")
@@ -671,9 +673,9 @@ def squash_since(cwd: Path, merge_base: str, message: str) -> Optional[str]:
     saved = head_sha(cwd)
     git(["reset", "--soft", mb], cwd)
     try:
-        git(_identity_args(cwd) + ["commit", "-q", "-m", message], cwd)
+        git(_identity_args(cwd) + ["commit", "-q", "-m", message], cwd, errors="replace")
     except BaseException as exc:
-        # Any exit (a hook's undecodable output, an interrupt) restores HEAD; reset --soft is safe even if the
+        # Any exit (a failed hook, an interrupt) restores HEAD; reset --soft is safe even if the
         # commit was made, because it returns the branch to its old sha.
         rc, _out, err = _git_rc(["reset", "--soft", saved], cwd)
         if rc != 0:

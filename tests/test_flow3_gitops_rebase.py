@@ -263,10 +263,41 @@ def squashing():
         gitops.squash_since(repo, base, "s")
     except BaseException as exc:  # whatever the type, HEAD must come back
         outcome = exc
-    check("T31 non-UTF-8 hook output restores HEAD", outcome is not None and head(repo) == old, repr(outcome))
+    check("T31 non-UTF-8 hook output raises GitError and restores HEAD",
+          isinstance(outcome, gitops.GitError) and head(repo) == old, repr(outcome))
     hook.unlink()
     old = commit(repo, "undo", {"a.txt": None})
     check("T17 cancelled out", gitops.squash_since(repo, base, "s") is None and head(repo) == old)
+
+
+def latin1_hook_passes():
+    repo = ticket()
+    base = head(repo)
+    commit(repo, "one", {"a.txt": "1\n"})
+    commit(repo, "two", {"a.txt": "2\n"})
+    tree = gitops.tree_id(repo)
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\nprintf '\\377' >&2\nexit 0\n")
+    hook.chmod(0o755)
+    outcome = None
+    try:
+        outcome = gitops.squash_since(repo, base, "squashed")
+    except BaseException as exc:
+        outcome = exc
+    check("r1-3 passing hook with non-UTF-8 output keeps its commit",
+          outcome == head(repo) and head(repo) != base and gitops.tree_id(repo) == tree
+          and git(repo, "rev-list", "--count", base + "..HEAD") == "1", repr(outcome))
+    hook.unlink()
+
+
+def diff3_base_marker():
+    repo = conflicted()
+    gitops.rebase_onto(repo, "origin/main")
+    resolve(repo, "f.txt", "||||||| merged common ancestors\n=======\n")
+    exc = raised(gitops.rebase_continue, repo)
+    check("r1-2 leftover diff3 base marker is refused", exc is not None
+          and gitops.in_progress(repo) == "a rebase is in progress", repr(exc))
+    gitops.rebase_abort(repo)
 
 
 def remote():
@@ -482,8 +513,9 @@ def lone_equals_line():
           str(got))
 
 
-for scenario in (clean_and_abort, continuing, upstream_and_config, squashing, remote, rewritten_own_change,
-                 quoted_names, latin1_resolution, stopped_without_conflict, lone_equals_line):
+for scenario in (clean_and_abort, continuing, upstream_and_config, squashing, latin1_hook_passes, remote,
+                 rewritten_own_change, quoted_names, latin1_resolution, stopped_without_conflict,
+                 lone_equals_line, diff3_base_marker):
     try:
         scenario()
     except Exception as exc:  # one broken scenario must not hide the others
