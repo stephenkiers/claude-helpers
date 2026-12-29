@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from scripts.flow3 import (budget_raise, check_attempts, check_errors, checks, config, entries, gitops, human_steps,
-                           record, runner, schemas)
+                           main_red, record, runner, schemas)
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps.common import API_ERROR_MARKER, OUT_OF_TURNS_MARKER
 from scripts.flow3.types import (MAX_FAILING_TESTS, STOP_FOR, CallResult, CallSpec, CheckRun, Failure,
@@ -1325,12 +1325,12 @@ def _heal_environment(ctx: Ctx, run: CheckRun, mode: str, command: str, tried: L
     return new_run, True
 
 
-def _install_for_blocked_fixer(ctx: Ctx, blocked: Blocked, tried: List[str],
-                               installed: bool) -> Optional[CheckRun]:
+def _install_for_blocked_fixer(ctx: Ctx, blocked: Blocked, tried: List[str], installed: bool,
+                               mode: str, command: str, priority: int) -> Optional[CheckRun]:
     """
     F6, F19: When a fixer reports environment need, attempt install once if not already done and if
-    dependency manifests have not changed against the base. Returns True if install succeeded and
-    check is now green (the passing run is returned), None to raise Blocked unchanged. F19: check
+    dependency manifests have not changed against the base. After a good install, `command` (the check in `mode`)
+    runs again. Returns the passing run when the check is now green, None to raise Blocked unchanged. F19: check
     manifests/lockfiles against base before installing; if they changed, do not install.
     """
     if blocked.needs != "environment" or not ctx.cfg.install or installed:
@@ -1343,9 +1343,9 @@ def _install_for_blocked_fixer(ctx: Ctx, blocked: Blocked, tried: List[str],
     irun = _heal_install(ctx, tried)
     if not irun.ok:
         return None
-    current = _run_check(ctx, "fast", ctx.cfg.check_fast)
+    current = _run_check(ctx, mode, command, priority)
     if current.ok:
-        _heal(ctx, "environment", "check green after the install a blocked fixer asked for", mode="fast")
+        _heal(ctx, "environment", "check green after the install a blocked fixer asked for", mode=mode)
         return current
     return None
 
@@ -1396,13 +1396,57 @@ def _manifests_changed(ctx: Ctx) -> bool:
     return False
 
 
+def fixer_round(ctx: Ctx, mode: str, command: str, current: CheckRun, fixer: Callable[[CheckRun, int], None],
+                rnd: int, tried: List[str], priority: int, installed: bool, confirmed: bool,
+                verify: Optional[Callable[[], None]] = None) -> Tuple[CheckRun, bool]:
+    """
+    One fixer round on the red `current`. Returns (the newest run, confirmed). The round is appended to `tried`
+    before the fixer runs, so a round that raises still counts. `verify`, when given, runs right after the fixer and
+    before any check. A fixer blocked on the environment gets one install, and then the check runs again in `mode`.
+    """
+    wt = ctx.worktree
+    _heal(ctx, "check-work", "fixer round %d" % rnd, mode=mode, round=rnd)
+    tried.append(check_attempts.fixer_round(rnd))
+    try:
+        fixer(current, rnd)
+    except Blocked as blocked:
+        # F6, F19: the blocked fixer's environment need, installed once; a green check is still verified.
+        healed = _install_for_blocked_fixer(ctx, blocked, tried, installed, mode, command, priority)
+        if healed is None:
+            raise
+        if verify is not None:
+            verify()
+        return healed, confirmed
+    if verify is not None:
+        verify()
+    idle = checks.rerun_after_idle_fixer(current.tree, _tree(wt), _is_clean(wt), confirmed)
+    red, confirmed = current, confirmed or idle
+    run = _run_check(ctx, mode, command, priority) if idle else _measure(ctx, mode, command, priority)
+    if run.ok and idle:
+        _heal(ctx, "check-flaky", "the fixer changed nothing and the re-run passed", mode=mode,
+              tests=_failing_tests(_read_output(red)))
+        return run, confirmed
+    if run.ok:
+        _heal(ctx, "check-work", "check green after fixer round %d" % rnd, mode=mode, round=rnd)
+        return run, confirmed
+    _record_red(ctx, run)
+    return run, confirmed
+
+
+# The line a fast check records when the base is not merged in because main is red (#1509).
+_MAIN_HELD = "did not merge main in, because main is red"
+
+
 def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int], None]] = None,
-          raise_on_fail: bool = True, priority: int = check_queue.PRIORITY_NORMAL) -> CheckRun:
+          raise_on_fail: bool = True, priority: int = check_queue.PRIORITY_NORMAL,
+          tried: Optional[List[str]] = None) -> CheckRun:
     """
     Run the repo's check and heal what the table allows: reuse a recorded result for this tree (pass or fail), install
     a missing dependency once, re-run a timeout once, re-run a failure once (flaky; see `checks.should_confirm_red` for
     when `check.confirm_red` skips it), then two fixer rounds. A round that leaves the tree unchanged gets one fresh run
     per call (`checks.rerun_after_idle_fixer`). A fixer that reports it is blocked ends the rounds: see `Blocked`.
+    When `tried` is given, the caller's list is filled in place, so a caller can read what was tried after a red
+    result that was not raised.
 
     Raises:
         Blocked: When a fixer's worker reports it cannot finish. Recorded reds are cleared if an install was run.
@@ -1413,7 +1457,8 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
     """
     command = ctx.cfg.check_fast if mode == "fast" else ctx.cfg.check_full
     wt = ctx.worktree
-    tried: List[str] = []
+    if tried is None:
+        tried = []
     installed = confirmed = False  # confirmed: a red on the current tree has been re-run fresh in this call
     run = _measure(ctx, mode, command, priority)
     if run.ok:
@@ -1423,7 +1468,10 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
     if run.reused:
         # F12: the red is keyed by tree, and the base can move with the tree unchanged. A stale branch
         # can fail for that reason alone, so sync the base before spending fixer rounds on a reused red.
-        if _is_clean(wt) and _behind_base(ctx) and sync_base(ctx, red_before=True):
+        held = mode == "fast" and main_red.hold_sync(ctx)
+        if held:
+            tried.append(_MAIN_HELD)
+        if not held and _is_clean(wt) and _behind_base(ctx) and sync_base(ctx, red_before=True):
             tried.append(check_attempts.MERGED_BASE)
             rerun = _run_check(ctx, mode, command, priority)
             if rerun.ok:
@@ -1444,7 +1492,10 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
 
         # A branch that fell behind the base can fail for that reason alone (some repos' checks refuse a
         # stale branch outright). Bring the base in once before spending re-runs or fixer calls on it.
-        synced = bool(_is_clean(wt) and _behind_base(ctx) and sync_base(ctx, red_before=True))
+        held = mode == "fast" and main_red.hold_sync(ctx)
+        if held:
+            tried.append(_MAIN_HELD)
+        synced = bool(not held and _is_clean(wt) and _behind_base(ctx) and sync_base(ctx, red_before=True))
         if synced:
             tried.append(check_attempts.MERGED_BASE)
         if synced or checks.confirm_red(ctx.flow, ctx.cfg.check_confirm_red, current, mode):
@@ -1462,28 +1513,15 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
                     return _passed(ctx, current)
         _record_red(ctx, current)
 
+    if mode == "fast":
+        # #1509: while main is red, a failure main already has pauses this flow before any fixer runs.
+        main_red.pause_if_affected(ctx, current, tried)
     if fixer is not None:
         for rnd in (1, 2):
-            _heal(ctx, "check-work", "fixer round %d" % rnd, mode=mode, round=rnd)
-            try:
-                fixer(current, rnd)
-            except Blocked as blocked:
-                # F6, F19: Use helper to handle blocked fixer's environment need
-                healed = _install_for_blocked_fixer(ctx, blocked, tried, installed)
-                if healed is not None:
-                    return _passed(ctx, healed)
-                raise
-            tried.append(check_attempts.fixer_round(rnd))
-            idle = checks.rerun_after_idle_fixer(current.tree, _tree(wt), _is_clean(wt), confirmed)
-            red, confirmed = current, confirmed or idle
-            current = _run_check(ctx, mode, command, priority) if idle else _measure(ctx, mode, command, priority)
-            if current.ok and idle:
-                _heal(ctx, "check-flaky", "the fixer changed nothing and the re-run passed", mode=mode, tests=_failing_tests(_read_output(red)))
-                return _passed(ctx, current)
+            current, confirmed = fixer_round(ctx, mode, command, current, fixer, rnd, tried, priority, installed,
+                                             confirmed)
             if current.ok:
-                _heal(ctx, "check-work", "check green after fixer round %d" % rnd, mode=mode, round=rnd)
                 return current if current.reused else _passed(ctx, current)
-            _record_red(ctx, current)
     if raise_on_fail:
         raise _stop_check(ctx, "check-work", current, "the %s check still fails" % mode, tried)
     return current

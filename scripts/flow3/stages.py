@@ -24,6 +24,7 @@ STAGE_MODULES = {
     "fix": "scripts.flow3.steps.fix",
     "ship": "scripts.flow3.steps.ship",
     "merge": "scripts.flow3.mergegate",
+    "merge_repair": "scripts.flow3.steps.merge_repair",
 }
 
 ENV_OVERRIDE = "FLOW3_STAGES"

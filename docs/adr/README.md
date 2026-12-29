@@ -127,6 +127,10 @@ to North Star Nick).
   checklist asks it only when the check calls it an errand or cannot tell, and the answer holds for the ticket text
   it was given for; only the person or a confirmed Claude session (`--confirmed`) may mark a step done, never a model
   call; flow3 cannot verify the yes, and this is not a security boundary
+- [ADR-0034: flow3 merge repair step, shared record of a red main, freeze and fix ticket](0034-flow3-merge-repair-and-main-freeze.md) —
+  Status Proposed; a full check that fails at merge hands off to a separate `merge_repair` step (compare with main, two
+  rounds at most, the check-file question, then the gate again); one shared record of a red main freezes merges except the
+  marked fix ticket and `--while-red`; amends ADR-0021 (the #792 sweep)
 
 ## Format
 

@@ -84,7 +84,7 @@ def check_lines(events: Sequence[Mapping[str, Any]], *, has_spec_files: bool, ha
         lines.append(line)
     if not full_on_shown:
         lines.append("  The full check (`%s`) has not run on this tree. It runs when you choose merge, and a red "
-                     "stops the merge." % full_command)
+                     "stops the merge; a failure leads to a repair and back to the gate." % full_command)
     if not have_tests:
         if not has_spec_files:
             lines.append("  This ticket has no spec tests of its own.")

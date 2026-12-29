@@ -216,7 +216,16 @@ writes `stop.json` and prints one screen: what failed, the evidence file, what w
 and the exact resume command. `flow3 status` shows the same. A stop with no recorded reason is a bug
 and a test asserts it cannot happen (every `Stop` action requires a non-empty class and reason).
 
-Section 12 maps last month's real hard stops onto this table.
+**The repair step and the freeze on main (#1509, ADR-0034).** A full check that fails at merge is not a stop. The
+merge stage hands off to the `merge_repair` step, which holds all the repair code. The step compares the failure
+with the base (names of failing tests, when a test file fails on both sides), stops as `base-red` when main is the
+cause, otherwise repairs in at most two rounds, and returns to the merge gate, where you must choose merge again.
+When a round changed a file that decides how checks run, it asks you (`protected` without a yes); a round's edits to
+spec-test or protected files are dropped as out of bounds with no question; other existing tests it edited are
+judged, and a weakened one is reverted with a `protected` stop. A red default branch
+sweep freezes main: only the marked fix ticket (`main-check --fix-ticket N`) and a `--while-red` merge may merge; other
+flows pause as `base-red` when their fast check fails on main's failure, and keep working otherwise. A green check
+lifts the freeze. `check.sweep_every: 0` turns it off. Section 12 maps last month's real hard stops onto this table.
 
 ## 6. Questions, principles, and learning
 
@@ -753,6 +762,14 @@ After approval, `mergegate.py`:
 2. Fetches. If base moved, merges base into the branch (conflicts: section 5, `base-stale`).
 3. Runs the repo's **full** check on that exact tree, plus any `pre_merge` commands the repo declares.
    A tree that already passed the full check is not checked twice (keyed by the git tree id).
+   If the full check fails, the stage hands off to the `merge_repair` step (#1509) and does not merge:
+   - `merge` + `{'repair': True}` → `merge_repair`;
+   - `merge_repair` + `{'again': True}` → `merge_repair` (another round or pass);
+   - `merge_repair` + `{'merged': True}` → `merge` (the PR was merged by hand);
+   - `merge_repair` + `{}` → `merge_gate` (the branch is green; the human chooses merge again).
+   The step never merges, never approves a head and never changes the expected head. Main's own failures stop it as
+   `base-red`. Before any merge, `main_red.merge_block` refuses a merge while main is red, unless the flow is the
+   fix ticket or `merge_override.while_red` is set.
 4. Pushes (a normal push; the branch only moved forward) and merges the way the repo declares: by
    default a squash-merge with the head commit pinned, so what merges is what was tested; or the
    repo's own merge command (section 9), run under the same line. If base moved during the check, repeat from 2, at most

@@ -54,7 +54,9 @@ export function columnTestId(col: ColumnKey): string {
 
 /** The columns a flow's own stage can put it in; not_started and error are never a stage. */
 function stageColumn(stage: string): ColumnKey {
-  const col = COLUMNS.find((c) => c === stage);
+  // The repair before a merge is part of the merge, and has no column of its own.
+  const shown = stage === "merge_repair" ? "merge" : stage;
+  const col = COLUMNS.find((c) => c === shown);
   return col === undefined || col === "not_started" || col === "error"
     ? "worktree"
     : col;
