@@ -9,11 +9,11 @@
 //   }): JSX.Element
 //
 // Per repo, one chip showing the repo name with two buttons. Accessible button names:
-//   show/hide: "Hide <repo> from Needs you" when shown, "Show <repo> in Needs you" when hidden
+//   show/hide: "Hide <repo> in this window" when shown, "Show <repo> in this window" when hidden
 //   pause:     "Pause new launches for <repo>" when running, "Resume launches for <repo>" when paused
 // Optional `orchestrators` (snapshot.orchestrators): a repo whose orchestrator is not alive, or reported an
 // error, shows that on its chip.
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
 import { renderInRouter } from "../test-router";
@@ -44,7 +44,7 @@ test("one chip per repo shows the repo name", async () => {
 test("a shown repo offers Hide and hiding it reports shown=false", async () => {
   const { onToggleShown } = await setup();
   await userEvent.click(
-    screen.getByRole("button", { name: "Hide alpha on all tabs" }),
+    screen.getByRole("button", { name: "Hide alpha in this window" }),
   );
   expect(onToggleShown).toHaveBeenCalledWith("alpha", false);
 });
@@ -52,18 +52,46 @@ test("a shown repo offers Hide and hiding it reports shown=false", async () => {
 test("a hidden repo offers Show and showing it reports shown=true", async () => {
   const { onToggleShown } = await setup();
   expect(
-    screen.queryByRole("button", { name: "Hide beta on all tabs" }),
+    screen.queryByRole("button", { name: "Hide beta in this window" }),
   ).toBeNull();
   await userEvent.click(
-    screen.getByRole("button", { name: "Show beta on all tabs" }),
+    screen.getByRole("button", { name: "Show beta in this window" }),
   );
   expect(onToggleShown).toHaveBeenCalledWith("beta", true);
+});
+
+test("Only show reports its repo, closes the menu and gives the focus back to the chip", async () => {
+  const onOnlyShow = vi.fn();
+  await setup({ onOnlyShow });
+  const chip = screen.getByTestId("repo-chip-name-alpha").closest("summary");
+  const menu = chip?.closest("details");
+  if (!chip || !menu) throw new Error("no menu for alpha");
+  await userEvent.click(chip);
+  expect(menu).toHaveAttribute("open");
+  await userEvent.click(
+    within(menu).getByRole("button", { name: "Only show alpha" }),
+  );
+  expect(onOnlyShow).toHaveBeenCalledExactlyOnceWith("alpha");
+  expect(menu).not.toHaveAttribute("open");
+  expect(chip).toHaveFocus();
+});
+
+test("Show all is offered only while some repo is hidden", async () => {
+  const onShowAll = vi.fn();
+  await setup({ onShowAll });
+  await userEvent.click(screen.getByRole("button", { name: "Show all" }));
+  expect(onShowAll).toHaveBeenCalledOnce();
+});
+
+test("Show all is absent when every repo is shown", async () => {
+  await setup({ onShowAll: vi.fn(), view: { repos: {} } });
+  expect(screen.queryByRole("button", { name: "Show all" })).toBeNull();
 });
 
 test("a repo with no view entry counts as shown", async () => {
   await setup({ view: { repos: {} } });
   expect(
-    screen.getByRole("button", { name: "Hide beta on all tabs" }),
+    screen.getByRole("button", { name: "Hide beta in this window" }),
   ).toBeInTheDocument();
 });
 

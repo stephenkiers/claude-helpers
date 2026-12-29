@@ -11,7 +11,6 @@
 //                               payload: Record<string, unknown>): Promise<{ id: string }>
 //                                                   // POST /api/command, JSON body {repo, kind, payload}
 //   export function getReceipt(repo: string, id: string): Promise<Receipt>           // GET  /api/receipt?repo=&id=
-//   export function setRepoShown(repo: string, shown: boolean): Promise<unknown>     // POST /api/view {repo, shown}
 //
 //   Every request is made with fetch(url, init), url a relative string ("/api/..."), carries the header
 //   X-Tower-Token read at call time from localStorage, then sessionStorage, and POSTs also send Content-Type: application/json.
@@ -29,7 +28,6 @@ import {
   getReceipt,
   getSnapshot,
   postCommand,
-  setRepoShown,
   TOKEN_KEY,
 } from "./api";
 
@@ -129,21 +127,6 @@ test("getReceipt requests /api/receipt with the repo and id as query parameters"
   expect(url.searchParams.get("id")).toBe("abc123");
   expect(lastCall().headers.get("X-Tower-Token")).toBe("tok-123");
   expect(got).toEqual(receipt);
-});
-
-test("setRepoShown POSTs {repo, shown} to /api/view", async () => {
-  fetchMock.mockResolvedValue(
-    jsonResponse({ ok: true, view: { repos: { alpha: { shown: false } } } }),
-  );
-  await setRepoShown("alpha", false);
-  const { url, init, headers } = lastCall();
-  expect(url).toBe("/api/view");
-  expect(init.method).toBe("POST");
-  expect(headers.get("X-Tower-Token")).toBe("tok-123");
-  expect(JSON.parse(String(init.body))).toEqual({
-    repo: "alpha",
-    shown: false,
-  });
 });
 
 test("a non-2xx answer throws ApiError carrying the status and the server's message", async () => {

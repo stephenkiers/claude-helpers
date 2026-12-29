@@ -266,7 +266,7 @@ test("reversible true or absent shows no Hard to undo", () => {
   expect(screen.queryByText(/Hard to undo/)).toBeNull();
 });
 
-test("unenriched card shows muted line Similar past decisions are loaded for the first 3 tickets only", () => {
+test("unenriched card shows muted line Similar past decisions load for the first 3 tickets of each repo", () => {
   render(
     <Card
       card={{ ...base, similar: [] }}
@@ -276,7 +276,7 @@ test("unenriched card shows muted line Similar past decisions are loaded for the
   );
   expect(
     screen.getByText(
-      "Similar past decisions load for the first 3 tickets in Needs you order.",
+      "Similar past decisions load for the first 3 tickets of each repo in Needs you order.",
     ),
   ).toBeInTheDocument();
 });

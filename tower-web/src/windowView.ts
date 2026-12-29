@@ -121,7 +121,7 @@ export function useWindowView(snapshot: Snapshot | undefined) {
     void router?.navigate({
       to: ".",
       // Set even when undefined: a missing key is put back by the root route's retainSearchParams.
-      search: (prev) => ({ ...prev, repos }),
+      search: (prev: Record<string, unknown>) => ({ ...prev, repos }),
       hash: true,
       resetScroll: false,
       hashScrollIntoView: false,

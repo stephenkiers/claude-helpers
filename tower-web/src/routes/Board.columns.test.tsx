@@ -178,16 +178,18 @@ test("a ready epic is in merge gate and every other epic is left out", async () 
 });
 
 test("a hidden repo has no cards, whether from tickets or from flows", async () => {
-  await show(
-    snapshotOf({
-      repos: ["alpha", "beta"],
-      view: { repos: { beta: { shown: false } } },
-      tickets: {
-        alpha: [ticketRow({ issue: 1 })],
-        beta: [ticketRow({ issue: 2 })],
-      },
-      flows: { beta: [flowRow({ issue: 3, repo: "beta" })] },
-    }),
+  await openApp(
+    new FakeTower(
+      snapshotOf({
+        repos: ["alpha", "beta"],
+        tickets: {
+          alpha: [ticketRow({ issue: 1 })],
+          beta: [ticketRow({ issue: 2 })],
+        },
+        flows: { beta: [flowRow({ issue: 3, repo: "beta" })] },
+      }),
+    ),
+    "/board?repos=alpha",
   );
   expect(placed()).toEqual(["queued alpha-1"]);
 });

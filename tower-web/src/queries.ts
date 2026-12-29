@@ -105,7 +105,7 @@ function shareSnapshot(prev: unknown, next: unknown): unknown {
 /** What every snapshot hook shares. The key and the request never name the repos, so a view change fetches nothing. */
 const snapshotQuery = {
   queryKey: qk.snapshot,
-  queryFn: getSnapshot,
+  queryFn: () => getSnapshot(),
   structuralSharing: shareSnapshot,
 };
 
