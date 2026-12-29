@@ -208,3 +208,23 @@ test("a held split parent ready to close that the needs list names shows Close e
   expect(cardIds()).toEqual(["card-alpha-30"]);
   expect(markerOn(30)).toBe("merge");
 });
+
+test("an unheld ready-to-close split parent that the needs list leaves out is not marked or counted", async () => {
+  await show({
+    ...split(30, { started: true, can_start: false }),
+    row: row(30, { kind: "epic", state: "ready_to_close" }),
+  });
+  expect(line()).toHaveTextContent(/^0 need you$/);
+  expect(markerOn(30)).toBe("none");
+  needsMeOnly();
+  expect(cardIds()).toEqual([]);
+});
+
+test("a split parent listed only through its ticket row takes the row's kind", async () => {
+  await show({
+    ...split(30),
+    row: row(30, { needs_you: true, needs_you_kind: "problem" }),
+  });
+  expect(line()).toHaveTextContent(/^1 needs you$/);
+  expect(markerOn(30)).toBe("problem");
+});

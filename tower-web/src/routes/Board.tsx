@@ -10,7 +10,12 @@ import { effectivePriority, toPriority } from "../priority";
 import { matchesQuery } from "../search";
 import { ticketIndex, ticketKey } from "../ticketRef";
 import type { Marker } from "../ticketStatus";
-import { isNotFit, isPlacedHold, isReadable, type Snapshot } from "../types";
+import {
+  isNotFit,
+  isReadable,
+  needsEntries,
+  type Snapshot,
+} from "../types";
 import { useAgeSecs } from "../useNow";
 import { BoardColumn } from "./board/BoardColumn";
 import { BoardFilters } from "./board/BoardFilters";
@@ -94,21 +99,20 @@ function splitCards(snap: Snapshot): Map<string, BoardItem | null> {
       // The server's list decides which split cards need you. One that only waits for Start has its button
       // but no marker.
       const needsYou = listed.has(key);
-      const canClose = ready && !held.some(isPlacedHold);
       let marker: Marker = { tag: "none" };
       if (row?.blocked === true) {
         marker = {
           tag: "blocked",
           blockers: row.requires.filter((q) => !q.met),
         };
-      } else if (canClose || (ready && needsYou)) {
+      } else if (ready && needsYou) {
         marker = { tag: "needs", kind: "merge", closeEpic: true };
       } else if (needsYou) {
         marker = {
           tag: "needs",
           kind:
             row?.needs_you_kind ??
-            snap.needs.entries?.find(
+            needsEntries(snap).find(
               (e) => e.repo === rrepo && e.issue === r.issue,
             )?.kind ??
             "information",
