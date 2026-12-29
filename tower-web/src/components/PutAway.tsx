@@ -415,7 +415,13 @@ export function PutAway(props: {
           Put away
         </button>
       )}
-      <CommandState phase={cmd.phase} error={cmd.error} />
+      <CommandState
+        phase={cmd.phase}
+        error={cmd.error}
+        doing="Putting a ticket away"
+        place={{ kind: "ticket", repo, issue }}
+        dismiss={{ kind: "reset", run: cmd.reset }}
+      />
     </div>
   );
 }

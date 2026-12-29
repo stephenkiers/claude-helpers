@@ -14,7 +14,13 @@ export function CloseEpic({ repo, issue }: { repo: string; issue: number }) {
       >
         Close issue #{issue}
       </button>
-      <CommandState phase={cmd.phase} error={cmd.error} />
+      <CommandState
+        phase={cmd.phase}
+        error={cmd.error}
+        doing="Closing an epic"
+        place={{ kind: "ticket", repo, issue }}
+        dismiss={{ kind: "reset", run: cmd.reset }}
+      />
     </div>
   );
 }

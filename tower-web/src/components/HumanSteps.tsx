@@ -10,6 +10,7 @@ import {
 import { finishedCount, stepsSummary } from "../needsRule";
 import { qk, useInvalidateSnapshot } from "../queries";
 import type { HumanStep, HumanStepsView } from "../types";
+import { ErrorNotice } from "./ErrorNotice";
 
 /** Wording from the ticket, verbatim. */
 const WHEN_LABEL: Record<HumanStep["when"], string> = {
@@ -89,6 +90,9 @@ export function HumanSteps({
   view: HumanStepsView;
 }) {
   const [pending, setPending] = useState<Record<string, Pending>>({});
+  function dropPending(slot: string) {
+    setPending(({ [slot]: _, ...rest }) => rest);
+  }
   const [texts, setTexts] = useState<Record<string, string>>({});
   const refreshSnapshot = useInvalidateSnapshot();
   const proposal = view.proposal;
@@ -303,6 +307,7 @@ export function HumanSteps({
           preselect={proposal.preselect_build}
           more={proposal.more}
           error={pending.panel?.error}
+          onDismissError={() => dropPending("panel")}
           saving={!!pending.panel && !pending.panel.error}
           onConfirm={(keep, build) =>
             track("panel", "step_confirm", () =>
@@ -333,6 +338,7 @@ export function HumanSteps({
               onText={(value) => setText(step.id, value)}
               saving={!!p && !p.error}
               error={p?.error}
+              onDismissError={() => dropPending(step.id)}
               onDone={(result) =>
                 track(
                   step.id,
@@ -404,6 +410,7 @@ function Panel(props: {
   preselect: boolean;
   more: boolean;
   error?: string;
+  onDismissError: () => void;
   saving: boolean;
   onConfirm: (keep: string[], build: Build) => void;
 }) {
@@ -483,9 +490,12 @@ function Panel(props: {
         Confirm
       </button>
       {props.error && (
-        <p role="alert" className={ERROR}>
-          {props.error}
-        </p>
+        <ErrorNotice
+          message={props.error}
+          doing="Sending an answer about a ticket's human steps"
+          place={{ kind: "ticket", repo: props.repo, issue: props.issue }}
+          dismiss={{ kind: "reset", run: props.onDismissError }}
+        />
       )}
     </section>
   );
@@ -505,6 +515,7 @@ function StepRow(props: {
   onText: (value: string) => void;
   saving: boolean;
   error?: string;
+  onDismissError: () => void;
   onDone: (result: string) => void;
   onDrop: (reason: string, outcome?: "finished" | "not_happening") => void;
   onReopen: () => void;
@@ -729,9 +740,12 @@ function StepRow(props: {
             </p>
           )}
           {promptError && (
-            <p role="alert" className={ERROR}>
-              {promptError}
-            </p>
+            <ErrorNotice
+              message={promptError}
+              doing="Copying the prompt for a human step"
+              place={{ kind: "ticket", repo: props.repo, issue: props.issue }}
+              dismiss={{ kind: "reset", run: () => setPromptError(null) }}
+            />
           )}
           {promptText && (
             <textarea
@@ -868,9 +882,12 @@ function StepRow(props: {
         {props.saving ? " saving" : ""}
       </span>
       {props.error && (
-        <p role="alert" className={ERROR}>
-          {props.error}
-        </p>
+        <ErrorNotice
+          message={props.error}
+          doing="Sending an answer about a ticket's human steps"
+          place={{ kind: "ticket", repo: props.repo, issue: props.issue }}
+          dismiss={{ kind: "reset", run: props.onDismissError }}
+        />
       )}
     </li>
   );

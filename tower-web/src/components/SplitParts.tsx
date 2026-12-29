@@ -58,7 +58,13 @@ export function SplitParts(props: { repo: string; card: SplitCard }) {
               The order of these parts is read from GitHub when you press Start.
             </p>
           )}
-          <CommandState phase={cmd.phase} error={cmd.error} />
+          <CommandState
+            phase={cmd.phase}
+            error={cmd.error}
+            doing="Starting the parts of a split ticket"
+            place={{ kind: "ticket", repo, issue: card.parent }}
+            dismiss={{ kind: "reset", run: cmd.reset }}
+          />
         </div>
       )}
     </div>

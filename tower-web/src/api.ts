@@ -46,6 +46,13 @@ function saveToken(token: string): void {
   }
 }
 
+/** The token sent with every request, or "" when there is none. */
+export function currentToken(): string {
+  return (
+    localStorage.getItem(TOKEN_KEY) ?? sessionStorage.getItem(TOKEN_KEY) ?? ""
+  );
+}
+
 export function captureToken(): void {
   // `tower up` prints "/#<token>", so the bare form is read only on "/".
   // On other pages a bare fragment is an anchor, such as "/orchestrators#<repo>".
@@ -69,10 +76,7 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   // The sessionStorage read serves tabs opened before the token moved, and the full-storage case.
   // The sessionStorage value is not copied into localStorage.
-  headers.set(
-    "X-Tower-Token",
-    localStorage.getItem(TOKEN_KEY) ?? sessionStorage.getItem(TOKEN_KEY) ?? "",
-  );
+  headers.set("X-Tower-Token", currentToken());
   if (init.method === "POST") headers.set("Content-Type", "application/json");
   const res = await fetch(url, { ...init, headers });
   if (!res.ok) {

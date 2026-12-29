@@ -30,7 +30,13 @@ export function RecheckButton(props: FormProps) {
       >
         {label}
       </button>
-      <CommandState phase={cmd.phase} error={cmd.error} />
+      <CommandState
+        phase={cmd.phase}
+        error={cmd.error}
+        doing="Checking a stopped ticket again"
+        place={{ kind: "ticket", repo, issue }}
+        dismiss={{ kind: "reset", run: cmd.reset }}
+      />
     </div>
   );
 }
@@ -87,7 +93,13 @@ export function ResumeWithNote(props: FormProps & { note?: string }) {
           </button>
         )}
       </div>
-      <CommandState phase={cmd.phase} error={cmd.error} />
+      <CommandState
+        phase={cmd.phase}
+        error={cmd.error}
+        doing="Resuming a stopped ticket with a note"
+        place={{ kind: "ticket", repo, issue }}
+        dismiss={{ kind: "reset", run: cmd.reset }}
+      />
     </div>
   );
 }
@@ -155,7 +167,13 @@ export function RaiseLimit(props: FormProps & { usd?: number }) {
           </button>
         )}
       </div>
-      <CommandState phase={cmd.phase} error={cmd.error} />
+      <CommandState
+        phase={cmd.phase}
+        error={cmd.error}
+        doing="Raising a ticket's spending limit"
+        place={{ kind: "ticket", repo, issue }}
+        dismiss={{ kind: "reset", run: cmd.reset }}
+      />
       {cmd.phase === "ok" ? (
         <p className="text-sm text-slate-700">
           The limit is raised. Resume the ticket when you are ready.

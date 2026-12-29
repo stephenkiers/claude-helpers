@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { postCardFeedback } from "../api";
 import type { FeedbackKind, NeedsEntry, NeedsStatus } from "../types";
+import { ErrorNotice } from "./ErrorNotice";
 
 /** The card's real type, so a note is filed under what the card is (never a catch-all "stop"). */
 const FEEDBACK_KIND: Record<NeedsStatus, FeedbackKind> = {
@@ -97,9 +98,19 @@ export function CardFeedback(props: { entry: NeedsEntry; disabled?: boolean }) {
       </button>
       <span className="text-slate-500">Kept on this machine only.</span>
       {phase === "failed" && error ? (
-        <span role="alert" className="text-red-700">
-          {error}
-        </span>
+        <ErrorNotice
+          variant="inline"
+          message={error}
+          doing="Saving a note about a card"
+          place={{ kind: "ticket", repo: entry.repo, issue: entry.issue }}
+          dismiss={{
+            kind: "reset",
+            run: () => {
+              setError(null);
+              setPhase("idle");
+            },
+          }}
+        />
       ) : null}
     </form>
   );

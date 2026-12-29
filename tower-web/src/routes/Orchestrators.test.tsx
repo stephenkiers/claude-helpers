@@ -139,7 +139,7 @@ test("state labels and counts", async () => {
   expect(screen.getByTestId("orchestrator-state-beta").textContent).toBe(
     "errored",
   );
-  expect(screen.getByText("Last error: boom")).toBeTruthy();
+  expect(screen.getByText("Last tick error (may be old): boom")).toBeTruthy();
   expect(screen.getByText("paused")).toBeTruthy();
   expect(screen.getByTestId("orchestrator-counts-alpha").textContent).toBe(
     "2 live flows, 2 open commands",

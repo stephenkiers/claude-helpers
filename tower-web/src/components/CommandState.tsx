@@ -1,16 +1,29 @@
+import type { ErrorPlace } from "../claudePrompts";
 import { type CommandPhase, PHASE_TEXT } from "../useCommand";
+import { type Dismiss, ErrorNotice } from "./ErrorNotice";
 
 /** One line saying where a sent command is, or why it failed. */
 export function CommandState(props: {
   phase: CommandPhase;
   error: string | null;
+  /** The next three describe the failure: see ErrorNotice. */
+  doing: string;
+  place: ErrorPlace;
+  dismiss: Dismiss;
+  blocked?: string;
+  variant?: "block" | "inline";
 }) {
   const { phase, error } = props;
   if (phase === "failed" && error) {
     return (
-      <p role="alert" className="text-sm text-red-700">
-        {error}
-      </p>
+      <ErrorNotice
+        message={error}
+        doing={props.doing}
+        place={props.place}
+        dismiss={props.dismiss}
+        blocked={props.blocked}
+        variant={props.variant}
+      />
     );
   }
   const text = PHASE_TEXT[phase];

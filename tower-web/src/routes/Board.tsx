@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { HoldControl } from "../components/HoldControl";
 import { QueueLink } from "../components/QueueLink";
 import type { BoardItem } from "../components/TicketCard";
+import { UnreadableFlow } from "../components/UnreadableFlow";
 import { keyOf } from "../focus";
 import { usePendingPriorities } from "../mutations";
 import { boardNeedsYou } from "../needsYouView";
@@ -304,9 +305,7 @@ export function Board(props: {
           </h3>
           <ul>
             {unreadable.map((r) => (
-              <li key={`${r.repo}/${r.name}`} className="text-red-700">
-                {r.repo} {r.name}: {r.error}
-              </li>
+              <UnreadableFlow key={`${r.repo}/${r.name}`} row={r} />
             ))}
           </ul>
         </section>
