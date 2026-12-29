@@ -16,8 +16,8 @@ import re
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
-from scripts.flow3 import (config, entries, gitops, heal, human_steps, plan_interfaces, prompts, questions, record,
-                           repoconfig, schemas, spec_weaken, voice)
+from scripts.flow3 import (check_attempts, config, entries, gitops, heal, human_steps, plan_interfaces, prompts,
+                           questions, record, repoconfig, schemas, spec_weaken, voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import work
 from scripts.flow3.types import Answer, CallResult, CallSpec, CheckRun, FlowStop, StageResult
@@ -109,6 +109,30 @@ def _question(qid: str, text: str, context: str, risk: str, options: List[Tuple[
             "risk": risk, "recommended": recommended,
             "options": [{"id": i, "label": label, "consequence": cons} for i, label, cons in options],
             "themes": ["tests"]}
+
+
+def _judge_question(qid: str, uid: str, row: Dict[str, Any], out: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    The card for a verdict only a human may rule on. Each field has its own short text from the judge, so none
+    is repeated; the judge's long reason stands in as context only when it gave no summary.
+    """
+    def said(key: str) -> str:
+        return " ".join(str(out.get(key) or "").split())
+
+    weakening = row["verdict"] == "test_wrong"
+    lead = "The edit to the spec tests would weaken them." if weakening else "The spec itself looks wrong."
+    risk = ("The tests would prove less than they do now." if weakening else
+            "The spec tests cannot pass as written, and changing them drops what they check now.")
+    change = "Only the spec test files are edited; what they checked before is no longer checked."
+    keep = "The test is untouched; the code is fixed to satisfy it as written, and the stage measures again."
+    return _question(
+        qid, "%s %s" % (lead, said("question") or "Should the test be changed?"),
+        "Unit %s is finished but its spec tests (%s) are red. %s" % (uid, ", ".join(row["files"]),
+                                                                    said("summary") or row["reason"]),
+        risk,
+        [("apply", "Change the test", ("%s %s" % (said("change_does"), change)).strip()),
+         ("keep", "Keep the test as it is", ("%s %s" % (said("keep_does"), keep)).strip())],
+        "apply" if out.get("recommend") == "apply" else "keep")
 
 
 def _edit_question(p: Dict[str, Any]) -> Dict[str, Any]:
@@ -337,7 +361,8 @@ class _Stage:
         except FlowStop as stop:
             # split_edit_entries has no issue number, so its recovery command is completed here.
             ev = stop.evidence.replace("(flow3 abandon)", "(flow3 abandon %d)" % ctx.issue) if stop.evidence else None
-            raise FlowStop(stop.cls, stop.reason, evidence=ev, tried=stop.tried) from stop
+            raise FlowStop(stop.cls, stop.reason, evidence=ev, tried=stop.tried,
+                           failing_tests=stop.failing_tests) from stop
         for e in split:
             name = str(e.get("file"))
             if repoconfig.is_always_protected(name, ctx.cfg) or gitops.match_protected(name, guarded):
@@ -920,15 +945,18 @@ class _Stage:
                            "%s, because %s%s" % (d["rounds"], run.command, last["verdict"], last["reason"],
                                                  ". " + named if named else ""),
                            evidence=run.output_path or None,
-                           tried=["%d judge rounds" % d["rounds"], "the fixes the judge called for"])
+                           tried=[check_attempts.judge_rounds(d["rounds"]), check_attempts.JUDGE_FIXES],
+                           failing_tests=heal.failing_tests(run))
         failure = work.cap(run.trimmed or work.read_text(run.output_path), 8000)
+        # The names come from the whole log, not from the capped prompt text above.
+        names = heal.failing_tests(run)
         if not repoconfig.has_tests(ctx.cfg) and not self._names_spec(run):
             # The fast check stands in for the spec run and its red names no spec test file: it is a lint or
             # type problem in the code, so a fixer takes it directly and no judge call is spent on it.
             record.journal(ctx.flow, "Unit %s: the fast check is red and names no spec test file; "
                                      "the code fixer takes it without a judge" % uid)
             self._fix_code(unit, failure, "The fast check is red and its output names no spec test file, so the "
-                                          "code is what to fix.")
+                                          "code is what to fix.", names)
             return self._diagnose(unit)
         diff = work.cap(gitops.git(["diff", d["start_head"], "HEAD"], wt))
         spec_rows = [str(t.get("behaviour")) for t in self.plan.get("test_spec") or [] if isinstance(t, dict)]
@@ -949,7 +977,8 @@ class _Stage:
         # verdict that names none of them (or none at all) is about all of them.
         named_files = [str(f) for f in out.get("test_files") or [] if str(f) in files]
         row = {"unit": uid, "verdict": verdict, "reason": str(out.get("reason") or ""), "files": named_files or list(files),
-               "edit_weakens": weakens, "test_edit": str(out.get("test_edit") or ""), "round": d["rounds"]}
+               "edit_weakens": weakens, "test_edit": str(out.get("test_edit") or ""), "round": d["rounds"],
+               "failing_tests": names}
         last_row = d["judgements"][-1] if d["judgements"] else None
         if (last_row and last_row.get("unit") == uid and last_row.get("round") == d["rounds"]
                 and not d["pending"]):
@@ -980,22 +1009,14 @@ class _Stage:
                 evidence=run.output_path or None, tried=["one judge call; no fixer"])
         if verdict == "code_wrong":
             self._fix_code(unit, failure, "The spec tests are red. A judge found the tests are right and the code is "
-                                          "wrong: %s" % row["reason"])
+                                          "wrong: %s" % row["reason"], names)
             return self._diagnose(unit)
         if verdict == "test_wrong" and not weakens:
             self._edit_tests(row)
             self._spend_round()
             return self._diagnose(unit)
-        risk =("The edit to the spec tests would weaken them: %s" % row["reason"] if verdict == "test_wrong" else
-                "The spec itself looks wrong, so the spec tests cannot pass as written: %s" % row["reason"])
         qid = "judge-%s" % _slug(uid) + ("" if d["rounds"] == 0 else "-%d" % (d["rounds"] + 1))
-        q = _question(
-            qid, risk + " Should the test be changed?",
-            "Unit %s is finished but the spec tests (%s) are red. The judge said: %s" % (uid, ", ".join(files), row["reason"]),
-            risk,
-            [("apply", "Change the test", "The test is edited as the judge describes; what it checked before is no longer checked."),
-             ("keep", "Keep the test as it is", "The test is untouched; the code is fixed to satisfy it as written, and the stage measures again.")],
-            "keep")
+        q = _judge_question(qid, uid, row, out)
         auto, cards = questions.resolve(ctx, STAGE, [q], repair=_local_repair([q]), propose=True)
         d["pending"] = {"kind": "judge", "unit": uid, "row": row, "qid": q["id"], "failure": failure}
         if cards:
@@ -1050,13 +1071,13 @@ class _Stage:
             else:
                 lead = ("The spec tests are red. The human ruled the test right, so the code must satisfy it as "
                         "written: %s" % row["reason"])
-            self._fix_code(unit, str(pend.get("failure") or "(none)"), lead)
+            self._fix_code(unit, str(pend.get("failure") or "(none)"), lead, row.get("failing_tests") or [])
         d["pending"] = {}
         d["phase"] = "units"
         self.save()
         return self._diagnose(unit)
 
-    def _fix_code(self, unit: Dict[str, Any], failure: str, lead: str) -> None:
+    def _fix_code(self, unit: Dict[str, Any], failure: str, lead: str, failing: Optional[List[str]] = None) -> None:
         """
         One fixer call on the code, scoped to the stage's fix files and run on the stronger model. The round is
         spent once the fixer has committed. Shared by the judge's code_wrong verdict and a human's "keep the test".
@@ -1075,7 +1096,8 @@ class _Stage:
             raise FlowStop("check", "%s\n\nNo file is left that an agent may change, so no fixer is started. Fix it by "
                            "hand in the worktree %s, commit it there, then run `%s resume %d`."
                            % (lead, self.wt, repoconfig.DRIVER, ctx.issue),
-                           evidence=failure or None, tried=["measured the spec tests; no fixer"])
+                           evidence=failure or None, tried=[check_attempts.SPEC_TESTS_NO_FIXER],
+                           failing_tests=list(failing or []))
         fspec =work.worker_spec(ctx, "fixer", work.fixer_prompt(ctx, task, allowed, protected),
                                  "fix-judged-%s-r%d" % (uid, self.d["rounds"] + 1), model=config.stronger(base))
         _, blocked = work.guard_blocked(heal.write_call, ctx, fspec, allowed, protected,
@@ -1118,7 +1140,8 @@ class _Stage:
         changed = self._changed(before, "HEAD", files)
         if not changed:
             raise FlowStop("check", "the judge directed an edit to %s, but the fixer made no change to it. The "
-                           "judge said: %s" % (", ".join(files), row["reason"]), tried=["the judge's test edit"])
+                           "judge said: %s" % (", ".join(files), row["reason"]), tried=[check_attempts.JUDGE_TEST_EDIT],
+                           failing_tests=list(row.get("failing_tests") or []))
         verdict = "keeps_or_tightens" if (not row["edit_weakens"] and row["verdict"] == "test_wrong") else "weakens"
         for f in changed:
             self.d["test_edits"].append({"file": f, "verdict": verdict, "reason": row["reason"], "applied": True})
@@ -1180,7 +1203,8 @@ class _Stage:
             raise FlowStop("check", "no file is left that an agent may change, and the fast check is red, so no "
                            "fixer is started. Fix it by hand in the worktree %s, commit it there, then run `%s "
                            "resume %d`." % (self.wt, repoconfig.DRIVER, self.ctx.issue),
-                           tried=["the fast check, with no fixer"], evidence=output or run.output_path or None)
+                           tried=[check_attempts.FAST_CHECK_NO_FIXER], evidence=output or run.output_path or None,
+                           failing_tests=heal.failing_tests(run))
 
     # -- step 5: wrap up --------------------------------------------------------------------
 

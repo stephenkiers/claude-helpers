@@ -22,6 +22,22 @@
   --repo-pink-fg: #9d174d;
   --repo-slate-bg: #f1f5f9;
   --repo-slate-fg: #334155;
+  /* status markers: chip background and text, and the card bar (Blocked has none) */
+  --st-problem-bg: #b91c1c;
+  --st-problem-fg: #ffffff;
+  --st-problem-bar: #b91c1c;
+  --st-decision-bg: #1d4ed8;
+  --st-decision-fg: #ffffff;
+  --st-decision-bar: #1d4ed8;
+  --st-merge-bg: #6d28d9;
+  --st-merge-fg: #ffffff;
+  --st-merge-bar: #6d28d9;
+  --st-information-bg: #0f766e;
+  --st-information-fg: #ffffff;
+  --st-information-bar: #0f766e;
+  --st-blocked-bg: #ffffff;
+  --st-blocked-fg: #475569;
+  --st-blocked-bar: transparent;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -68,6 +84,22 @@
     --repo-pink-fg: #fce7f3;
     --repo-slate-bg: #1e293b;
     --repo-slate-fg: #e2e8f0;
+    /* status markers: chip background and text, and the card bar (Blocked has none) */
+    --st-problem-bg: #fca5a5;
+    --st-problem-fg: #450a0a;
+    --st-problem-bar: #fca5a5;
+    --st-decision-bg: #93c5fd;
+    --st-decision-fg: #172554;
+    --st-decision-bar: #93c5fd;
+    --st-merge-bg: #c4b5fd;
+    --st-merge-fg: #2e1065;
+    --st-merge-bar: #c4b5fd;
+    --st-information-bg: #5eead4;
+    --st-information-fg: #042f2e;
+    --st-information-bar: #5eead4;
+    --st-blocked-bg: #111111;
+    --st-blocked-fg: #a3a3a3;
+    --st-blocked-bar: transparent;
   }
 
   body {
@@ -93,5 +125,20 @@
 
   .bg-amber-300 {
     color: #111;
+  }
+
+  /* dark text on the dark green and amber surfaces is unreadable: lighten the text. Class
+     overrides, not variables, because --color-green-900 is also the green-50 surface. */
+  .text-green-800,
+  .text-green-900 {
+    color: var(--color-green-200);
+  }
+
+  .text-amber-900 {
+    color: var(--color-amber-200);
+  }
+
+  .bg-green-100 {
+    background-color: var(--color-green-900);
   }
 }

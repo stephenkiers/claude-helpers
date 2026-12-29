@@ -1,4 +1,4 @@
-// Board pinning follows the server's needs_you, not the flow status alone.
+// Who a card asks for follows the server's needs_you, not the flow status alone.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -121,19 +121,18 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("a failed launch with no flow is pinned with a launch failed badge", async () => {
+test("a failed launch with no flow is in Error with a launch failed badge", async () => {
   await show();
-  const card = column("needs_action").getByTestId("card-alpha-11");
-  expect(within(card).getByTestId("need-alpha-11")).toHaveTextContent(
-    "launch failed",
-  );
+  const card = column("error").getByTestId("card-alpha-11");
+  const need = within(card).getByTestId("need-alpha-11");
+  expect(need).toHaveTextContent("Problem");
+  expect(need).toHaveTextContent("launch failed");
 });
 
-test("a held flow whose row needs a human is pinned", async () => {
+test("a held flow whose row needs a human stays in its stage and asks for a decision", async () => {
   await show();
-  expect(
-    column("needs_action").getByTestId("card-alpha-12"),
-  ).toBeInTheDocument();
+  const card = column("implement").getByTestId("card-alpha-12");
+  expect(within(card).getByTestId("need-alpha-12")).toHaveTextContent("Decide");
 });
 
 test("a stopped flow whose row needs no human stays in its stage column", async () => {
@@ -142,7 +141,7 @@ test("a stopped flow whose row needs no human stays in its stage column", async 
   expect(screen.queryByTestId("need-alpha-13")).not.toBeInTheDocument();
 });
 
-test("Needs me only keeps exactly the pinned cards", async () => {
+test("Needs me only keeps exactly the cards that need you", async () => {
   await show();
   fireEvent.click(screen.getByLabelText("Needs me only"));
   const cards = () =>
@@ -151,7 +150,4 @@ test("Needs me only keeps exactly the pinned cards", async () => {
       .map((el) => el.dataset.testid)
       .sort();
   expect(cards()).toEqual(["card-alpha-11", "card-alpha-12"]);
-  expect(
-    column("needs_action").getAllByTestId(/^card-alpha-\d+$/),
-  ).toHaveLength(2);
 });

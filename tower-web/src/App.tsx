@@ -4,15 +4,22 @@ import {
   createRoute,
   createRouter,
   Link,
+  Navigate,
   Outlet,
+  type RouterHistory,
   RouterProvider,
+  redirect,
+  useNavigate,
   useParams,
+  useRouter,
+  useRouterState,
+  useSearch,
 } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { MonitorLink } from "./components/MonitorLink";
 import { RepoChips } from "./components/RepoChips";
-import { SlowNotice } from "./components/SlowNotice";
-import { TimingsFooter } from "./components/TimingsFooter";
 import { useRepoControls } from "./mutations";
+import { hiddenNeedsCount } from "./needsYouView";
 import {
   createNotifier,
   notificationPermission,
@@ -20,11 +27,21 @@ import {
 } from "./notify";
 import { useLiveSnapshot, useSnapshot } from "./queries";
 import { Board } from "./routes/Board";
+import { boardHref, saveBoardHref } from "./routes/board/boardReturn";
+import { parseBoardSearch, toBoardParams } from "./routes/board/boardSearch";
 import { Disk } from "./routes/Disk";
 import { FlowPage } from "./routes/FlowPage";
+import { Lineup } from "./routes/Lineup";
+import { Monitor } from "./routes/Monitor";
 import { NeedsYou } from "./routes/NeedsYou";
 import { Orchestrators } from "./routes/Orchestrators";
 import { Precedents } from "./routes/Precedents";
+import { Running } from "./routes/Running";
+import { Timings } from "./routes/Timings";
+import { TicketPage } from "./routes/ticket/TicketPage";
+import { parseIssue, parseTicketSearch } from "./routes/ticket/ticketModel";
+import { slowRepos } from "./slowReads";
+import { isReadable } from "./types";
 
 const queryClient = new QueryClient();
 
@@ -32,15 +49,36 @@ const tabs = [
   { to: "/", label: "Needs you" },
   { to: "/board", label: "Board" },
   { to: "/precedents", label: "Precedents" },
-  { to: "/disk", label: "Disk" },
 ] as const;
+
+/** The Board tab keeps the Board's last filters. */
+function useBoardParams() {
+  const router = useRouter();
+  const here = useRouterState({ select: (s) => s.location });
+  const href = here.pathname === "/board" ? here.href : boardHref();
+  const at = href.indexOf("?");
+  const query = at < 0 ? "" : href.slice(at).replace(/#.*$/, "");
+  return toBoardParams(parseBoardSearch(router.options.parseSearch(query)));
+}
 
 function Layout() {
   const snap = useLiveSnapshot();
   const { control, pause, shown } = useRepoControls();
   const data = snap.data;
+  const slow = slowRepos(data?.timings).length > 0;
   const [permission, setPermission] = useState(notificationPermission);
-  const notifier = useRef(createNotifier());
+  const navigate = useNavigate();
+  const boardParams = useBoardParams();
+  const notifier = useRef(
+    createNotifier(
+      (repo, issue) =>
+        void navigate({
+          to: "/ticket/$repo/$issue",
+          params: { repo, issue: String(issue) },
+          search: { tab: "needs" },
+        }),
+    ),
+  );
   useEffect(() => {
     if (data) notifier.current.update(data);
   }, [data]);
@@ -54,7 +92,6 @@ function Layout() {
           DRY RUN: commands are recorded but nothing is executed
         </div>
       )}
-      <SlowNotice timings={data?.timings} />
       <div data-testid="top-bar" className="flex items-start gap-3">
         <Link
           to="/orchestrators"
@@ -76,6 +113,7 @@ function Layout() {
             <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
           </svg>
         </Link>
+        <MonitorLink slow={slow} />
         <div className="min-w-0 flex-1">
           {data && (
             <RepoChips
@@ -85,6 +123,9 @@ function Layout() {
               orchestrators={data.orchestrators}
               holds={data.holds}
               repoMeta={data.repo_meta}
+              hiddenCounts={Object.fromEntries(
+                data.repos.map((repo) => [repo, hiddenNeedsCount(data, repo)]),
+              )}
               onToggleShown={(repo, s) => shown.mutate({ repo, shown: s })}
               onTogglePause={(repo, p) => pause.mutate({ repo, paused: p })}
               onControl={(repo, action) => control.mutate({ repo, action })}
@@ -124,11 +165,12 @@ function Layout() {
             <Link
               key={t.to}
               to={t.to}
+              search={t.to === "/board" ? boardParams : undefined}
               className="px-1 py-2"
               activeProps={{
                 className: "px-1 py-2 border-b-2 border-blue-600",
               }}
-              activeOptions={{ exact: true }}
+              activeOptions={{ exact: true, includeSearch: false }}
             >
               {t.label}
             </Link>
@@ -139,7 +181,6 @@ function Layout() {
         {snap.isError && <p className="text-red-700">{snap.error.message}</p>}
         <Outlet />
       </div>
-      <TimingsFooter timings={data?.timings} />
     </div>
   );
 }
@@ -150,13 +191,92 @@ function NeedsYouRoute() {
   return <NeedsYou snapshot={snap.data} />;
 }
 
+function BoardRoute() {
+  const params = useSearch({ strict: false });
+  const search = useMemo(() => parseBoardSearch(params), [params]);
+  const navigate = useNavigate();
+  const href = useRouterState({ select: (s) => s.location.href });
+  // Ignores any other path, so leaving the Board does not overwrite it.
+  useEffect(() => saveBoardHref(href), [href]);
+  return (
+    <Board
+      search={search}
+      onSearchChange={(next) =>
+        void navigate({
+          to: "/board",
+          search: () => toBoardParams(next),
+          replace: true,
+          // A filter change is not a new page: stay where the reader is.
+          resetScroll: false,
+        })
+      }
+    />
+  );
+}
+
 function FlowRoute() {
   const { repo, flow } = useParams({ strict: false });
   if (!repo || !flow) return <p className="text-slate-500">No such flow.</p>;
-  return <FlowPage repo={repo} flow={flow} />;
+  return <FlowRedirect repo={repo} flow={flow} />;
+}
+
+/** Goes to the ticket page once the flow's issue is known; a flow Tower cannot place keeps its own page. */
+function FlowRedirect({ repo, flow }: { repo: string; flow: string }) {
+  const snap = useSnapshot();
+  if (!snap.data && !snap.isError)
+    return <p className="text-slate-500">Loading flow...</p>;
+  const row = (snap.data?.flows[repo] ?? [])
+    .filter(isReadable)
+    .find((f) => f.name === flow);
+  if (!row) return <FlowPage repo={repo} flow={flow} />;
+  return (
+    <Navigate
+      to="/ticket/$repo/$issue"
+      params={{ repo, issue: String(row.issue) }}
+      search={{ flow }}
+      replace
+    />
+  );
+}
+
+function TicketRoute() {
+  const params = useParams({ strict: false });
+  const raw = useSearch({ strict: false });
+  const search = useMemo(() => parseTicketSearch(raw), [raw]);
+  const navigate = useNavigate();
+  const { repo } = params;
+  const issue = parseIssue(params.issue);
+  if (!repo || issue === null)
+    return <p className="text-slate-500">No such ticket.</p>;
+  return (
+    <TicketPage
+      repo={repo}
+      issue={issue}
+      search={search}
+      onSearchChange={(next) =>
+        void navigate({
+          to: "/ticket/$repo/$issue",
+          params: { repo, issue: String(issue) },
+          search: next,
+          replace: true,
+          resetScroll: false,
+        })
+      }
+    />
+  );
 }
 
 const rootRoute = createRootRoute({ component: Layout });
+const monitorRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/monitor",
+  beforeLoad: ({ location }) => {
+    if (location.pathname.replace(/\/$/, "") === "/monitor") {
+      throw redirect({ to: "/monitor/disk", replace: true });
+    }
+  },
+  component: Monitor,
+});
 const routeTree = rootRoute.addChildren([
   createRoute({
     getParentRoute: () => rootRoute,
@@ -166,7 +286,10 @@ const routeTree = rootRoute.addChildren([
   createRoute({
     getParentRoute: () => rootRoute,
     path: "/board",
-    component: Board,
+    // The router writes everything this returns into the URL, so the defaults are left out.
+    validateSearch: (raw: Record<string, unknown>) =>
+      toBoardParams(parseBoardSearch(raw)),
+    component: BoardRoute,
   }),
   createRoute({
     getParentRoute: () => rootRoute,
@@ -175,26 +298,56 @@ const routeTree = rootRoute.addChildren([
   }),
   createRoute({
     getParentRoute: () => rootRoute,
-    path: "/precedents",
-    component: Precedents,
+    path: "/ticket/$repo/$issue",
+    validateSearch: parseTicketSearch,
+    component: TicketRoute,
   }),
   createRoute({
     getParentRoute: () => rootRoute,
-    path: "/disk",
-    component: Disk,
+    path: "/precedents",
+    component: Precedents,
   }),
   createRoute({
     getParentRoute: () => rootRoute,
     path: "/orchestrators",
     component: Orchestrators,
   }),
+  monitorRoute,
 ]);
 
-const router = createRouter({ routeTree });
+monitorRoute.addChildren([
+  createRoute({
+    getParentRoute: () => monitorRoute,
+    path: "/disk",
+    component: Disk,
+  }),
+  createRoute({
+    getParentRoute: () => monitorRoute,
+    path: "/running",
+    component: Running,
+  }),
+  createRoute({
+    getParentRoute: () => monitorRoute,
+    path: "/lineup",
+    component: Lineup,
+  }),
+  createRoute({
+    getParentRoute: () => monitorRoute,
+    path: "/timings",
+    component: Timings,
+  }),
+]);
+
+/** A router over the whole app; tests pass a memory history. */
+export function createAppRouter(history?: RouterHistory) {
+  return createRouter({ routeTree, history, scrollRestoration: true });
+}
+
+const router = createAppRouter();
 
 declare module "@tanstack/react-router" {
   interface Register {
-    router: typeof router;
+    router: ReturnType<typeof createAppRouter>;
   }
 }
 

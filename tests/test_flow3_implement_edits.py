@@ -390,6 +390,33 @@ stop = expect_stop(lambda: implement.run(b.ctx), "check")
 h.test_result("red spec tests with no unit left are judged, then stop with no fixer",
               stop is not None and "f is missing" in stop.reason and labels(b) == ["judge-u1"],
               "%s %s" % (stop and stop.reason, labels(b)))
+h.test_result("the no-fixer judge stop names the failing test",
+              stop is not None and any("test_one" in n for n in stop.failing_tests),
+              "%s" % (stop and stop.failing_tests))
+
+# The judge's test edit that made no change stops as `check`, and carries the names the judge row kept.
+pl = mkplan(two=False)
+b = mkbox("i-edit-names", pl)
+b.spec_results("fail", "fail")
+b.script([w("unit-u1", "src/a.py"), judge("test_wrong", "the id is invalid", edit="use a valid id"),
+          w("fix-test-u1", "tests/test_a.py", "def test_one():\n    assert True\n", role="fixer")])
+stop = expect_stop(lambda: implement.run(b.ctx), "check")
+h.test_result("the judge's test-edit stop carries the failing test names",
+              stop is not None and any("test_one" in n for n in stop.failing_tests),
+              "%s %s" % (stop and stop.reason, stop and stop.failing_tests))
+
+# The fast check is red with no file a fixer may change: the stop names the failing test.
+# Two reds: these boxes pin the confirm re-run on, so one red would be followed by a pass and no stop.
+b = mkbox("i-fast-nofixer", mkplan(two=False))
+b.results("fail", "fail")
+raised = None
+try:
+    implement._Stage(b.ctx)._check_with_fixer([])
+except FlowStop as exc:
+    raised = exc
+h.test_result("the fast-check no-fixer stop names the failing test",
+              raised is not None and raised.cls == "check" and any("test_one" in n for n in raised.failing_tests),
+              "%s %s" % (raised and raised.reason, raised and raised.failing_tests))
 
 # A unit already in done_units is filtered without a journal line or a stop.
 pl = mkplan(two=False)

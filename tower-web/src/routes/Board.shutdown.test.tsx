@@ -128,7 +128,7 @@ test("a running card under a draining shutdown will park", async () => {
   );
 });
 
-test("a draining shutdown keeps cards that wait on the human pinned", async () => {
+test("a draining shutdown keeps the markers of cards that wait on the human", async () => {
   await show(
     [
       flow({ issue: 12, status: "merge_gate", held_by: [shutdownHold(12)] }),
@@ -142,9 +142,9 @@ test("a draining shutdown keeps cards that wait on the human pinned", async () =
     ],
     [],
   );
-  const pinned = screen.getByTestId("column-needs_action");
+  const column = screen.getByTestId("column-implement");
   for (const issue of [12, 13, 14]) {
-    const card = within(pinned).getByTestId(`card-alpha-${issue}`);
+    const card = within(column).getByTestId(`card-alpha-${issue}`);
     expect(card).toHaveTextContent("Shutdown · waiting");
     expect(within(card).getByTestId(`need-alpha-${issue}`)).toBeInTheDocument();
   }

@@ -8,7 +8,7 @@ import dataclasses
 from typing import Optional, Tuple
 
 from scripts.flow3.config import MAX_REVIEW_ROUNDS
-from scripts.flow3.types import Action, Event, FlowState, make_stop
+from scripts.flow3.types import CLOSING_EVENT_KINDS, Action, Event, FlowState, make_stop
 
 LOOP_EXTRA_ROUNDS = 2  # review rounds past the cap before a never-finishing fix loop is stopped (#1187)
 
@@ -46,14 +46,17 @@ def _check_stage(state: FlowState, event: Event) -> None:
 
 
 def step(state: FlowState, event: Event, resume_command: str) -> Tuple[FlowState, Action]:
-    """Apply one event. Raises ValueError for a mismatched stage or any pair not in the table."""
+    """Apply one event. Raises ValueError for a mismatched stage or any pair not in the table.
+
+    merged_elsewhere and superseded are valid in every status; on a done flow both return the state unchanged.
+    """
     kind = event.kind
 
     if state.status == "done":
         return state, Action("finish")
 
-    if kind == "merged_elsewhere":
-        # The PR was merged outside flow3 and the caller has checked it: close the flow from any status.
+    if kind in CLOSING_EVENT_KINDS:
+        # The PR was merged outside flow3, or the issue closed, and the caller has checked it: close the flow from any status.
         return dataclasses.replace(state, stage="done", status="done", stop=None), Action("finish")
 
     if kind == "start":
@@ -116,7 +119,7 @@ def step(state: FlowState, event: Event, resume_command: str) -> Tuple[FlowState
             raise _bad(state, event)
         stop = make_stop(event.stop_cls, event.reason, state.stage, resume_command,
                          evidence=event.evidence, tried=list(event.tried), blocked=event.blocked,
-                         resets_at=event.resets_at)
+                         resets_at=event.resets_at, failing_tests=list(event.failing_tests))
         return dataclasses.replace(state, status="stopped", stop=stop), Action("stop", stop=stop)
 
     if kind == "answered":

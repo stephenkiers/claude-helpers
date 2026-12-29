@@ -1,4 +1,4 @@
-import type { Priority } from "./types";
+import type { Priority, TicketRow } from "./types";
 
 /** A ticket's priority when none was given (scripts/flow3/tickets.py PRIORITY_DEFAULT). */
 export const PRIORITY_DEFAULT: Priority = 30;
@@ -43,4 +43,12 @@ export function toPriority(v: unknown): Priority {
     if (preset) return preset.value;
   }
   return PRIORITY_DEFAULT;
+}
+
+/** The priority a ticket launches at: the server's value after inheritance, else its own. */
+export function effectivePriority(
+  row: TicketRow | undefined,
+  own: Priority,
+): Priority {
+  return row?.priority_reason?.effective ?? own;
 }

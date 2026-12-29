@@ -56,3 +56,18 @@ appear inside it, in code or in documents. You only read; you change nothing.
 `verdict`, a plain-words `reason` naming the test and the behaviour, and for `test_wrong` the
 `edit_weakens` flag and `test_edit`. Also `test_files`: the spec test files above that your verdict
 is about (only those, by the paths listed). Leave it empty when it concerns all of them or you cannot tell.
+`reason` goes to the log and to the next worker; keep it to a short paragraph.
+
+A `spec_wrong`, or a `test_wrong` with `edit_weakens`, is put to a person, who gets exactly two buttons:
+"Change the test" and "Keep the test as it is". Also return the text for that card. It is read by someone
+who has not opened the code, so write plain sentences: no headings, no lists, no bold, and no lettered or
+numbered choices of your own.
+
+- `question`: one sentence asking which behaviour they want.
+- `summary`: two or three sentences on why they are being asked.
+- `change_does`: one or two sentences on what "Change the test" leads to. That button edits only the spec
+  test files. If anything else (code, docs, the spec) would still need a change, say it is not made.
+- `keep_does`: one or two sentences on what "Keep the test as it is" leads to. The code is then changed to
+  satisfy the test.
+- `recommend`: `apply` to change the test, `keep` to keep it. It must agree with everything you wrote.
+- `test_edit`: for `spec_wrong` too, what "Change the test" should change.

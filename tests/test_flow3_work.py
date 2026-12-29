@@ -257,7 +257,7 @@ fx3 = [x for x in b.launches() if x["role"] == "fixer"]
 h.test_result("check_spec_tests (mapping): a second red stops the flow as `check`",
               stop3 is not None and stop3.cls == "check"
               and "spec tests fail after the review fixes" in stop3.reason
-              and b.runs() == 4 and len(fx3) == 1,
+              and b.runs() == 4 and len(fx3) == 1 and any("test_one" in n for n in stop3.failing_tests),
               "runs=%d fixers=%d stop=%s" % (b.runs(), len(fx3), stop3 and (stop3.cls, stop3.reason)))
 
 # -- released spec tests are protected again ---------------------------------------------------

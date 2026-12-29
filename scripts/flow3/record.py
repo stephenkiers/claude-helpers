@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from scripts.flow3 import consensus, gitops
+from scripts.flow3 import check_attempts, consensus, gitops
 from scripts.flow3.state import FlowDir
 from scripts.flow3.types import HUMAN_ANSWER, STAGES, Answer, StopInfo
 from scripts.workflow.fsutil import atomic_write_text, read_json_object
@@ -322,7 +322,7 @@ def clear_stop(flow: FlowDir) -> None:
         pass
 
 
-REFUSAL_PREFIX = "resume refused"
+REFUSAL_PREFIX = check_attempts.REFUSAL_PREFIX
 STALE_NOTE = "the branch has new commits since this stop, so the evidence may describe an earlier state"
 
 

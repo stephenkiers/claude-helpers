@@ -16,7 +16,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from scripts.flow3 import gate_open, gitops, human_steps, state
 from scripts.flow3.paths import is_test_path
-from scripts.flow3.types import not_driver_activity
+from scripts.flow3.types import CLOSING_EVENT_KINDS, TERMINAL_EVENT_KINDS, not_driver_activity
 # Kept importable here: not_driver_activity builds on it, and the engine must share the same predicate.
 from scripts.flow3.types import resume_bookkeeping  # noqa: F401
 
@@ -143,6 +143,7 @@ class FlowTimes:
     check_unmeasured: int
     finished_ts: Optional[str]
     asleep_secs: Optional[float] = None
+    terminal_kind: Optional[str] = None
 
 
 def _parse_ts(value: Any) -> Optional[datetime]:
@@ -195,7 +196,8 @@ def _minus_secs(spans: Sequence[Tuple[datetime, datetime]], cuts: Sequence[Tuple
 def flow_times(events: Sequence[Mapping[str, Any]]) -> FlowTimes:
     """Split one flow's wall time into active, person-wait and idle seconds, plus check and queue time.
 
-    Walks the events in file order and stops at the first finish or merged_elsewhere. Active is all
+    Walks the events in file order and stops at the first event whose kind is in TERMINAL_EVENT_KINDS (finish,
+    merged_elsewhere, superseded), and ignores everything after it. Active is all
     running time (it includes check and queue time); person and idle intervals never count as active.
     """
     buckets: Dict[str, float] = {'running': 0.0, 'person': 0.0, 'idle': 0.0}
@@ -207,6 +209,7 @@ def flow_times(events: Sequence[Mapping[str, Any]]) -> FlowTimes:
     limit_spans: List[Tuple[datetime, datetime]] = []
     call_spans: List[Tuple[datetime, datetime]] = []
     finished_ts: Optional[str] = None
+    terminal_kind: Optional[str] = None
     slept_spans: List[Tuple[datetime, datetime]] = []
     check_sum = 0.0
     queue_sum = 0.0
@@ -307,11 +310,11 @@ def flow_times(events: Sequence[Mapping[str, Any]]) -> FlowTimes:
                 buckets['idle'] += _span(gap_start, dt)
                 since = dt
 
-        elif kind in ('finish', 'merged_elsewhere'):
+        elif kind in TERMINAL_EVENT_KINDS:
             if mode is not None and since is not None:
-                if (kind == 'merged_elsewhere' and mode == 'running' and ev.get('previous_status') == 'running'
+                if (kind in CLOSING_EVENT_KINDS and mode == 'running' and ev.get('previous_status') == 'running'
                         and last_real_ts is not None and last_real_ts >= since):
-                    # A dead driver's flow closed by hand: the gap after its last real event is idle, not active.
+                    # A dead driver's flow closed by hand or superseded: the gap after its last real event is idle, not active.
                     close('running', since, last_real_ts)
                     buckets['idle'] += _span(last_real_ts, dt)
                 else:
@@ -319,6 +322,7 @@ def flow_times(events: Sequence[Mapping[str, Any]]) -> FlowTimes:
             mode = None
             since = None
             finished_ts = ev.get('ts')
+            terminal_kind = kind
             break
 
         elif kind == 'check':
@@ -363,6 +367,7 @@ def flow_times(events: Sequence[Mapping[str, Any]]) -> FlowTimes:
         check_unmeasured=unmeasured,
         finished_ts=finished_ts,
         asleep_secs=asleep_total,
+        terminal_kind=terminal_kind,
     )
 
 
@@ -457,6 +462,7 @@ class TicketRow:
     followup_majors: Optional[int] = None
     regressions_at_gate: Optional[int] = None
     asleep_secs: Optional[float] = None
+    superseded: bool = False
     # A steps-only finish: no build and no pull request. It is a finished ticket, not a failed or unbuilt run, and
     # its build figures are left out of the medians.
     steps_only: bool = False
@@ -624,7 +630,8 @@ def _finished_row(key: Tuple[str, int], flows: List[_Flow], since: Optional[str]
     if not done:
         return None
     fin = done[-1]
-    finished = _date_of(flow_times(fin.events).finished_ts)
+    fin_times = flow_times(fin.events)
+    finished = _date_of(fin_times.finished_ts)
     if since is not None and (finished is None or finished < since):
         return None
 
@@ -663,7 +670,8 @@ def _finished_row(key: Tuple[str, int], flows: List[_Flow], since: Optional[str]
         check_secs=_sum([t.check_secs for t in times]),
         queue_wait_secs=_sum([t.queue_wait_secs for t in times]),
         check_unmeasured=sum(t.check_unmeasured for t in times),
-        merged_elsewhere=any(ev.get('kind') == 'merged_elsewhere' for ev in fin.events),
+        merged_elsewhere=fin_times.terminal_kind == 'merged_elsewhere',
+        superseded=fin_times.terminal_kind == 'superseded',
         code_head=code_head,
         unreadable=None,
         followup_review_cost_usd=_sum([s.followup_review_cost_usd if s else None for s in spends]),
@@ -700,7 +708,7 @@ def ticket_rows(home: Path, repo: Optional[str] = None, since: Optional[str] = N
             repo=flow.repo, issue=flow.issue, title=flow.dir_name, finished=None, attempts=1,
             lines=None, lines_at=None, review_lines=None, light=None, cost_usd=None, plan_cost_usd=None,
             unpriced_calls=0, active_secs=None, person_wait_secs=None, idle_secs=None, check_secs=None,
-            queue_wait_secs=None, check_unmeasured=0, merged_elsewhere=False, code_head=None,
+            queue_wait_secs=None, check_unmeasured=0, merged_elsewhere=False, superseded=False, code_head=None,
             unreadable=flow.error,
         ))
     return rows
@@ -769,7 +777,8 @@ def _cells(row: TicketRow) -> List[str]:
     check = _minutes(row.check_secs)
     if row.check_unmeasured > 0:
         check += ' (%d untimed)' % row.check_unmeasured
-    title = _printable(row.title)[:40] + (' (elsewhere)' if row.merged_elsewhere else '')
+    suffix = ' (superseded)' if row.superseded else (' (elsewhere)' if row.merged_elsewhere else '')
+    title = _printable(row.title)[:40] + suffix
     light = '-' if row.light is None else ('yes' if row.light else 'no')
     return [
         ref,
@@ -824,17 +833,22 @@ def render(rows: List[TicketRow], sort: str = 'lines') -> str:
     for row in table:
         parts = [row[i].ljust(widths[i]) for i in range(last)] + [row[last]]
         out.append('  '.join(parts).rstrip())
-    out.append('medians: spend$ %s  plan$ %s  active_h %s  you_h %s  idle_h %s  check_min %s  queue_min %s' % (
-        _median_text([r.cost_usd for r in built], 1, '%.2f'),
-        _median_text([r.plan_cost_usd for r in built], 1, '%.2f'),
-        _median_text([r.active_secs for r in built], 3600, '%.1f'),
-        _median_text([r.person_wait_secs for r in built], 3600, '%.1f'),
-        _median_text([r.idle_secs for r in built], 3600, '%.1f'),
-        _median_text([r.check_secs for r in built], 60, '%.1f'),
-        _median_text([r.queue_wait_secs for r in built], 60, '%.1f'),
-    ))
-    out.append(_group_median_line('light', [r for r in built if r.light is True]))
-    out.append(_group_median_line('non-light', [r for r in built if r.light is False]))
+    measured = [r for r in built if not r.superseded]
+    left_out = sum(1 for r in ok if r.superseded)
+    overall = 'medians: spend$ %s  plan$ %s  active_h %s  you_h %s  idle_h %s  check_min %s  queue_min %s' % (
+        _median_text([r.cost_usd for r in measured], 1, '%.2f'),
+        _median_text([r.plan_cost_usd for r in measured], 1, '%.2f'),
+        _median_text([r.active_secs for r in measured], 3600, '%.1f'),
+        _median_text([r.person_wait_secs for r in measured], 3600, '%.1f'),
+        _median_text([r.idle_secs for r in measured], 3600, '%.1f'),
+        _median_text([r.check_secs for r in measured], 60, '%.1f'),
+        _median_text([r.queue_wait_secs for r in measured], 60, '%.1f'),
+    )
+    if left_out > 0:
+        overall += '  (%d superseded left out)' % left_out
+    out.append(overall)
+    out.append(_group_median_line('light', [r for r in measured if r.light is True]))
+    out.append(_group_median_line('non-light', [r for r in measured if r.light is False]))
     out.append('%d finished ticket(s)' % len(ok))
     return '\n'.join(out) + '\n'
 

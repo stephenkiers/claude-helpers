@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import type { QuestionCard } from "./types";
 
 /**
@@ -196,6 +196,29 @@ export function writeStepDraft(key: string, text: string): void {
   } catch {
     // Storage full or blocked: the text still lives in this tab.
   }
+}
+
+/**
+ * One ticket's typed reply, kept until it is sent or emptied. Text shaped like a secret stays in this tab
+ * only, as for a step's typed text.
+ */
+export function useReplyText(
+  repo: string,
+  issue: number,
+): readonly [string, (text: string) => void] {
+  const key = `tower:reply:${repo}#${issue}`;
+  const [kept, setKept] = useState(() => ({ key, text: readStepDraft(key) }));
+  // The same component now shows another ticket: read that ticket's text, never carry this one over.
+  const current = kept.key === key ? kept : { key, text: readStepDraft(key) };
+  if (current !== kept) setKept(current);
+  const setText = useCallback(
+    (text: string) => {
+      setKept({ key, text });
+      writeStepDraft(key, looksSecret(text) ? "" : text);
+    },
+    [key],
+  );
+  return [current.text, setText];
 }
 
 function sendKey(repo: string, issue: number): string {

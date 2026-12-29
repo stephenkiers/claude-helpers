@@ -1,4 +1,5 @@
 import { useQueries } from "@tanstack/react-query";
+import { useState } from "react";
 import { useShownRepos } from "../components/useShownRepos";
 import { diskQuery } from "../queries";
 import type { DiskRow } from "../types";
@@ -17,18 +18,39 @@ function bySize(a: DiskRow, b: DiskRow): number {
 }
 
 export function Disk() {
-  const { repos } = useShownRepos();
+  const { repos, loaded } = useShownRepos();
+  const [showGone, setShowGone] = useState(false);
   const qs = useQueries({
     queries: repos.map((repo) => diskQuery(repo)),
   });
   const rows = qs
     .flatMap((q, i) => (q.data ?? []).map((r) => ({ ...r, repo: repos[i] })))
     .sort(bySize);
-  const pending = qs.some((q) => q.isPending);
+  // When the snapshot itself failed, Layout shows that error; Disk does not add its own.
+  const pending = !loaded || qs.some((q) => q.isPending);
   const error = qs.find((q) => q.isError)?.error;
+  const gone = rows.filter((r) => r.gone);
+  const unfinished = gone.filter((r) => r.status !== "done").length;
+  const visible = showGone ? rows : rows.filter((r) => !r.gone);
   return (
     <section className="space-y-3">
       {error && <p className="text-red-700">{error.message}</p>}
+      {gone.length > 0 && (
+        <div className="flex flex-wrap items-center gap-3 text-sm">
+          <button
+            type="button"
+            aria-expanded={showGone}
+            className="rounded border border-slate-300 px-2 py-1"
+            onClick={() => setShowGone((v) => !v)}
+          >
+            {`${gone.length} gone ${gone.length === 1 ? "worktree" : "worktrees"}`}
+            {unfinished > 0 ? `, ${unfinished} not finished` : ""}
+          </button>
+          <span className="text-xs text-slate-500">
+            Gone means the flow's worktree folder no longer exists.
+          </span>
+        </div>
+      )}
       <table className="w-full text-left text-sm">
         <thead>
           <tr>
@@ -49,14 +71,21 @@ export function Disk() {
               </td>
             </tr>
           )}
-          {!pending && rows.length === 0 && (
+          {!pending && !error && rows.length === 0 && (
             <tr>
               <td colSpan={6} className="px-2 py-1 text-slate-500">
                 No worktrees found for the repos shown.
               </td>
             </tr>
           )}
-          {rows.map((r) => (
+          {!pending && !error && rows.length > 0 && visible.length === 0 && (
+            <tr>
+              <td colSpan={6} className="px-2 py-1 text-slate-500">
+                No current worktrees: every worktree here is gone.
+              </td>
+            </tr>
+          )}
+          {visible.map((r) => (
             <tr key={`${r.repo}:${r.flow ?? r.issue}:${r.worktree}`}>
               <td className="px-2 py-1">{r.repo}</td>
               <td className="px-2 py-1">
