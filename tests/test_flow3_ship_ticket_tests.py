@@ -365,7 +365,7 @@ h.test_result("main red: ship stops as base-red and calls no fixer",
 b = Box("killed", same_commands=False)
 V1 = "def test_v():\n    pass\n"
 V2 = "def test_v():\n    assert True\n"
-b.base({"tests/test_v.py": V1})
+b.base({"tests/test_v.py": V1, "need1.txt": "one\n"})
 sh(["git", "fetch", "-q"], b.wt)
 sh(["git", "merge", "-q", "--no-edit", "origin/main"], b.wt)
 start = gitops.head_sha(b.wt)
