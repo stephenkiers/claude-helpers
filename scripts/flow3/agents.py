@@ -333,9 +333,10 @@ def strict_identity_problem(raw: Mapping[str, Any]) -> Optional[str]:
         return "record could not be checked"
 
 
-def _scan(agents_dir: Path) -> Tuple[List[AgentRecord], List[AgentRecord]]:
+def _scan(agents_dir: Path, *, drop: bool = True) -> Tuple[List[AgentRecord], List[AgentRecord]]:
     """Split the live records into (verified, unverified).
 
+    With `drop=False` nothing is deleted: a record that would be dropped is only left out of the result.
     A record is dropped when its group is gone, when its boot differs from this boot (both ids known, and both
     written in the same `boot_fmt`: the group cannot have survived a reboot), or when its pid was reused: ps gave
     a different, non-empty start time AND the record carries the UTC/C-locale marker, so the text is comparable.
@@ -356,17 +357,20 @@ def _scan(agents_dir: Path) -> Tuple[List[AgentRecord], List[AgentRecord]]:
             continue
         rec = _read(path)
         if rec is None:
-            _drop(path)
+            if drop:
+                _drop(path)
             continue
         if not _alive(rec.pgid):
-            _drop(path)
+            if drop:
+                _drop(path)
             continue
         raw = _raw(path)
         stored_boot = str(raw.get("boot") or "")
         stored_fmt = str(raw.get("boot_fmt") or "")
         if stored_boot and current_boot and stored_boot != current_boot:
             if stored_fmt and stored_fmt == current_fmt:
-                _drop(path)
+                if drop:
+                    _drop(path)
             else:
                 unverified.append(rec)
             continue
@@ -382,7 +386,8 @@ def _scan(agents_dir: Path) -> Tuple[List[AgentRecord], List[AgentRecord]]:
             else:
                 unverified.append(rec)
         elif raw.get("started_fmt") == STARTED_FMT:
-            _drop(path)
+            if drop:
+                _drop(path)
         else:
             unverified.append(rec)
     return verified, unverified
@@ -394,9 +399,17 @@ def live(agents_dir: Path) -> List[AgentRecord]:
     return verified + unverified
 
 
-def scan(agents_dir: Path) -> Tuple[List[AgentRecord], List[AgentRecord]]:
-    """The live records as (verified, unverified): only a verified group is known to be that agent's (see _scan)."""
-    return _scan(agents_dir)
+def scan(agents_dir: Path, *, drop: bool = True) -> Tuple[List[AgentRecord], List[AgentRecord]]:
+    """The live records as (verified, unverified): only a verified group is known to be that agent's (see _scan).
+    `drop=False` is for read-only callers: stale and unreadable records stay on disk."""
+    return _scan(agents_dir, drop=drop)
+
+
+def unreadable_records(agents_dir: Path) -> List[Path]:
+    """The `*.json` records that are present but cannot be read as a record. Half-written `.tmp` files are not
+    records. Never deletes; never raises."""
+    return [path for path, _ in read_raw(agents_dir)
+            if not path.name.endswith(".tmp") and path.exists() and _read(path) is None]
 
 
 def unverified_note(agents_dir: Path, rec: AgentRecord) -> str:
@@ -406,10 +419,10 @@ def unverified_note(agents_dir: Path, rec: AgentRecord) -> str:
             % (rec.role, rec.pid, rec.pgid, rec.pgid, _record_path(agents_dir, rec.pid)))
 
 
-def leftover_note(agents_dir: Path) -> str:
+def leftover_note(agents_dir: Path, *, drop: bool = True) -> str:
     """'' when no agent is live. Else each live process group, its record and how to stop it by hand. Signals
-    nothing."""
-    verified, unverified = _scan(agents_dir)
+    nothing. `drop=False` leaves every record on disk."""
+    verified, unverified = _scan(agents_dir, drop=drop)
     notes = ["agent %s (pid %d, group %d) is still running; stop it by hand with `kill -- -%d` (record %s)"
              % (rec.role, rec.pid, rec.pgid, rec.pgid, _record_path(agents_dir, rec.pid)) for rec in verified]
     notes += [unverified_note(agents_dir, rec) for rec in unverified]

@@ -36,6 +36,7 @@ import { HoldControl } from "./HoldControl";
 import { HumanSteps } from "./HumanSteps";
 import { MergeGate } from "./MergeGate";
 import { MergeRecapPanel } from "./MergeRecapPanel";
+import { PutAway } from "./PutAway";
 import { Receipt } from "./Receipt";
 import { RefRepo } from "./RefLink";
 import { StopSummary } from "./StopDetail";
@@ -611,6 +612,15 @@ export function TicketRow(props: {
                 Stop waiting
               </button>
             )}
+            <PutAway
+              repo={entry.repo}
+              issue={entry.issue}
+              info={entry.put_away}
+              flow={entry.flow}
+              followups={entry.followups}
+              waitedOnBy={entry.waited_on_by}
+              disabled={readOnly}
+            />
           </RefRepo.Provider>
         )}
         {entry.kind === "your_steps" &&
@@ -623,11 +633,31 @@ export function TicketRow(props: {
               view={entry.steps}
             />
           )}
+        {entry.kind === "your_steps" && (
+          <PutAway
+            repo={entry.repo}
+            issue={entry.issue}
+            info={entry.put_away}
+            flow={entry.flow}
+            followups={entry.followups}
+            waitedOnBy={entry.waited_on_by}
+            disabled={readOnly}
+          />
+        )}
         {entry.kind === "merge" && hasFlow(entry) && (
           <>
             {expanded && <MergeRecapPanel entry={entry} />}
             <MergeGate entry={entry} expanded={expanded} disabled={readOnly} />
             <CardNote entry={entry} disabled={readOnly} />
+            <PutAway
+              repo={entry.repo}
+              issue={entry.issue}
+              info={entry.put_away}
+              flow={entry.flow}
+              followups={entry.followups}
+              waitedOnBy={entry.waited_on_by}
+              disabled={readOnly}
+            />
           </>
         )}
         {entry.status === "stopped" &&

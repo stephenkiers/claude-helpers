@@ -681,7 +681,9 @@ def render(name: str, **values: str) -> str     # prompts/flow3/<name>.md with {
 - `signoff <issue> [--followup ID=CHOICE]... [--followups recommended|leave]` shows the `data.signoff` list, or answers
   it (some or all of it). It never resumes the flow. `merge --merge` takes the same flags. Tower's `signoff` command and
   the `followups` map (`{id: choice}`) of its `merge` command run them.
-- `abandon <issue>` is refused while a sign-off item has no choice. It marks the ticket's registry row `removed` for any stop class, so Tower does not relaunch it.
+- `abandon <issue> [--yes] [--expect TOKEN] [--drop-steps] [--repo REPO]` puts away any flow with no live driver. It is refused while a sign-off item has no choice. It shows what is dropped first and exits 0 when put away, 1 when refused or declined (nothing moved). It marks the ticket's registry row `removed` for any stop class, so Tower does not relaunch it. The refusal logic lives in `scripts/flow3/put_away.py` (`refusal`, `summary`, `needs_yes`, `needs_step_choice`, `lines`); `drop_all` in `scripts/flow3/human_steps.py` drops the open steps.
+- Inbox item field `put_away_info`: the dict from `put_away.summary` (`status`, `questions`, `pr`, `steps`, `panel_waiting`, `agents`, `unknown`, `merged_hint`, `token`). It is on questions, human steps, merge gates, stops and dead-driver items. Questions and human steps items also carry `followups` and `waited_on_by`.
+- Module `scripts/flow3/put_away.py`: the put-away rules (`refusal`, `summary`, `needs_yes`, `needs_step_choice`, `lines`) and `CHANGED_TEXT`. `refusal` does not check `.run.lock`; it returns `''` when the flow may be put away.
 
 ### A stop's own card (`stop_card.py`, #1420)
 

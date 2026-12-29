@@ -64,8 +64,16 @@ Pass the human's arguments through to the driver as they typed them. The surface
 - `signoff <issue> [--followup ID=now|blocked|later|leave]... [--followups recommended|leave]`: show or answer the issues flow3 wants to file and has no yes for. `merge --merge` takes the same flags and is refused until each has a choice. The choice is the human's: show the list and relay their answer, never pick for them.
 - `overrule <issue> <question> <option> --reason TEXT`
 - `stop-screen <issue>`, `why <issue> <query>`
-- `abandon <issue>`: put a stopped flow away (its record is moved, not deleted). Only when the human asks.
-  Its human-step record is moved with it.
+- `abandon <issue> [--yes] [--expect TOKEN] [--drop-steps] [--close-issue] [--repo REPO]`: put away any flow that has no live driver
+  (its record is moved, not deleted). It shows what is dropped first. A flow that was not stopped needs `--yes` when
+  not at a terminal. `--drop-steps` can only be run by the person, never by Claude. Only when the human asks. Claude
+  passes `--yes` only after showing the summary and getting a yes. Its human-step record is moved with it.
+  On a terminal it also asks whether to close the issue; otherwise the issue stays open. Without a terminal, a
+  stopped flow with no agents still running is moved on the first run, with no second chance to add a flag. So
+  before running `abandon` at all, Claude reads the flow's entry in `flow3 inbox --json`, asks the person whether
+  to close the issue too, and names the tickets in `waited_on_by` (closing lets them start although the work was
+  not finished; null means they could not be checked, so say that). Claude passes `--close-issue` on that first
+  run only after a yes, and keeps it on the later `--yes` run if one is needed.
 - `step list|sync|done|drop|reopen|confirm|prompt <issue> [<step id>] [--confirmed] [--reason TEXT] [--outcome finished|not_happening] [--keep ID ...] [--build build|steps_only|dont_build]`:
   human steps (ADR-0032). `list` and `sync` read the issue again and add new steps; they never complete or remove one.
   `done` reads the result from stdin, through a quoted heredoc, and never takes it on the command line. `drop`,

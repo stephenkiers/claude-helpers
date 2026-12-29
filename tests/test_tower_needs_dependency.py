@@ -65,7 +65,15 @@ h.test_result("waiting entries are not counted in rest or top",
               all(e["issue"] == 6 for e in out["top"]) and out["rest"] == {}, str(out["top"]))
 h.test_result("waiting_items and waiting_issues leave it out",
               [i["issue"] for _k, i, _r in needs.waiting_items(s)] == [6] and needs.waiting_issues(s) == {6: "problem"})
-h.test_result("a waiting dependency stop can be put away", waiting[5]["put_away"]["can"] is True)
+h.test_result("a waiting dependency stop can be put away, with the put-away fields",
+              waiting[5]["put_away"]["can"] is True
+              and {"can", "why", "command", "drops", "merged_command"} <= set(waiting[5]["put_away"]),
+              str(waiting[5]["put_away"]))
+q = dict(stop(9, "question", "a question"), cards=[{"id": "q1", "status": "open"}], waited_on_by=[12])
+qs = {"repo": "alpha", "flows": [{"name": q["flow"], "issue": 9, "held_by": []}], "questions": [q],
+      "merge_gates": [], "stops": []}
+qentry = needs.queue({"alpha": qs}, {}, {}, NOW, with_entries=True)["entries"][0]
+h.test_result("a question entry carries its dependants", qentry["waited_on_by"] == [12], str(qentry))
 h.test_result("group_of: a non-stop or another class stays needs",
               needs.group_of("stop", other, s) == ("needs", "")
               and needs.group_of("question", dict(dep), s)[0] == "needs")
