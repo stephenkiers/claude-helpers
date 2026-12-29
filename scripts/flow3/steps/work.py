@@ -885,8 +885,10 @@ def _answer_lines(ctx: Ctx) -> Tuple[List[str], List[str]]:
     for doc in record.read_decisions(ctx.flow):
         if not isinstance(doc, dict):
             continue
-        card = doc.get("card") if isinstance(doc.get("card"), dict) else {}
-        ans = doc.get("answer") if isinstance(doc.get("answer"), dict) else {}
+        raw_card = doc.get("card")
+        raw_ans = doc.get("answer")
+        card: Dict[str, Any] = raw_card if isinstance(raw_card, dict) else {}
+        ans: Dict[str, Any] = raw_ans if isinstance(raw_ans, dict) else {}
         question = " ".join(str(card.get("decision") or card.get("question") or doc.get("question_id") or "").split())
         text = " ".join(str(ans.get("text") or "").split())
         chosen = str(ans.get("option_id") or "")
