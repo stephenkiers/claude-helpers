@@ -137,9 +137,12 @@ def _prompt(ctx: Ctx, plan: Dict[str, Any], f: str) -> str:
 
 
 def _how_run(ctx: Ctx, files: List[str]) -> str:
-    """What the test author is told about running tests: the commands for these files, else the fast check."""
+    """
+    What the test author is told about running tests: the `check.tests` commands for these files. The fast
+    check is never named, because it need not run a ticket's own tests.
+    """
     commands = [c for c in dict.fromkeys(repoconfig.tests_command_for(ctx.cfg, f) for f in files) if c]
-    return "\n".join(commands) or ctx.cfg.check_fast
+    return "\n".join(commands) or "(the driver runs these tests with check.tests)"
 
 
 def _save(ctx: Ctx, state: Dict[str, Any]) -> None:
