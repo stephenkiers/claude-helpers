@@ -361,5 +361,47 @@ h.test_result("main red: ship stops as base-red and calls no fixer",
               reported and stop is not None and stop.cls == "base-red" and fixers == 0 and b.pushed() == "",
               "reported=%s fixers=%d stop=%s" % (reported, fixers, stop))
 
+# -- a fixer try killed mid-run: its edit is recorded and judged alone, main's test change is not judged or reverted
+b = Box("killed", same_commands=False)
+V1 = "def test_v():\n    pass\n"
+V2 = "def test_v():\n    assert True\n"
+b.base({"tests/test_v.py": V1})
+sh(["git", "fetch", "-q"], b.wt)
+sh(["git", "merge", "-q", "--no-edit", "origin/main"], b.wt)
+start = gitops.head_sha(b.wt)
+b.flow.set_data("ship_fix", {"try_before": start, "judged": False, "recorded": False})
+(b.wt / "app.txt").write_text("x half\n")
+commit(b.wt, {})
+edit_sha = gitops.head_sha(b.wt)
+b.base({"tests/test_v.py": V2})
+stop, fixers = b.ship()
+rec = fix_record(b)
+h.test_result("killed try: main's test change is merged, not judged and not reverted",
+              "edit_judge" not in b.roles and (b.wt / "tests/test_v.py").read_text() == V2,
+              "roles=%s roles-file=%s" % (b.roles, (b.wt / "tests/test_v.py").read_text()))
+h.test_result("killed try: the fixer's edit is recorded with its files, end commit and stop",
+              "app.txt" in rec.get("files", []) and "tests/test_v.py" not in rec.get("files", [])
+              and rec.get("after") == edit_sha and rec.get("stopped") is True,
+              "record=%s" % rec)
+h.test_result("killed try: still red, so no second fixer call and nothing pushed",
+              stopped_red(b, stop, "") and fixers == 0, "fixers=%d stop=%s" % (fixers, stop))
+
+# -- a fixer that weakens an allowed test and writes a protected path twice: the weakened test is judged on resume
+b = Box("protected-twice", same_commands=False)
+b.base({"need1.txt": "one\n"})
+weaken_and_protected = {"role": "fixer", "output": DONE,
+                        "write_files": {TICKET: "def test_t():\n    pass\n", ".claude/flow.yaml": "provider: x\n"}}
+stop, fixers = b.ship(script_calls=[weaken_and_protected, weaken_and_protected])
+rec = fix_record(b)
+h.test_result("protected write stop: the salvaged edit is recorded unjudged and stopped",
+              stop is not None and stop.cls == "protected" and rec.get("judged") is False
+              and rec.get("stopped") is True and rec.get("recorded") is True, "stop=%s record=%s" % (stop, rec))
+verdict = {"edits": [{"file": TICKET, "verdict": "weakens", "reason": "r", "no_longer_proven": "the words"}]}
+stop, fixers = b.ship(script_calls=[{"role": "edit_judge", "output": verdict}])
+h.test_result("protected write stop: the resume judges the weakened test first, reverts it, and pushes nothing",
+              stop is not None and stop.cls == "protected" and fixers == 0 and b.pushed() == ""
+              and b.roles[:1] == ["edit_judge"] and (b.wt / TICKET).read_text() == TICKET_PY,
+              "roles=%s stop=%s" % (b.roles, stop))
+
 heal._sleep, runner._sleep = _REAL_SLEEPS
 h.summarize_and_exit()

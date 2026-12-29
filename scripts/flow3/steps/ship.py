@@ -390,15 +390,21 @@ def _undo_try(ctx: Ctx, start: str) -> None:
 
 def _judge_pending(ctx: Ctx) -> None:
     """
-    Judge the test edits of a ship fixer try that did not reach its judge (a judge with no usable result, or a stop
-    after the fixer's commit). Runs before any test run or push, so an edit to a test is judged first (#928).
+    Judge the test edits of a ship fixer try that did not reach its judge (a judge with no usable result, a stop
+    after the fixer's commit, or a run killed mid-try). `run` calls this before the base merge, so main's commits are
+    never in the judged range, and before any test run or push, so an edit to a test is judged first (#928). A try
+    that was not recorded (the run died mid-try) is recorded first at the current HEAD: its `after`, `files` and
+    `stopped` are pinned, so the gate shows its files, a second fix is refused when it stopped, and a judge that
+    fails and is resumed later still judges the same end commit.
     """
     rec = ctx.flow.data("ship_fix")
     start = str(rec.get("try_before") or "")
     if rec.get("judged") is not False or not start:
         return
-    # A try that was recorded ends at its `after`; one that was not (the run died mid-try) is judged up to HEAD.
-    after = str(rec.get("after") or "") if rec.get("recorded") else ""
+    if not rec.get("recorded"):
+        _record_fix_try(ctx, start, stopped=gitops.head_sha(ctx.worktree) != start, judged=False)
+        rec = ctx.flow.data("ship_fix")
+    after = str(rec.get("after") or "")
     post = after if (after and _is_ancestor(ctx, start, after)) else ""
     try:
         work.judge_fixer_test_edits(ctx, start, "tests", 1, post=post, include_new=True)
@@ -414,7 +420,9 @@ def _ship_fixer(ctx: Ctx, changed: List[str], used: Dict[str, bool]) -> Any:
     The ship fixer: the check fixer over the ticket's changed files, with one try recorded either way. The check
     fixer does not judge its edits (judge=False): ship judges them over this try's commits, with the test files the
     ticket added included. A try that spent the one fix is recorded as stopped; one that failed before the model
-    changed anything is not, so a resume may call the fixer again.
+    changed anything is not, so a resume may call the fixer again. A `protected` stop counts as judged only when it
+    came from the edit judge. One raised by the fixer's write call (heal.write_call salvages the in-bounds edits
+    first) is recorded unjudged, at the salvaged commit, so the next run judges those edits before any test or push.
     """
     inner = work.check_fixer(ctx, changed, judge=False, limits=work.fixer_limits(ctx))
 
@@ -422,10 +430,11 @@ def _ship_fixer(ctx: Ctx, changed: List[str], used: Dict[str, bool]) -> Any:
         used["fixer"] = True
         start = gitops.head_sha(ctx.worktree)
         _mark(ctx, try_before=start, judged=False, recorded=False)  # recorded=False: 'after' is not this try's yet
-        state = {"spent": False, "judged": False}
+        state = {"spent": False, "judged": False, "judging": False}
         try:
             inner(run, rnd)
             state["spent"] = True
+            state["judging"] = True
             work.judge_fixer_test_edits(ctx, start, run.mode, rnd, include_new=True)
             state["judged"] = True
         except heal.Blocked:
@@ -435,7 +444,8 @@ def _ship_fixer(ctx: Ctx, changed: List[str], used: Dict[str, bool]) -> Any:
             raise
         except FlowStop as stop:
             if stop.cls == "protected":
-                state["spent"] = state["judged"] = True
+                state["spent"] = True
+                state["judged"] = state["judging"]
             elif gitops.head_sha(ctx.worktree) != start:
                 state["spent"] = True
             raise
@@ -478,7 +488,6 @@ def _prove_and_check(ctx: Ctx, same: bool) -> Dict[str, Any]:
     """
     wt = ctx.worktree
     changed = work.changed_since_base(ctx)
-    _judge_pending(ctx)  # an earlier try's test edits are judged before any test run or push
     used = {"fixer": False}
     for number in range(1, MAX_PASSES + 1):
         head_now = gitops.head_sha(wt)
@@ -607,6 +616,8 @@ def run(ctx: Ctx) -> StageResult:
     ctx.flow.set_data("gate_checks", {})
     # commit first: a base merge is never started over uncommitted files
     committed = heal.commit(ctx, "Issue #%d: %s" % (ctx.issue, ctx.flow.get("title")))
+    # Before the base merge: an unjudged fixer try is judged up to its own end, never over main's commits.
+    _judge_pending(ctx)
     merging_from = gitops.head_sha(wt)
     synced = _merge_base_in(ctx, base)
     if synced is None:
