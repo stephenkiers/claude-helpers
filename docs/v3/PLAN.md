@@ -767,6 +767,14 @@ The driver commits, pushes, and opens the PR through the provider, following the
 and body from the plan and the diff. If the branch is behind base, base is merged in and the check
 re-run first.
 
+**Green on one tree before the push (#1166).** Ship pushes only when the fast check and the ticket's own tests
+(section 7.3) are both green on HEAD's tree. A recorded green for that tree is reused. Red ticket tests get one fixer
+round, then a `check` stop with nothing pushed; a ticket with test files and no `check.tests` stops as `config`.
+
+After the push, ship runs `check.collect` for each ticket test file, when it is set, and writes `data.gate_checks`: the
+tree, the results that hold for it, and the files the full suite does not run. This is evidence for the gate; an
+uncollected file never stops the ship.
+
 ### 7.8 Merge
 
 The merge gate is one screen for the human: what changed, check result, findings fixed and open,
@@ -774,12 +782,19 @@ what was deferred and why, the must-do list (one line per item: fixed, open, or 
 its reason), every decision that was `assumed` or answered by a principle (overrule
 any of them here), cost and time. Options: merge, send back with notes (returns to fix), finish (one more fix round on Sonnet over every open fix item, not reviewed, or finish by hand), stop. Reviews are capped but fixing never is: a review after a send-back that finds things to fix still gets its fix round (#1176).
 
+The check result is per tree (#1166, `gate_checks.check_lines`): only a result for the tree a merge would approve is
+stated as passed or FAILED, and a pass on another tree is only extra information. Until the full suite has passed on
+that tree the section opens with a `NOT TESTED:` line. Tower's merge card uses the same lines. The findings section
+names what a send-back takes, what it leaves unless the notes ask for it, and the exact command.
+
 After approval, `mergegate.py`:
 
 1. Takes the repo's shared merge line, the same one the merge queue and /merge-and-cleanup use, keyed by the git common dir; waits in arrival order, at most 30 min, then merge-contended.
 2. Fetches. If base moved, merges base into the branch (conflicts: section 5, `base-stale`).
 3. Runs the repo's **full** check on that exact tree, plus any `pre_merge` commands the repo declares.
    A tree that already passed the full check is not checked twice (keyed by the git tree id).
+   After a pass, `suite_scan` reads the output and warns about each ticket test file it never mentions. When the
+   output cannot show that, the record says it could not be checked. Neither stops the merge (#1166).
    If the full check fails, the stage hands off to the `merge_repair` step (#1509) and does not merge:
    - `merge` + `{'repair': True}` → `merge_repair`;
    - `merge_repair` + `{'again': True}` → `merge_repair` (another round or pass);
@@ -871,8 +886,7 @@ models: {}                   # overrides for the table in section 7
   Under `doctor --checks`, it runs the command once with `{files}`
   blank (a missing program shows as exit 127); without `--checks` it prints a skip note, not a warning.
 - `check.collect` is optional and takes `{files}`, which is filled with one absolute, shell-quoted path per
-  run (one run per file). Exit 0 means the file is collected; the driver does not call it until the
-  follow-up slice of #648.
+  run (one run per file). Exit 0 means the file is collected. Ship runs it after the push (section 7.7).
 - `check.tests` is one command, or a mapping from a file pattern to a command for a repo with tests
   in more than one language. The first pattern that matches a spec test file gives its command.
   `{files}` becomes the file paths and `{names}` the files' names without the extension, for a

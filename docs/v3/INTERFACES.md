@@ -895,7 +895,17 @@ Stage data (state.json `data.<stage>`), the cross-stage contract:
 | `data.fix` | fix | `{"rounds": [{"review_round": n, "fixed": [finding ids], "open": [finding ids], "head": sha, "reasons": {id: why reverted}, "spec_auto_edited": [paths], "spec_approved_edited": [{"file","question","approved","kept": bool,"why"}] (spec test edits the human approved; `why` says what a put-back edit stopped proving), "evidence": {id: the fix check's evidence}, "not_landed": [finding ids], "regressions": [finding]}]}`. `not_landed` lists the fixes the fix check ruled not addressed; the next review round raises each again as a finding of its own (`source: "not_landed"`, `repeat_of`: the original id). `regressions` is on every round entry: the defects the fix check found the fix introduced, each a finding with id `g<round>-<k>` and lens "Fix check". It is filled only when no review round will read that fix (the last round, and not a send-back), and is empty otherwise. No review reads them, so `gate_open.open_regressions` lists them open unless a later fix round fixed them (#1117) |
 | `data.sendback` | cli (merge gate) | `{"notes": str, "handled": bool}`; fix turns unhandled notes into one fix unit |
 | `data.ship` | ship | `{"pr": number, "url": str, "title": str, "head": sha}`; top-level `pr` too |
-| `data.merge` | mergegate | `{"attempts": n, "merged": bool, "merged_sha": str, "warnings": [str]}` |
+| `data.gate_checks` | ship | `{"tree": str, "head": sha, "checks": {"fast": {"ok","tree","reused","command"}, "tests"?: {same keys}, "collect"?: {"ok": true, false or null, "tree","reused","command","unknown": [paths],"summary"}}, "uncollected": [paths]}`, written last, after the push. `tests` is absent for a ticket with no test files; `collect` is absent when `check.collect` is not set or there are no test files. `collect.ok` is null when a file could not be checked. A flow shipped before #1166 has none of this, and the gate then reads check events only |
+| `data.merge` | mergegate | `{"attempts": n, "merged": bool, "merged_sha": str, "warnings": [str], "suite_scan"?: {"checked": bool, "files": [paths], "missing": [paths], "why": str, "line": str}}`; `suite_scan` is absent on a merge resumed after the PR was already merged |
+
+The merge gate's checks (#1166):
+
+- `gate_checks.check_lines(events, *, shown_tree, evidence=None, has_spec_files, has_tests_command, full_command)`
+  returns the `Check` lines for one tree. It is pure. `mergegate.check_section(flow, ...)` gathers its inputs, and both
+  the gate screen and Tower's merge card call that. The first line starts with `gate_checks.BANNER` (`NOT TESTED:`)
+  until the full suite has passed on the shown tree. A result for another tree never prints `FAILED`.
+- `suite_scan.scan_run(files, run, events) -> Scan` reads the recorded output of a green full run. `checked` is false,
+  with `why`, when the output is missing, truncated, over `READ_CAP` or lists no test files. It never stops a merge.
 
 Review routing, low stakes and the open list (#981, #1117, #1118):
 

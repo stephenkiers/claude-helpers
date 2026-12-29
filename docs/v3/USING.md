@@ -149,8 +149,8 @@ check:
 ```
 
 Do not use `pytest --collect-only {files}` as the check: a runner given a path explicitly usually collects it anyway,
-so the check would pass for files the suite never runs. Nothing calls `check.collect` yet; the driver does not run it
-until #648.
+so the check would pass for files the suite never runs. Ship runs the command once per ticket test file, after the
+push. A file the suite does not run, or an answer it could not get, is shown at the merge gate and never stops the ship.
 
 The judge may name which spec test files its verdict is about; only files that are spec test files count, and a
 verdict naming none of them is about all of them. A judge round is spent once its action has committed, and at
@@ -317,8 +317,8 @@ and a second failure is reused by any later round on the same tree.
 sizes both to the change:
 
 - Make `check.fast` a lint and type check with no tests in it, and set `check.tests`. The ticket's
-  own tests run alone after implement and again after every round of review fixes, by exit code, and the
-  whole suite runs once, in the full check before the merge gate. A fast check that also runs tests pays for
+  own tests run alone after implement, again after every round of review fixes, and at ship when the tree has no
+  recorded pass, by exit code. The whole suite runs in the full check, when you choose merge. A fast check that also runs tests pays for
   the same tests several times. A red in the spec tests after a fix gets one fixer round, then stops the flow.
 - A ticket whose first review reads 300 changed lines or fewer gets the light path (#945): a smaller
   review (the lenses that always run, plus the three lenses the scouts found most for, then Contrarian Carl
@@ -908,6 +908,10 @@ merged elsewhere, started again or no longer on disk is dropped from the list. S
 
 ## The merge gate
 
+Before the gate, ship pushes only when the fast check and the ticket's own tests are green on the same git tree. A
+recorded pass for that tree is reused. When the ticket's own tests stay red after one fixer round, the flow stops with
+class `check` and nothing is pushed.
+
 Nothing merges without you. At the gate:
 
 ```
@@ -936,11 +940,16 @@ over by hand (the flow stops and prints the worktree and `resume <issue> --commi
 section, and Tower's merge card, show one line per item: `OPEN`, `FIXED`, or what you decided with your reason. Tower
 warns while one is open.
 
-The screen's `Check` section lists, for the ticket's own spec tests, the fast check and the full check, the
-newest recorded result (`passed` or `FAILED`, marked when a recorded result was reused) and its tree. A result
-for an earlier tree than the one shown is marked as such. When the full check has no result for the shown tree,
-the section says so: it runs when you choose merge, and a red stops the merge. It also says when the ticket has
-no spec tests, or when they were not run on their own because `check.tests` is not set.
+The screen's `Findings` section says which open findings a send-back takes besides what your notes say, which it does
+not take unless your notes ask for them, and the exact `--send-back` command. A send-back always needs notes.
+
+The screen's `Check` section, and Tower's merge card, are about one git tree: that of the commit a merge would
+approve. For the ticket's own tests, the fast check and the full suite, each line says `passed` or `FAILED` on that
+tree (marked when a recorded result was reused), or `not run on this tree`. A pass on another tree never counts; it is
+only mentioned as an earlier result. Until the full suite has passed on the shown tree, the section opens with a
+`NOT TESTED:` line, which is normal at the gate: the full suite runs when you choose merge, and a failure means no
+merge and leads to a repair. The section also says when the ticket has no tests of its own, when `check.tests` is not
+set, and what `check.collect` found.
 
 Under `Check`, the `Tests added (inform only)` section counts what the ticket adds to the tests against its
 base (`scripts/testctl`, also `just test-guard`): new test units split small and large, changed units, and nine
@@ -965,6 +974,11 @@ was chosen on. `--send-back` and `--stop` are never held.
 `merge --merge --expect-head SHA` merges only if the branch is still at that commit (Tower passes the head you
 approved). Without `--expect-head`, the commit is the one the merge gate showed. If the branch moved, nothing is
 merged: the flow ships the new head and returns to the merge gate.
+
+The full suite runs once per merge attempt, under the merge lock, right before the merge; an attempt starts over when
+the base moves. After it passes, flow3 reads its output and warns about each of the ticket's test files the output
+never mentions, since those may not have run. Output that does not list test files, or is missing, cut off or too
+large, is recorded as `Could not be checked`, not as a pass. Neither stops the merge.
 
 Commits you add to the branch by hand after the gate are never merged unseen. On a resume before the merge they
 are shipped and the gate is shown again. If the PR was already merged with commits the gate never judged, the
