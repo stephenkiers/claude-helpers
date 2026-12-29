@@ -68,7 +68,8 @@ for args in [("stop", "merge", "merge-contended"), ("stop", "merge", "merge"), (
              ("stop", "merge_gate", "conflict"), ("stop", "merge", "driver-died")]:
     h.test_result(f"8: is_broken_merge{args} is True", score.is_broken_merge(*args) is True)
 for args in [("stop", "merge_gate", "human"), ("stop", "merge_gate", "driver-died"), ("stop", "merge", "limit"),
-             ("stop", "merge", "answered"), ("stop", "implement", "merge"), ("merge_gate", "merge", "merge")]:
+             ("stop", "merge", "answered"), ("stop", "merge", "base-red"),
+             ("stop", "implement", "merge"), ("merge_gate", "merge", "merge")]:
     h.test_result(f"8: is_broken_merge{args} is False", score.is_broken_merge(*args) is False)
 br = q(arrived=NOW, kind="stop", broken=True)
 h.test_result("8: a broken merge gives 100 and adds 100 to the score",
