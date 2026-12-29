@@ -6,6 +6,7 @@ import type {
   FlowDetail as Detail,
   FlowCall,
   FlowCheck,
+  SuiteScan,
   TicketLink,
 } from "../types";
 import { AppLink } from "./AppLink";
@@ -110,22 +111,50 @@ export function LinkList({
   );
 }
 
+function SuiteScanLine({ scan }: { scan: SuiteScan }) {
+  // Seen and assumed both read as passed (green); missing is the one to look at (amber).
+  const tone = scan.state === "missing" ? "text-amber-800" : "text-green-700";
+  return (
+    <div className="text-sm">
+      <p
+        data-testid="suite-scan"
+        title={scan.tooltip}
+        tabIndex={0}
+        className={tone}
+      >
+        {scan.line}
+      </p>
+      {scan.hint ? (
+        <p className="text-xs text-slate-500">{scan.hint}</p>
+      ) : null}
+    </div>
+  );
+}
+
 function Checks({
   repo,
   flow,
   checks,
   waits,
+  scan,
 }: {
   repo: string;
   flow: string;
   checks: FlowCheck[];
   waits: Detail["waits"];
+  scan?: SuiteScan;
 }) {
   const [shown, setShown] = useState<string | null>(null);
   if (checks.length === 0 && waits.length === 0)
-    return <p className="text-slate-500">No checks yet.</p>;
+    return (
+      <>
+        {scan ? <SuiteScanLine scan={scan} /> : null}
+        <p className="text-slate-500">No checks yet.</p>
+      </>
+    );
   return (
     <>
+      {scan ? <SuiteScanLine scan={scan} /> : null}
       {waits.length > 0 ? (
         <p data-testid="check-waits" className="text-xs text-slate-500">
           Waited in the check queue {waits.length} time
@@ -454,6 +483,7 @@ export function FlowOverviewSections({
           flow={flow}
           checks={checks}
           waits={waits}
+          scan={d.suite_scan}
         />
       </Section>
 

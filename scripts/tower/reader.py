@@ -456,6 +456,23 @@ def _split_complete(split: Optional[Dict[str, Any]]) -> Optional[bool]:
     return bool(split.get("done"))
 
 
+def _suite_scan(fd: FlowDir) -> Optional[Dict[str, Any]]:
+    """The merge step's suite scan (state, missing, line, tooltip, hint), or None when absent or malformed."""
+    try:
+        scan = fd.data("merge").get("suite_scan")
+    except Exception:
+        return None
+    if not isinstance(scan, dict):
+        return None
+    state, missing = scan.get("state"), scan.get("missing")
+    line, tooltip, hint = scan.get("line"), scan.get("tooltip"), scan.get("hint")
+    if not isinstance(state, str) or not isinstance(missing, list) or not all(isinstance(m, str) for m in missing):
+        return None
+    if not all(isinstance(v, str) for v in (line, tooltip, hint)):
+        return None
+    return {"state": state, "missing": list(missing), "line": line, "tooltip": tooltip, "hint": hint}
+
+
 def flow_detail(repo: str, flow: str) -> Dict[str, Any]:
     """Everything the flow-detail view shows for one flow, read-only. Raises FlowDetailError.
 
@@ -494,7 +511,10 @@ def flow_detail(repo: str, flow: str) -> Dict[str, Any]:
     split = _split_plan(fd)
     out["split_children"] = _split_children(split)
     out["split_complete"] = _split_complete(split)
-    stop = record.read_stop(fd) if row["status"] == "stopped" else None
+    scan = _suite_scan(fd)
+    if scan is not None:
+        out["suite_scan"] = scan
+    stop =record.read_stop(fd) if row["status"] == "stopped" else None
     if isinstance(stop, dict):
         raw, stop = stop, dict(stop)
         stop["blocked"] = inbox.blocked_view(stop.get("blocked"), stop.get("released"))

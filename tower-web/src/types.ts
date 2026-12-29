@@ -1226,8 +1226,19 @@ export interface StopCopy {
   failing?: { names: string[]; more: number; at_least: boolean };
 }
 
+/** The merge step's scan of the full suite for this ticket's test files (scripts/tower/reader.py `_suite_scan`). */
+export interface SuiteScan {
+  state: string;
+  missing: string[];
+  line: string;
+  tooltip: string;
+  hint: string;
+}
+
 export interface FlowDetail {
   name: string;
+  /** Absent when the merge step has not scanned the suite. */
+  suite_scan?: SuiteScan;
   repo: string;
   issue: number;
   title: string;
