@@ -509,8 +509,14 @@ def _settle_rebase(cwd: Path, rc: int, out: str, err: str) -> Tuple[bool, List[s
             raise GitError("git rebase failed: %s" % err.strip())
         files = _unmerged(cwd)
         if files:
-            return False, files
-        replayed = "using previous resolution" in out or "using previous resolution" in err
+            # Ask rerere once more before calling this a conflict: it does nothing when disabled, and stages a
+            # recorded resolution only with rerere.autoupdate.
+            _rc, again_out, again_err = _git_rc(["rerere"], cwd, env={"LC_ALL": "C"})
+            files = _unmerged(cwd)
+            if files:
+                return False, files
+            out, err = out + again_out, err + again_err
+        replayed ="using previous resolution" in out or "using previous resolution" in err
         if not replayed or _staged_markers(cwd):
             detail = " (a conflict marker is staged)" if _staged_markers(cwd) else ""
             raise GitError("git rebase stopped without a conflict to resolve%s: %s" % (detail, err.strip()))
