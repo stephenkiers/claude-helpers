@@ -14,6 +14,8 @@ them by their step instead.
 
 {{human_results}}
 
+{{earlier_answers}}
+
 ## What to fix
 
 {{items}}
