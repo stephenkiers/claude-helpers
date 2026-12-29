@@ -54,6 +54,9 @@ Public API:
     run_forever(poll_secs=5, max_ticks=None)
   liveness(repo) -> {"alive", "last_tick", "last_error"}, plus "dry_run": True for a running dry run
   saved_issue_states(repo) -> {issue: "open" | "closed"}
+  control_problem(repo) -> None, or one line saying why new tickets are held (control.json is unreadable)
+
+A bad control.json is never overwritten and holds launches until it is repaired.
 """
 from __future__ import annotations
 
@@ -75,7 +78,7 @@ from scripts.workflow import check_queue
 
 from . import commands, heals, precedents, reader, tickets, timeline, timings
 from .paths import repo_dir
-from .store import LockBusy, atomic_write_json, locked, read_json
+from .store import LockBusy, UnreadableJson, atomic_write_json, locked, read_json, read_json_strict
 from .util import exc_line, one_line, parse_iso
 
 DEFAULT_MAX_RUNNING = 2
@@ -196,6 +199,15 @@ def liveness(repo: str) -> dict[str, Any]:
     if alive and data.get("dry_run") is True:
         out["dry_run"] = True
     return out
+
+
+def control_problem(repo: str) -> Optional[str]:
+    """None when the repo's control.json is missing or a valid object; else one line saying why new tickets are held."""
+    try:
+        read_json_strict(repo_dir(repo) / "control.json", {}, dict)
+    except UnreadableJson as exc:
+        return one_line("Cannot start new tickets: Tower cannot tell whether this repo is paused. %s" % exc)
+    return None
 
 
 def _issue_states_path(repo: str) -> Path:
@@ -406,11 +418,7 @@ class Orchestrator:
 
     # ---- control.json -------------------------------------------------------------------------------
     def _control(self) -> dict[str, Any]:
-        try:
-            data = read_json(self.dir / "control.json", {})
-        except OSError:
-            data = {}
-        return data if isinstance(data, dict) else {}
+        return read_json_strict(self.dir / "control.json", {}, dict)  # UnreadableJson propagates: never overwritten
 
     def _write_control(self, paused: bool) -> None:
         current = self._control()
@@ -1036,7 +1044,10 @@ class Orchestrator:
         self._flows = flows
         timeline.observe(self.repo, [f for f in flows if f.get("status") != "unreadable"], now)
 
-        self._write_control(bool(self._control().get("paused", False)))
+        try:
+            self._write_control(bool(self._control().get("paused", False)))
+        except UnreadableJson as exc:
+            log.warning("tower: %s: control.json not rewritten: %s", self.repo, _one_line(exc))
         consumed = self._consume()
 
         # Commands may have changed nothing on disk in flow3, but re-read so done/launch see fresh state.
@@ -1076,7 +1087,10 @@ class Orchestrator:
         # removed a ticket, or added a requirement the lookup was not asked about (unknown, so unmet).
         rows = tickets.load(self.repo)
         done += self._update_epics(rows, flows, states)  # not a launch, so a pause does not hold it
-        paused = bool(self._control().get("paused", False))
+        try:
+            paused = bool(self._control().get("paused", False))
+        except UnreadableJson:
+            paused = True  # an unknown pause fails closed, as an unreadable shutdown record does
         # Exclude epics from unseen: they're never launched like normal tickets, only moved to ready/done by _update_epics
         unseen = sum(1 for tk in rows if tk.get("state") == "launched" and tickets.source_of(tk) == "tower"
                      and tk["issue"] not in by_issue and tk.get("kind") != "epic")
@@ -1209,4 +1223,5 @@ def _jsonable(res: Any) -> Any:
     return {k: res[k] for k in keep if k in res}
 
 
-__all__ = ["Orchestrator", "DEFAULT_MAX_RUNNING", "LAUNCH_GRACE_SECS", "liveness", "saved_issue_states"]
+__all__ = ["Orchestrator", "DEFAULT_MAX_RUNNING", "LAUNCH_GRACE_SECS", "control_problem", "liveness",
+           "saved_issue_states"]
