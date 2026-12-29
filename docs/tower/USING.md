@@ -622,12 +622,20 @@ Disk sizes are measured only when Disk is opened. Running and Timings use the sn
 - **Finished.** An entry whose issue is closed (from the saved issue states above), or a stop of class
   `merge` whose reason says the pull request is already merged, is finished work: it is not a row in Needs
   you and is not counted, but is listed in a collapsed **Finished** group under the list with the reason. An
-  issue whose state is unknown stays in the list. A finished stop has a **Put away** button that asks for
-  confirmation and then runs `flow3 abandon` through the orchestrator. Nothing is put away by itself. It asks first what
-  happens to any issue waiting for your yes, and says which queued tickets wait on this one. A
-  finished question, merge gate or dead driver cannot be abandoned; the group says why and shows a
-  `merged-elsewhere` command to copy. `GET /api/snapshot` carries these entries in `needs.finished` and their
-  count in `counts.needs_finished`.
+  issue whose state is unknown stays in the list. **Put away** is on every card, not only finished ones. It runs
+  `flow3 abandon` through the orchestrator, and nothing is put away by itself. It opens a confirmation first: the
+  confirmation lists what is dropped (open questions, open steps, agents that will be stopped), and it asks first what
+  happens to any issue waiting for your yes. It says which queued tickets wait on this one. The confirmation has a
+  button that also drops steps, for when the open steps are no longer needed. After a put away, the ticket leaves the
+  queue and is not relaunched; its pull request, worktree and branch stay. The issue stays open unless you tick **Also
+  close issue**, which is unticked each time and names the queued tickets that closing would let start; if the close
+  fails, the flow is still put away and the card shows the error. The button is off while a merge command or an
+  unverified agent is still running. A new run for the issue reuses that
+  worktree and branch, so it starts on the abandoned work; for a fresh start, remove them first with the
+  `git worktree remove` and `git branch -D` commands that `abandon` prints.
+  A flow with a live driver is refused and nothing is moved. The group still shows a `merged-elsewhere` command to copy
+  where it applies. `GET /api/snapshot` carries these entries in `needs.finished` and their count in
+  `counts.needs_finished`.
 - **Waiting on another ticket.** A stop of class `dependency` waits on another ticket, not on you (#1397): it
   is not a row in Needs you and is not counted, but is listed in a collapsed **Waiting on another ticket** group
   under the list, naming the ticket that would unblock it ("Waits on #N, which is not merged yet"). It has the

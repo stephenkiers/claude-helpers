@@ -967,8 +967,19 @@ def set_state(repo: str, issue: int, state: str, **extra: Any) -> Ticket:
 
 
 def mark_launched(repo: str, issue: int, now: datetime.datetime) -> Ticket:
-    """Record a real (not dry-run) launch: state launched, with ``launched_at``."""
-    return set_state(repo, issue, "launched", launched_at=_iso(now), next_attempt_at=None)
+    """Record a real (not dry-run) launch: state launched, with ``launched_at``.
+
+    A ``removed`` row is left as it is and returned unchanged, because a late launch result must not
+    bring back a ticket that was put away. KeyError for an unknown issue.
+    """
+    with _locked(repo, _mutator_retries()):
+        rows = _load_strict(repo)
+        row = _find(rows, issue)
+        if row.get("state") == "removed":
+            return row
+        row.update(state="launched", launched_at=_iso(now), next_attempt_at=None)
+        _save(repo, rows)
+    return row
 
 
 def launch_failed(repo: str, issue: int, error: str, now: datetime.datetime) -> Ticket:
@@ -977,11 +988,15 @@ def launch_failed(repo: str, issue: int, error: str, now: datetime.datetime) -> 
     The ticket stays queued with ``next_attempt_at`` pushed out by an exponential backoff
     (30 s, 60 s, 120 s ... capped at 600 s) until ``MAX_LAUNCH_ATTEMPTS`` attempts have failed; then
     it becomes ``launch_failed`` and is not tried again until ``requeue``. ``attempts`` and
-    ``last_error`` are kept either way. KeyError for an unknown issue.
+    ``last_error`` are kept either way. A ``removed`` row is left as it is and returned unchanged,
+    because a late launch result must not bring back a ticket that was put away. KeyError for an
+    unknown issue.
     """
     with _locked(repo, _mutator_retries()):
         rows = _load_strict(repo)
         row = _find(rows, issue)
+        if row.get("state") == "removed":
+            return row
         attempts = int(row.get("attempts") or 0) + 1
         delay = min(BACKOFF_BASE_SECS * 2 ** (attempts - 1), BACKOFF_MAX_SECS)
         row.update(
