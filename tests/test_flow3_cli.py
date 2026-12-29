@@ -237,7 +237,8 @@ before = flow_files(fl)
 rc, out, err = call(["merge", "1", "--repo", REPO, "--merge"])
 h.test_result("--merge while the newest sweep is red is refused with the hold and how to lift it",
               rc == 1 and "The default branch is red: the full check failed on cccccccccccc (1 merges since the last "
-              "green sweep). Merges are held." in err and "main-check --force" in err
+              "green sweep). Main is frozen: no merges until it is green." in err and "Merges are held." in err
+              and "main-check --force" in err
               and "--merge --while-red" in err, err)
 h.test_result("a held --merge records nothing: no merge_decision event, flow files and status unchanged",
               flow_files(fl) == before and status_of(REPO, 1) == "merge_gate"

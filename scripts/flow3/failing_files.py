@@ -200,8 +200,9 @@ def compare(ctx: Ctx, files: List[str], base_sha: str) -> Comparison:
     cfg = ctx.cfg
     if not files:
         return _unknown("no failing test file was given to compare")
-    templates = set(repoconfig.tests_command_for(cfg, f) for f in files)
-    if not templates or None in templates:
+    found = [repoconfig.tests_command_for(cfg, f) for f in files]
+    templates = set(t for t in found if t is not None)
+    if None in found:
         return _unknown("the repo has no check.tests setting for these files")
     if len(templates) > 1:
         return _unknown("the failing files need different check.tests commands")

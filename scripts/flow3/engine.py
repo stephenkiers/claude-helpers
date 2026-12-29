@@ -238,7 +238,9 @@ def resume_refusal(flow: FlowDir, event: Event, build_ctx: Callable[[FlowDir], A
             _dirty_files_strict(flow)
         except GitError as exc:
             return ("resume refused: git could not say what is uncommitted: %s" % _bounded(str(exc))), None
-    if stopped and not event.release and not event.commit:
+    # Read once, and only for a stopped flow: the repair step commits these edits itself (see _repair_keeps_edits).
+    keeps_edits = stopped and _repair_keeps_edits(flow, build_ctx)
+    if stopped and not event.release and not event.commit and not keeps_edits:
         # Before the unchanged-tree refusal: a dirty stop's real question is whether to commit those files.
         refusal = _dirty_refusal(flow, event)
         if refusal is not None:
@@ -247,9 +249,26 @@ def resume_refusal(flow: FlowDir, event: Event, build_ctx: Callable[[FlowDir], A
     if not_fit is not None:
         return not_fit, None
     refusal, notice = _stop_refusal(flow, event, build_ctx)
-    if refusal is None and stopped:
+    if refusal is None and stopped and not keeps_edits:
         refusal = _dirty_refusal(flow, event)
     return refusal, notice
+
+
+def _repair_keeps_edits(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) -> bool:
+    """True when the flow is in the repair step, its PR is already merged and the worktree is dirty: the step then
+    commits the edits itself and keeps the branch, so they are no reason to refuse or stop. Read-only. False, so the
+    normal dirty rules apply, for anything unsafe or unknown: an unfinished git operation or a wrong branch, an agent
+    still running, protected files a dead driver may have left, or a git or PR state that cannot be read."""
+    if flow.flow_state().stage != "merge_repair" or not _dirty_files(flow):
+        return False
+    if _in_progress_refusal(flow, strict=True) is not None or agents.live(flow.path / "agents"):
+        return False
+    if protected_commit_refusal(flow, orphans=False) is not None:
+        return False
+    try:
+        return _pr_merged(flow, build_ctx)
+    except FlowStop:
+        return False
 
 
 def _not_fit_refusal(flow: FlowDir) -> Optional[str]:
@@ -319,7 +338,8 @@ def _merged_dirty_refusal(flow: FlowDir, build_ctx: Callable[[FlowDir], Any]) ->
     except FlowStop as stop:
         return ("resume refused: %s. --commit needs the PR state; resume again once it can be read."
                 % stop.reason)
-    if not merged:
+    if not merged or flow.flow_state().stage == "merge_repair":
+        # The repair step keeps the branch and worktree of a merged PR with new commits, so nothing is lost there.
         return None
     pr = flow.get("pr") or (flow.data("ship") or {}).get("pr") or "?"
     return ("resume refused: PR #%s is already merged, so a commit of the uncommitted changes in %s would never be "
@@ -1074,7 +1094,7 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
             # say what is dirty (_dirty_files gives []); that is intentional, because heal.require_clean still
             # raises before any revert or reset.
             dirty = _dirty_files(flow)
-            if dirty:
+            if dirty and not (action.stage == "merge_repair" and _repair_keeps_edits(flow, build_ctx)):
                 # The stop ends a release: the attempt that held it does not run, and nothing it granted carries
                 # into this stop. card_release is cleared here too, or _stop_with_state would record it as released.
                 blocked_here: Optional[Mapping[str, Any]] = None

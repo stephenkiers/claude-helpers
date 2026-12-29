@@ -405,7 +405,7 @@ def is_running(repo_root: Path) -> bool:
 
 
 def red_lines(repo: Optional[str] = None) -> List[str]:
-    """Inbox lines for every repo (or only `repo`, by name) whose newest sweep is red."""
+    """One inbox entry (two lines of text) per repo, or only `repo` by name, whose newest sweep is red."""
     home = repo_identity.config_home()
     lines: List[str] = []
     try:
@@ -418,8 +418,7 @@ def red_lines(repo: Optional[str] = None) -> List[str]:
             continue
         line = inbox_line(state)
         if line:
-            lines.append(line)
-            lines.append(fix_line(state["red"]))
+            lines.append("%s\n    %s" % (line, fix_line(state["red"])))  # one entry per repo: the inbox counts them
     return lines
 
 

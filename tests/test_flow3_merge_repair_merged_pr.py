@@ -41,9 +41,10 @@ MAIN_RED = "tests/test_main.py::test_inherited\n"
 
 # The scripted check: red.txt lists the tests failing on main; the branch's x.txt adds one until it says "fixed".
 CHECK_PY = '''
-import sys
+import os, sys
 from pathlib import Path
 mode, files = sys.argv[1], sys.argv[2:]
+files = [os.path.relpath(os.path.realpath(f), os.path.realpath(".")) for f in files]
 red = Path("red.txt").read_text().split()
 x = Path("x.txt")
 if x.exists() and x.read_text() != "fixed\\n":
@@ -199,6 +200,37 @@ def _closed_then_merged() -> None:
     b.merge_by_hand()
     (b.wt / "notes.txt").write_text("unsaved\n")
     b.event(Event("resume"))
+    b.done()
+    b.kept()
+    assert gitops.git(["show", "refs/heads/%s:notes.txt" % BRANCH], b.clone) == "unsaved"
+
+
+@case("T23 --commit keeps the edits too; an open PR, a git operation or protected edits still refuse a resume")
+def _dirty_resume_limits() -> None:
+    def refused(box: Box) -> None:
+        head = gitops.head_sha(box.wt)
+        try:
+            box.event(Event("resume"))
+        except engine.ResumeRefused:
+            pass
+        else:
+            raise AssertionError("the resume was not refused")
+        assert gitops.head_sha(box.wt) == head, "something was committed"
+        assert box.flow.flow_state().stage == "merge_repair"
+
+    b = Box("d1", "base-red")
+    (b.wt / "notes.txt").write_text("unsaved\n")
+    refused(b)  # the PR is still open
+    b.merge_by_hand()
+    git_dir = Path(gitops.git(["rev-parse", "--absolute-git-dir"], b.wt))
+    (git_dir / "MERGE_HEAD").write_text(gitops.head_sha(b.wt) + "\n")
+    refused(b)  # an unfinished merge
+    (git_dir / "MERGE_HEAD").unlink()
+    b.flow.set_data(engine.DEAD_DRIVER_MARKER, {"since": "2026-01-01T00:00:00+00:00"})
+    (b.wt / ".claude" / "flow.yaml").write_text("provider: local\n")
+    refused(b)  # a protected file a dead driver may have written
+    gitops.git(["checkout", "--", ".claude/flow.yaml"], b.wt)
+    b.event(Event("resume", commit=True))
     b.done()
     b.kept()
     assert gitops.git(["show", "refs/heads/%s:notes.txt" % BRANCH], b.clone) == "unsaved"

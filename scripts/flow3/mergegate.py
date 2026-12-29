@@ -330,7 +330,7 @@ def screen(ctx: Ctx) -> str:
     ship = ctx.flow.data("ship")
     out = ["MERGE GATE  #%s  %s" % (ctx.flow.get("issue"), ctx.flow.get("title")),
            "Pull request: %s" % (ship.get("url") or "(none recorded)")]
-    repair = repair_record.view(ctx.flow, ctx.worktree, ctx.cfg)
+    repair = repair_record.view(ctx.flow, ctx.worktree, ctx.cfg) if ctx.flow.get("worktree") else None
     if repair is not None:
         out += [""] + repair_record.lines(repair)
     alerts = record.followup_alerts(ctx.flow.events())
