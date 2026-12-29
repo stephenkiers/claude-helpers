@@ -379,7 +379,14 @@ def _prove_and_check(ctx: Ctx, same: bool) -> Dict[str, Any]:
         # A resume that finds HEAD where a stopped try left it gives no second try for the same code.
         stuck = bool(prior.get("stopped")) and prior.get("after") == head_now
         fixer = None if (not changed or used["fixer"] or stuck) else _ship_fixer(ctx, changed, used)
-        tests = work.prove_ticket_tests(ctx, fixer=fixer)
+        try:
+            tests = work.prove_ticket_tests(ctx, fixer=fixer)
+        except FlowStop:
+            if used["fixer"]:
+                # The try is spent even when the fixer returned normally: a resume on this code calls no fixer.
+                ctx.flow.set_data("ship_fix", dict(ctx.flow.data("ship_fix"), after=gitops.head_sha(wt),
+                                                   stopped=True))
+            raise
         noted = gitops.tree_id(wt)
         fast: Optional[CheckRun] = None
         if not same:
