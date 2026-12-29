@@ -90,7 +90,6 @@ def _record_tests(ctx: Ctx, proof: Optional[Dict[str, Any]]) -> None:
     are kept.
     """
     old = dict(ctx.flow.data("gate_checks") or {})
-    old_checks = old.get("checks") if isinstance(old.get("checks"), dict) else {}
     checks: Dict[str, Any] = {}
     if proof is not None:
         checks["tests"] = {"ok": True, "command": str(proof.get("command") or ""),
