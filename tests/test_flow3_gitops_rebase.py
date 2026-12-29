@@ -238,8 +238,9 @@ def squashing():
     sha = gitops.squash_since(repo, base, "squashed")
     check("T16 squash_since makes one commit", sha == head(repo) and gitops.tree_id(repo) == tree
           and git(repo, "log", "--format=%s", base + "..HEAD") == "squashed", str(sha))
-    gitops.rebase_onto(repo, "origin/main")
-    check("T15 squashing first keeps the merge edit", (repo / "e.txt").exists())
+    got = gitops.rebase_onto(repo, "origin/main")
+    check("T15 squashing first keeps the merge edit", got == (True, []) and (repo / "e.txt").exists()
+          and git(repo, "merge-base", "HEAD", "origin/main") == git(repo, "rev-parse", "origin/main"), str(got))
 
     repo = ticket()
     base = head(repo)
@@ -255,6 +256,14 @@ def squashing():
     hook.write_text("#!/bin/sh\nexit 1\n")
     hook.chmod(0o755)
     check("T17 failed hook", raised(gitops.squash_since, repo, base, "s") is not None and head(repo) == old)
+    hook.write_text("#!/bin/sh\nprintf '\\377' >&2\nexit 1\n")
+    hook.chmod(0o755)
+    outcome = None
+    try:
+        gitops.squash_since(repo, base, "s")
+    except BaseException as exc:  # whatever the type, HEAD must come back
+        outcome = exc
+    check("T31 non-UTF-8 hook output restores HEAD", outcome is not None and head(repo) == old, repr(outcome))
     hook.unlink()
     old = commit(repo, "undo", {"a.txt": None})
     check("T17 cancelled out", gitops.squash_since(repo, base, "s") is None and head(repo) == old)
@@ -268,7 +277,7 @@ def remote():
         return git(origin, "rev-parse", ref)
 
     old = commit(repo, "work", {"t.txt": "1\n"})
-    git(repo, "push", "-q", "origin", "ticket", "ticket:x/feature")
+    git(repo, "push", "-q", "origin", "ticket", "ticket:x/feature", "ticket:refs/x/refs/heads/feature")
     check("T18 remote_head", gitops.remote_head(repo, "ticket") == old
           and gitops.remote_head(repo, "nope") is None and gitops.remote_head(repo, "feature") is None)
     git(repo, "commit", "-q", "--amend", "-m", "rewritten")
@@ -320,6 +329,22 @@ def remote():
     exc = raised(gitops.push_lease, repo, "fix-stale-cache", newer, mine)
     check("T22 hook rejection is not a lease rejection", exc is not None
           and not isinstance(exc, gitops.LeaseRejected) and at("fix-stale-cache") == mine, repr(exc))
+    # A remote that moves between git's lease check and the update: git reports a rejection without "(stale info)".
+    real_rc = gitops._git_rc
+
+    def rejected_push(args, cwd, env=None):
+        if "push" in args:
+            return 1, "", "! [remote rejected] ticket -> ticket (moved)"
+        return real_rc(args, cwd, env=env)
+
+    gitops._git_rc = rejected_push
+    try:
+        third = commit(repo, "third", {"t.txt": "5\n"})
+        exc = raised(gitops.push_lease, repo, "ticket", third, mine)  # remote is at theirs: neither expected nor sha
+        check("T32 moved remote is a lease rejection", isinstance(exc, gitops.LeaseRejected), repr(exc))
+        check("T33 remote already at sha returns", raised(gitops.push_lease, repo, "ticket", theirs, mine) is None)
+    finally:
+        gitops._git_rc = real_rc
     git(repo, "remote", "set-url", "origin", str(TMP / "gone.git"))
     check("T18 unreachable origin", raised(gitops.remote_head, repo, "ticket") is not None)
 
@@ -387,9 +412,78 @@ def rewritten_own_change():
           and got[0].strip() == git(repo, "diff", since + "..HEAD", "--", "f.txt"), str(got))
     check("T29 old_base ignored for an ancestor since",
           gitops.own_change(repo, "origin/main", since, old_base=git(repo, "rev-parse", since + "~1")) == got)
+    for bad in ("", "nope"):
+        check("T30 own_change rejects old_base %r" % bad,
+              raised(gitops.own_change, repo, "origin/main", since, old_base=bad) is not None)
 
 
-for scenario in (clean_and_abort, continuing, upstream_and_config, squashing, remote, rewritten_own_change):
+def quoted_names():
+    # A quoted name that conflicts: its own lines must still show after the rebase.
+    name = 'q"f.txt'
+    repo = ticket({name: LINES})
+    since = commit(repo, "work", {name: edit(LINES, 18, "ticket18")})
+    land(repo, {name: edit(LINES, 18, "MAIN18")})
+    got = gitops.rebase_onto(repo, "origin/main")
+    resolve(repo, name, edit(LINES, 18, "resolved18"))
+    got2 = gitops.rebase_continue(repo)
+    d, names = gitops.own_change(repo, "origin/main", since)
+    check("T34 quoted conflicting name shows its lines", got[0] is False and got2 == (True, [])
+          and "+resolved18" in changed(d, ("+",)), str((got, got2, names, d)))
+
+    # A quoted name that is changed after since while another file conflicts.
+    repo = ticket({name: LINES, "c.txt": "c\n"})
+    since = commit(repo, "work", {name: edit(LINES, 10, "ticket10"), "c.txt": "ticket c\n"})
+    land(repo, {"c.txt": "main c\n"})
+    got = gitops.rebase_onto(repo, "origin/main")
+    resolve(repo, "c.txt", "resolved c\n")
+    got2 = gitops.rebase_continue(repo)
+    commit(repo, "more", {name: edit(LINES, 15, "ticket15")})
+    d, names = gitops.own_change(repo, "origin/main", since)
+    check("T35 quoted name changed after since shows", got[0] is False and got2 == (True, [])
+          and "+ticket15" in changed(d, ("+",)), str((got, got2, names, d)))
+
+
+def latin1_resolution():
+    repo = ticket()
+    commit(repo, "one", {"f.txt": "ticket f\n"})
+    commit(repo, "two", {"g.txt": "ticket g\n"})
+    land(repo, {"f.txt": "main f\n", "g.txt": "main g\n"})
+    gitops.rebase_onto(repo, "origin/main")
+    (repo / "f.txt").write_bytes("r\u00e9solu \n".encode("latin-1"))  # trailing space, not UTF-8
+    git(repo, "add", "f.txt")
+    outcome = None
+    try:
+        outcome = gitops.rebase_continue(repo)
+    except gitops.GitError as exc:
+        outcome = exc
+    check("T36 latin-1 resolution with trailing space finishes the step", outcome == (False, ["g.txt"]),
+          repr(outcome))
+
+
+def stopped_without_conflict():
+    repo = conflicted()
+    gitops.rebase_onto(repo, "origin/main")
+    resolve(repo, "f.txt", "resolved f\n")
+    (repo / "g.txt").write_text("unstaged edit\n")  # tracked, modified, not staged
+    exc = raised(gitops.rebase_continue, repo)
+    check("T37 stopped rebase keeps git's reason and stays in progress", exc is not None
+          and gitops.in_progress(repo, "ticket") == "a rebase is in progress"
+          and str(exc).split(":", 1)[-1].strip() != "", repr(exc))
+
+
+def lone_equals_line():
+    repo = ticket()
+    commit(repo, "one", {"f.txt": "ticket f\n", "h.md": "Heading\n=======\n"})
+    land(repo, {"f.txt": "main f\n"})
+    got = gitops.rebase_onto(repo, "origin/main")
+    resolve(repo, "f.txt", "resolved f\n")
+    check("T38 lone ======= heading does not block", got == (False, ["f.txt"])
+          and gitops.rebase_continue(repo) == (True, []) and gitops.in_progress(repo, "ticket") == "",
+          str(got))
+
+
+for scenario in (clean_and_abort, continuing, upstream_and_config, squashing, remote, rewritten_own_change,
+                 quoted_names, latin1_resolution, stopped_without_conflict, lone_equals_line):
     try:
         scenario()
     except Exception as exc:  # one broken scenario must not hide the others

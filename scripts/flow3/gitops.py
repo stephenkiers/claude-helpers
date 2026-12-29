@@ -321,36 +321,52 @@ def _diff_between(cwd: Path, frm: str, to: str, paths: Optional[List[str]] = Non
     return proc.stdout.decode("utf-8", "replace"), [line for line in names.splitlines() if line]
 
 
+def _z_fields(cwd: Path, args: List[str]) -> List[str]:
+    """The NUL-separated fields of a `git ... -z` listing. Names are kept exactly: not stripped, not quoted."""
+    rc, out, err = _git_rc(args, cwd)
+    if rc != 0:
+        raise GitError("git %s failed (exit %d): %s" % (" ".join(args), rc, err.strip()))
+    return [field for field in out.split("\0") if field]
+
+
 def _rewritten_change(cwd: Path, mb: str, since: str, head: str, old_base: Optional[str],
                       context: Optional[int]) -> Tuple[str, List[str]]:
     """
     The ticket's change for a branch whose history was rewritten after `since` (a rebase). Merges
     `since` onto the new merge base `mb` in memory. A clean merge shows only what changed after
     `since`; on a conflict, the conflicted files show the ticket's whole change against `mb`, and the
-    other files show what changed after `since`.
+    other files show what changed after `since`. If git cannot do the in-memory merge, returns the
+    whole change since the merge base with base_ref.
     """
-    args = ["merge-tree", "--write-tree", "--name-only", "--no-messages"]
-    if old_base:
+    args = ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z"]
+    if old_base is not None:
         args.append("--merge-base=%s" % old_base)
     rc, out, _ = _git_rc(args + [since, mb], cwd)
-    lines = out.splitlines()
-    tree = lines[0].strip() if lines else ""
+    fields = [field for field in out.split("\0") if field]
+    tree = fields[0] if fields else ""
     if rc not in (0, 1) or (rc == 1 and not tree):
         return _diff_between(cwd, mb, head, context=context)
     if rc == 0:
         return _diff_between(cwd, tree, head, context=context)
-    conflicted = [line.strip() for line in lines[1:] if line.strip()]
+    conflicted = fields[1:]
     if not conflicted:
         return _diff_between(cwd, mb, head, context=context)
     wanted = set(conflicted)
-    for line in git(["diff", "--name-status", "-M", mb, head], cwd).splitlines():
-        parts = line.split("\t")
-        if parts[0].startswith("R") and len(parts) == 3 and (parts[1] in wanted or parts[2] in wanted):
-            wanted.update(parts[1:3])
+    status_fields = _z_fields(cwd, ["diff", "--name-status", "-M", "-z", mb, head])
+    i = 0
+    while i < len(status_fields):
+        status = status_fields[i]
+        if status[:1] in ("R", "C") and i + 2 < len(status_fields):
+            old_path, new_path = status_fields[i + 1], status_fields[i + 2]
+            if status.startswith("R") and (old_path in wanted or new_path in wanted):
+                wanted.update((old_path, new_path))
+            i += 3
+        else:
+            i += 2
     literal_own = [":(literal)" + path for path in sorted(wanted)]
     own_diff, own_names = _diff_between(cwd, mb, head, paths=literal_own, context=context)
-    rest = [path for path in git(["diff", "--name-only", "--no-renames", tree, head], cwd).splitlines()
-            if path and path not in wanted]
+    rest = [path for path in _z_fields(cwd, ["diff", "--name-only", "--no-renames", "-z", tree, head])
+            if path not in wanted]
     if not rest:
         return own_diff, sorted(set(own_names))
     rest_diff, rest_names = _diff_between(cwd, tree, head, paths=[":(literal)" + p for p in rest],
@@ -379,13 +395,17 @@ def own_change(cwd: Path, base_ref: str, since: Optional[str] = None,
     `old_base` is the old parent commit for a branch moved with `rebase --onto`; without it such a
     diff may include the old parent's changes.
     `context` is the number of unchanged lines shown around each change (git's default 3 when None).
-    Raises GitError when `base_ref` and `head` share no history.
+    Raises GitError when `base_ref` and `head` share no history, or when `old_base` is not a commit name
+    (an empty name included). If git cannot do the in-memory merge, returns the whole change since the
+    merge base with base_ref.
     """
+    if old_base is not None:
+        old_base = _commit_id(cwd, old_base)
     mb = git(["merge-base", base_ref, head], cwd)
     if not since:
         return _diff_between(cwd, mb, head, context=context)
     rewritten = _git_rc(["merge-base", "--is-ancestor", since, head], cwd)[0] == 1
-    if rewritten and old_base:
+    if rewritten and old_base is not None:
         return _rewritten_change(cwd, mb, since, head, old_base, context)
     if _git_rc(["merge-base", "--is-ancestor", mb, since], cwd)[0] == 0:
         return _diff_between(cwd, since, head, context=context)
@@ -444,11 +464,42 @@ def _replayed_resolution(cwd: Path) -> bool:
 
 def _staged_markers(cwd: Path) -> bool:
     """True when what is staged (against HEAD) still holds a conflict marker. Run under the C locale so git's
-    English marker finding is what is matched."""
-    done = subprocess.run(["git", "diff", "--cached", "--check", "HEAD"], cwd=str(cwd),
-                          env={**os.environ, "LC_ALL": "C"}, stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE, universal_newlines=True)
+    English marker finding is what is matched. --check echoes staged lines, so its output is decoded
+    tolerantly. GitError when the check cannot run or exits with anything but 0 (none found) or 2 (found),
+    so a failed check never reads as 'no markers'."""
+    try:
+        done = subprocess.run(["git", "diff", "--cached", "--check", "HEAD"], cwd=str(cwd),
+                              stdin=subprocess.DEVNULL, env={**os.environ, "LC_ALL": "C"},
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise GitError("git diff --cached --check: %s" % exc)
+    if done.returncode not in (0, 2):
+        raise GitError("git diff --cached --check failed (exit %d): %s" % (done.returncode, done.stderr.strip()))
     return "leftover conflict marker" in done.stdout
+
+
+# An added line that opens or closes a conflict, as `git diff -U0` prints it. A lone "=======" is not one.
+_ADDED_MARKER = re.compile(r"\+(<{7,}|>{7,})( |$)")
+
+
+def _staged_conflict(cwd: Path) -> bool:
+    """True when _staged_markers finds a marker and the staged diff (against HEAD) adds an opening or closing
+    conflict line. The rebase functions use this, so a legitimate line of '=======' (a Markdown underline) does
+    not block them. GitError when git cannot print the staged diff."""
+    if not _staged_markers(cwd):
+        return False
+    try:
+        proc = subprocess.run(["git", "diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "-U0",
+                               "HEAD"], cwd=str(cwd), stdin=subprocess.DEVNULL,
+                              env={**os.environ, "LC_ALL": "C"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError as exc:
+        raise GitError("git diff --cached: %s" % exc)
+    if proc.returncode != 0:
+        raise GitError("git diff --cached failed (exit %d): %s"
+                       % (proc.returncode, proc.stderr.decode("utf-8", "replace").strip()))
+    text = proc.stdout.decode("utf-8", "replace")
+    return any(_ADDED_MARKER.match(line) for line in text.splitlines())
 
 
 def abort_merge(cwd: Path) -> None:
@@ -500,6 +551,7 @@ def _settle_rebase(cwd: Path, rc: int, out: str, err: str) -> Tuple[bool, List[s
     """
     Read the state after a rebase or continue command (rc, out, err). Stops that rerere already resolved
     are continued in a loop; a stop that makes no progress raises. Never returns (False, []).
+    git may print its reason on either stream, so both are reported.
     """
     last: Optional[Tuple[str, str]] = None
     while True:
@@ -507,7 +559,7 @@ def _settle_rebase(cwd: Path, rc: int, out: str, err: str) -> Tuple[bool, List[s
         if rdir is None:
             if rc == 0:
                 return True, []
-            raise GitError("git rebase failed: %s" % err.strip())
+            raise GitError("git rebase failed: %s" % (err.strip() + "\n" + out.strip()).strip())
         files = _unmerged(cwd)
         if files:
             # Ask rerere once more before calling this a conflict: it does nothing when disabled, and stages a
@@ -517,13 +569,16 @@ def _settle_rebase(cwd: Path, rc: int, out: str, err: str) -> Tuple[bool, List[s
             if files:
                 return False, files
             out, err = out + again_out, err + again_err
-        replayed ="using previous resolution" in out or "using previous resolution" in err
-        if not replayed or _staged_markers(cwd):
-            detail = " (a conflict marker is staged)" if _staged_markers(cwd) else ""
-            raise GitError("git rebase stopped without a conflict to resolve%s: %s" % (detail, err.strip()))
+        replayed = "using previous resolution" in out or "using previous resolution" in err
+        marked = _staged_conflict(cwd)
+        if not replayed or marked:
+            detail = " (a conflict marker is staged)" if marked else ""
+            reason = (err.strip() + "\n" + out.strip()).strip()
+            raise GitError("git rebase stopped without a conflict to resolve%s: %s" % (detail, reason))
         token = (head_sha(cwd), _file_text(rdir / "git-rebase-todo"))
         if token == last:
-            raise GitError("the rebase does not advance past HEAD %s: %s" % (token[0], err.strip()))
+            reason = (err.strip() + "\n" + out.strip()).strip()
+            raise GitError("the rebase does not advance past HEAD %s: %s" % (token[0], reason))
         last = token
         rc, out, err = _continue_rebase(cwd)
 
@@ -535,8 +590,10 @@ def rebase_onto(cwd: Path, new_base: str, old_base: Optional[str] = None) -> Tup
       - (True, []): finished;
       - (False, conflicted files): a conflict, and the rebase is left in progress for the caller to resolve
         (rebase_continue) or undo (rebase_abort);
-      - GitError: any other failure, with no rebase left behind. A rebase already in progress, a detached
-        HEAD, a bad commit name, or an old_base that is not an ancestor of HEAD raises before anything changes.
+      - GitError: any other failure. The rebase is aborted, except when the abort itself fails or the rebase
+        on disk is not this call's: then it is left in place, so a caller should check in_progress() after a
+        GitError. A rebase already in progress, a detached HEAD, a bad commit name, or an old_base that is not
+        an ancestor of HEAD raises before anything changes.
     Merge commits are dropped, along with any conflict resolution or edit made inside them, even when the
     result is clean; a caller that must keep them calls squash_since first. A branch whose work is all
     upstream finishes with (True, []) and HEAD equal to new_base, which a caller must check before pushing.
@@ -574,14 +631,15 @@ def rebase_continue(cwd: Path) -> Tuple[bool, List[str]]:
     Continue the rebase in progress after the caller has staged its resolutions. Returns (True, []) when
     finished, or (False, files) when paths are still unmerged or the next commit conflicts. GitError when no
     rebase is in progress, when a conflict marker is staged, or when git fails. It never aborts, so a
-    GitError can leave the rebase in progress.
+    GitError can leave the rebase in progress. A lone '=======' line (a Markdown underline, for example) is
+    allowed; staged content with full conflict text (<<<<<<< or >>>>>>> lines) is still refused.
     """
     if _rebase_dir(cwd) is None:
         raise GitError("no rebase is in progress")
     files = _unmerged(cwd)
     if files:
         return False, files
-    if _staged_markers(cwd):
+    if _staged_conflict(cwd):
         raise GitError("a conflict marker is staged; resolve it before continuing the rebase")
     return _settle_rebase(cwd, *_continue_rebase(cwd))
 
@@ -596,7 +654,9 @@ def squash_since(cwd: Path, merge_base: str, message: str) -> Optional[str]:
     commit. Returns the new sha. Returns None, and moves nothing, when HEAD's tree already equals
     merge_base's tree. Raises GitError for an operation in progress, staged changes, a merge_base that is
     not an ancestor of HEAD, or a failed commit; after a failed commit HEAD is restored to its old sha.
-    The commit runs the repo's commit hooks. Unstaged edits stay in the worktree, uncommitted.
+    The commit runs the repo's commit hooks. The commit has the same tree unless a commit hook changes and
+    stages files, in which case the hook's version is what is committed. A hook that stages files and then
+    fails can leave those changes staged after HEAD is restored. Unstaged edits stay in the worktree, uncommitted.
     """
     phrase = in_progress(cwd, strict=True)
     if phrase:
@@ -612,10 +672,12 @@ def squash_since(cwd: Path, merge_base: str, message: str) -> Optional[str]:
     git(["reset", "--soft", mb], cwd)
     try:
         git(_identity_args(cwd) + ["commit", "-q", "-m", message], cwd)
-    except GitError as exc:
+    except BaseException as exc:
+        # Any exit (a hook's undecodable output, an interrupt) restores HEAD; reset --soft is safe even if the
+        # commit was made, because it returns the branch to its old sha.
         rc, _out, err = _git_rc(["reset", "--soft", saved], cwd)
         if rc != 0:
-            raise GitError("%s; restoring HEAD to %s also failed: %s" % (exc, saved, err.strip()))
+            raise GitError("%s; restoring HEAD to %s also failed: %s" % (exc, saved, err.strip())) from exc
         raise
     return head_sha(cwd)
 

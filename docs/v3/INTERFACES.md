@@ -505,13 +505,13 @@ def changed_files(cwd: Path) -> List[str]          # uncommitted, including untr
 def commit_all(cwd: Path, message: str, paths: Optional[List[str]] = None) -> Optional[str]
 def diff(cwd: Path, base_ref: str, head: str = "HEAD") -> str
 def diff_names(cwd: Path, base_ref: str, head: str = "HEAD", renames: bool = True) -> List[str]   # renames=False (--no-renames): a rename lists both old and new path
-def own_change(cwd: Path, base_ref: str, since: Optional[str] = None, head: str = "HEAD", context: Optional[int] = None, old_base: Optional[str] = None) -> Tuple[str, List[str]]   # (diff, files); GitError when base_ref and head share no history
+def own_change(cwd: Path, base_ref: str, since: Optional[str] = None, head: str = "HEAD", context: Optional[int] = None, old_base: Optional[str] = None) -> Tuple[str, List[str]]   # (diff, files); GitError when base_ref and head share no history, or when old_base is not a commit name (an empty name included); if git cannot do the in-memory merge, returns the whole change since the merge base with base_ref
 def fetch(cwd: Path) -> None
 def is_behind(cwd: Path, base_ref: str) -> bool
 def merge_in(cwd: Path, base_ref: str) -> Tuple[bool, List[str]]   # (clean, conflicted files); leaves the merge open on conflict
 def abort_merge(cwd: Path) -> None
 # Rebase and lease entries: no step calls these yet (Flow v3 still merges base into the branch).
-def rebase_onto(cwd: Path, new_base: str, old_base: Optional[str] = None) -> Tuple[bool, List[str]]   # (clean, conflicted files); conflict leaves the rebase in progress; GitError for other failures or when a rebase is already in progress, HEAD is detached, a commit name is bad, or old_base is not an ancestor of HEAD (nothing changed)
+def rebase_onto(cwd: Path, new_base: str, old_base: Optional[str] = None) -> Tuple[bool, List[str]]   # (clean, conflicted files); conflict leaves the rebase in progress; GitError for other failures (the rebase is aborted, except when the abort itself fails or the rebase on disk is not this call's: then it is left in place, so check in_progress() after a GitError) or when a rebase is already in progress, HEAD is detached, a commit name is bad, or old_base is not an ancestor of HEAD (nothing changed)
 def rebase_continue(cwd: Path) -> Tuple[bool, List[str]]   # (True, []) finished; (False, files) unmerged paths or next commit conflicts; GitError when no rebase is in progress, a conflict marker is staged, or git fails; never aborts
 def rebase_abort(cwd: Path) -> None                # GitError when no rebase is in progress
 def squash_since(cwd: Path, merge_base: str, message: str) -> Optional[str]   # new sha, or None (HEAD unmoved) when the tree equals merge_base's; GitError for an operation in progress, staged changes, a merge_base not an ancestor of HEAD, or a failed commit (HEAD restored)
