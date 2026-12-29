@@ -49,7 +49,19 @@ function snapshotWith(flows: ReadableFlowRow[]): Snapshot {
     repos: ["alpha"],
     view: { repos: {} },
     flows: { alpha: flows },
-    needs: { top: [], rest: {} },
+    needs: {
+      top: [],
+      rest: {},
+      entries: [
+        {
+          repo: "alpha",
+          issue: 12,
+          flow: "12-new-bbbb",
+          kind: "decision",
+          status: "waiting_human",
+        },
+      ],
+    },
     counts: {},
     tickets: { alpha: [ticket()] },
   } as unknown as Snapshot;

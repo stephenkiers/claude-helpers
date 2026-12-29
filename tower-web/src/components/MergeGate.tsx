@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { sanitizeId } from "../focus";
-import type { MergeAction, NeedsEntry } from "../types";
+import type { FlowNeedsEntry, MergeAction } from "../types";
 import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
 import {
@@ -15,7 +15,7 @@ import { useMergeRecap } from "./MergeRecapPanel";
 const MOVED_TEXT = "The branch changed since you looked. Review it again.";
 
 export function MergeGate(props: {
-  entry: NeedsEntry;
+  entry: FlowNeedsEntry;
   expanded: boolean;
   disabled?: boolean;
 }) {

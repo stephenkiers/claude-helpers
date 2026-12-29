@@ -31,7 +31,8 @@ function entry(suitability: typeof investigation | typeof declined) {
   return {
     repo: "alpha",
     issue: 12,
-    kind: "stop",
+    kind: "problem",
+    status: "stopped",
     cls: "not_fit",
     priority: 30,
     cards: [],

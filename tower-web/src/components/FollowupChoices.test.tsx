@@ -39,7 +39,8 @@ function entry(over: Partial<NeedsEntry> = {}): NeedsEntry {
   return {
     repo: "alpha",
     issue: 12,
-    kind: "merge_gate",
+    kind: "merge",
+    status: "merge_gate",
     priority: 30,
     cards: [],
     waiting_secs: 60,
@@ -57,7 +58,8 @@ function entry(over: Partial<NeedsEntry> = {}): NeedsEntry {
 
 const stop = (over: Partial<NeedsEntry> = {}) =>
   entry({
-    kind: "stop",
+    kind: "problem",
+    status: "stopped",
     stage: "fix",
     reason: "check failed",
     cls: "check",

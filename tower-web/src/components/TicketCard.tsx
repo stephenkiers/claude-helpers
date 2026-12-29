@@ -111,6 +111,11 @@ function markerDetail(item: BoardItem): string | null {
   return item.steps ? yourTurnLabel(item.steps) : null;
 }
 
+/** Whether a hold covers this card's ticket (any scope). */
+export function isHeld(item: BoardItem): boolean {
+  return (item.held?.length ?? 0) > 0;
+}
+
 export function TicketCard({
   item,
   liveSecs,

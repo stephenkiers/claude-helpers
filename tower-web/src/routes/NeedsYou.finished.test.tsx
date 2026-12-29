@@ -12,7 +12,8 @@ function entry(over: Partial<NeedsEntry> = {}): NeedsEntry {
   return {
     repo: "alpha",
     issue: 12,
-    kind: "stop",
+    kind: "problem",
+    status: "stopped",
     priority: 30,
     cards: [],
     waiting_secs: 60,
@@ -137,7 +138,7 @@ test("Cancel leaves the flow alone", async () => {
 test("a finished question offers no Put away; it says why and gives the command to copy", () => {
   const question = entry({
     issue: 41,
-    kind: "question",
+    kind: "decision",
     group: "finished",
     group_why: "Its issue is closed.",
     put_away: {

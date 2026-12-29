@@ -46,11 +46,13 @@ function rows(recap: MergeRecap): [string, string][] {
 
 /** One recap per merge gate, shared by the panel and the buttons. */
 export function useMergeRecap(entry: NeedsEntry, enabled: boolean) {
+  const flow = entry.flow;
   return useQuery({
-    ...mergeRecapQuery(entry.repo, entry.flow),
+    // Only enabled with a flow; the fetch never runs without one.
+    ...mergeRecapQuery(entry.repo, flow ?? ""),
     refetchInterval: 30_000,
     retry: false,
-    enabled,
+    enabled: enabled && flow !== null,
   });
 }
 

@@ -879,8 +879,10 @@ class Orchestrator:
     def _lookup_states(self, rows: list[dict[str, Any]], flows: list[dict[str, Any]],
                        now: datetime) -> dict[int, str]:
         """One batched issue-state lookup for the requirements of live tickets no done flow meets, the epics,
-        the issue each dependency stop waits on (heals.py resumes it once that is closed), and the issue of every flow that waits on the human (stopped, waiting or at the merge gate), so Needs
-        you can set finished work aside without a GitHub call of its own (#1394).
+        the issue each dependency stop waits on (heals.py resumes it once that is closed), the issue of every flow
+        that waits on the human (stopped, waiting or at the merge gate), and the issue of every ticket in
+        launch_failed, so Needs you can set finished work aside without a GitHub call of its own (#1394). A failed
+        launch whose issue is closed is finished work, not a launch to requeue.
 
         Also asks for each unfinished split parent (a flow with a non-empty ``split_into``, whose registry
         row is not done): its own issue and its parts. A parent whose saved state is ``closed`` is asked
@@ -904,8 +906,8 @@ class Orchestrator:
                 continue
             wanted.update(n for n in tk.get("requires") or []
                           if isinstance(n, int) and not isinstance(n, bool) and n not in merged)
-            if tk.get("kind") == "epic":
-                wanted.add(tk["issue"])  # an epic closed elsewhere is done
+            if tk.get("kind") == "epic" or tk.get("state") == "launch_failed":
+                wanted.add(tk["issue"])  # an epic closed elsewhere is done; a failed launch closed elsewhere is too
         done_rows = {tk.get("issue") for tk in rows if tk.get("state") == "done"}
         for f in flows:
             kids = f.get("split_into")

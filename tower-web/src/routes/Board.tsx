@@ -10,7 +10,7 @@ import { effectivePriority, toPriority } from "../priority";
 import { matchesQuery } from "../search";
 import { ticketIndex, ticketKey } from "../ticketRef";
 import type { Marker } from "../ticketStatus";
-import { isPlacedHold, isReadable, type Snapshot } from "../types";
+import { isNotFit, isPlacedHold, isReadable, type Snapshot } from "../types";
 import { useAgeSecs } from "../useNow";
 import { BoardColumn } from "./board/BoardColumn";
 import { BoardFilters } from "./board/BoardFilters";
@@ -31,6 +31,30 @@ import {
 import { useBoardSearch } from "./board/useBoardSearch";
 
 const DAY = 86400;
+
+/**
+ * With the server's needs entries, a card whose ticket row says nothing about needs_you takes its marker from
+ * the entry for the flow it shows. The flow status alone decides nothing.
+ */
+function withEntryMarkers(cards: BoardItem[], snap: Snapshot): BoardItem[] {
+  const { entries } = snap.needs;
+  if (entries === undefined) return cards;
+  const index = ticketIndex(snap);
+  return cards.map((card): BoardItem => {
+    const row = index.get(ticketKey(card.repo, card.issue));
+    if (typeof row?.needs_you === "boolean") return card;
+    const { marker } = card;
+    // Blocked, Close epic and "not for flow3" are not read from the flow status.
+    if (marker.tag === "blocked" || isNotFit(card)) return card;
+    if (marker.tag === "needs" && marker.closeEpic) return card;
+    const entry = entries.find(
+      (e) =>
+        e.repo === card.repo && e.issue === card.issue && e.flow === card.flow,
+    );
+    if (entry) return { ...card, marker: { tag: "needs", kind: entry.kind } };
+    return card.flow === null ? card : { ...card, marker: { tag: "none" } };
+  });
+}
 
 /**
  * The split parents' cards, by ticket key: a finished split parent shows its parts in place of its usual
@@ -114,11 +138,16 @@ function splitCards(snap: Snapshot): Map<string, BoardItem | null> {
   return out;
 }
 
-/** The Board's cards, with each split parent's card standing for its ticket's usual one. */
+/**
+ * The Board's cards, with each split parent's card standing for its ticket's usual one. A split card keeps
+ * its own marker: the needs entries do not yet know a split parent waiting for Start.
+ */
 function allCards(snap: Snapshot): BoardItem[] {
   const splits = splitCards(snap);
   return [
-    ...boardCards(snap).filter((i) => !splits.has(i.key)),
+    ...withEntryMarkers(boardCards(snap), snap).filter(
+      (i) => !splits.has(i.key),
+    ),
     ...[...splits.values()].filter((i): i is BoardItem => i !== null),
   ];
 }

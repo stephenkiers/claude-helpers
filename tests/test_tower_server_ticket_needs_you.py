@@ -140,9 +140,9 @@ def test_needs_you_rows_match_the_needs_entries_and_survive_hiding():
     registered = {(repo, r["issue"]) for repo, rs in snap["tickets"].items() for r in rs}
     entries = {(e["repo"], e["issue"]) for e in snap["needs"]["entries"]} & registered
     flagged = {(repo, r["issue"]) for repo, rs in snap["tickets"].items() for r in rs
-               if repo != hidden and r["needs_you"] and r["needs_you_kind"] != "information"}
+               if repo != hidden and r["needs_you"]}
     eq(flagged, entries, "needs_you rows against needs.entries")
-    eq(sorted(i for repo, i in entries if repo == shown), [1, 2, 3], "shown repo entries")
+    eq(sorted(i for repo, i in entries if repo == shown), [1, 2, 3, 7], "shown repo entries")
     eq([e for e in snap["needs"]["entries"] if e["repo"] == hidden], [], "hidden repo entries")
     eq(sorted(i for i, r in rows(snap, hidden).items() if r["needs_you"]), [1, 2, 3, 7], "hidden repo rows")
 
