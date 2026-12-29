@@ -193,6 +193,11 @@ the opposers of an option) and `Expert.stance`, from lane A's `questions.py`; ca
   Hidden repos never notify, whatever the priority; only their chip in the repo picker shows a count. The tab title
   counts the `needs.entries` of shown repos. The browser keeps polling every 5 s; no WebSocket or SSE.
 
+  Exception: a finished split parent waiting for Start is marked as needing you by the Board itself, from
+  `split.can_start` (its card sits in Not started and passes "Needs me only"); it is not yet in Needs you, the
+  Board's "need you" count, the tab count or notifications. This is a temporary gap, to be closed by moving the
+  rule to the server.
+
 ## Building it safely
 
 The machine this is built on has real flows in flight.

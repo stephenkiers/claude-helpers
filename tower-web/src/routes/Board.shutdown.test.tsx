@@ -114,6 +114,17 @@ test("a shutdown-held card reads Shutdown · waiting and offers no release", asy
   }
 });
 
+test("a card whose only hold is a shutdown hold shows Hold and offers no release", async () => {
+  await show([], [ticket(13, { held_by: [shutdownHold(13)] })]);
+  const card = screen.getByTestId("card-alpha-13");
+  expect(
+    within(card).getByRole("button", { name: /^hold$/i }),
+  ).toBeInTheDocument();
+  expect(
+    within(card).queryByRole("button", { name: /release/i }),
+  ).not.toBeInTheDocument();
+});
+
 test("a running card under a draining shutdown will park", async () => {
   await show([flow({ issue: 12, held_by: [shutdownHold(12)] })], []);
   expect(screen.getByTestId("card-alpha-12")).toHaveTextContent(
