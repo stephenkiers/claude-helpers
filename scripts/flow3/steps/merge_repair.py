@@ -11,10 +11,10 @@ The order on every entry: the PR state, a waiting check-file question, any round
 """
 
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from scripts.flow3 import (check_files, failing_files, gitops, heal, main_red, mainsweep, questions, record,
-                           repair_record)
+                           repair_record, repoconfig)
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import work
 from scripts.flow3.types import CheckRun, FlowStop, StageResult
@@ -83,10 +83,29 @@ def _fresh(ctx: Ctx) -> CheckRun:
     return run
 
 
+def _record_tests(ctx: Ctx, proof: Optional[Dict[str, Any]]) -> None:
+    """
+    Refresh `gate_checks` for the repaired tree: the new tree and head, and the ticket's tests entry when they ran.
+    The old tree's tests, fast and collect entries and its uncollected list are dropped; base_synced and ship_fix
+    are kept.
+    """
+    old = dict(ctx.flow.data("gate_checks") or {})
+    old_checks = old.get("checks") if isinstance(old.get("checks"), dict) else {}
+    checks: Dict[str, Any] = {}
+    if proof is not None:
+        checks["tests"] = {"ok": True, "command": str(proof.get("command") or ""),
+                           "files": [str(f) for f in proof.get("files") or []], "reused": bool(proof.get("reused"))}
+    wt = ctx.worktree
+    record_out = {**old, "tree": str(gitops.tree_id(wt)), "head": gitops.head_sha(wt),
+                  "base_synced": bool(old.get("base_synced", False)), "checks": checks, "uncollected": []}
+    ctx.flow.set_data("gate_checks", record_out)
+
+
 def _green_end(ctx: Ctx) -> StageResult:
     """
-    The check is green. A change to a check file needs a person's approval for this head; then back to the merge
-    gate. A file that only the merged-in main changed is not the repair's, so it is not asked about.
+    The check is green. A change to a check file needs a person's approval for this head; then the ticket's own
+    tests are proven on the repaired tree; then back to the merge gate. A file that only the merged-in main changed
+    is not the repair's, so it is not asked about.
     """
     rec = repair_record.load(ctx.flow)
     wt = ctx.worktree
@@ -105,7 +124,16 @@ def _green_end(ctx: Ctx) -> StageResult:
         return check_files.ask(ctx, touched)
     if _pr_merged(ctx):
         return _merged(ctx)
-    repair_record.save(ctx.flow, phase="repaired", repaired_head=head)
+    before = gitops.head_sha(wt)
+    proof: Any = None
+    if repoconfig.has_tests(ctx.cfg):
+        proof = work.prove_ticket_tests(ctx)  # a red stops as `check`; a resume reaches here again safely
+    else:
+        record.journal(ctx.flow, "The ticket's own tests were not run: check.tests is not set in flow.yaml.")
+    if gitops.head_sha(wt) != before:
+        return StageResult("done", {"again": True})  # the next pass checks the new head
+    _record_tests(ctx, proof)
+    repair_record.save(ctx.flow, phase="repaired", repaired_head=gitops.head_sha(wt))
     return StageResult("done", {})
 
 
