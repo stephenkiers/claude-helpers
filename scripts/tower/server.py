@@ -219,7 +219,8 @@ def _json_response(status: int, data: Any) -> Response:
 
 
 def _error(status: int, message: str) -> Response:
-    return _json_response(status, {"error": _one_line(message)})
+    # 1000, not the default 300: the control.json message names a path and ends with its consequence.
+    return _json_response(status, {"error": one_line(message, 1000)})
 
 
 def _not_found_page() -> Response:
@@ -314,6 +315,8 @@ class TowerApp:
         self._keys: Dict[str, str] = {}
         self._keys_at = -1e9
         self._keys_lock = threading.Lock()
+        # The last bad view.json message logged, so a file that stays bad is logged once, not on every poll.
+        self._logged_view_problem: Optional[str] = None
 
     # ---- checks -------------------------------------------------------------------------------
     def _allowed_hosts(self) -> Tuple[str, str]:
@@ -468,10 +471,15 @@ class TowerApp:
     def _view_doc(self) -> Dict[str, Any]:
         """view.json for display only (lenient). Never use this before a write: use _load_view()."""
         try:
-            return self._load_view()
+            view = self._load_view()
         except UnreadableJson as exc:
-            log.warning("tower: %s", exc)
+            text = str(exc)
+            if text != self._logged_view_problem:  # once per distinct problem, not on every poll
+                self._logged_view_problem = text
+                log.warning("tower: %s", text)
             return {"repos": {}}
+        self._logged_view_problem = None
+        return view
 
     def snapshot(self, _query: Optional[Dict[str, List[str]]] = None) -> Dict[str, Any]:
         start = timings.clock()
@@ -1065,13 +1073,10 @@ class TowerApp:
                 if root is not None and not isinstance(root, str):
                     raise ApiError(400, "repo_root must be a string")
                 if not root:
-                    problem = orchestrator.control_problem(repo)
-                    if problem is not None:
-                        raise ApiError(409, problem)
                     try:
                         control = read_json_strict(self.home / repo / "control.json", {}, dict)
                     except UnreadableJson as exc:
-                        raise ApiError(409, orchestrator.control_problem(repo) or str(exc)) from None
+                        raise ApiError(409, orchestrator.control_problem_line(exc)) from None
                     root = control.get("repo_root")
                 if not root:
                     raise ApiError(400, "repo_root is needed the first time a repo is started")

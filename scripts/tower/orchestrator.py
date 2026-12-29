@@ -56,9 +56,10 @@ Public API:
     run_forever(poll_secs=5, max_ticks=None)
   liveness(repo) -> {"alive", "last_tick", "last_error"}, plus "dry_run": True for a running dry run
   saved_issue_states(repo) -> {issue: "open" | "closed"}
-  control_problem(repo) -> None, or one line saying why new tickets are held (control.json is unreadable)
+  control_problem(repo) -> None, or one line saying why launches and automatic resumes are held (control.json is unreadable)
 
-A bad control.json is never overwritten and holds launches until it is repaired.
+A bad control.json is never overwritten. Until it is repaired it holds launches, Tower's automatic resumes and
+its sending-on of answered or steps-completed flows for that repo, as a pause does. Running flows carry on.
 """
 from __future__ import annotations
 
@@ -219,12 +220,20 @@ def liveness(repo: str) -> dict[str, Any]:
     return out
 
 
+def control_problem_line(exc: UnreadableJson) -> str:
+    """The one line saying why launches and automatic resumes are held, built from a bad control.json's error.
+    Shared by control_problem, the `up` output and the start endpoint, so their text is identical."""
+    return one_line("Cannot start new tickets: Tower cannot tell whether this repo is paused. %s "
+                    "(moving it aside unpauses the repo)" % exc, 1000)
+
+
 def control_problem(repo: str) -> Optional[str]:
-    """None when the repo's control.json is missing or a valid object; else one line saying why new tickets are held."""
+    """None when the repo's control.json is missing or a valid object; else one line saying why launches and
+    automatic resumes are held."""
     try:
         read_json_strict(repo_dir(repo) / "control.json", {}, dict)
     except UnreadableJson as exc:
-        return one_line("Cannot start new tickets: Tower cannot tell whether this repo is paused. %s" % exc)
+        return control_problem_line(exc)
     return None
 
 
@@ -389,6 +398,8 @@ class Orchestrator:
         # issue -> (failed restart attempts, when to try again); in memory, so a restarted Tower tries afresh
         # issue -> (shutdown record id, failed attempts, retry not before); a count of another record is ignored
         self._restart_failures: dict[int, tuple[str, int, datetime]] = {}
+        # The last bad control.json line logged, so a file that stays bad is logged once, not every tick.
+        self._logged_control_problem: Optional[str] = None
 
     # ---- the one-per-repo lock ----------------------------------------------------------------------
     def acquire(self) -> None:
@@ -1252,7 +1263,12 @@ class Orchestrator:
         try:
             self._write_control(bool(self._control().get("paused", False)))
         except UnreadableJson as exc:
-            log.warning("tower: %s: control.json not rewritten: %s", self.repo, _one_line(exc))
+            text = _one_line(exc)
+            if text != self._logged_control_problem:  # once per distinct problem, not every tick
+                self._logged_control_problem = text
+                log.warning("tower: %s: control.json not rewritten: %s", self.repo, text)
+        else:
+            self._logged_control_problem = None
         consumed = self._consume()
 
         # Commands may have changed nothing on disk in flow3, but re-read so done/launch see fresh state.

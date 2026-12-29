@@ -17,11 +17,11 @@ from typing import IO, Any, Callable, Optional, Sequence
 
 from . import addplan, commands, feedback, tickets, timings
 from .flow3cli import Gateway
-from .orchestrator import Orchestrator, control_problem
+from .orchestrator import Orchestrator, control_problem_line
 from .paths import repo_dir, tower_home
 from .supervisor import Supervisor
 from .server import ensure_token, make_server as _default_make_server
-from .store import LockBusy, read_json
+from .store import LockBusy, UnreadableJson, read_json_strict
 from .util import exc_line, one_line
 
 log = logging.getLogger("tower")
@@ -109,15 +109,12 @@ def _remembered_repos() -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
             repo_dir(name)
         except (OSError, ValueError):
             continue
-        problem = control_problem(name)
-        if problem is not None:
-            skipped.append((name, problem))
-            continue
         try:
-            ctl = read_json(home / name / "control.json", {})
-        except (OSError, ValueError):
+            ctl = read_json_strict(home / name / "control.json", {}, dict)
+        except UnreadableJson as exc:
+            skipped.append((name, control_problem_line(exc)))
             continue
-        root = ctl.get("repo_root") if isinstance(ctl, dict) else None
+        root = ctl.get("repo_root")
         if isinstance(root, str) and root:
             out.append((name, root))
     return out, skipped

@@ -1085,7 +1085,7 @@ recorded yet` instead of rows.
 A settings file that Tower cannot read, or that is not the right kind of JSON, is never overwritten. What you see depends on the file:
 
 - **`view.json`**: Tower shows default colours and every repo visible. Saves of the view are refused with `Not saved: view.json cannot be read or is not valid`.
-- **`<repo>/control.json`**: `Cannot start new tickets: Tower cannot tell whether this repo is paused` is shown for that repo. Running flows and other commands carry on. Pausing the repo or changing its checkout path is refused.
+- **`<repo>/control.json`**: `Cannot start new tickets: Tower cannot tell whether this repo is paused` is shown for that repo. Tower holds that repo's new tickets and, as when it is paused, its own automatic resumes of stopped flows and its sending-on of answered flows and flows whose human steps are done. Those stopped flows show in Needs you until the file is repaired. Running flows, other commands and flows parked by a shutdown carry on. Pausing the repo or changing its checkout path is refused.
 - **`<repo>/precedents-retired.json`**: retiring or restoring a decision fails.
 
 A bad `control.json` also holds that repo's orchestrator at start. On a restart, `tower up` prints `not started: <repo>: ...` for each such repo, and the page shows the same error. After you repair the file, press Start, or restart Tower.

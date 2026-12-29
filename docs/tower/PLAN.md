@@ -70,7 +70,7 @@ token                           the API token, mode 0600
 <repo>/commands-done/           consumed commands with their result
 <repo>/receipts/<id>.json       what a reply did, card by card
 <repo>/precedents-retired.json  ids of decisions the human retired from suggestion; a file that cannot be read or is not valid is never overwritten, and retiring or restoring a decision fails until it is repaired
-<repo>/control.json             paused or not; the orchestrator writes it, and so does POST /api/repo, which writes repo_root while the orchestrator is stopped; a file that cannot be read or is not valid is never overwritten, and it holds launches for that repo until it is repaired (the snapshot shows the reason as that orchestrator's last_error, and `tower up` prints `not started: <repo>: ...` for it)
+<repo>/control.json             paused or not; the orchestrator writes it, and so does POST /api/repo, which writes repo_root while the orchestrator is stopped; a file that cannot be read or is not valid is never overwritten, and it holds launches and the repo's automatic resumes and sends-on of answered or steps-completed flows until it is repaired (running flows carry on; the snapshot shows the reason as that orchestrator's last_error, and `tower up` prints `not started: <repo>: ...` for it)
 card-feedback.jsonl             "This card isn't helping" notes (#1395); appended by the API, under a flock
 ```
 
