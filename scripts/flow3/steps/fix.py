@@ -574,7 +574,7 @@ class _Stage:
                 break
             allowed += [str(f) for f in unit["files"] if str(f) not in allowed]
         work.check_unit_or_blocked(self.ctx, allowed)  # a blocked fixer leaves the red for the merge gate
-        work.check_spec_tests(self.ctx, allowed)  # the ticket's own tests, so check.fast need not run them
+        work.check_ticket_tests(self.ctx, allowed)  # the ticket's own tests, so check.fast need not run them
         p["checked"].append(attempt)
         self.save()
 

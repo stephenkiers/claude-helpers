@@ -10,12 +10,14 @@ a card is open, and resume the worker with `resume_worker`. After the answers ar
 `check_unit` to run the check for the finished unit.
 """
 
+import dataclasses
 import re
 import shlex
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, cast
 
-from scripts.flow3 import check_attempts, config, gitops, heal, human_steps, prompts, repoconfig, schemas, voice
+from scripts.flow3 import (check_attempts, config, gitops, heal, human_steps, north_star, prompts, record, repoconfig,
+                           schemas, testpaths, voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3 import plan_interfaces
 from scripts.flow3.paths import is_test_path  # noqa: F401  (re-exported: implement.py and tests use work.is_test_path)
@@ -26,6 +28,8 @@ from scripts.flow3.types import CallResult, CallSpec, CheckRun, FlowStop
 WRITE_TOOLS: Tuple[str, ...] = ("Read", "Edit", "Write", "Grep", "Glob")
 # Tools for a call that only looks.
 READ_TOOLS: Tuple[str, ...] = ("Read", "Grep", "Glob")
+# The flow data key of the ticket's own tests: {"trees": {tree: {ok, files, command}}, "collection": {...}}.
+TICKET_TESTS = "ticket_tests"
 
 
 def protected_paths(ctx: Ctx, role: Optional[str] = None) -> List[str]:
@@ -465,28 +469,86 @@ def tests_command_hint(files: Sequence[str], repo_root: Path) -> List[str]:
     return out
 
 
+def _changed_since_base(ctx: Ctx) -> List[str]:
+    """
+    Every file the flow's commits added or modified since the base branch, repo-relative. Rename detection is
+    off: with it on, a test file that was renamed and edited has status R and the filter would drop it.
+
+    Raises:
+        FlowStop: `environment`, when neither the merge-base nor the recorded base commit is known.
+        gitops.GitError: when git cannot read the diff. Never read as "no files".
+    """
+    base = north_star.merge_base(ctx) or str(ctx.flow.data("worktree").get("base_sha") or "")
+    if not base:
+        raise FlowStop("environment", "the base commit of this flow cannot be read, so the driver cannot tell which "
+                       "test files the ticket added or changed", tried=["git merge-base", "the recorded base commit"],
+                       resumable=True)
+    out = gitops.git(["diff", "--no-renames", "--diff-filter=AM", "--name-only", "-z", base, "HEAD"], ctx.worktree)
+    return [f for f in out.split("\0") if f]
+
+
+def _spec_files(ctx: Ctx) -> List[str]:
+    """The spec test files the spec_tests stage recorded."""
+    return [str(f) for f in ctx.flow.data("spec_tests").get("files") or []]
+
+
+def ticket_test_files(ctx: Ctx) -> List[str]:
+    """
+    The ticket's own tests: the spec files (always) plus every test file the flow's commits added or modified
+    (testpaths.is_test_case_path). Sorted, each once. Raises as `_changed_since_base` does.
+    """
+    return sorted(set(_spec_files(ctx)) | {f for f in _changed_since_base(ctx) if testpaths.is_test_case_path(f)})
+
+
+def _holds_no_tests(ctx: Ctx, path: str) -> bool:
+    """True only for a Python file that can be read and defines no test function or class."""
+    if not path.endswith(".py"):
+        return False
+    try:
+        return not testpaths.defines_tests((ctx.worktree / path).read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return False
+
+
+def _only_helpers_collected_nothing(ctx: Ctx, run: CheckRun, group: Sequence[str]) -> bool:
+    """
+    True when a red run says only that there was nothing to run: pytest's exit 5 ("no tests ran"), for a group
+    of helper modules named like tests. A spec file is never excused, nor is a group with any file that defines
+    a test. The run decides, not the file text alone: some repos' suites define no `test_` function at all.
+    """
+    if run.ok or run.timed_out or run.exit_code != 5:
+        return False
+    text = run.trimmed + "\n" + (read_text(run.output_path) if run.output_path else "")
+    if "no tests ran" not in text and "collected 0 items" not in text:
+        return False
+    spec = set(_spec_files(ctx))
+    return all(f not in spec and _holds_no_tests(ctx, f) for f in group)
+
+
 def run_spec_tests_grouped(ctx: Ctx, files: Sequence[str]) -> Tuple[CheckRun, List[str]]:
     """
-    Run `check.tests` on the flow's spec test files alone: the placeholders become the files, and the
+    Run `check.tests` on the given test files alone: the placeholders become the files, and the
     exit code is the answer. With a per-pattern `check.tests` the files are grouped by the command that
     runs them and each command runs once; the first red run is returned, else the last green one.
+    A group of helper modules in which the runner found no tests is not a red
+    (see `_only_helpers_collected_nothing`).
 
     Returns the CheckRun and the files of the group whose run is returned (the red group's files, else
     the last group's).
 
     Precondition: `check.tests` is set, and `files` is not empty. Either one missing is a caller bug,
-    so this raises ValueError rather than running the whole suite or nothing.
-    Callers: implement.py `_measure_specs` checks both before calling.
+    so this raises ValueError rather than running the whole suite or nothing. `run_ticket_tests` is the
+    entry point for stages: it stops with `config` first and records the result.
 
     Raises:
-        FlowStop: `config`, when a file has no command (see `uncovered_spec_files`) or when
+        FlowStop: `config`, when a file has no command (see `uncovered_test_files`) or when
             repoconfig.fill_tests_command raises ConfigError.
     """
     if not repoconfig.has_tests(ctx.cfg):
         raise ValueError("run_spec_tests_grouped needs check.tests set in flow.yaml")
     if not files:
         raise ValueError("run_spec_tests_grouped needs at least one spec test file")
-    require_spec_commands(ctx, files)
+    require_ticket_test_commands(ctx, files)
     groups: Dict[str, List[str]] = {}
     for f in files:
         groups.setdefault(str(repoconfig.tests_command_for(ctx.cfg, str(f))), []).append(str(f))
@@ -498,6 +560,10 @@ def run_spec_tests_grouped(ctx: Ctx, files: Sequence[str]) -> Tuple[CheckRun, Li
         except repoconfig.ConfigError as exc:
             raise FlowStop("config", str(exc), tried=["filled the tests command template"]) from exc
         group_files = list(group)
+        if _only_helpers_collected_nothing(ctx, run, group):
+            record.journal(ctx.flow, "The runner found no tests in %s: helper modules, so this is not a failure."
+                           % ", ".join(group))
+            run = dataclasses.replace(run, ok=True)
         if not run.ok:
             break
     if run is None:
@@ -507,38 +573,199 @@ def run_spec_tests_grouped(ctx: Ctx, files: Sequence[str]) -> Tuple[CheckRun, Li
 
 def run_spec_tests(ctx: Ctx, files: Sequence[str]) -> CheckRun:
     """
-    Run `check.tests` on the flow's spec test files alone. See run_spec_tests_grouped for details.
+    Run `check.tests` on the given test files alone. See run_spec_tests_grouped for details.
     Returns just the CheckRun; use run_spec_tests_grouped to also get the files that were tested.
     """
     return run_spec_tests_grouped(ctx, files)[0]
 
 
-def uncovered_spec_files(ctx: Ctx, files: Sequence[str]) -> List[str]:
+def uncovered_test_files(ctx: Ctx, files: Sequence[str]) -> List[str]:
     """
-    The spec test files `check.tests` has no command for. Always empty when `check.tests` is one command
-    (it is taken to run every file) or is not set (the fast check stands in). No model call, no run.
+    The test files a per-pattern `check.tests` has no command for. Always empty when `check.tests` is one
+    command (it is taken to run every file) or is not set (`require_tests_command` stops for that). No model
+    call, no run.
     """
     if not ctx.cfg.check_tests_by_pattern:
         return []
     return [str(f) for f in files if repoconfig.tests_command_for(ctx.cfg, str(f)) is None]
 
 
-def require_spec_commands(ctx: Ctx, files: Sequence[str]) -> None:
-    """Stop the flow, naming the fix, when a spec test file has no `check.tests` command."""
-    missing = uncovered_spec_files(ctx, files)
+def _command_lines(files: Sequence[str], repo_root: Path) -> str:
+    """The tests-command line to run for each kind of file, one per line, and what its placeholders mean."""
+    return ("%s\n\nIn the command, {files} becomes the test file paths and {names} their names without the extension "
+            "(for a runner such as cargo that selects tests by name)."
+            % "\n".join("`" + hint + "`" for hint in tests_command_hint(files, repo_root)))
+
+
+def require_ticket_test_commands(ctx: Ctx, files: Sequence[str]) -> None:
+    """Stop the flow, naming the fix, when one of the ticket's own tests has no `check.tests` command."""
+    missing = uncovered_test_files(ctx, files)
     if not missing:
         return
     kinds = sorted({"*" + PurePosixPath(f).suffix if PurePosixPath(f).suffix else f for f in missing})
-    hints = tests_command_hint(missing, ctx.repo_root)
-    hint_lines = "\n".join("`" + h + "`" for h in hints)
     raise FlowStop(
         "config",
-        "check.tests in flow.yaml has no command for %s, so the driver cannot run these spec tests on their "
-        "own: %s. Nothing has been spent on them yet. Save each command:\n\n%s\n\nIn the command, {files} "
-        "becomes the test file paths and {names} their names without the extension (for a runner such as "
-        "cargo that selects tests by name)."
-        % (", ".join(kinds), ", ".join(missing), hint_lines),
-        tried=["matched each spec test file against the patterns in check.tests"])
+        "check.tests in flow.yaml has no command for %s, so the driver cannot run the ticket's own tests on their "
+        "own: %s. Save each command, then resume this flow (`%s resume %d`):\n\n%s"
+        % (", ".join(kinds), ", ".join(missing), repoconfig.DRIVER, ctx.issue, _command_lines(missing, ctx.repo_root)),
+        tried=["matched each of the ticket's test files against the patterns in check.tests"])
+
+
+def require_tests_command(ctx: Ctx, files: Sequence[str]) -> None:
+    """
+    Stop with `config` unless `check.tests` can run every one of `files`. Quiet with no files. Nothing stands in
+    for a missing command: a fast check may be only a lint, and a green from it says nothing about these tests.
+    """
+    if not files:
+        return
+    if not repoconfig.has_tests(ctx.cfg):
+        raise FlowStop(
+            "config",
+            "the ticket's own tests cannot be run on their own because check.tests is not set in flow.yaml: %s. "
+            "Save a command for each kind, then resume this flow (`%s resume %d`):\n\n%s"
+            % (", ".join(str(f) for f in files), repoconfig.DRIVER, ctx.issue, _command_lines(files, ctx.repo_root)),
+            tried=["looked for check.tests in flow.yaml"])
+    require_ticket_test_commands(ctx, files)
+
+
+def _clean_tree(ctx: Ctx) -> str:
+    """HEAD's tree id when the worktree has no uncommitted change, else ""; "" too when git cannot say."""
+    try:
+        return "" if gitops.changed_files(ctx.worktree) else gitops.tree_id(ctx.worktree)
+    except (gitops.GitError, OSError):
+        return ""
+
+
+def _recorded_trees(ctx: Ctx) -> Dict[str, Any]:
+    trees = ctx.flow.data(TICKET_TESTS).get("trees")
+    return dict(trees) if isinstance(trees, dict) else {}
+
+
+def _save_ticket_tests(ctx: Ctx, key: str, value: Any) -> None:
+    ctx.flow.set_data(TICKET_TESTS, {**ctx.flow.data(TICKET_TESTS), key: value})
+
+
+def record_ticket_tests(ctx: Ctx, run: CheckRun, files: Sequence[str]) -> None:
+    """
+    Record the run under the git tree it ran on. The newest run wins: it replaces the tree's whole entry, so a
+    green after a red on the same tree is green. Only a clean worktree is recorded, because checks.run reports
+    HEAD's tree even when uncommitted edits were tested. This is never a fast or a full pass.
+    """
+    if not run.tree or run.tree != _clean_tree(ctx):
+        _journal_not_recorded(ctx)
+        return
+    trees = _recorded_trees(ctx)
+    trees[run.tree] = {"ok": bool(run.ok), "files": [str(f) for f in files], "command": run.command}
+    _save_ticket_tests(ctx, "trees", trees)
+
+
+def _journal_not_recorded(ctx: Ctx) -> None:
+    record.journal(ctx.flow, "The result of the ticket's own tests was not recorded: the worktree had uncommitted "
+                             "changes, or the run reported no tree of its own.")
+
+
+def _record_collection(ctx: Ctx, ticket_files: Sequence[str]) -> None:
+    """
+    Record, once per tree, which test files pytest's discovery rules would never collect, among the ticket's
+    test files and the changed Python files under a test path that define tests under another name. Inform
+    only: it never stops the flow.
+    """
+    try:
+        tree = gitops.tree_id(ctx.worktree)
+    except gitops.GitError:
+        return
+    earlier = ctx.flow.data(TICKET_TESTS).get("collection")
+    if isinstance(earlier, dict) and earlier.get("tree") == tree:
+        return
+    candidates = {str(f) for f in ticket_files}
+    unreadable: List[str] = []
+    try:
+        changed = _changed_since_base(ctx)
+    except (gitops.GitError, FlowStop):
+        changed = []  # ticket_test_files raises for this; a report does not
+    for f in changed:
+        if f in candidates or not f.endswith(".py") or not is_test_path(f) or testpaths.is_support_path(f):
+            continue
+        try:
+            text = (ctx.worktree / f).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            unreadable.append(f)
+            continue
+        if testpaths.defines_tests(text):
+            candidates.add(f)
+    report = testpaths.collection_report(ctx.worktree, sorted(candidates))
+    uncollected = [{"path": u.path, "reason": u.reason} for u in report.uncollected]
+    _save_ticket_tests(ctx, "collection", {"tree": tree, "uncollected": uncollected,
+                                           "unchecked": sorted(set(report.unchecked) | set(unreadable))})
+    if uncollected:
+        record.journal(ctx.flow, "Test files the runner would not collect by its own rules:\n"
+                       + "\n".join("- %s: %s" % (u["path"], u["reason"]) for u in uncollected))
+        ctx.flow.event("ticket_tests_uncollected", tree=tree, files=[u["path"] for u in uncollected])
+
+
+def run_ticket_tests(ctx: Ctx, files: Sequence[str]) -> Tuple[CheckRun, List[str]]:
+    """
+    Run the ticket's own tests on their own and record the result for the current tree. Returns what
+    run_spec_tests_grouped returns: the run, and the red group's files (the last group's when all are green).
+
+    Raises:
+        FlowStop: `config`, when check.tests cannot run every file.
+    """
+    require_tests_command(ctx, files)
+    _record_collection(ctx, files)
+    before = _clean_tree(ctx)
+    run, group = run_spec_tests_grouped(ctx, files)
+    if before and before == run.tree:
+        record_ticket_tests(ctx, run, files)
+    else:
+        _journal_not_recorded(ctx)
+    return run, group
+
+
+def ticket_tests_state(ctx: Ctx, files: Optional[Sequence[str]] = None) -> str:
+    """
+    `no_files`, `not_run`, `red` or `green` for the ticket's own tests on the current tree. Uncommitted changes
+    read as `not_run`, and so does a green that did not cover every file or a record that cannot be understood.
+    """
+    wanted = [str(f) for f in (ticket_test_files(ctx) if files is None else files)]
+    if not wanted:
+        return "no_files"
+    tree = _clean_tree(ctx)
+    entry = _recorded_trees(ctx).get(tree) if tree else None
+    if not isinstance(entry, dict) or not isinstance(entry.get("ok"), bool):
+        return "not_run"
+    if not entry["ok"]:
+        return "red"
+    covered = entry.get("files")
+    return "green" if isinstance(covered, list) and all(f in covered for f in wanted) else "not_run"
+
+
+def never_passed(ctx: Ctx, files: Optional[Sequence[str]] = None) -> List[str]:
+    """The ticket's test files with no recorded green on the current clean tree: all of them, or none."""
+    wanted = [str(f) for f in (ticket_test_files(ctx) if files is None else files)]
+    return [] if ticket_tests_state(ctx, wanted) in ("no_files", "green") else wanted
+
+
+def require_ticket_tests_green(ctx: Ctx) -> None:
+    """
+    Stop unless the ticket's own tests passed on the current tree. Quiet when the ticket has no test files.
+
+    Raises:
+        FlowStop: `config`, when check.tests cannot run them; `check`, when they have no green for this tree.
+    """
+    files = ticket_test_files(ctx)
+    require_tests_command(ctx, files)
+    missing = never_passed(ctx, files)
+    if not missing:
+        return
+    if not _clean_tree(ctx):
+        why = "the worktree has uncommitted changes, so no result counts for it"
+    elif ticket_tests_state(ctx, files) == "red":
+        why = "their last run on this tree failed"
+    else:
+        why = "they have not run on this tree"
+    raise FlowStop("check", "the ticket's own tests have no passing run on the current tree (%s): %s"
+                   % (why, ", ".join(missing)), tried=["looked for a recorded pass on this tree"])
 
 
 def unit_files_touched(ctx: Ctx, files: Sequence[str], since: str) -> bool:
@@ -560,32 +787,34 @@ def unit_files_touched(ctx: Ctx, files: Sequence[str], since: str) -> bool:
     return all(str(f) in changed for f in files)
 
 
-def check_spec_tests(ctx: Ctx, fixer_allowed: Sequence[str]) -> Optional[CheckRun]:
+def check_ticket_tests(ctx: Ctx, fixer_allowed: Sequence[str]) -> Optional[CheckRun]:
     """
-    Run the flow's spec tests alone after a change made later than implement (the fix stage calls this
-    beside its fast check). This is what lets `check.fast` be a cheap lint and type check: the tests
-    written for the ticket still run after every fix, and the whole suite runs once, at the merge gate.
+    Run the ticket's own tests alone after a change made later than implement (the fix stage calls this after
+    every attempt). This is what lets `check.fast` be a cheap lint and type check: the ticket's tests still run
+    after every fix, and the whole suite runs once, at the merge gate.
 
-    Returns None when the flow has no spec tests or the repo sets no `check.tests` (either form). A red gets one
-    fixer round (spec tests stay protected) and one more run. A fixer that reports it is blocked leaves
-    the red run as the result, as the fast check does.
+    Returns None, and journals it, when the ticket has no test files. A red gets one fixer round (spec tests stay
+    protected) and one more run. A fixer that reports it is blocked leaves the red run as the result and as the
+    record, as the fast check does.
 
     Raises:
-        FlowStop: class `check`, when the spec tests are still red after the fixer round.
+        FlowStop: `config`, when check.tests cannot run them; `check`, when they are still red after the
+            fixer round.
     """
-    files = [str(f) for f in ctx.flow.data("spec_tests").get("files") or []]
-    # has_tests covers both forms of check.tests (one command, or the per-pattern mapping).
-    if not files or not repoconfig.has_tests(ctx.cfg):
+    files = ticket_test_files(ctx)
+    if not files:
+        _record_collection(ctx, files)  # a misnamed test file is still reported
+        record.journal(ctx.flow, "Ticket tests: this ticket has no test files of its own.")
         return None
-    run = run_spec_tests(ctx, files)
+    run, _ = run_ticket_tests(ctx, files)
     if run.ok:
         return run
     _, blocked = guard_blocked(check_fixer(ctx, fixer_allowed), run, 1)
     if blocked is not None:
         return run
-    again = run_spec_tests(ctx, files)
+    again, _ = run_ticket_tests(ctx, ticket_test_files(ctx))  # read again: the fixer may have added a test file
     if not again.ok:
-        raise FlowStop("check", "the ticket's spec tests fail after the review fixes",
+        raise FlowStop("check", "the ticket's own tests fail after the review fixes",
                        evidence=again.output_path or None,
                        tried=[check_attempts.ran_red(run.command), check_attempts.ONE_FIXER_ROUND,
                               check_attempts.SPEC_TESTS_AGAIN_RED],

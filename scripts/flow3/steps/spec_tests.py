@@ -314,7 +314,7 @@ def run(ctx: Ctx) -> StageResult:
         raise FlowStop("implement", "the plan names no spec test file", tried=["no test author call"])
 
     # Before a test is written: every spec test file must have a command that can run it. No model call.
-    work.require_spec_commands(ctx, files)
+    work.require_tests_command(ctx, files)
 
     wt = ctx.worktree
     message = "flow3 #%d: spec tests" % ctx.issue
