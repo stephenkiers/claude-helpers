@@ -40,7 +40,7 @@ def sh(args, cwd):
 _COUNTER = [100]
 
 
-def make_ctx(check="true", install=None, body="The body.\n", extra_issues=None, base_check=True):
+def make_ctx(check="true", install=None, body="The body.\n", extra_issues=None, base_check=True, strict_closed=True):
     """A sandbox repo (bare origin + clone) with a local-provider issue, a flow and its Ctx."""
     _COUNTER[0] += 1
     issue = _COUNTER[0]
@@ -55,6 +55,8 @@ def make_ctx(check="true", install=None, body="The body.\n", extra_issues=None, 
     if install:
         lines.append("install: '%s'" % install)
     lines.append("check: {full: '%s'%s}" % (check, ", base: true" if base_check else ""))
+    if not strict_closed:
+        lines.append("deps: {strict_closed: false}")
     (clone / ".claude" / "flow.yaml").write_text("\n".join(lines) + "\n")
     (clone / "README.md").write_text("hi\n")
     sh(["git", "add", "-A"], clone)
@@ -143,8 +145,15 @@ h.test_result("an open dependency stops with class dependency", exc is not None 
 h.test_result("the dependency stop made no worktree and no model call",
               not ctx.flow.get("worktree") and invocations() == [])
 
-ctx, _ = make_ctx(body="Depends on: #9002\n", extra_issues={9002: True})
-h.test_result("a closed dependency passes", stop_of(ctx) is None and ctx.flow.data("worktree")["base_check"] == "passed")
+ctx, _ = make_ctx(body="Depends on: #9002\n", extra_issues={9002: True}, strict_closed=False)
+h.test_result("a closed dependency passes when deps.strict_closed is false",
+              stop_of(ctx) is None and ctx.flow.data("worktree")["base_check"] == "passed")
+
+ctx, _ = make_ctx(body="Depends on: #9004\n", extra_issues={9004: True})
+exc = stop_of(ctx)
+h.test_result("a closed dependency without merge evidence stops (closed-unmerged)",
+              exc is not None and exc.cls == "dependency" and "#9004" in exc.reason
+              and "link the merged PR" in exc.reason, repr(exc))
 
 ctx, _ = make_ctx(body="Depends on: #9003\n")
 exc = stop_of(ctx)

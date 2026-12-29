@@ -42,6 +42,12 @@
 #   Give a plain path (a leading ~ is expanded). Surrounding quotes and a trailing
 #   `# comment` are tolerated, but a bare, unquoted path is simplest.
 
+# claude_config_dirs:
+#   ~/Repositories/my-org: ~/.claude-work
+#   Which Claude login flow3 uses for the repos under a folder, as a CLAUDE_CONFIG_DIR. Longest folder
+#   wins; repos not listed use the default login. Log in first: CLAUDE_CONFIG_DIR=<dir> claude auth login
+#   One entry per indented line.
+
 # profile_repo: ~/Repositories/my-profile
 #   Your private profile repo: your principles (principles.md), per-project files and evidence,
 #   kept outside this public repo. Set by ./install.sh or /setup-local (or `flow3 profile setup`);

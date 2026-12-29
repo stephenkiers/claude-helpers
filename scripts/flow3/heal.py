@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from scripts.flow3 import (budget_raise, check_attempts, check_errors, checks, config, entries, gitops, human_steps,
+from scripts.flow3 import (account, budget_raise, check_attempts, check_errors, checks, config, entries, gitops, human_steps,
                            main_red, record, runner, schemas)
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps.common import API_ERROR_MARKER, OUT_OF_TURNS_MARKER
@@ -100,6 +100,8 @@ def classify_call(result: CallResult, spec: CallSpec) -> Optional[Failure]:
     if _is_limit(result):
         return Failure("limit", "usage or rate limit reached (%s)" % (
             result.api_error_status or (result.rate_limit or {}).get("status") or "limit wording"))
+    if not result.parsed and (result.stderr or "").startswith(account.ERROR_PREFIX):
+        return Failure("transient", result.stderr.strip(), detail={"no-retry": True})
     if not result.parsed and (result.stderr or "").lstrip().startswith("Error: --"):
         return Failure("transient", "the driver passed a bad argument to claude: %s"
                        % result.stderr.strip()[:200], detail={"no-retry": True})
@@ -490,9 +492,9 @@ def _call(ctx: Ctx, spec: CallSpec, spent: Dict[str, Any]) -> CallResult:
                 tried = ["waited %d s over %d retries" % (waited, limit_retries)] if limit_retries else []
                 stop = _stop(ctx, "limit", "%s; the wait would pass the %d s ceiling"
                              % (failure.reason, _limit_ceiling()), evidence, tried, resumable=True)
-                stop.resets_at = runner.limit_resets_at(result.rate_limit, runner.limit_until(), time.time())
+                stop.resets_at = runner.limit_resets_at(result.rate_limit, runner.limit_until(current.cwd), time.time())
                 raise stop
-            runner.note_limit(time.time() + wait)
+            runner.note_limit(time.time() + wait, current.cwd)
             _heal(ctx, "limit", "waiting then retrying the same call", wait_secs=wait, role=current.role)
             _sleep(wait)
             waited += wait

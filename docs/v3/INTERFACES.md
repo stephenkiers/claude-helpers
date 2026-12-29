@@ -295,9 +295,13 @@ def run(spec: CallSpec, flow: Optional[FlowDir] = None, overrides: Optional[Mapp
 def build_argv(spec: CallSpec, model: str) -> List[str]
 def parse_events(stdout: str) -> Optional[Dict[str, Any]]            # the last "result" event, or None
 def rate_limit_info(stdout: str) -> Optional[Dict[str, Any]]
-def note_limit(until_epoch: float) -> None                           # shared back-off file under flow_home()
-def limit_wait_remaining() -> float
+def note_limit(until_epoch: float, cwd: Optional[Path] = None) -> None  # back-off file per login under flow_home()
+def limit_wait_remaining(cwd: Optional[Path] = None) -> float            # cwd picks the login (account.py)
 ```
+
+`account.py` sets the child's `CLAUDE_CONFIG_DIR` from the `claude_config_dirs` map in
+`~/.claude/preferences.yaml`, matched on the git common dir of `spec.cwd` (else the folder), longest prefix
+first. The call's `meta.json` records the value as `config_dir`.
 
 One launch, no retries (healing is `heal.call`). The binary is `$FLOW3_CLAUDE_BIN`, else `claude`.
 `run` takes a shared slot (file locks under `flow_home()/slots/`, count `$FLOW3_SLOTS` or
@@ -677,7 +681,9 @@ def render(name: str, **values: str) -> str     # prompts/flow3/<name>.md with {
 - `signoff <issue> [--followup ID=CHOICE]... [--followups recommended|leave]` shows the `data.signoff` list, or answers
   it (some or all of it). It never resumes the flow. `merge --merge` takes the same flags. Tower's `signoff` command and
   the `followups` map (`{id: choice}`) of its `merge` command run them.
-- `abandon <issue>` is refused while a sign-off item has no choice. It marks the ticket's registry row `removed` for any stop class, so Tower does not relaunch it.
+- `abandon <issue> [--yes] [--expect TOKEN] [--drop-steps] [--repo REPO]` puts away any flow with no live driver. It is refused while a sign-off item has no choice. It shows what is dropped first and exits 0 when put away, 1 when refused or declined (nothing moved). It marks the ticket's registry row `removed` for any stop class, so Tower does not relaunch it. The refusal logic lives in `scripts/flow3/put_away.py` (`refusal`, `summary`, `needs_yes`, `needs_step_choice`, `lines`); `drop_all` in `scripts/flow3/human_steps.py` drops the open steps.
+- Inbox item field `put_away_info`: the dict from `put_away.summary` (`status`, `questions`, `pr`, `steps`, `panel_waiting`, `agents`, `unknown`, `merged_hint`, `token`). It is on questions, human steps, merge gates, stops and dead-driver items. Questions and human steps items also carry `followups` and `waited_on_by`.
+- Module `scripts/flow3/put_away.py`: the put-away rules (`refusal`, `summary`, `needs_yes`, `needs_step_choice`, `lines`) and `CHANGED_TEXT`. `refusal` does not check `.run.lock`; it returns `''` when the flow may be put away.
 
 ### A stop's own card (`stop_card.py`, #1420)
 
@@ -886,7 +892,7 @@ Stage data (state.json `data.<stage>`), the cross-stage contract:
 | `data.implement` | implement | `{"done_units": [ids], "test_edits": [{"file","verdict","reason","applied": bool, "kept"?: true}] (a kept file is protected from then on), "judgements": [...], "phase": ...}` |
 | `data.fixer_test_edits` | implement, fix | `{"edits": [{"file","verdict":"keeps_or_tightens","reason","applied": true,"by"}]}`: existing tests a check fixer edited and the edit judge passed; listed at the merge gate. A weakening edit is reverted and the flow stops |
 | `data.review` | review | `{"rounds": [{"round": n, "from": sha, "to": sha, "findings": [finding + "status"], "triage": <schemas.TRIAGE object>, "measurements": [{"finding_id","command","exit_code","output","ran": bool}], "gut_check": str}], "phase": ...}`; a finding's `status` is one of `confirmed`, `refuted`, `needs_measurement`. Since #1053, #1117 and #1118 a round also keeps `dedupe` (the same-round collapse record; a keeper has `merged` and `merged_from`), `prior_dedupe` ({id: earlier id}; the finding carries `repeat_of`), `filed` (see below), `visibility` (the repo's, read once when a security finding would be filed), `size` and `last_round` (round 0's light decision). There is no `defer_group` on a finding or card any more (#1117): same-defect findings are one finding before the verifier, and a card names the copies it absorbed in its context |
-| `data.fix` | fix | `{"rounds": [{"review_round": n, "fixed": [finding ids], "open": [finding ids], "head": sha, "reasons": {id: why reverted}, "spec_auto_edited": [paths], "evidence": {id: the fix check's evidence}, "not_landed": [finding ids], "regressions": [finding]}]}`. `not_landed` lists the fixes the fix check ruled not addressed; the next review round raises each again as a finding of its own (`source: "not_landed"`, `repeat_of`: the original id). `regressions` is on every round entry: the defects the fix check found the fix introduced, each a finding with id `g<round>-<k>` and lens "Fix check". It is filled only when no review round will read that fix (the last round, and not a send-back), and is empty otherwise. No review reads them, so `gate_open.open_regressions` lists them open unless a later fix round fixed them (#1117) |
+| `data.fix` | fix | `{"rounds": [{"review_round": n, "fixed": [finding ids], "open": [finding ids], "head": sha, "reasons": {id: why reverted}, "spec_auto_edited": [paths], "spec_approved_edited": [{"file","question","approved","kept": bool,"why"}] (spec test edits the human approved; `why` says what a put-back edit stopped proving), "evidence": {id: the fix check's evidence}, "not_landed": [finding ids], "regressions": [finding]}]}`. `not_landed` lists the fixes the fix check ruled not addressed; the next review round raises each again as a finding of its own (`source: "not_landed"`, `repeat_of`: the original id). `regressions` is on every round entry: the defects the fix check found the fix introduced, each a finding with id `g<round>-<k>` and lens "Fix check". It is filled only when no review round will read that fix (the last round, and not a send-back), and is empty otherwise. No review reads them, so `gate_open.open_regressions` lists them open unless a later fix round fixed them (#1117) |
 | `data.sendback` | cli (merge gate) | `{"notes": str, "handled": bool}`; fix turns unhandled notes into one fix unit |
 | `data.ship` | ship | `{"pr": number, "url": str, "title": str, "head": sha}`; top-level `pr` too |
 | `data.merge` | mergegate | `{"attempts": n, "merged": bool, "merged_sha": str, "warnings": [str]}` |

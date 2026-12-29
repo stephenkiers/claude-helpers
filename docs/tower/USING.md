@@ -137,7 +137,9 @@ input) declines, and `--yes` accepts without asking. Nothing is imported without
   so it waits for them and shows `requires #N, not queued`; imported links are not applied.
 
 A dependency cycle is refused, naming it (`dependency cycle: #1 -> #2 -> #1`), and nothing is queued. A
-lookup that fails is printed as a warning and drops no requirement you typed. Without a usable checkout,
+lookup that fails is printed as a warning and drops no requirement you typed. A requirement you typed
+that does not exist is refused. An imported one (a body line or link) that does not exist is kept, with a
+warning naming the number, the ticket and the source, so **Decline** stays available. Without a usable checkout,
 `tower add` queues the ticket as typed, and the web form reports that it has no issue provider. A
 ticket Tower already holds is not searched again. `--title` defaults to the issue's title.
 
@@ -162,7 +164,8 @@ task-list lines in its body, any `--requires`, and what an ordinary add would im
 sub-issues are imported as for any ticket.
 
 The whole plan is printed once (the epic, each sub-issue with its title, the links between them with
-their source, closed ones marked as met, running flows with their stage) and asked about once. `y`,
+their source, running flows with their stage) and asked about once. A closed one is marked
+`closed (met only if its work is merged)`; see Requires and related. `y`,
 `yes` or `--yes` queues everything; anything else queues nothing. A sub-issue with a running flow is
 adopted and the flow is left alone. An epic whose own issue has a running flow is refused. Without an
 issue provider, `--epic` needs `--requires`.
@@ -177,8 +180,9 @@ it does not stop `--yes`. For each listed sub-issue, the plan prints one
 `tower requires` command that keeps its current requirements and adds every listed number. A sub-issue that
 has already launched is pointed to `tower hold` instead, because its requirements can no longer change.
 
-When every requirement is met the epic becomes `ready_to_close` (and goes back to `queued` if one
-stops being met). Its Board card, in the merge gate column, shows **Close epic** and a close button, which sends the
+When every requirement is met or its issue is closed, the epic becomes `ready_to_close` (and goes back to
+`queued` if one is reopened). A sub-issue closed without a merge, such as a won't-do, counts as finished for the
+epic, while a ticket that requires it still waits (see [Requires and related](#requires-and-related)). Its Board card, in the merge gate column, shows **Close epic** and a close button, which sends the
 `close_epic` command: the orchestrator runs `gh issue close` and marks the epic done. Tower never
 closes an issue on its own; an epic whose issue is closed elsewhere is marked done. In a dry run,
 Close closes nothing, and a failed close leaves the epic ready.
@@ -213,17 +217,71 @@ above: it waits for its parts and shows **Close** when they are all met. Close t
 
 ### Requires and related
 
-`--requires` lists the issues that must be finished before this one launches. A requirement is met
-when its flow is `done` or its GitHub issue is closed (a closed or merged pull request counts too), so
-work merged outside Tower, or an issue closed as not planned, does not hold the ticket back. The
-orchestrator looks up the open requirements' issue states in one batched call per tick, only when some
+`--requires` lists the issues that must be finished before this one launches. A requirement is met only
+when its work is merged, not merely when its issue is closed. The rule, in order:
+
+- its flow is `done`, or its registry row is `done` (including a `backfill` row, which has no PR
+  evidence), or it is a finished epic: met (`merged`);
+- its GitHub issue is closed and a merged pull request that closes it has a merge commit that is an
+  ancestor of `origin/<base>`: met (`merged`);
+- its GitHub issue is closed with no such merged pull request: **not met** (`closed-unmerged`).
+
+A requirement may name a pull request number: it is met once that pull request is merged into
+`origin/<base>`.
+
+A closed issue counts as met (`closed`) only when `deps.strict_closed` is `false` in `flow.yaml`. The
+default is `true`. Anything other than a true or false value there is a config error.
+
+The Board, the launch decision, the epic readiness check and the flow3 worktree step all call one
+function, so they give the same verdict for a given requirement. Epic readiness adds one thing: a closed
+requirement counts for the epic whatever its verdict. They do not all look at the same list:
+Tower's launch, the Board and epic readiness use the stored requirements only, while the flow3 worktree
+step also gates on body lines and blocked-by links. A requirement found only in a body line or link
+therefore stops the flow at the worktree step, not at launch.
+
+| `why` | Meaning | Next step |
+|---|---|---|
+| `merged` | Its flow or registry row is done, or a merged pull request reached `origin/<base>`. Met. | None. |
+| `override` | Reserved; there is no way to set it yet. | None. |
+| `closed` | Its issue is closed and `deps.strict_closed` is `false`, or (on the Board) its flow finished with steps only and has no pull request. Met. | Set `deps.strict_closed` back to `true` to require merged work. A finished steps-only flow needs nothing. |
+| `closed-unmerged` | Its issue is closed with no merged pull request that reached `origin/<base>`, including one merged into another branch. Not met. | Reopen the issue, link the merged PR, or set `deps.strict_closed: false`. |
+| `unverified` | The merge or state lookup failed, or the merge commit is not in the local clone. Not met. | Fetch origin and retry; Tower checks again every few minutes. Or set `deps.strict_closed: false`. |
+| `stopped` | Its flow stopped. Not met. | Resume the requirement's flow or fix what stopped it. |
+| `open` | Its issue is open. Not met. | Nothing; this ticket starts once the requirement's work is merged. |
+| `unknown` | Its state is not known yet. Not met. | Nothing; it is checked again on the next pass. |
+
+A limit of the merge check: GitHub ignores closing keywords on a pull request that does not target the
+repository's default branch. In a repo whose base is another branch, work merged outside flow3 can
+therefore read as `closed-unmerged`. A `done` flow or registry row, or `deps.strict_closed: false`,
+releases it.
+
+Provenance: each requirement records where it came from: `github-link` (a native blocked-by link),
+`body` (a `Requires:`, `Blocked by`, `Depends on` or `Needs` line in the issue body), `tower` (stored in
+the registry), `split` (made by a plan split), `sub-issue` or `task-list` (an epic's sub-issues or task
+list). The flow3 worktree step gates on the union of the stored requirements, body lines and blocked-by
+links. A requirement that one source has and the stored list lacks is a conflict: doctor reports it as
+`source-only`, and the worktree stop says it is in that source but not in the stored requirements. A
+stored requirement that its own source no longer has is `stored-only`.
+
+`flow3 doctor` reports dangling requirements (no live ticket and not readable on the remote), cycles,
+closed-unmerged or unverified requirements, and conflicts as `WARN deps:` lines, and backfilled `done`
+requirements as `note deps:` lines. These lines never change doctor's ok.
+
+The orchestrator looks up the open requirements' issue states in one batched call per tick, only when some
 queued ticket has a requirement no done flow meets, and saves the result to
 `$TOWER_HOME/<repo>/issue_states.json`; the server reads that file and never calls GitHub. If the lookup
 fails, the orchestrator logs a warning and treats every requirement it could not check as unmet, so a
 ticket never launches early. The launcher never launches a ticket while a requirement is unmet, including when that requirement's flow has stopped.
 A met requirement stays on the row; the board strikes it through.
+Merge checks for closed requirements are not repeated on every tick: a requirement already proven merged
+is not checked again unless it is reopened, and a `closed-unmerged` or `unverified` one is checked again
+only every few minutes.
 The same lookup also covers the issue of every flow that is waiting on you (stopped, waiting for an answer or
 at the merge gate), so Needs you can tell finished work apart from work that still needs you (#1394).
+
+Rollback: in `flow.yaml`, `deps: { strict_closed: false }` turns the strict rule off. A closed issue is
+then met (`closed`) on every path, including the worktree step, which is the behaviour before the strict
+rule. Remove the key, or set it to `true`, to restore the strict rule. The default is `true`.
 
 `--related` lists issues that are related but impose no order. It never affects launching and is not
 part of the cycle check; adding a ticket whose requirements would form a cycle is refused.
@@ -269,8 +327,7 @@ re-running `tower add --epic` can add links back to the epic row itself, because
 Check the epic's requirements after running it.
 
 The snapshot API returns, for each ticket row, `requires` as
-`[{issue, met, why, queued, source, label}]` (`why` is `merged`, `closed`, `stopped`, `open` or
-`unknown`; `label` is `requires #N, not queued` for an unmet requirement Tower does not hold), `required_by` (the issues whose rows require this one,
+`[{issue, met, why, queued, source, label}]` (`why` is one of the values in the table above; `label` is `requires #N, not queued` for an unmet requirement Tower does not hold), `required_by` (the issues whose rows require this one,
 computed on read and never stored) and `related`; `/api/flow` carries the same three fields. Each
 `requires` entry also has `title`, `stage` (the flow's stage, else the ticket's state, else null),
 `has_flow` and `flow` (the flow name or null), and `required_by_links` and `related_links` list the same
@@ -623,12 +680,20 @@ Disk sizes are measured only when Disk is opened. Running and Timings use the sn
 - **Finished.** An entry whose issue is closed (from the saved issue states above), or a stop of class
   `merge` whose reason says the pull request is already merged, is finished work: it is not a row in Needs
   you and is not counted, but is listed in a collapsed **Finished** group under the list with the reason. An
-  issue whose state is unknown stays in the list. A finished stop has a **Put away** button that asks for
-  confirmation and then runs `flow3 abandon` through the orchestrator. Nothing is put away by itself. It asks first what
-  happens to any issue waiting for your yes, and says which queued tickets wait on this one. A
-  finished question, merge gate or dead driver cannot be abandoned; the group says why and shows a
-  `merged-elsewhere` command to copy. `GET /api/snapshot` carries these entries in `needs.finished` and their
-  count in `counts.needs_finished`.
+  issue whose state is unknown stays in the list. **Put away** is on every card, not only finished ones. It runs
+  `flow3 abandon` through the orchestrator, and nothing is put away by itself. It opens a confirmation first: the
+  confirmation lists what is dropped (open questions, open steps, agents that will be stopped), and it asks first what
+  happens to any issue waiting for your yes. It says which queued tickets wait on this one. The confirmation has a
+  button that also drops steps, for when the open steps are no longer needed. After a put away, the ticket leaves the
+  queue and is not relaunched; its pull request, worktree and branch stay. The issue stays open unless you tick **Also
+  close issue**, which is unticked each time and names the queued tickets that closing would let start; if the close
+  fails, the flow is still put away and the card shows the error. The button is off while a merge command or an
+  unverified agent is still running. A new run for the issue reuses that
+  worktree and branch, so it starts on the abandoned work; for a fresh start, remove them first with the
+  `git worktree remove` and `git branch -D` commands that `abandon` prints.
+  A flow with a live driver is refused and nothing is moved. The group still shows a `merged-elsewhere` command to copy
+  where it applies. `GET /api/snapshot` carries these entries in `needs.finished` and their count in
+  `counts.needs_finished`.
 - **Waiting on another ticket.** A stop of class `dependency` waits on another ticket, not on you (#1397): it
   is not a row in Needs you and is not counted, but is listed in a collapsed **Waiting on another ticket** group
   under the list, naming the ticket that would unblock it ("Waits on #N, which is not merged yet"). It has the
@@ -912,11 +977,12 @@ not go ahead, and the item shows the error so you can retry or leave it. A flow 
 on its stop card with **Save these choices**, and **Put away** stays off until they are saved.
 
 "Start now" puts the issue in this queue and Tower starts it when a slot is free. "Blocked by this ticket" queues it with
-this ticket in its `requires`, so it waits until this ticket is done or closed. An issue that is already queued keeps
+this ticket in its `requires`, so it waits until this ticket's work is merged. An issue that is already queued keeps
 what it waits for and gains this ticket.
 
-**Stopping a ticket others wait on.** A ticket is released only when what it requires is done or closed on GitHub, so
-stopping or putting away a ticket leaves the ones that require it waiting. **Stop** and **Put away** name them before
+**Stopping a ticket others wait on.** A ticket is released only when the work of what it requires is merged (closing
+it unmerged does not release it unless `deps.strict_closed: false`), so stopping or putting away a ticket leaves the
+ones that require it waiting. **Stop** and **Put away** name them before
 the confirming click.
 
 **Conflicts.** A card whose branch conflicts with its base has no Merge button; Send back and Stop stay, and

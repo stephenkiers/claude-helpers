@@ -152,6 +152,7 @@ class Gateway:
 
 def orch(repo, gateway, provider=None, max_running=10, **kw) -> Orchestrator:
     states = provider.issue_states if provider is not None else (lambda numbers: {})
+    kw.setdefault("merge_evidence", lambda numbers: {"merged": list(numbers), "unverified": {}})  # closed here means merged
     return Orchestrator(repo, TMP / "root", gateway, cfg={"max_running": max_running}, issue_states=states, **kw)
 
 

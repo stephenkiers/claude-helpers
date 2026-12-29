@@ -102,18 +102,30 @@ when the judge reports that the tests could not be run. Known limits: a name fil
 green in cargo, so a Rust spec test file that is not wired into the crate with a `mod` line reads as passing; and the
 saved command is not run by `doctor` until you run `doctor --checks` (`tests-command` itself runs it once, as described above).
 
-`check.tests` lets the driver run the flow's own spec tests alone and know by exit code whether they are
-red; when the key is missing, `doctor` prints `WARN tests: check.tests is not set`. `doctor` also warns when
+`check.tests` lets the driver run the ticket's own tests alone and know by exit code whether they are
+red. **A ticket with test files stops as `config` when `check.tests` is not set**, and the stop prints the
+`tests-command` line to save; `doctor` prints `WARN tests: check.tests is not set` with the same command, without
+failing. The ticket's own tests are the spec test files plus every test case file the flow added or changed since the
+base; helpers, fixtures, `conftest.py` and runners do not count. They run on their own after the last implement unit
+and once per fix attempt, and each result is recorded for the git tree it ran on. The driver also journals any of the
+ticket's Python test files that pytest's discovery rules would never collect, so a test the full suite skips is seen;
+that is a report, not a stop, and test files in other languages are recorded as not checked.
+
+**After upgrading (#1164).** Before, a repo without `check.tests` had the fast check stand in for the ticket's tests.
+Now a flow already running in such a repo stops the next time it reaches implement or fix, if the ticket has test
+files. To continue, save the command the stop prints, for example `python3 -m scripts.flow3 tests-command '*.py'
+'pytest -q {files}' --repo-root <project>`, then `python3 -m scripts.flow3 resume <issue>`. No finished work is lost.
+
+`doctor` also warns when
 check.tests is unset and check.fast does not look like it runs tests (`WARN tests: check.fast ... does not look like it
-runs tests`), since then a ticket's own tests may not run before the merge gate. `doctor --checks` runs each distinct `check.tests` command once, with
+runs tests`), since then no check before the merge gate runs any tests. `doctor --checks` runs each distinct `check.tests` command once, with
 `{files}` and `{names}` blank, in steps named `tests`, `tests-2`, and so on, but only under `doctor --checks`, the same flag as the other check runs; without it `doctor` prints
 a skip note (no warning) and the command is not run. When it runs, a red suite is a doctor failure, and a program
 that does not exist shows up as exit 127. The `{files}` placeholder is already substituted shell-quoted, so do not
 put quotes around it, and do not place it inside any quoted span or next to a quote. Quotes around or inside the
 placeholder (`pytest "{files}"`, `sh -c "pytest {files}"`) are a config error: the file fails to parse and doctor
 reports it. A pipe, `;` or `&&` in the
-template can hide the test command's exit code, so avoid them; `doctor` warns on each. Without it the driver
-falls back to the fast check, which is slower and gives it less to go on. At `questions.trust: low` a
+template can hide the test command's exit code, so avoid them; `doctor` warns on each. At `questions.trust: low` a
 principle or a step's recommendation never answers a judgment question: you get a card, with the principle
 named and shown as the recommendation. Expect more cards than before. Facts are still settled for you, in this
 order: the repo, then the ticket and its comments, then the plan. A fact none of those settle becomes a
@@ -143,8 +155,8 @@ until #648.
 The judge may name which spec test files its verdict is about; only files that are spec test files count, and a
 verdict naming none of them is about all of them. A judge round is spent once its action has committed, and at
 most two are spent between human answers. A human answer resets the count. If the stage stops at that cap, resuming
-the flow also starts a fresh budget instead of re-raising the same stop. Without `check.tests`, a red fast check that
-names no spec test file (lint or types) goes straight to the code fixer rather than to the judge. If an answered
+the flow also starts a fresh budget instead of re-raising the same stop. The fast check runs
+only once the ticket's tests are green, so its red (lint or types) goes straight to the code fixer. If an answered
 "apply" card cannot land its edit, the stage stops, the edit is recorded as not applied and the card is not asked again.
 
 `questions.trust` takes `low` (the default) or `normal`. `doctor` prints `note questions.trust is low (default)`
@@ -304,8 +316,8 @@ and a second failure is reused by any later round on the same tree.
 **Keeping a small ticket cheap.** The costly things in a run are the checks and the review, so the driver
 sizes both to the change:
 
-- Make `check.fast` a lint and type check with no tests in it, when the repo has `check.tests`. The ticket's
-  own spec tests run alone after implement and again after every round of review fixes, by exit code, and the
+- Make `check.fast` a lint and type check with no tests in it, and set `check.tests`. The ticket's
+  own tests run alone after implement and again after every round of review fixes, by exit code, and the
   whole suite runs once, in the full check before the merge gate. A fast check that also runs tests pays for
   the same tests several times. A red in the spec tests after a fix gets one fixer round, then stops the flow.
 - A ticket whose first review reads 300 changed lines or fewer gets the light path (#945): a smaller
@@ -407,6 +419,16 @@ kept) and the finding reaches the merge gate open, with the reason "spec test ed
 and the merge gate name the spec files a fixer did edit this way. A path listed under `protected_paths` in
 `flow.yaml` is never released.
 
+You can also approve an edit to one of the flow's own spec tests by answering a fixer's question (#624). The option
+says in plain words that it lets the fixer edit that protected test, and such a question is always yours: no
+principle, default, panel or earlier answer can settle it. The file is released to the unit that asked, until it
+ends (a park keeps it), and to a second attempt at the same finding. You may answer in your own words: flow3
+reads whether they approve the edit, and if it cannot tell it asks once, "May the fixer edit <file> to <change>?". An
+answer that is still unclear counts as no. After the fixer, the edit is compared with what you approved. A check you
+agreed to drop stays dropped; an edit that drops one you did not mention is put back, the unit's other edits are
+kept, and the finding reaches the merge gate open with the reason. The merge gate lists each such edit with the
+question it came from and what you approved.
+
 `check.max_concurrent: <n>` in `flow.yaml` limits how many checks of this repo run at once on this machine.
 Many sessions in different worktrees can each start a check that is itself parallel, and several at once make
 timing tests fail. Every check waits for a turn: the queue is per repo, shared by all of its worktrees, and waiters are
@@ -503,7 +525,7 @@ Every card that offers to file an issue asks when it should run (#1290):
 |---|---|---|
 | Fix it here | `fix` | It is fixed in this ticket; nothing is filed. |
 | File it and start now | `file_start` | The issue is filed and queued in Tower. |
-| File it, blocked by this ticket | `file_blocked` | The issue is filed and queued in Tower, and waits until this ticket is done or closed. |
+| File it, blocked by this ticket | `file_blocked` | The issue is filed and queued in Tower, and waits until this ticket's work is merged (closing it unmerged does not release it unless `deps.strict_closed: false`). |
 | File it for later | `file_it` | The issue is filed. Nothing is queued. |
 | Leave it | `leave` or `leave_it` | Nothing is filed; the record keeps the finding. |
 
@@ -774,6 +796,14 @@ repeats one you answered gets the same answer when that option is on its card; a
 kind (not `risk` or `purpose`) is checked against your earlier answers by the same matcher linked tickets use
 (`questions.epic_answers: off` turns that check off). A reused answer is journaled (`answer_reused`) and listed at
 the merge gate as "your earlier answer in this flow (X)"; send back with notes naming the id to change it.
+
+A `risk` or `purpose` question is still never answered for you from an earlier answer. For fix workers, flow3 makes
+sure they know what you said instead (#1553). A fix unit's prompt lists your own answers in this flow about its
+findings or its files, in their latest form (an overruled answer shows only the new one). If a worker still asks
+something you answered, it is reminded once and told to carry your answer out, or to ask again and say what is
+different. If it asks again, you get one card as usual; it names your earlier answer and the worker's reason, or says
+it gave none, and nothing is chosen for you. A new decision about the same finding comes straight to you. The journal
+and the event log (`repeat_question`) show each reminder and how it ended: carried out, asked again, or stopped.
 
 ## Holds
 
@@ -1156,7 +1186,8 @@ is not a spec test, or a file that does not exist still stops as before.
 
 A fixer's question can offer to add a file, new or existing, to its list (#1473). The option carries the paths as
 data (`adds_files`), the card shows them, and choosing the option adds them to that unit for the rest of the fix
-step. The driver leaves out an option whose file it cannot add (a protected path, a directory or pattern, a path
+step. The driver leaves out an option whose file it cannot add (a protected path other
+than one of the flow's own spec tests, see above, a directory or pattern, a path
 outside the repository or ignored by git) and the card says so under "Not offered". When fewer than two options
 are left, or the recommended one is gone, the fixer keeps to its list, or restates the question if it is a risk or
 purpose question. A file added by an answer that was not yours is listed at the merge gate, as above.
@@ -1248,14 +1279,34 @@ started as the card's suggestion: when no action fits, those are not saved, and 
 `flow3 inbox` lists each stop with its `actions` (from the closed table in `scripts/flow3/stop_actions.py`) and
 `made_at`, the commit it stopped at.
 
-`abandon <issue>` puts a stopped flow away when you will not resume it. It is refused while issues wait for your yes
-(answer them with `signoff <issue>`), and it says which queued tickets wait on this one. Its record is moved, whole, to
-`_abandoned/` under the flow home, so it leaves `status` and the inbox. Nothing is deleted. The ticket's worktree
-and branch are left in place (the ticket's registry row is marked removed, so Tower does not start it again), and a new `run` for the issue reuses them, so it starts on the abandoned work.
-For a fresh start from the base, first remove them: `git worktree remove <path>` and `git branch -D <branch>`
-(`abandon` prints each of these commands that still applies, with the real path: `git worktree remove` only if the
-worktree still exists, and `git branch -D` only if the branch exists in the flow's repo). Only a stopped flow can be abandoned.
-Tower's Needs you offers it as **Put away** on a finished stop, after confirmation (#1394).
+`abandon <issue> [--yes] [--expect TOKEN] [--drop-steps] [--close-issue] [--repo REPO]` puts a flow away when you
+will not resume it.
+Accepted states: any flow with no live driver, whatever its status (stopped, waiting for a question, at the merge gate,
+or a dead driver). Its record is moved, whole, to `_abandoned/` under the flow home, so it leaves `status` and the
+inbox. Nothing is deleted. The refusals are:
+- a live driver, or a driver that is still starting (`hold <issue> --repo REPO` pauses it; it stops after its current
+  step, then run `abandon` again);
+- unsigned follow-ups (answer them with `signoff <issue>` first);
+- open human steps; `--drop-steps` drops them, and only the person can run it;
+- a ticket that changed since you looked: the refusal reads "This ticket changed since you looked; review it again.";
+- a running merge command, or an agent that cannot be verified or stopped;
+- an agent record that cannot be read;
+- a `FLOW3_ROLE` session: a flow3 role may not abandon a flow.
+
+The flags:
+- `--yes` confirms the summary. A flow that was not stopped needs it when not at a terminal.
+- `--expect TOKEN` takes the 12-character token from the summary, so a change since the summary is refused.
+- `--drop-steps` drops the open human steps as well. Only the person can run it.
+
+Leftover agents are stopped. The pull request, the worktree and the branch stay: `abandon` prints the
+`git worktree remove` and `git branch -D` commands that still apply, with the real path, and a new `run` for the issue
+reuses the worktree and branch, so it starts on the abandoned work. The ticket's registry row is marked removed, so
+Tower does not start it again. Exit 0 means put away; exit 1 means refused or declined, and nothing moved.
+On a terminal, `abandon` also asks whether to close the issue; only a yes closes it. The question names the tickets
+that closing would let start, although the work was not finished. `--close-issue` closes it without asking. Without a
+terminal and without the flag, it does not ask and the issue stays open. A close that fails is reported and the flow
+stays put away. Tower has an unticked **Also close issue** box in its confirmation.
+Tower's Needs you offers it as **Put away** on every card, after a confirmation (#1394).
 
 `merged-elsewhere <issue> [--repo R | --repo-root PATH] [--branch B] [--pr N] [--quiet]` records a PR that was merged
 outside flow3 (by hand, or by another tool) and marks the flow done. It checks the PR itself through the provider and

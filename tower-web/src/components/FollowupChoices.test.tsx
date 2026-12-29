@@ -11,7 +11,7 @@ import { TicketRow } from "./TicketRow";
 
 const ALL: Followup["choices"] = [
   { id: "now", text: "file it and queue it to start now" },
-  { id: "blocked", text: "file it; it waits until #12 is done or closed" },
+  { id: "blocked", text: "file it; it waits until #12's work is merged" },
   { id: "later", text: "file it and start nothing" },
   { id: "leave", text: "do not file it" },
 ];
@@ -259,7 +259,7 @@ test("a split ticket's card offers the choices and no Resume", () => {
 
 test("the dependents words match flow3's own", () => {
   expect(dependentsText(5, [12])).toBe(
-    "#12 waits on #5. It stays blocked until #5 is done or its issue is closed, even if unmerged.",
+    "#12 waits on #5. It stays blocked until #5's work is merged (closing it unmerged does not release them unless `deps.strict_closed: false`).",
   );
   expect(dependentsText(5, [])).toBe("");
   expect(dependentsText(5, undefined)).toBe("");

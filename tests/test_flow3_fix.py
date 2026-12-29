@@ -77,8 +77,9 @@ class Box:
         # The scripted results count check runs, including the confirm re-run, so it is pinned on (#983).
         yml = ["provider: local", "check:", "  fast: '%s'" % check, "  full: '%s'" % check, "  timeout_secs: 60",
                "  confirm_red: true", "budget:", "  soft_usd: 15.0", "  hard_usd: 40.0", "protected_paths: [docs/]"]
-        if spec:  # check.tests runs the same script against its own results file, ctl/spec/results
-            yml.insert(4, "  tests: 'python3 %s/check.py %s/spec {files}'" % (self.ctl, self.ctl))
+        # check.tests: with `spec` the same script against its own results file, ctl/spec/results; else always green.
+        yml.insert(4, "  tests: 'python3 %s/check.py %s/spec {files}'" % (self.ctl, self.ctl) if spec
+                   else "  tests: 'true {files}'")
         origin = TMP / (name + "-origin.git")
         self.clone = TMP / name
         files = {".claude/flow.yaml": "\n".join(yml) + "\n", "README.md": "hi\n", "docs/spec.md": "spec\n"}
@@ -583,7 +584,7 @@ try:
 except FlowStop as exc:
     stop = exc
 h.test_result("spec tests still red after the fixer round stop the flow as a check stop",
-              stop is not None and stop.cls == "check" and "spec tests" in stop.reason and b.spec_runs() == 4,
+              stop is not None and stop.cls == "check" and "the ticket's own tests" in stop.reason and b.spec_runs() == 4,
               str(stop))
 
 # -- a fixer's resume hits the turn cap after every file is written (done_when wiring) ----------------
