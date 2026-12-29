@@ -7,18 +7,23 @@ already exists and reuses it.
 """
 
 import time
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
-from scripts.flow3 import (finding_summary, gitops, heal, human_steps, main_red, prompts, questions, record, schemas,
-                           ticket_metrics)
+from scripts.flow3 import (checks, collection, finding_summary, gitops, heal, human_steps, main_red, prompts, questions,
+                           record, schemas, ticket_metrics)
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import PullRequest
 from scripts.flow3.steps import implement, review, work
-from scripts.flow3.types import CallSpec, FlowStop, StageResult
+from scripts.flow3.types import CallSpec, CheckRun, FlowStop, StageResult
 
 STAGE = "ship"
 MAX_QUESTION_ROUNDS = 3
+# How many times the ticket's tests and the fast check are proved and run, as the code may still move under them.
+MAX_PASSES = 3
 _MAX_TITLE = 100
+_SAME_COMMAND_REASON = "the same command as the full check, which runs right before merging"
+_OPENED_BEFORE_FULL = ("This pull request was opened before the full suite ran. The full suite must pass right before "
+                       "merging.")
 
 
 def _plan(ctx: Ctx) -> Dict[str, Any]:
@@ -174,8 +179,20 @@ def _write_text(ctx: Ctx, plan: Dict[str, Any], diff_stat: str, note: str = "") 
 def _final_text(ctx: Ctx, plan: Dict[str, Any], diff_stat: str, note: str = "") -> Dict[str, Any]:
     """The PR text exactly as it will be opened: the model's or the fallback's text, with the review list and the closing line."""
     text = _write_text(ctx, plan, diff_stat, note)
-    text["body"] = _closes(_with_left(ctx, text["body"]), ctx.issue)
+    body = _with_left(ctx, text["body"])
+    if not _full_passed_on_tree(ctx):
+        body = body.rstrip() + "\n\n" + _OPENED_BEFORE_FULL + "\n"
+    text["body"] = _closes(body, ctx.issue)
     return text
+
+
+def _full_passed_on_tree(ctx: Ctx) -> bool:
+    """True when the full check has a recorded pass on the tree of HEAD (then the PR text says nothing about it)."""
+    try:
+        tree = gitops.tree_id(ctx.worktree)
+    except gitops.GitError:
+        return False
+    return bool(checks.pass_on_record(ctx.repo, tree, [ctx.cfg.check_full]))
 
 
 def _checked_text(ctx: Ctx, plan: Dict[str, Any], diff_stat: str) -> Dict[str, Any]:
@@ -285,7 +302,8 @@ def _merge_base_in(ctx: Ctx, base: str) -> Optional[bool]:
                 # Saved before the merge, so a stop after the merge commit shows the answers were used.
                 ctx.flow.set_data("base_ask", {"rounds": rounds, "decisions": decisions,
                                                "merging_from": gitops.head_sha(ctx.worktree)})
-            synced = heal.sync_base(ctx, decisions="\n\n".join(decisions))
+            # No check after resolved conflicts: the pass loop in run proves the merged code before the push.
+            synced = heal.sync_base(ctx, decisions="\n\n".join(decisions), check_after=False)
             break
         except heal.Undecided as ask:
             held = []
@@ -310,19 +328,178 @@ def _merge_base_in(ctx: Ctx, base: str) -> Optional[bool]:
     return synced
 
 
+def _is_ancestor(ctx: Ctx, older: str, newer: str) -> bool:
+    try:
+        gitops.git(["merge-base", "--is-ancestor", older, newer], ctx.worktree)
+    except gitops.GitError:
+        return False
+    return True
+
+
+def _record_fix_try(ctx: Ctx, before: str, stopped: bool) -> None:
+    """Keep one ship fixer try in `ship_fix`, stopped or not, so a resume knows what the fixer already did."""
+    after = gitops.head_sha(ctx.worktree)
+    try:
+        files = [f for f in gitops.git(["diff", "--name-only", before, after], ctx.worktree).splitlines() if f]
+    except gitops.GitError:
+        files = []
+    ctx.flow.set_data("ship_fix", {"before": before, "after": after, "files": files, "stopped": stopped})
+
+
+def _ship_fixer(ctx: Ctx, changed: List[str], used: Dict[str, bool]) -> Any:
+    """The ship fixer: the check fixer over the ticket's changed files, with its try recorded either way."""
+    inner = work.check_fixer(ctx, changed, limits=work.fixer_limits(ctx))
+
+    def fix(run: CheckRun, rnd: int) -> None:
+        used["fixer"] = True
+        before = gitops.head_sha(ctx.worktree)
+        stopped = True
+        try:
+            inner(run, rnd)
+            stopped = False
+        finally:
+            _record_fix_try(ctx, before, stopped)
+
+    return fix
+
+
+def _prove_and_check(ctx: Ctx, same: bool) -> Dict[str, Any]:
+    """
+    The passes that stand between the merged code and the push. Each pass proves the ticket's own tests (with the
+    ship fixer's one try while it is unused), notes the tree of HEAD, then runs the fast check unless it is the same
+    command as the full check. A fast check that merged base in moves the tree, so the next pass proves that code.
+    Returns the ticket-tests result, the fast run (None when skipped) and the tree that was proven.
+    """
+    wt = ctx.worktree
+    changed = work.changed_since_base(ctx)
+    prior = ctx.flow.data("ship_fix")
+    used = {"fixer": False}
+    for number in range(1, MAX_PASSES + 1):
+        head_now = gitops.head_sha(wt)
+        # A resume that finds HEAD where a stopped try left it gives no second try for the same code.
+        stuck = bool(prior.get("stopped")) and prior.get("after") == head_now
+        fixer = None if (not changed or used["fixer"] or stuck) else _ship_fixer(ctx, changed, used)
+        tests = work.prove_ticket_tests(ctx, fixer=fixer)
+        noted = gitops.tree_id(wt)
+        fast: Optional[CheckRun] = None
+        if not same:
+            try:
+                fast = heal.check(ctx, "fast")
+            except FlowStop as stop:
+                if stop.cls != "check" or number == MAX_PASSES or gitops.tree_id(wt) == noted:
+                    raise
+                record.journal(ctx.flow, "The fast check moved the code (pass %d); the ticket's tests are proved again "
+                                         "on the new code." % number)
+                continue
+        if gitops.tree_id(wt) == noted:
+            return {"tests": tests, "fast": fast, "tree": noted}
+        if number == MAX_PASSES:
+            raise FlowStop("check", "the code kept changing through %d passes of the ticket's tests and the fast "
+                           "check, so nothing was pushed" % MAX_PASSES, tried=["ran %d passes" % MAX_PASSES],
+                           resumable=True)
+        record.journal(ctx.flow, "The code changed during pass %d; the ticket's tests are proved again on it."
+                       % number)
+    raise FlowStop("check", "the code kept changing, so nothing was pushed", resumable=True)  # not reached
+
+
+def _collect(ctx: Ctx) -> Tuple[Optional[Dict[str, Any]], List[str], str]:
+    """
+    check.collect over the collection candidates, when it is set and there are some. Returns the gate entry, the
+    files the runner does not collect, and the step-record line. Never stops the ship: a failure is recorded as not
+    checked, with its reason.
+    """
+    if not ctx.cfg.check_collect:
+        return None, [], ""
+    try:
+        candidates = work.collection_candidates(ctx)
+        if not candidates:
+            return None, [], ""
+        result = collection.run_collect(ctx.cfg, ctx.worktree, candidates)
+    except (FlowStop, OSError, ValueError, gitops.GitError) as exc:
+        reason = "not checked: %s" % (getattr(exc, "reason", "") or str(exc) or type(exc).__name__)
+        return {"ok": None, "summary": reason, "unknown": []}, [], "- Collection: %s" % reason
+    uncollected = list(result.uncollected)
+    unknown = list(result.unknown)
+    ok = False if uncollected else (True if result.how == "check.collect" and not unknown else None)
+    summary = " ".join(result.summary.split())
+    return {"ok": ok, "summary": summary, "unknown": unknown}, uncollected, "- Collection: %s" % summary
+
+
+def _base_synced(ctx: Ctx) -> bool:
+    """False when the branch is still behind base, which happens only when main is red and the merge was held back."""
+    try:
+        return not gitops.is_behind(ctx.worktree, "origin/" + ctx.cfg.base)
+    except gitops.GitError:
+        return False
+
+
+def _fast_line(fast: Optional[CheckRun], same: bool, conflicted: bool) -> str:
+    if same:
+        line = "- Fast check: not run (%s)." % _SAME_COMMAND_REASON
+        if conflicted:
+            line += (" The merged base was judged by the ticket's tests only, or by no check when the ticket has none.")
+        return line
+    return "- Fast check: passed%s." % (" (reused a recorded pass)" if fast is not None and fast.reused else "")
+
+
+def _tests_line(tests: Optional[Dict[str, Any]]) -> str:
+    if tests is None:
+        return "- Ticket tests: this ticket has no test files of its own."
+    how = " after one fixer try" if tests.get("fixed") else (" (reused a recorded pass)" if tests.get("reused") else "")
+    return "- Ticket tests passed%s: %s (`%s`)." % (how, heal.files_summary(tests.get("files") or []),
+                                                  tests.get("command") or "")
+
+
+def _ship_fix(ctx: Ctx, head: str) -> Optional[Dict[str, Any]]:
+    """The fixer try's record for the gate, when its commit is part of the shipped head and it changed files."""
+    data = ctx.flow.data("ship_fix")
+    after = str(data.get("after") or "")
+    files = [str(f) for f in data.get("files") or []]
+    if not after or not files or not _is_ancestor(ctx, after, head):
+        return None
+    return {"before": str(data.get("before") or ""), "after": after, "files": files}
+
+
+def _gate_record(ctx: Ctx, *, tree: str, head: str, proof: Dict[str, Any], same: bool,
+                 collect: Optional[Dict[str, Any]], uncollected: List[str],
+                 ship_fix: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    tests = proof["tests"]
+    checks_rec: Dict[str, Any] = {}
+    if tests is not None:
+        checks_rec["tests"] = {"ok": True, "command": str(tests.get("command") or ""),
+                               "files": [str(f) for f in tests.get("files") or []],
+                               "reused": bool(tests.get("reused"))}
+    if same:
+        checks_rec["fast"] = {"ok": None, "command": ctx.cfg.check_fast, "skipped": _SAME_COMMAND_REASON}
+    else:
+        checks_rec["fast"] = {"ok": True, "command": ctx.cfg.check_fast, "skipped": ""}
+    if collect is not None:
+        checks_rec["collect"] = collect
+    out: Dict[str, Any] = {"tree": tree, "head": head, "base_synced": _base_synced(ctx), "checks": checks_rec,
+                           "uncollected": uncollected}
+    if ship_fix is not None:
+        out["ship_fix"] = ship_fix
+    return out
+
+
 def run(ctx: Ctx) -> StageResult:
     """Ship the branch. Safe to re-enter and to repeat after a send-back."""
     wt = ctx.worktree
     branch = str(ctx.flow.get("branch"))
     base = ctx.cfg.base
     gitops.fetch(wt)
+    # Cleared first: the evidence below is for this run's tree, and an old record never survives into it.
+    ctx.flow.set_data("gate_checks", {})
     # commit first: a base merge is never started over uncommitted files
     committed = heal.commit(ctx, "Issue #%d: %s" % (ctx.issue, ctx.flow.get("title")))
+    merging_from = gitops.head_sha(wt)
     synced = _merge_base_in(ctx, base)
     if synced is None:
         return StageResult("needs_human", {})
-
-    check = heal.check(ctx, "fast")
+    conflicted = _used_in_own_merge(ctx, merging_from)
+    same = ctx.cfg.check_fast == ctx.cfg.check_full
+    proof = _prove_and_check(ctx, same)
+    fast = proof["fast"]
     gitops.push(wt, branch)
     head = gitops.head_sha(wt)
     finding_summary.ensure(ctx)  # for the PR text and the merge card; a failure never stops the ship
@@ -345,13 +522,21 @@ def run(ctx: Ctx) -> StageResult:
     ctx.flow.set("pr", pr.number)
     ctx.flow.set_data("ship", {"pr": pr.number, "url": pr.url, "title": title, "head": head})
     ticket_metrics.record_changed_lines(ctx.flow, ctx.worktree, "origin/%s" % ctx.cfg.base, head, "ship")
+    collect, uncollected, collect_line = _collect(ctx)
+    ship_fix = _ship_fix(ctx, head)
     did = [
         "- Base merged in first: %s." % ("yes" if synced else "not needed"),
         "- Committed leftovers: %s." % (committed[:12] if committed else "nothing to commit"),
-        "- Fast check: passed%s." % (" (reused a recorded pass)" if check.reused and check.ok else ""),
+        _fast_line(fast, same, conflicted),
+        _tests_line(proof["tests"]),
         "- Pushed `%s` (a normal push)." % branch,
         "- Pull request #%d %s (%s): %s" % (pr.number, "reused" if reused else "opened", source, pr.url),
     ]
+    if ship_fix is not None:
+        did.insert(4, "- Ship fixer changed code at ship, which was not reviewed: %s."
+                   % heal.files_summary(ship_fix["files"]))
+    if collect_line:
+        did.insert(4, collect_line)
     # Read from the stored data, not from this run's _merge_base_in: a ship that stopped after the questions were
     # set aside still names them on the run that finishes.
     set_aside = [str(i) for i in ctx.flow.data("base_set_aside").get("ids") or []]
@@ -365,4 +550,7 @@ def run(ctx: Ctx) -> StageResult:
         ctx.flow.set_data("base_set_aside", {})
     record.journal(ctx.flow, "Shipped: %s PR #%d (%s)." % ("reused" if reused else "opened", pr.number, pr.url))
     _refresh_steps(ctx)
+    # The last write: the evidence for the tree that was shipped, which the merge gate reads.
+    ctx.flow.set_data("gate_checks", _gate_record(ctx, tree=str(proof["tree"]), head=head, proof=proof, same=same,
+                                                  collect=collect, uncollected=uncollected, ship_fix=ship_fix))
     return StageResult("done", {})
