@@ -1795,10 +1795,11 @@ def cmd_startup(args: Any, build_ctx: BuildCtx, tower_starting: bool = False) ->
 
 def cmd_inbox(args: Any) -> int:
     scope = _scope_repo(args)
-    # Every repo: leave out the ones hidden in Tower. Scoped to one repo: show it even when it is hidden (#1130).
-    skip = tower_view.hidden_repos() if scope is None else frozenset()
+    # Every repo: leave out the ones Tower's Default filter hides. Scoped to one repo: show it even so (#1130, #1508).
+    skip = tower_view.repo_filter() if scope is None else tower_view.RepoFilter("view")
     data = inbox.collect(scope, skip_repos=skip)
-    print(json.dumps(data, indent=2, sort_keys=True) if args.json else inbox.render(data).rstrip("\n"))
+    print(json.dumps(data, indent=2, sort_keys=True) if args.json
+          else inbox.render(data, by_default_filter=skip.source == "views").rstrip("\n"))
     return 0
 
 
