@@ -59,7 +59,7 @@ class Box:
         sh(TMP, "init", "--bare", "-q", "-b", "main", str(origin))
         sh(TMP, "clone", "-q", str(origin), str(clone))
         (clone / ".claude").mkdir()
-        (clone / ".claude" / "flow.yaml").write_text("provider: local\ncheck:\n  fast: 'exit 0'\n  full: 'true'\n")
+        (clone / ".claude" / "flow.yaml").write_text("provider: local\ncheck:\n  fast: 'true'\n  full: 'true'\n")
         commit_readme(clone, "hi\n")
         sh(clone, "push", "-q", "origin", "main")
         sh(clone, "remote", "set-head", "origin", "main")
@@ -208,15 +208,12 @@ try:
     questions.apply_reply(c.ctx, "c-q0: " + WORDS)
     c.script(RESOLVES)
 
-    real_sync = heal.sync_base
-
     def stop_after_merge(*args: Any, **kwargs: Any) -> Any:
-        real_sync(*args, **kwargs)
-        raise FlowStop("environment", "stopped after the base merge", resumable=True)
+        raise FlowStop("environment", "the check was interrupted", resumable=True)
 
-    heal.sync_base = stop_after_merge
+    heal.check = stop_after_merge
     stop = raised(lambda: ship._merge_base_in(c.ctx, "main"), FlowStop)
-    heal.sync_base = real_sync
+    heal.check = _REAL_CHECK
     merged = gitops.is_behind(c.wt, "origin/main") is False
     h.test_result("a: the merge is committed before the stop", parked is None and stop is not None and merged,
                   "%s %s" % (parked, stop))
