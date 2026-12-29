@@ -89,7 +89,8 @@ h.test_result("an already-merged merge stop says why",
 h.test_result("a waiting entry carries group needs", all(e["group"] == "needs" for e in res["entries"]))
 h.test_result("a finished stop can be put away with flow3 abandon",
               finished[1]["put_away"] == {"can": True, "why": "",
-                                          "command": "python3 -m scripts.flow3 abandon 1 --repo alpha"},
+                                          "command": "python3 -m scripts.flow3 abandon 1 --repo alpha",
+                                          "drops": None, "merged_command": ""},
               str(finished[1]["put_away"]))
 for issue, word in ((5, "question"), (6, "merge gate"), (7, "driver died")):
     pa = finished[issue]["put_away"]

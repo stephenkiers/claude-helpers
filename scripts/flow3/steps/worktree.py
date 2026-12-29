@@ -1,9 +1,9 @@
 """
 The worktree stage (PLAN.md section 7.1).
 
-Order: origin is fetched, the ticket's requirements are met,the human steps are synced, the suitability check and the
-human-steps panel are applied, then the ticket worktree and branch are cut from the fetched base, and the install
-runs. The base is assumed green (FEEDBACK.md entry 1). A repo that sets `check.base: true` also runs its fast check
+Order: the ticket's requirements are met (origin is fetched first only when a closed requirement needs its merge
+checked), the human steps are synced, the suitability check and the human-steps panel are applied, then origin is
+fetched, the ticket worktree and branch are cut from the fetched base, and the install runs. The base is assumed green (FEEDBACK.md entry 1). A repo that sets `check.base: true` also runs its fast check
 once on the untouched base, and a red base is then a stop before any model is spent.
 
 A steps-only ticket (confirmed on the panel as "Only these steps") never reaches the worktree: it is finished once
@@ -36,20 +36,21 @@ def _read_issue(ctx: Ctx) -> Issue:
                        tried=["read issue #%d from the provider" % ctx.issue])
 
 
-def _check_dependencies(ctx: Ctx) -> List[deps.Verdict]:
+def _check_dependencies(ctx: Ctx, issue: Issue) -> List[deps.Verdict]:
     """Raise FlowStop("dependency") for the first requirement that is not met. Returns the verdicts checked, each
     with its `why`, so the step record says how a requirement was met (merged, closed, override).
 
-    Uses the same verdicts as Tower (deps.met), over the union of every requirement source.
+    Uses the same verdicts as Tower (deps.met), over the union of every requirement source. Origin is fetched only
+    when a merge check is needed, so a ticket that waits on a person costs no fetch.
     """
-    issue = _read_issue(ctx)
     near = tuple(getattr(issue, "near_misses", ()) or ())
     if near:
         record.journal(ctx.flow, "Warning: these dependency lines were NOT read as dependencies, so the order "
                        "they name is not enforced: %s. Write each as 'Depends on #N' with nothing else on the "
                        "line. The flow continues." % "; ".join(near))
     gathered = merge_evidence.gather(ctx.repo, ctx.issue, ctx.provider, ctx.repo_root, ctx.cfg.base,
-                                     ctx.cfg.deps_strict_closed, body=issue.body)
+                                     ctx.cfg.deps_strict_closed, body=issue.body,
+                                     refresh=lambda: gitops.fetch(ctx.repo_root))
     if gathered["unread"]:
         raise FlowStop("dependency", "; ".join(gathered["unread"]) + "; retry once the provider answers",
                        tried=["read the blocked-by links of #%d from the provider" % ctx.issue])
@@ -258,7 +259,7 @@ def _finish_steps_only(ctx: Ctx, issue: Issue, book: human_steps.Book) -> StageR
 
 def _steps_gate(ctx: Ctx, issue: Issue, text_sha: str) -> Optional[StageResult]:
     """
-    The human-steps gate before the worktree. None to continue to the worktree; needs_human while steps block or the
+    The human-steps gate before the worktree. None to continue to the fetch; needs_human while steps block or the
     panel waits; done for a steps-only ticket that is finished.
 
     The panel's fingerprint (`suitability.steps_sha`) covers the title and body only (F11): a new comment does not make the panel ask again or clear
@@ -301,11 +302,9 @@ def run(ctx: Ctx) -> StageResult:
     if done.get("base_check") in ("passed", "skipped", "red") and ctx.flow.get("worktree"):
         return StageResult("done", {})
 
-    # Fetch first: the merge check reads a fresh origin/<base>.
-    gitops.fetch(ctx.repo_root)
     fetched_at = time.time()  # taken before the issue is read, so a stale read cannot overwrite a newer sync
-    deps_checked = _check_dependencies(ctx)
     issue = _read_issue(ctx)
+    deps_checked = _check_dependencies(ctx, issue)
     _guard(human_steps.sync, ctx.flow, issue, fetched_at=fetched_at)  # adds newly listed steps; the gates below read the record again
     listed = len(human_steps.parse(issue.body or "")[0])
     parked = _suitability_gate(ctx, issue, listed)
@@ -318,6 +317,7 @@ def run(ctx: Ctx) -> StageResult:
 
     base = ctx.cfg.base
     base_ref = "origin/%s" % base
+    gitops.fetch(ctx.repo_root)
     slug = str(ctx.flow.get("slug") or "flow")
     path = gitops.worktree_path_for(ctx.repo_root, ctx.issue, slug)
     branch = "flow3/%d-%s" % (ctx.issue, slug)

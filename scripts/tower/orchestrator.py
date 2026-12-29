@@ -34,7 +34,7 @@ a closed issue's card aside, #1394), and not at all when there are none. A faile
 calls GitHub itself (``saved_issue_states``).
 
 Epics: a row with ``kind: "epic"`` is never launched. Each tick it goes ``queued`` -> ``ready_to_close``
-once it has requirements and all are met (back again if one is unmet), and ``done`` once its own issue is
+once it has requirements and each is met or its issue is closed, merged or not (back again if one is neither), and ``done`` once its own issue is
 seen closed. Only the ``close_epic`` command closes the issue (``close_issue``, by default the repo's
 provider); Tower never closes one on its own.
 
@@ -673,8 +673,9 @@ class Orchestrator:
                       unverified: Optional[dict[int, str]] = None, strict: bool = True) -> list[int]:
         """Move epic rows between queued, ready_to_close and done. Returns the epics now done.
 
-        A requirement whose state could not be looked up counts as unmet. Readiness uses the same verdicts
-        as the launch step (tickets.requirement_status), so an unmerged closed requirement is not met.
+        An epic is ready when each requirement is met or its issue is closed, merged or not: a sub-issue closed as
+        won't-do is finished work for the epic, though a ticket that requires it still waits (the launch step's
+        rule, tickets.requirement_status). A requirement whose state could not be looked up counts as unmet.
         """
         done: list[int] = []
         for tk in rows:
@@ -688,7 +689,7 @@ class Orchestrator:
                 continue
             links = tickets.requirement_status(tk.get("requires") or [], flows, states, rows=rows,
                                                merged=merged, unverified=unverified, strict=strict)
-            ready = bool(links) and all(link["met"] for link in links)
+            ready = bool(links) and all(link["met"] or states.get(link["issue"]) == "closed" for link in links)
             if state == "queued" and ready:
                 tickets.set_state(self.repo, issue, "ready_to_close")
             elif state == "ready_to_close" and not ready:
@@ -1043,7 +1044,9 @@ class Orchestrator:
         except (OSError, ValueError):
             current = {}
         previous_merged, _, _ = saved_merge_evidence(self.repo)
-        strict = self._strict_closed()
+        # The setting only matters for a closed requirement, and reading it starts git, so it is read only then.
+        strict = self._strict_closed() if any(states.get(n) == "closed" for n in requirements) \
+            else self._strict_override is not False
         # A saved merge is carried forward only while the issue is not looked up as open: a reopened requirement
         # (incomplete fix or revert) is no longer met, in Tower or in the worktree step (#1197).
         merged: set[int] = {n for n in previous_merged if states.get(n) != "open"}

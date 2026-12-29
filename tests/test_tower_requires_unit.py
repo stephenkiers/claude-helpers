@@ -53,28 +53,34 @@ def launched(res: Dict[str, Any]) -> List[int]:
 
 
 # ---- next_to_launch with closed issues ------------------------------------------------------------
+res = tickets.next_to_launch([q(2, [1])], [], 3, closed=frozenset({1}), merged={1})
+h.test_result("a requirement whose issue is closed and merged is met", launched(res) == [2], repr(res))
 res = tickets.next_to_launch([q(2, [1])], [], 3, closed=frozenset({1}))
-h.test_result("a requirement whose issue is closed is met", launched(res) == [2], repr(res))
+h.test_result("a requirement closed without a merge is unmet", launched(res) == [], repr(res))
 res = tickets.next_to_launch([q(2, [1])], [], 3)
 h.test_result("a requirement with no flow and no closed state is unmet", launched(res) == [], repr(res))
-res = tickets.next_to_launch([q(2, [1])], [flow(1, "stopped")], 3, closed=frozenset({1}))
-h.test_result("a stopped flow does not block once its issue is closed",
+res = tickets.next_to_launch([q(2, [1])], [flow(1, "stopped")], 3, closed=frozenset({1}), merged={1})
+h.test_result("a stopped flow does not block once its issue is merged",
               launched(res) == [2] and not res.get("blocked"), repr(res))
-res = tickets.next_to_launch([q(3, [1, 2])], [flow(1, "done")], 3, closed=frozenset({2}))
-h.test_result("mixed: one merged, one closed -> launches", launched(res) == [3], repr(res))
+res = tickets.next_to_launch([q(3, [1, 2])], [flow(1, "done")], 3, closed=frozenset({2}), merged={2})
+h.test_result("mixed: one done flow, one merged issue -> launches", launched(res) == [3], repr(res))
 res = tickets.next_to_launch([q(3, [1, 2])], [flow(1, "done")], 3, closed=frozenset())
 h.test_result("mixed: one merged, one open -> waits", launched(res) == [], repr(res))
 
 # ---- requirement_status ---------------------------------------------------------------------------
 st = tickets.requirement_status([1, 2, 3, 4, 5], [flow(1, "done"), flow(3, "stopped"), flow(1, "stopped")],
-                                {2: "closed", 3: "open", 4: "open"})
+                                {2: "closed", 3: "open", 4: "open"}, strict=False)
 h.test_result("requirement_status gives merged/closed/stopped/open/unknown in order",
-              st == [{"issue": 1, "met": True, "why": "merged"}, {"issue": 2, "met": True, "why": "closed"},
-                     {"issue": 3, "met": False, "why": "stopped"}, {"issue": 4, "met": False, "why": "open"},
-                     {"issue": 5, "met": False, "why": "unknown"}], repr(st))
-st = tickets.requirement_status([3], [flow(3, "stopped")], {3: "closed"})
-h.test_result("a closed issue is met even when its flow is stopped", st == [{"issue": 3, "met": True, "why": "closed"}],
-              repr(st))
+              st == [{"issue": 1, "met": True, "why": "merged", "message": "#1 is merged"},
+                     {"issue": 2, "met": True, "why": "closed", "message": "#2 is closed (strict check off)"},
+                     {"issue": 3, "met": False, "why": "stopped", "message": "#3's flow stopped; resume or fix it"},
+                     {"issue": 4, "met": False, "why": "open",
+                      "message": "#4 is still open; this ticket starts once its work is merged"},
+                     {"issue": 5, "met": False, "why": "unknown",
+                      "message": "#5's state is not known yet; it is checked again on the next pass"}], repr(st))
+st = tickets.requirement_status([3], [flow(3, "stopped")], {3: "closed"}, merged={3})
+h.test_result("a merged issue is met even when its flow is stopped",
+              st == [{"issue": 3, "met": True, "why": "merged", "message": "#3 is merged"}], repr(st))
 
 # ---- required_by ----------------------------------------------------------------------------------
 rb = tickets.required_by([q(2, [1]), q(3, [2]), q(4, [1, 2]), q(5, [1], state="removed"), q(6, [6])])
@@ -94,7 +100,7 @@ rows = tickets.load("legacy")
 h.test_result("an old depends_on row loads as requires with empty related and no depends_on",
               [r.get("requires") for r in rows] == [[], [1]] and all(r.get("related") == [] for r in rows)
               and not any("depends_on" in r for r in rows), repr(rows))
-res = tickets.next_to_launch(rows, [], 3, closed=frozenset({1}))
+res = tickets.next_to_launch(rows, [], 3, closed=frozenset({1}), merged={1})
 h.test_result("an old depends_on row is held and released by its requirement", 2 in launched(res), repr(res))
 tickets.set_priority("legacy", 1, "high")
 disk = json.loads((legacy_dir / "tickets.json").read_text())
@@ -136,6 +142,11 @@ h.test_result("add payload: a non-list or non-int requires/related is refused",
 
 
 # ---- orchestrator -------------------------------------------------------------------------------
+def all_merged(numbers: Any) -> Dict[str, Any]:
+    """Merge evidence that finds a merge for every closed requirement it is asked about."""
+    return {"merged": list(numbers), "unverified": {}}
+
+
 class Gateway:
     def __init__(self, dry: bool = False) -> None:
         self.runs: List[int] = []
@@ -172,7 +183,7 @@ tickets.add(repo, 21, "Needs a merged flow", requires=[6])
 make_flow(repo, 6, "done")
 look = Lookup({5: "open"})
 gw = Gateway()
-orch = Orchestrator(repo, TMP / "root", gw, {"max_running": 5}, issue_states=look)
+orch = Orchestrator(repo, TMP / "root", gw, {"max_running": 5}, issue_states=look, merge_evidence=all_merged)
 r1 = orch.tick(NOW)
 h.test_result("open requirement blocks, merged flow releases", r1["launched"] == [21] and gw.runs == [21], repr(r1))
 h.test_result("one lookup per tick, only for requirements no done flow meets", look.calls == [[5]], repr(look.calls))
@@ -181,7 +192,7 @@ h.test_result("the lookup is saved under TOWER_HOME", saved == {5: "open"}
               and (TMP / "tower" / repo / "issue_states.json").is_file(), repr(saved))
 look.states[5] = "closed"
 r2 = orch.tick(NOW)
-h.test_result("once the issue is closed the ticket launches", r2["launched"] == [20], repr(r2))
+h.test_result("once the issue is closed and merged the ticket launches", r2["launched"] == [20], repr(r2))
 h.test_result("still one lookup on the second tick", len(look.calls) == 2, repr(look.calls))
 
 repo2 = "orchfail"
@@ -205,7 +216,8 @@ h.test_result("no lookup at all when nothing has requirements", none.calls == []
 repo4 = "orchdry"
 tickets.add(repo4, 50, "Needs 8", requires=[8])
 gw4 = Gateway(dry=True)
-orch4 = Orchestrator(repo4, TMP / "root", gw4, {"max_running": 5}, issue_states=Lookup({8: "closed"}))
+orch4 = Orchestrator(repo4, TMP / "root", gw4, {"max_running": 5}, issue_states=Lookup({8: "closed"}),
+                     merge_evidence=all_merged)
 r = orch4.tick(NOW)
 h.test_result("dry run reports the would-be launch", r["dry_run_launches"] == [50] and r["launched"] == [], repr(r))
 
@@ -226,7 +238,7 @@ repo5 = "orchrace"
 tickets.add(repo5, 80, "Needs 9", requires=[9])
 tickets.add(repo5, 81, "Needs 9 too", requires=[9])
 gw5 = Gateway()
-orch5 = Orchestrator(repo5, TMP / "root", gw5, {"max_running": 5},
+orch5 = Orchestrator(repo5, TMP / "root", gw5, {"max_running": 5}, merge_evidence=all_merged,
                      issue_states=RacingLookup({9: "closed"}, lambda: (tickets.remove(repo5, 80),
                                                                        tickets.mark_launched(repo5, 81, NOW))))
 r = orch5.tick(NOW)
@@ -236,7 +248,7 @@ h.test_result("a ticket removed or launched by another writer during the lookup 
 repo6 = "orchrace2"
 tickets.add(repo6, 82, "Free at first")
 gw6 = Gateway()
-orch6 = Orchestrator(repo6, TMP / "root", gw6, {"max_running": 5},
+orch6 = Orchestrator(repo6, TMP / "root", gw6, {"max_running": 5}, merge_evidence=all_merged,
                      issue_states=RacingLookup({}, lambda: None))
 tickets.add(repo6, 83, "Needs 10", requires=[10])
 
@@ -292,9 +304,10 @@ snap = app.snapshot()
 by = {r["issue"]: r for r in snap["tickets"][srepo]}
 h.test_result("snapshot rows carry requires with met/why from flows and the saved lookup (none saved: unknown)",
               by[61]["requires"] == [
-                  {"issue": 60, "met": True, "why": "merged", "queued": True, "title": "F60", "stage": "done",
+                  {"issue": 60, "met": True, "why": "merged", "message": "#60 is merged", "queued": True, "title": "F60", "stage": "done",
                    "has_flow": True, "flow": "60-f60", "source": None, "label": None},
-                  {"issue": 62, "met": False, "why": "unknown", "queued": False, "title": None, "stage": None,
+                  {"issue": 62, "met": False, "why": "unknown",
+                   "message": "#62's state is not known yet; it is checked again on the next pass", "queued": False, "title": None, "stage": None,
                    "has_flow": False, "flow": None, "source": None,
                    "label": "requires #62, not queued"}], repr(by[61]))
 h.test_result("snapshot rows carry required_by and related",
@@ -302,11 +315,12 @@ h.test_result("snapshot rows carry required_by and related",
 h.test_result("the stored registry is not changed by the snapshot",
               [r["requires"] for r in tickets.load(srepo) if r["issue"] == 61] == [[60, 62]])
 (TMP / "tower" / srepo).mkdir(exist_ok=True)
-(TMP / "tower" / srepo / "issue_states.json").write_text(json.dumps({"states": {"62": "closed"}, "error": None}))
+(TMP / "tower" / srepo / "issue_states.json").write_text(json.dumps({"states": {"62": "closed"}, "error": None,
+                                                                       "merged": [62]}))
 snap = app.snapshot()
 by = {r["issue"]: r for r in snap["tickets"][srepo]}
 h.test_result("the snapshot reads the saved lookup", by[61]["requires"][1] == {
-    "issue": 62, "met": True, "why": "closed", "queued": False, "title": None, "stage": None,
+    "issue": 62, "met": True, "why": "merged", "message": "#62 is merged", "queued": False, "title": None, "stage": None,
     "has_flow": False, "flow": None, "source": None, "label": None},
               repr(by[61]))
 flow61 = FlowDir.find(srepo, 61)

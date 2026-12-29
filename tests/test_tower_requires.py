@@ -107,7 +107,8 @@ def make_flow(repo: str, issue: int, status: str = "done", stage: str = "done") 
 
 
 def orch(repo: str, gateway: Gateway, states: States) -> Orchestrator:
-    return Orchestrator(repo, TMP / "root", gateway, cfg={"max_running": 10}, issue_states=states)
+    return Orchestrator(repo, TMP / "root", gateway, cfg={"max_running": 10}, issue_states=states,
+                        merge_evidence=lambda numbers: {"merged": list(numbers), "unverified": {}})
 
 
 def row(repo: str, issue: int) -> dict:
@@ -162,7 +163,8 @@ def test_a1_open_requirement_blocks_until_closed_on_github():
     states_fn = lambda numbers: (states.calls.append(list(numbers)), provider.issue_states(numbers))[1]  # noqa: E731
     tickets.add(repo, 40, "dependent", requires=[need])
     gw = Gateway()
-    o = Orchestrator(repo, TMP / "root", gw, cfg={"max_running": 10}, issue_states=states_fn)
+    o = Orchestrator(repo, TMP / "root", gw, cfg={"max_running": 10}, issue_states=states_fn,
+                     merge_evidence=lambda numbers: {"merged": list(numbers), "unverified": {}})
     first = o.tick(NOW)
     eq(gw.launched, [], "open requirement")
     check(not first["launched"], first)
@@ -193,11 +195,13 @@ def test_a2_next_to_launch_done_closed_and_stopped():
     pick = lambda flows, **kw: tickets.next_to_launch(tks, flows, 5, **kw)  # noqa: E731
     eq([t["issue"] for t in pick([{"issue": 1, "status": "done"}])["launch"]], [2], "done")
     eq(pick([])["launch"], [], "unmet")
-    eq([t["issue"] for t in pick([], closed={1})["launch"]], [2], "closed")
+    eq([t["issue"] for t in pick([], closed={1}, merged={1})["launch"]], [2], "closed and merged")
+    eq(pick([], closed={1})["launch"], [], "closed without a merge")
     stopped = [{"issue": 1, "status": "stopped"}]
-    eq(pick(stopped), {"launch": [], "blocked": [{"issue": 2, "blocker": 1}]}, "stopped")
-    met = pick(stopped, closed={1})
-    eq(([t["issue"] for t in met["launch"]], met["blocked"]), ([2], []), "stopped but closed")
+    eq(pick(stopped), {"launch": [], "blocked": [{"issue": 2, "blocker": 1, "why": "stopped",
+                                                 "message": "#1's flow stopped; resume or fix it"}]}, "stopped")
+    met = pick(stopped, closed={1}, merged={1})
+    eq(([t["issue"] for t in met["launch"]], met["blocked"]), ([2], []), "stopped but merged")
 
 
 # --- Acceptance 3 -----------------------------------------------------------
@@ -205,9 +209,9 @@ def test_a2_next_to_launch_done_closed_and_stopped():
 @scenario
 def test_a3_requirement_status_marks_met_and_why():
     flows = [{"issue": 1, "status": "done"}, {"issue": 3, "status": "stopped"}]
-    got = tickets.requirement_status([1, 2, 3, 4, 5], flows, {2: "closed", 4: "open"})
+    got = tickets.requirement_status([1, 2, 3, 4, 5], flows, {2: "closed", 4: "open"}, merged={2})
     eq([i["issue"] for i in got], [1, 2, 3, 4, 5], "every requirement listed, in order")
-    eq(by_issue(got), {1: (True, "merged"), 2: (True, "closed"), 3: (False, "stopped"),
+    eq(by_issue(got), {1: (True, "merged"), 2: (True, "merged"), 3: (False, "stopped"),
                        4: (False, "open"), 5: (False, "unknown")}, "status")
 
 
@@ -220,7 +224,7 @@ def test_a3_met_requirements_stay_on_row_and_snapshot():
     orch(repo, gw, states).tick(NOW)
     eq(row(repo, 12)["requires"], [10, 20, 30], "stored row keeps met requirements")
     got = snap_rows(repo)[12]
-    eq(by_issue(got["requires"]), {10: (True, "merged"), 20: (True, "closed"), 30: (False, "open")}, "api")
+    eq(by_issue(got["requires"]), {10: (True, "merged"), 20: (True, "merged"), 30: (False, "open")}, "api")
     eq(got["related"], [50], "related")
     eq(got["required_by"], [], "required_by")
     eq(len(states.calls), 1, "server never calls the lookup")
@@ -236,7 +240,7 @@ def test_a3_flow_detail_carries_the_three_fields():
     orch(repo, Gateway(), States({20: "closed"})).tick(NOW)
     got = find_fields(detail(repo, flow))
     check(got is not None, "detail has no requires/required_by/related")
-    eq(by_issue(got["requires"]), {10: (True, "merged"), 20: (True, "closed")}, "requires")
+    eq(by_issue(got["requires"]), {10: (True, "merged"), 20: (True, "merged")}, "requires")
     eq(got["required_by"], [14], "required_by")
     eq(got["related"], [50], "related")
 

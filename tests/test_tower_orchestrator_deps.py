@@ -3,7 +3,7 @@
 T16: the orchestrator's merge evidence for a closed requirement. A closed requirement with no merge keeps its
 dependant queued and is saved (merged, unverified, strict) in issue_states.json; a failing merge lookup makes
 the requirement unverified without failing the tick; strict_closed=False skips the lookup; an epic whose
-sub-issue closed unmerged stays queued; a ticket requiring a done epic row launches. Fake gateway, temp homes.
+sub-issue closed unmerged is ready to close, while a ticket requiring that sub-issue still waits; a ticket requiring a done epic row launches. Fake gateway, temp homes.
 """
 
 import _test_harness  # noqa: F401  (isolates direct runs)
@@ -153,11 +153,14 @@ def t16_epics() -> None:
     repo = "epics"
     add(repo, 41, epic=True)  # sub-issue 42 is a requirement of epic 41
     add(repo, 40, [42], epic=True)
+    add(repo, 43, [42])
     orch, gw = orch_for(repo, {42: "closed"}, lambda nums: {"merged": [], "unverified": {}})
     orch.tick(NOW)
     orch.tick(NOW)
-    h.test_result("an epic whose sub-issue closed without merge stays queued",
-                  ticket(repo, 40).get("state") == "queued", repr(ticket(repo, 40)))
+    h.test_result("an epic whose sub-issue closed without merge is ready to close",
+                  ticket(repo, 40).get("state") == "ready_to_close", repr(ticket(repo, 40)))
+    h.test_result("a ticket requiring that sub-issue still waits",
+                  gw.launched == [] and ticket(repo, 43).get("state") == "queued", repr((gw.launched, ticket(repo, 43))))
 
     repo = "epicdone"
     add(repo, 50, epic=True)

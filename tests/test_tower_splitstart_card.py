@@ -91,7 +91,7 @@ def each_part_has_its_state() -> None:
     states = {n: c[3] for n, c in cases.items()}
     states[7] = "open"
 
-    card = splitstart.card("states.repo", 7, rows, flows, states)
+    card = splitstart.card_for_flow("states.repo", 7, flow, rows, flows, states, evidence={"merged": [31]})
 
     assert card is not None
     assert (card["parent"], card["flow"]) == (7, flow.path.name), card
@@ -102,6 +102,12 @@ def each_part_has_its_state() -> None:
     assert {c[0] for c in cases.values()} == set(splitstart.PART_STATES), splitstart.PART_STATES
     assert parts[22]["blocked_by"] == [21], parts[22]
     assert parts[23]["blocked_by"] == [], parts[23]
+
+    unmerged = splitstart.card_for_flow("states.repo", 7, flow, rows, flows, states)  # 31 closed without a merge
+    assert unmerged is not None
+    parts = {p["issue"]: p for p in unmerged["parts"]}
+    assert (parts[23]["state"], parts[23]["blocked_by"]) == ("waiting", [31]), parts[23]
+    assert parts[31]["state"] == "done", parts[31]
 
 
 def can_start_and_closed() -> None:

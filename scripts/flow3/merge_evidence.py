@@ -5,7 +5,7 @@ A lookup that fails, or a git answer that is not yes or no, is recorded as unver
 """
 
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, TypedDict
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, TypedDict
 
 from scripts.flow3 import deps, gitops
 
@@ -73,14 +73,15 @@ def needs_merge_check(numbers: Sequence[int], states: Mapping[int, str], flows: 
 
 
 def gather(repo: str, issue: int, provider: Any, repo_root: Path, base: str, strict: bool, *,
-           body: Optional[str]) -> Gathered:
+           body: Optional[str], refresh: Optional[Callable[[], None]] = None) -> Gathered:
     """The one input-assembly helper for flow3 callers: the edges of `issue` and the evidence for them.
 
     Reads the registry and the flow dirs, the provider's blocked-by links and the states of the edge issues.
     A failed read never raises: it is recorded in `unread` (the registry, links) or as unverified (states). A
     registry that cannot be read is a stop (#1197): its reason is in `unread` and no stored requirements are seen.
     A row whose state is 'removed' is not the ticket's row. With `strict`, the closed edges with no done flow or
-    done row get a merge check. Never fetches.
+    done row get a merge check. Never fetches itself: `refresh`, when given, is called once just before that merge
+    check (and not at all when there is none), so the caller can bring origin/<base> up to date.
     """
     from scripts.flow3 import tickets  # lazy: tickets imports deps, and keeping it out of module load avoids a cycle
 
@@ -117,6 +118,8 @@ def gather(repo: str, issue: int, provider: Any, repo_root: Path, base: str, str
     if strict:
         closed = needs_merge_check(edge_issues, states, flows, rows)
         if closed:
+            if refresh is not None:
+                refresh()
             checked = merge_evidence(provider, repo_root, base, closed)
             merged = checked["merged"]
             unverified.update(checked["unverified"])

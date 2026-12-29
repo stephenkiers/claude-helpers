@@ -180,8 +180,9 @@ it does not stop `--yes`. For each listed sub-issue, the plan prints one
 `tower requires` command that keeps its current requirements and adds every listed number. A sub-issue that
 has already launched is pointed to `tower hold` instead, because its requirements can no longer change.
 
-When every requirement is met the epic becomes `ready_to_close` (and goes back to `queued` if one
-stops being met). Its Board card, in the merge gate column, shows **Close epic** and a close button, which sends the
+When every requirement is met or its issue is closed, the epic becomes `ready_to_close` (and goes back to
+`queued` if one is reopened). A sub-issue closed without a merge, such as a won't-do, counts as finished for the
+epic, while a ticket that requires it still waits (see [Requires and related](#requires-and-related)). Its Board card, in the merge gate column, shows **Close epic** and a close button, which sends the
 `close_epic` command: the orchestrator runs `gh issue close` and marks the epic done. Tower never
 closes an issue on its own; an epic whose issue is closed elsewhere is marked done. In a dry run,
 Close closes nothing, and a failed close leaves the epic ready.
@@ -232,7 +233,8 @@ A closed issue counts as met (`closed`) only when `deps.strict_closed` is `false
 default is `true`. Anything other than a true or false value there is a config error.
 
 The Board, the launch decision, the epic readiness check and the flow3 worktree step all call one
-function, so they give the same verdict for a given requirement. They do not all look at the same list:
+function, so they give the same verdict for a given requirement. Epic readiness adds one thing: a closed
+requirement counts for the epic whatever its verdict. They do not all look at the same list:
 Tower's launch, the Board and epic readiness use the stored requirements only, while the flow3 worktree
 step also gates on body lines and blocked-by links. A requirement found only in a body line or link
 therefore stops the flow at the worktree step, not at launch.

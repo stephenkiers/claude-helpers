@@ -91,9 +91,6 @@ class Fake:
         return list(self.links.get(number, []))
 
     def issue_states(self, numbers):
-        # Per the provider contract, a failed lookup raises; only a number that is not found is omitted.
-        if any(n in self.broken for n in numbers):
-            raise ProviderError("lookup failed")
         return {n: self.issues[n][2] for n in numbers if n in self.issues}
 
 

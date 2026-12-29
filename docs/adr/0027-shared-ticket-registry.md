@@ -81,3 +81,6 @@ warn about them instead.
 A closed issue with no merged work is blocked by default (`closed-unmerged`). The message asks for a reopen, a link to the
 merged PR, or the setting below. `deps.strict_closed: false` in flow.yaml restores the old rule, where a closed issue
 alone releases its dependants. This supersedes the "Release rule unchanged ... done or closed" sentence above.
+
+**Epics.** An epic does not start work on top of its sub-issues, so it does not need their work merged: it is ready to close
+once each sub-issue is met or closed. A sub-issue closed as won't-do counts for the epic and still blocks its dependants.
