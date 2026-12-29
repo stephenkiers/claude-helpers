@@ -76,7 +76,9 @@ QUESTION: Schema = _obj(
                     # affects: other tickets this option changes, {issue, how}; optional; the driver keeps only issues in the flow's sibling set (questions.filter_affects)
                     "affects": _arr(_obj({"issue": _INT, "how": _TEXT})),
                     # adds_files: files this option adds to the asking worker's allowed list; optional. Only the fix
-                    # stage grants them; the driver drops an option whose files it cannot add (questions.check_adds)
+                    # stage grants them; the driver drops an option whose files it cannot add (questions.check_adds).
+                    # An option may name one of the flow's own protected spec tests: the question is then the human's
+                    # alone, and choosing the option lets the fixer edit that test
                     "adds_files": _arr(_TEXT),
                 },
                 required=["id", "label", "consequence"],
@@ -93,6 +95,8 @@ QUESTION: Schema = _obj(
         # Why the answer matters, in business terms: what changes for the human depending on the answer.
         "impact": _STR,
         "open_point": _STR,  # what is still unsettled after the rebuttal round
+        # A fix worker asking what the human already answered in this flow says why: what changed or what is different.
+        "asked_again_because": _STR,
         # Why the recommendation was made: which expert arguments, criticisms or replies decided it.
         "recommendation_reason": _obj(
             {
@@ -365,6 +369,32 @@ JUDGE: Schema = _obj(
         "test_files": _arr(_STR),  # the spec test files the verdict is about; empty or absent means all of them
     },
     required=["verdict", "reason"],
+)
+
+# What a human's answer that names no file says about editing each spec test. Unsure must be "unclear".
+APPROVAL_READER: Schema = _obj(
+    {
+        "files": _arr(
+            _obj(
+                {
+                    "file": _TEXT,
+                    "verdict": {"type": "string", "enum": ["approved", "not_approved", "unclear"]},
+                    "change": _STR,
+                },
+                required=["file", "verdict"],
+            )
+        ),
+    },
+    required=["files"],
+)
+
+# Compare a spec test edit with what the human approved. Unsure must be "beyond_approval".
+APPROVAL_JUDGE: Schema = _obj(
+    {
+        "verdict": {"type": "string", "enum": ["within_approval", "beyond_approval"]},
+        "no_longer_proven": _STR,
+    },
+    required=["verdict"],
 )
 
 # Classify each change to an existing test (PLAN.md section 12). Unsure must be "weakens".
@@ -725,6 +755,8 @@ BY_ROLE: Dict[str, Schema] = {
     "conflict_resolver": CONFLICT_RESOLVER,
     "judge": JUDGE,
     "edit_judge": EDIT_JUDGE,
+    "approval_reader": APPROVAL_READER,
+    "approval_judge": APPROVAL_JUDGE,
     "review_scout": REVIEW_SCOUT,
     "reviewer": REVIEWER,
     "reviewer_mech": REVIEWER,

@@ -58,7 +58,7 @@ class Box:
         sh(["git", "config", "user.email", "t@example.invalid"], self.clone)
         (self.clone / ".claude").mkdir()
         (self.clone / ".claude" / "flow.yaml").write_text(
-            "provider: local\ncheck:\n  fast: 'true'\n  full: 'true'\n  timeout_secs: 60\n")
+            "provider: local\ncheck:\n  fast: 'true'\n  tests: 'true {files}'\n  full: 'true'\n  timeout_secs: 60\n")
         (self.clone / "README.md").write_text("hi\n")
         sh(["git", "add", "-A"], self.clone)
         sh(["git", "commit", "-q", "-m", "init"], self.clone)

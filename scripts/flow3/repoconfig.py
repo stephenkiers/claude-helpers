@@ -153,7 +153,8 @@ class RepoConfig:
     # background (mainsweep, `main-check`). 0 turns the sweep off.
     check_sweep_every: int = 5
     # The command that runs named test files, with {files} where the paths go (absolute, shell-quoted,
-    # space-separated). With it the driver measures this flow's spec tests on their own, by exit code.
+    # space-separated). With it the driver runs the ticket's own test files on their own, by exit code. With
+    # neither form set, a ticket that has test files stops as `config`; the fast check never stands in for them.
     check_tests: Optional[str] = None
     # The same, per kind of file: (pattern, command) pairs from a `check.tests` mapping, in the order
     # written. The first pattern that matches a spec test file gives its command; a command may use
@@ -805,13 +806,13 @@ def render(values: Dict[str, Any]) -> str:
                       "  sweep_every: %d" % int(chk["sweep_every"])]
         if chk.get("tests"):
             lines += ["  # The command that runs named test files; {files} is replaced by their paths. Lets the",
-                      "  # driver measure a flow's own spec tests by exit code. It may also be a mapping from a",
+                      "  # driver run a ticket's own test files by exit code. It may also be a mapping from a",
                       "  # file pattern to a command, one per kind of test file; {names} is the files' names",
                       "  # without the extension, for runners that select tests by name."]
             lines += _tests_lines(chk["tests"], "  ")
         else:
             lines += ["  # tests: <the command that runs named test files; {files} is replaced by their paths;",
-                      "  #         lets the driver measure a flow's own spec tests by exit code>"]
+                      "  #         unset, a ticket with test files stops until it is set>"]
         if chk.get("collect") is not None:
             lines += ["  # collect: exits 0 when the full suite runs the one test file in {files} (not yet used by the driver)",
                       "  collect: %s" % _q(str(chk["collect"]))]
@@ -1171,12 +1172,13 @@ def _doctor_body(repo_root: Path, run_checks: bool) -> DoctorReport:
                 lines.append("note the pattern %r in check.tests matches every file, so the fit check never stops "
                              "a spec test of another kind. Replace it with real patterns such as `*.ts`." % pattern)
     if ok and not has_tests(cfg):
-        lines.append("WARN tests: check.tests is not set, so the driver cannot run a ticket's own tests on their "
-                     "own; it falls back to the fast check plus a judge call. Add check.tests: <command that runs "
-                     "named test files, with {files} where the paths go>.")
+        lines.append("WARN tests: check.tests is not set, so a ticket with test files will stop until it is set. Save "
+                     "the command that runs named test files, one per kind of file (for example '*.py' and "
+                     "'pytest -q {files}'): `%s tests-command '<pattern>' '<command>' --repo-root %s`"
+                     % (DRIVER, shlex.quote(str(repo_root))))
         if not fast_runs_tests(cfg):
             lines.append("WARN tests: check.fast `%s` does not look like it runs tests, and check.tests is not set, "
-                         "so a ticket's own tests may not run at all before the merge gate. Set check.tests."
+                         "so no check before the merge gate runs any tests. Set check.tests."
                          % cfg.check_fast)
     if ok and cfg.merge_method == "command":
         # Dry run of the merge procedure as far as is safe: the command's program must exist.

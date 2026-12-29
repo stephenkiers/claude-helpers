@@ -115,6 +115,16 @@ def _named(ids: List[Any], titles: Dict[str, str], also: Optional[Dict[str, str]
                       + (also or {}).get(str(i), "")) for i in ids)
 
 
+def approved_spec_edits(rounds: List[Any]) -> List[str]:
+    """One line per spec test edit the human approved, kept or put back, with the question and what was approved."""
+    lines = []
+    for e in [e for r in rounds if isinstance(r, dict) for e in r.get("spec_approved_edited") or []]:
+        lines.append("Spec test %s %s you approved at question %s (%s)%s" % (
+            e.get("file"), "edited as" if e.get("kept") else "put back: the edit went beyond what", e.get("question"),
+            e.get("approved"), "" if e.get("kept") else ": %s" % e.get("why")))
+    return list(dict.fromkeys(lines))
+
+
 def _findings(ctx: Ctx) -> List[str]:
     """
     Fixed and open findings. Open is every *doing it* finding no fix round fixed, from every review round, plus
@@ -134,6 +144,7 @@ def _findings(ctx: Ctx) -> List[str]:
     auto = sorted({str(p) for r in rounds for p in r.get("spec_auto_edited") or []})
     if auto:
         lines.append("  Spec test files a fixer edited under an automatic release: " + ", ".join(auto))
+    lines += ["  " + ln for ln in approved_spec_edits(rounds)]
     if not rounds and not review:
         return lines
     items = finding_summary.still_open(ctx.flow)
