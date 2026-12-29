@@ -232,8 +232,18 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
       !matchesQuery(needsFields(entry), query),
   ).length;
 
-  // Render OrchestratorNotice for each repo in serverShown
-  const repoNotices = [...new Set(serverShown.map((e) => e.repo))];
+  // One OrchestratorNotice per repo: the repos with a shown entry first, then any shown repo whose orchestrator
+  // has a last_error (a bad control.json, say), so a held repo with no entries still says why. Hidden repos get none.
+  const repoNotices = [
+    ...new Set([
+      ...serverShown.map((e) => e.repo),
+      ...snapshot.repos.filter(
+        (repo) =>
+          snapshot.view.repos[repo]?.shown !== false &&
+          !!snapshot.orchestrators?.[repo]?.last_error,
+      ),
+    ]),
+  ];
 
   const isSearching = query.trim() !== "";
   const matchingOrSent = listed.filter(

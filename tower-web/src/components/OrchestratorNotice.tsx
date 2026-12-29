@@ -32,8 +32,9 @@ function CopyButton(props: { text: string }) {
 }
 
 /**
- * One quiet line per repo whose orchestrator is down or failing. The start instructions stay
- * folded until asked for, so the notice costs a single line of the page.
+ * One quiet line per repo whose orchestrator is down or failing. The line carries the last error
+ * (shown without expanding), so a held repo says why. The start instructions stay folded until
+ * asked for, so the notice costs a single line of the page.
  */
 export function OrchestratorNotice(props: {
   repo: string;
@@ -53,7 +54,13 @@ export function OrchestratorNotice(props: {
         <span role="status">
           {down
             ? `${repo}: orchestrator not running, so answers can't be sent.`
-            : `${repo}: orchestrator error: ${state.last_error}`}
+            : `${repo}: orchestrator error: `}
+          {state.last_error && (
+            <span className="text-red-700">
+              {down ? " Last error: " : ""}
+              {state.last_error}
+            </span>
+          )}
         </span>{" "}
         <span className="underline">
           {down ? "How to start it" : "Details"}
@@ -97,7 +104,7 @@ export function OrchestratorNotice(props: {
             </p>
           </>
         )}
-        {state.last_error && (
+        {state.last_error && !down && (
           <p className="text-xs">Last error: {state.last_error}</p>
         )}
       </div>

@@ -496,6 +496,69 @@ test("a down orchestrator shows one folded notice with the start command", async
   expect(notice).not.toHaveAttribute("open");
 });
 
+const CONTROL_ERROR =
+  "Cannot start new tickets: Tower cannot tell whether this repo is paused. control.json cannot be read or is not valid.";
+
+test("a shown repo with a bad control.json shows its notice even with no Needs you entries", async () => {
+  await renderInRouter(
+    ui(
+      snap([], {
+        repos: ["alpha"],
+        orchestrators: {
+          alpha: { alive: true, last_tick: null, last_error: CONTROL_ERROR },
+        },
+      }),
+    ),
+  );
+  const notice = screen.getByTestId("orchestrator-notice-alpha");
+  expect(within(notice).getByRole("status")).toHaveTextContent(CONTROL_ERROR);
+});
+
+test("a stopped orchestrator with a bad control.json shows the reason in the closed notice", async () => {
+  await renderInRouter(
+    ui(
+      snap([], {
+        repos: ["alpha"],
+        orchestrators: {
+          alpha: { alive: false, last_tick: null, last_error: CONTROL_ERROR },
+        },
+      }),
+    ),
+  );
+  const notice = screen.getByTestId("orchestrator-notice-alpha");
+  expect(notice).not.toHaveAttribute("open");
+  expect(within(notice).getByRole("status")).toHaveTextContent(CONTROL_ERROR);
+});
+
+test("a hidden repo with a bad control.json shows no notice", async () => {
+  await renderInRouter(
+    ui(
+      snap([], {
+        repos: ["alpha"],
+        view: { repos: { alpha: { shown: false } } },
+        orchestrators: {
+          alpha: { alive: true, last_tick: null, last_error: CONTROL_ERROR },
+        },
+      }),
+    ),
+  );
+  expect(screen.queryByTestId("orchestrator-notice-alpha")).toBeNull();
+});
+
+test("a shown repo with no entries, down and with no last_error shows no notice", async () => {
+  await renderInRouter(
+    ui(
+      snap([], {
+        repos: ["alpha"],
+        orchestrators: {
+          alpha: { alive: false, last_tick: null, last_error: null },
+        },
+      }),
+    ),
+  );
+  expect(screen.queryByTestId("orchestrator-notice-alpha")).toBeNull();
+});
+
 test("the notice links to the Orchestrators page when the path is unknown", async () => {
   await renderInRouter(
     ui(
