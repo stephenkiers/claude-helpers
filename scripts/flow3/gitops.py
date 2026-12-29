@@ -57,10 +57,11 @@ def _git_rc(args: List[str], cwd: Path, env: Optional[Dict[str, str]] = None) ->
     comes back as exit code 127 with the error as stderr, never as an exception. 127 is not 1, so a caller
     that reads exit code 1 as a real git answer (symbolic-ref: detached HEAD) is not misled.
     With env, those variables are added to the inherited environment; None leaves the call unchanged."""
-    extra = {} if env is None else {"env": {**os.environ, **env}}
+    full_env = None if env is None else {**os.environ, **env}
     try:
         proc = subprocess.run(["git"] + _UNQUOTED + list(args), cwd=str(cwd), stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, **extra)
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+                              env=full_env)
     except OSError as exc:
         return 127, "", str(exc)
     return proc.returncode, proc.stdout, proc.stderr
