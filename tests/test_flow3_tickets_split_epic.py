@@ -184,8 +184,8 @@ h.test_result(
 # --- r0-3: an epic add on a finished split refuses a done flow3 or backfill row, and writes nothing ---
 for source in ("flow3", "backfill"):
     repo = "done-" + source
+    split_flow(repo, 10)  # first: creating a flow marks an existing row launched
     tickets.ensure(repo, 10, "Parent", state="done", source=source, requires=[1])
-    split_flow(repo, 10)
     before = raw(repo)
     err = error_of(lambda: tickets.add(repo, 10, "Parent", requires=[3], kind="epic"))
     h.test_result("epic add refused on a done %s row of a finished split" % source,
