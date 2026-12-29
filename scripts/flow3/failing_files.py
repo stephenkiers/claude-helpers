@@ -174,25 +174,52 @@ def _run_base(ctx: Ctx, base_sha: str, template: str, files: List[str]) -> Tuple
             command = repoconfig.fill_tests_command(template, wt, files)
         except repoconfig.ConfigError as exc:
             return ("the check.tests command could not be filled for main: %s" % exc, None, "")
-        run = checks.run(command, wt, _BASE_MODE, cfg.check_timeout_secs, tmp / "base-repair.log", agents_dir=agents)
-        if run.ok:
-            return ("", None, "")
-        if run.timed_out:
-            return ("the failing files timed out on main", None, "")
-        if run.exit_code == 127:
-            return ("a tool needed to run the failing files is missing on main", None, "")
-        text = _text(run)
-        named = name_files(text, _truncated(run), wt, cfg)
-        if named.reason or not named.files:
-            return ("main's red names no failing file: %s" % (named.reason or _NO_FILE_REASON), None, text)
-        return ("", named, text)
+        seen: List[Tuple[Named, str]] = []
+        for log in ("base-repair.log", "base-repair-2.log"):  # a red on main is confirmed by a second run
+            run = checks.run(command, wt, _BASE_MODE, cfg.check_timeout_secs, tmp / log, agents_dir=agents)
+            if run.ok:
+                return ("", None, "")
+            if run.timed_out:
+                return ("the failing files timed out on main", None, "")
+            if run.exit_code == 127:
+                return ("a tool needed to run the failing files is missing on main", None, "")
+            text = _text(run)
+            named = name_files(text, _truncated(run), wt, cfg)
+            if named.reason or not named.files:
+                return ("main's red names no failing file: %s" % (named.reason or _NO_FILE_REASON), None, text)
+            seen.append((named, text))
+        (first, _), (second, text) = seen
+        return ("", _both_runs(first, second), text)
+
+
+def _both_runs(first: Named, second: Named) -> Named:
+    """
+    What failed in both runs on main: a test by its key, and a file when its names match or when a run named no test
+    in it.
+    """
+    files: List[str] = []
+    names: Dict[str, List[str]] = {}
+    for f in second.files:
+        if f not in first.files:
+            continue
+        one, two = first.names.get(f) or [], second.names.get(f) or []
+        keys = set(test_key(n) for n in one)
+        common = [n for n in two if test_key(n) in keys]
+        if one and two and not common:
+            continue
+        files.append(f)
+        names[f] = common if one and two else []
+    return Named(files=files, names=names)
 
 
 def compare(ctx: Ctx, files: List[str], base_sha: str) -> Comparison:
     """
     Run the failing `files` alone on the branch; when they fail, run the ones that exist on `base_sha` on main and
-    sort each failing test name into main's or the ticket's own. Returns a Comparison; never raises for a
-    failed run (the reason is recorded and the failure is treated as the ticket's own by the caller).
+    sort each failing test name into main's or the ticket's own. A test is main's only when it fails there twice.
+    Returns a Comparison. A failed run gives 'unknown' (the caller treats the failure as the ticket's own).
+
+    Raises:
+        FlowStop: `environment`, when the branch run hits an environment failure or main cannot be checked out.
     """
     from scripts.flow3 import heal, repoconfig
     from scripts.flow3.types import FlowStop
@@ -217,6 +244,8 @@ def compare(ctx: Ctx, files: List[str], base_sha: str) -> Comparison:
     try:
         run = heal.run_once(ctx, _BRANCH_MODE, command)
     except FlowStop as exc:
+        if exc.cls == "environment":
+            raise
         return _unknown("the failing files could not be run on the branch: %s" % exc)
     if run.ok:
         return Comparison("not_reproduced", [], [], {}, {},
@@ -234,12 +263,16 @@ def compare(ctx: Ctx, files: List[str], base_sha: str) -> Comparison:
     branch_names = {f: branch_named.names.get(f, []) for f in branch_files}
 
     # 2. The same files on main, where they exist there. A file that does not exist on main is branch-only.
-    on_base = _files_on_base(ctx.repo_root, base_sha, branch_files)
     base_files: List[str] = []
     base_names: Dict[str, List[str]] = {}
     base_output = ""
+    try:
+        on_base = _files_on_base(ctx.repo_root, base_sha, branch_files)
+        reason, named, text = _run_base(ctx, base_sha, template, on_base) if on_base else ("", None, "")
+    except (gitops.GitError, OSError) as exc:
+        raise FlowStop("environment", "could not run the failing files on main", evidence=str(exc)[:300],
+                       resumable=True)
     if on_base:
-        reason, named, text = _run_base(ctx, base_sha, template, on_base)
         base_output = text[-_TAIL_CHARS:]
         if reason:
             return _unknown(reason)

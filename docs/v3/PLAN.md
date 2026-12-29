@@ -219,8 +219,10 @@ and a test asserts it cannot happen (every `Stop` action requires a non-empty cl
 **The repair step and the freeze on main (#1509, ADR-0034).** A full check that fails at merge is not a stop. The
 merge stage hands off to the `merge_repair` step, which holds all the repair code. The step compares the failure
 with the base (names of failing tests, when a test file fails on both sides), stops as `base-red` when main is the
-cause, otherwise repairs in at most two rounds, asks first when a round would touch a spec or protected file
-(`protected` without a yes), and returns to the merge gate, where you must choose merge again. A red default branch
+cause, otherwise repairs in at most two rounds, and returns to the merge gate, where you must choose merge again.
+When a round changed a file that decides how checks run, it asks you (`protected` without a yes); a round's edits to
+spec-test or protected files are dropped as out of bounds with no question; other existing tests it edited are
+judged, and a weakened one is reverted with a `protected` stop. A red default branch
 sweep freezes main: only the marked fix ticket (`main-check --fix-ticket N`) and a `--while-red` merge may merge; other
 flows pause as `base-red` when their fast check fails on main's failure, and keep working otherwise. A green check
 lifts the freeze. `check.sweep_every: 0` turns it off. Section 12 maps last month's real hard stops onto this table.

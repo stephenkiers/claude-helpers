@@ -56,8 +56,9 @@ if Path("x.txt").exists() and (d / "own").exists():
     red += [] if Path(fix).exists() else [test]
 if mode == "tests":
     red = [t for t in red if t.split("::")[0] in files]
+message = "assert 3 == 4" if Path("x.txt").exists() and (d / "othermsg").exists() else "assert 1 == 2"
 for test in red:
-    print("FAILED %s - assert 1 == 2" % test)
+    print("FAILED %s - %s" % (test, message))
 sys.exit(1 if red else 0)
 '''
 
@@ -185,6 +186,24 @@ def _paused() -> None:
     b.mark_red(b.advance_main("red.txt", INHERITED))
     (b.wt / "red.txt").write_text(INHERITED)
     gitops.commit_all(b.wt, "carry main's failure")
+    rounds: List[int] = []
+    try:
+        heal.check(context.build(b.flow), "fast", fixer=lambda run, rnd: rounds.append(rnd))
+    except FlowStop as exc:
+        assert exc.cls == "base-red" and rounds == [], (exc, rounds)
+    else:
+        raise AssertionError("no base-red stop for a failure recorded on main")
+
+
+@case("main's failing test pauses the ticket even when its message differs on the branch")
+def _paused_other_message() -> None:
+    b = Box("p3", "")
+    b.create_worktree()
+    b.ship()
+    b.mark_red(b.advance_main("red.txt", INHERITED))
+    (b.wt / "red.txt").write_text(INHERITED)
+    gitops.commit_all(b.wt, "carry main's failure")
+    (b.ctl / "othermsg").write_text("")
     rounds: List[int] = []
     try:
         heal.check(context.build(b.flow), "fast", fixer=lambda run, rnd: rounds.append(rnd))

@@ -12,8 +12,8 @@ from typing import Any, Dict, FrozenSet, List, Literal, Mapping, Optional, Tuple
 
 # The stages a flow moves through, in order. "merge_gate" is the human gate; "done" is terminal.
 STAGES: Tuple[str, ...] = (
-    "worktree", "plan", "spec_tests", "implement", "review", "fix", "ship", "merge_gate", "merge", "done",
-    "merge_repair",
+    "worktree", "plan", "spec_tests", "implement", "review", "fix", "ship", "merge_gate", "merge", "merge_repair",
+    "done",
 )
 
 # Failure classes: the rows of the table in PLAN.md section 5.
@@ -339,7 +339,8 @@ class Event:
       "stage_needs_human" stage                 a stage wrote a question batch
       "stage_failed"   stage, stop_cls, reason, evidence, tried
       "answered"                                the open batch has been answered
-      "merge_decision" decision ("merge" | "send_back" | "finish" | "update" | "stop"), notes, expect_head
+      "merge_decision" decision ("merge" | "send_back" | "finish" | "update" | "stop"), notes, expect_head,
+                       while_red
       "resume"                                  the human (or Tower) re-entered the flow; release and
                                                 release_paths ask for the one-attempt spec-file release
       "merged_elsewhere"                        the flow's PR was merged outside flow3, and the caller has
@@ -357,6 +358,8 @@ class Event:
     notes: str = ""
     # merge_decision "merge": the commit the human approved (full or short sha); "" when none was named.
     expect_head: str = ""
+    # merge_decision: the human chose --while-red, so this merge is not held for the red main has now.
+    while_red: bool = False
     # stage_failed: the blocked record the stage raised with (None when there is none).
     blocked: Optional[Dict[str, Any]] = None
     # stage_failed: a `limit` stop's reset time (epoch seconds), None when unknown.

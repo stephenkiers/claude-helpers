@@ -19,8 +19,10 @@ later (rebase-avoidance itself stays with #1525).
 **A separate repair step.** When the full check fails at merge, the merge stage hands off to the `merge_repair` step
 and does not merge. The step compares the failing tests with the base (by file, and by test name where a file fails
 on both sides; a name that cannot be read falls back to the file result). A failure main already has stops the flow as
-`base-red`. A failure the branch alone causes is repaired in at most two rounds (`repair_record.MAX_ROUNDS`). A round
-that would touch a spec-test or protected file asks the person first; without a yes the flow stops as `protected`.
+`base-red`. A failure the branch alone causes is repaired in at most two rounds (`repair_record.MAX_ROUNDS`). When a
+round changed a file that decides how checks run, the person is asked; without a yes the flow stops as `protected`.
+A round's edits to spec-test or protected files are dropped as out of bounds with no question. Other existing tests a
+round edited are judged, and a weakened one is reverted with a `protected` stop.
 The step never merges and never approves a head. It returns to the merge gate, where the person chooses merge again.
 
 **One shared record of a red main.** The sweep state (`mainsweep`, one file per repo) records main as red, with the

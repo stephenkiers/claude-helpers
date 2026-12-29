@@ -29,9 +29,12 @@ from _test_harness import Harness  # noqa: E402
 from _template_repo import fresh_repo  # noqa: E402
 
 from scripts.flow3 import context, engine, failing_files, gitops, heal, mainsweep, mergegate  # noqa: E402
-from scripts.flow3 import repair_record, runner, stages  # noqa: E402
+from scripts.flow3 import questions, repair_record, runner, stages  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
-from scripts.flow3.types import Event, FlowState, StageResult  # noqa: E402
+from scripts.flow3.steps import merge_repair  # noqa: E402
+from scripts.flow3.types import Event, FlowState, FlowStop, StageResult  # noqa: E402
+
+mainsweep._spawn = lambda args, log: 4243  # a due sweep is not started for real
 
 h = Harness("flow3 merge repair against main")
 heal._sleep = lambda s: None  # type: ignore[assignment]
@@ -64,10 +67,14 @@ for flag in ["own"] + (["fullonly"] if mode == "full" else []):
 if mode == "full" and (d / "once").exists():
     (d / "once").unlink()
     red.append("tests/test_own.py::test_one")
+if mode == "tests" and not branch and (d / "flaky").exists():
+    (d / "flaky").unlink()
+    red.append("tests/test_own.py::test_one")
 if mode == "tests":
     red = [t for t in red if t.split("::")[0] in files]
+message = "assert 3 == 4" if branch and (d / "othermsg").exists() else "assert 1 == 2"
 for test in red:
-    print("FAILED %s - assert 1 == 2" % test)
+    print("FAILED %s - %s" % (test, message))
 sys.exit(1 if red else 0)
 '''
 
@@ -254,6 +261,107 @@ def _compared() -> None:
     finally:
         for name, fn in real.items():
             setattr(failing_files, name, fn)
+
+
+@case("the same test failing with another message is still main's")
+def _other_message() -> None:
+    b = Box("b1", "tests/test_main.py::test_inherited\n", "fixed\n", 0, [])
+    (b.ctl / "othermsg").write_text("")
+    runs = b.merge()
+    b.base_red()
+    assert "fixer" not in runs, runs
+
+
+@case("a test that fails on main only once is not main's")
+def _flaky_on_main() -> None:
+    b = Box("b2", "", "x\n", 5, [{"n.txt": "n\n"}])
+    (b.ctl / "own").write_text("tests/test_own.py::test_one n.txt\n")
+    (b.ctl / "flaky").write_text("")
+    runs = b.merge()
+    assert b.flow.flow_state().status == "merge_gate", (b.flow.flow_state(), runs)
+    assert runs.count("fixer") == 1 and mainsweep.current_red(b.clone, 5) is None, runs
+
+
+@case("an environment fault on either side of the comparison stops the flow with no fixer")
+def _environment() -> None:
+    real_git, real_run_once = gitops.git, heal.run_once
+
+    def no_base_worktree(args: List[str], *rest: Any, **kw: Any) -> Any:
+        if args[:3] == ["worktree", "add", "--detach"] and str(args[3]).endswith("/base"):
+            raise gitops.GitError("no space left")
+        return real_git(args, *rest, **kw)
+
+    def no_branch_run(ctx: Any, mode: str, *rest: Any, **kw: Any) -> Any:
+        if mode == failing_files._BRANCH_MODE:
+            raise FlowStop("environment", "no disk", resumable=True)
+        return real_run_once(ctx, mode, *rest, **kw)
+
+    for name, patched in (("b3", (no_base_worktree, real_run_once)), ("b4", (real_git, no_branch_run))):
+        b = Box(name, "", "x\n", 0, [{"n.txt": "n\n"}])
+        (b.ctl / "own").write_text("tests/test_own.py::test_one n.txt\n")
+        gitops.git, heal.run_once = patched
+        try:
+            runs = b.merge()
+        finally:
+            gitops.git, heal.run_once = real_git, real_run_once
+        stop = b.flow.flow_state().stop
+        assert stop is not None and stop.cls == "environment", (name, b.flow.flow_state())
+        assert "fixer" not in runs, (name, runs)
+
+
+@case("main recorded red between rounds stops the next round, and a resume on a green main goes on")
+def _red_between_rounds() -> None:
+    b = Box("b5", "", "x\n", 5, [{"m.txt": "m\n"}, {"n.txt": "n\n"}])
+    (b.ctl / "own").write_text("tests/test_own.py::test_one n.txt\n")
+    real_round = merge_repair._round
+
+    def round_then_red(ctx: Any, current: Any) -> Any:
+        result = real_round(ctx, current)
+        tip = b.advance_main("red.txt", "tests/test_own.py::test_one\n")
+        log = b.ctl / "red.log"
+        log.write_text("FAILED tests/test_own.py::test_one - assert 1 == 2\n")
+        named = failing_files.name_files(log.read_text(), False, b.clone, ctx.cfg)
+        assert mainsweep.report_red(b.clone, "main", tip, named.files, named.names, str(log), "test")
+        return result
+
+    merge_repair._round = round_then_red  # type: ignore[assignment]
+    try:
+        runs = b.merge()
+    finally:
+        merge_repair._round = real_round  # type: ignore[assignment]
+    b.base_red()
+    assert runs.count("fixer") == 1, runs
+
+    green = b.advance_main("red.txt", "")
+    state_path = mainsweep.state_path(b.clone)
+    assert state_path is not None
+    mainsweep.write_state(state_path, mainsweep.next_state(
+        mainsweep.read_state(b.clone), green, "green", [], "2026-01-01T00:00:00+00:00"))
+    runs = b.event(Event("resume"))
+    assert b.flow.flow_state().status == "merge_gate", (b.flow.flow_state(), runs)
+    assert runs.count("fixer") == 1, runs
+    sh(["git", "merge-base", "--is-ancestor", green, "HEAD"], b.wt)
+
+
+@case("check files that only main or the branch's own work changed are not asked about on a base-red resume")
+def _main_check_files() -> None:
+    b = Box("b6", "tests/test_main.py::test_inherited\n", "fixed\n", 5, [])
+    (b.wt / "Makefile").write_text("own:\n")
+    gitops.commit_all(b.wt, "the ticket's own check file")
+    gitops.push(b.wt, "flow3/1-add-feature-x")
+    b.flow.set_data("ship", dict(b.flow.data("ship"), head=gitops.head_sha(b.wt)))
+    b.merge()
+    b.base_red()
+    b.advance_main("justfile", "main:\n")
+    green = b.advance_main("red.txt", "")
+    state_path = mainsweep.state_path(b.clone)
+    assert state_path is not None
+    mainsweep.write_state(state_path, mainsweep.next_state(
+        mainsweep.read_state(b.clone), green, "green", [], "2026-01-01T00:00:00+00:00"))
+    runs = b.event(Event("resume"))
+    assert b.flow.flow_state().status == "merge_gate", (b.flow.flow_state(), runs)
+    assert questions.open_batch(b.flow) is None
+    assert (b.wt / "justfile").read_text() == "main:\n" and (b.wt / "Makefile").read_text() == "own:\n"
 
 
 h.summarize_and_exit()

@@ -339,11 +339,15 @@ def screen(ctx: Ctx) -> str:
                         [record.alert_line(ctx.flow.get("issue"), ctx.flow.name, ev) for ev in alerts])
     hold = _sweep_hold(ctx)
     if hold:
-        branch_lines = ["  " + hold, "  Merges are held until a sweep is green, or use --while-red."]
+        fix_ticket = main_red.is_fix_ticket(ctx)
+        branch_lines = ["  " + hold]
+        if not fix_ticket:
+            branch_lines.append("  Merges are held until a sweep is green, or use --while-red.")
+            branch_lines.append("  --while-red skips only the hold on merges: the full check must still pass.")
         fix = main_red.frozen_line(ctx)
         if fix:
             branch_lines.append("  " + fix)
-        if main_red.is_fix_ticket(ctx):
+        if fix_ticket:
             branch_lines.append("  This ticket is marked as the fix, so it may merge.")
         out += _section("Default branch", branch_lines)
     waiting = signoff.open_items(ctx.flow)

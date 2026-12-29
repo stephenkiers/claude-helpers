@@ -124,10 +124,13 @@ def fix_line(red: Dict[str, Any]) -> str:
         ticket = int(red.get("fix_ticket") or 0)
     except (TypeError, ValueError):
         ticket = 0
+    recheck = ("Once main is fixed, `python3 -m scripts.flow3 main-check --force` checks it again and lifts the "
+               "freeze.")
     if ticket > 0:
-        return "%s is frozen: no merges until #%d has merged and a check of %s is green." % (name, ticket, base)
+        return "%s is frozen: no merges until #%d has merged and a check of %s is green. %s" % (name, ticket, base,
+                                                                                              recheck)
     return ("%s is frozen: no merges until it is green. No ticket is marked as fixing it; mark one with "
-            "main-check --fix-ticket N." % name)
+            "`python3 -m scripts.flow3 main-check --fix-ticket N`. %s" % (name, recheck))
 
 
 def inbox_line(state: Dict[str, Any]) -> Optional[str]:
@@ -256,6 +259,11 @@ def _outcome_state(repo_root: Path, prev: Dict[str, Any], tip: str, outcome: str
     state = next_state(prev, tip, outcome, suspects, now, output_path, merges)
     if outcome == "red" and extra:
         state["red"].update(extra)
+    if outcome == "red" and isinstance(red, dict) and not state["red"].get("files"):
+        # A red that names nothing does not erase what is already known to fail on main.
+        for key in ("files", "names", "base"):
+            if red.get(key) and not state["red"].get(key):
+                state["red"][key] = red[key]
     return state
 
 
@@ -302,12 +310,17 @@ def report_red(repo_root: Path, base: str, tip: str, files: List[str], names: Di
         ident = _identity(repo_root, base)
         now = _now()
 
-        def change(cur: Dict[str, Any]) -> Dict[str, Any]:
+        def change(cur: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             state = {**cur, **ident}
             old = state.get("red")
             if isinstance(old, dict) and old.get("tip"):
                 red = dict(old)
+                if old["tip"] != tip and _is_ancestor(Path(repo_root), str(old["tip"]), tip):
+                    red["tip"] = tip  # main is still red on a newer commit
             else:
+                green = str(state.get("last_green") or "")
+                if green and green != tip and _is_ancestor(Path(repo_root), tip, green):
+                    return None  # a later commit has already passed: this report is stale
                 _decision, _merges, suspects = _position(Path(repo_root), state, tip, DEFAULT_EVERY, False)
                 red = {"tip": tip, "suspects": list(suspects), "output_path": output_path, "at": now,
                        "merges": len(suspects), "by": by}

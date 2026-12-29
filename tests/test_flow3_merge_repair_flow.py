@@ -29,6 +29,7 @@ from _test_harness import Harness  # noqa: E402
 from _template_repo import fresh_repo  # noqa: E402
 
 from scripts.flow3 import context, engine, gitops, heal, human_steps, mergegate, runner, stages  # noqa: E402
+from scripts.flow3 import repair_record  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import Event, FlowState, StageResult  # noqa: E402
 from scripts.workflow import merge_line  # noqa: E402
@@ -196,6 +197,32 @@ def _still_red() -> None:
     assert runs.count("fixer") == 2, runs
     assert runs.count("full") == 4, runs  # the merge's run, its one re-run, one after each round
     assert b.asked == [] and "x.txt" not in b.main_files()
+
+
+@case("after a repair, a merge with no expected head merges in one go, sign-off items or not")
+def _no_expect_head() -> None:
+    for name, body in (("r3", "body\n"), ("r4", "## Human steps\n- [ ] Flip the switch (before the merge)\n")):
+        b = Box(name, "false", ["fixed\n"], issue_body=body)
+        human_steps.sync(b.flow, b.provider.get_issue(1))
+        for step in human_steps.load(b.flow).steps:
+            human_steps.complete(b.flow, step.id, None, now="2026-01-01T00:00:00Z")
+        b.merge()
+        assert b.flow.flow_state().status == "merge_gate", (name, b.flow.flow_state())
+        b.merge()
+        assert b.flow.flow_state().status == "done", (name, b.flow.flow_state())
+        assert len(b.asked) == 1 and "x.txt" in b.main_files(), name
+
+
+@case("a send-back after a repair shows no repair block any more")
+def _send_back() -> None:
+    b = Box("r5", "false", ["fixed\n"])
+    b.merge()
+    ctx = b.build_ctx(b.flow)
+    assert repair_record.view(b.flow, b.wt, ctx.cfg) is not None
+    table = dict(stages.registry())
+    table["fix"] = lambda c: StageResult("needs_human", {})  # the fix itself is not under test
+    engine.run_flow(b.flow, Event("merge_decision", decision="send_back"), table, b.build_ctx)
+    assert repair_record.view(b.flow, b.wt, ctx.cfg) is None
 
 
 h.summarize_and_exit()

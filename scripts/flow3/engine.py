@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, List, Mapping, NoReturn, Optional, Sequence, Tuple
 
 from scripts.flow3 import (agents, checks, codepin, dead_driver, driver, gitops, heal, hold, human_steps, questions,
-                           record, shutdown, signoff, stop_card)
+                           record, repair_record, shutdown, signoff, stop_card)
 from scripts.flow3.gitops import GitError
 from scripts.flow3.stages import StageFn
 from scripts.flow3.state import FlowDir
@@ -985,6 +985,17 @@ def _record_dead_driver(flow: FlowDir) -> None:
     record.journal(flow, "Resumed at %s after a dead driver: %s." % (st.stage, reason))
 
 
+def _merge_override(flow: FlowDir, event: Event, build_ctx: Callable[[FlowDir], Any]) -> Mapping[str, Any]:
+    """What `--while-red` covers for this decision: the red main has now, and no later one. Empty without it."""
+    if not event.while_red:
+        return {}
+    from scripts.flow3 import mainsweep  # local: mainsweep imports the flow modules
+
+    ctx = build_ctx(flow)
+    red = mainsweep.current_red(Path(ctx.repo_root), int(ctx.cfg.check_sweep_every))
+    return {"while_red": True, "tip": red.get("tip") if red else ""}
+
+
 def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
               build_ctx: Callable[[FlowDir], Any], code_head: str = "") -> Action:
     pending_release: Optional[Tuple[str, ...]] = None
@@ -1004,10 +1015,14 @@ def _run_flow(flow: FlowDir, event: Event, stages: Mapping[str, StageFn],
             raise ValueError("not merged: %s" % unsigned)
         # With no head from the caller, the approved head is the one the gate showed (#915): a hand commit made at the
         # gate, or while the merge stage runs, is then shipped again and asked about instead of merged unseen.
-        expect = event.expect_head or record.merge_reference(flow)
+        # After a repair the gate showed the repaired head, so that is what this decision approves (#1509).
+        expect = event.expect_head or repair_record.repaired_head(flow) or record.merge_reference(flow)
         flow.set_data("merge_expect", {"head": expect} if expect else {})
-        # An approval covers only the head it names: a repair made before it is not approved, so its record is cleared.
-        flow.set_data("merge_repair", {})
+    if event.kind == "merge_decision" and flow.flow_state().status == "merge_gate":
+        if event.decision != "stop":
+            # An approval covers only the head it names, and a repair is shown only until the next decision.
+            flow.set_data(repair_record.KEY, {})
+        flow.set_data("merge_override", _merge_override(flow, event, build_ctx))
     if event.kind == "resume" and not event.commit and not event.release and _steps_ready(flow):
         # A flow parked on human steps whose blocking steps are all done: a plain resume acts as the answer. A resume
         # that asks for --commit or --release is not plain: it keeps its flags and goes through the resume refusals,

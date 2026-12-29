@@ -936,4 +936,9 @@ shows flow3's refusal as the command's error; the override is the flow3 command 
 **Status:** Proposed (#1509, see ADR-0034). A red sweep now also freezes main for flow3: only the marked fix ticket
 (`main-check --fix-ticket N`) and a `--while-red` merge may merge, and other flows pause as `base-red` when they fail on
 main's failure. A full check that fails at merge is handed to a separate `merge_repair` step instead of stopping the
-flow. The substance is in ADR-0034; the #792 decisions above stand.
+flow. The substance is in ADR-0034.
+
+This supersedes three statements of the #792 amendment above: that a red sweep "stops no running flow" (a flow is now
+paused when its own check fails on main's failure), that `--while-red` is the only way past the hold (the marked fix
+ticket may also merge), and that Tower does not show the red line (the merge card now shows it). The rest of the #792
+decisions stand.

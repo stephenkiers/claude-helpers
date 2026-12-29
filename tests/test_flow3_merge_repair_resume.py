@@ -199,4 +199,32 @@ def _held_then_blocked() -> None:
     b.not_merged()
 
 
+@case("a test a person edited by hand after a blocked round is neither judged nor reverted")
+def _hand_edit() -> None:
+    b = Box("k3")
+    blocked = {"status": "blocked", "summary": "stuck",
+               "blocked": {"needs": "human", "reason": "a decision is needed"}}
+    b.script(fixer({"x.txt": "try 1\n"}, output=blocked), fixer({"x.txt": "fixed\n"}))
+    b.event(Event("merge_decision", decision="merge"))
+    b.stopped("human")
+    (b.wt / "tests" / "test_own.py").write_text(WEAKENED["tests/test_own.py"])
+    gitops.commit_all(b.wt, "by hand")
+
+    b.event(Event("resume"))
+
+    assert b.flow.flow_state().status == "merge_gate", b.flow.flow_state()
+    assert (b.wt / "tests" / "test_own.py").read_text() == WEAKENED["tests/test_own.py"]
+    assert "edit_judge" not in (b.ctl / "calls.log").read_text()
+
+
+@case("a renamed existing test is judged, and reverted when it weakens")
+def _renamed_test() -> None:
+    b = Box("k4")
+    b.script(fixer({"x.txt": "fixed\n"}, run="mv tests/test_own.py tests/test_renamed.py"), WEAKENS)
+    b.event(Event("merge_decision", decision="merge"))
+    b.stopped("protected")
+    assert (b.wt / "tests" / "test_own.py").read_text() == OWN_TEST
+    b.not_merged()
+
+
 h.summarize_and_exit()

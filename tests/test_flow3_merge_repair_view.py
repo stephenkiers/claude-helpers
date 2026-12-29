@@ -77,7 +77,7 @@ def _view() -> None:
         gitops.commit_all(wt, "repair %d" % n)
         repair_record.end_round(flow, n, gitops.head_sha(wt), "green")
         repair_record.mark_judged(flow, n)
-        repair_record.save(flow, phase="repaired")
+        repair_record.save(flow, phase="repaired", repaired_head=gitops.head_sha(wt))
         found = repair_record.view(flow, wt, ctx.cfg)
         assert found is not None
         return repair_record.lines(found)
@@ -101,6 +101,19 @@ def _view() -> None:
     screen = mergegate.screen(ctx)
     missing = [ln for ln in shown if ln.strip() not in screen]
     assert not missing and "row 19999" not in screen, missing[:5]
+
+    (wt / "hand.txt").write_text("by hand\n")
+    gitops.commit_all(wt, "a commit after the repair")
+    assert repair_record.view(flow, wt, ctx.cfg) is None, "the view survived a commit the repair did not make"
+
+    # A repair that was only main merged in says so, and does not show what main brought.
+    merged = gitops.head_sha(wt)
+    repair_record.start(flow, approved, FAILED, [], str(output))
+    repair_record.save(flow, phase="repaired", repaired_head=merged, synced_head=merged)
+    found = repair_record.view(flow, wt, ctx.cfg)
+    assert found is not None and found["main_merged_in"], found
+    text = "\n".join(repair_record.lines(found))
+    assert repair_record.SYNC_NOTE in text and "by hand" not in text, text
 
 
 h.summarize_and_exit()

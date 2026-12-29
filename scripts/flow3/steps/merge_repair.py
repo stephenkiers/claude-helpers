@@ -25,6 +25,11 @@ MERGED_EDITS_MESSAGE = "Uncommitted repair edits, kept because the PR was alread
 NOT_RECORDED = ("The hold on merges was not recorded, so other tickets can still try to merge. Resume this ticket "
                 "to record it.")
 HOLD_OFF = "This repo does not hold merges for a red main (check.sweep_every is 0)."
+MAIN_MOVED = ("Main has moved past that commit, so no hold on merges was recorded for it. Resume this ticket to merge "
+              "main in and check again.")
+FORCE_CHECK = "`python3 -m scripts.flow3 main-check --force` checks main again."
+WHILE_RED = ("`--while-red` skips only the hold on merges: the full check must still pass, so a ticket whose full "
+             "check fails on main's failure cannot merge until main is fixed.")
 
 
 # -- the PR -----------------------------------------------------------------------------------
@@ -87,14 +92,20 @@ def _green_end(ctx: Ctx) -> StageResult:
     wt = ctx.worktree
     head = gitops.head_sha(wt)
     # Only what a fixer round changed (both sides of a rename): a merged-in main change is never the repair's.
-    files = repair_record.all_round_files(ctx)
+    # A file that is back to what it was before the first round that changed it is not asked about.
+    first_pre: Dict[str, str] = {}
+    for row in rec["rounds"]:
+        for path in repair_record.round_files(ctx, row["n"]):
+            first_pre.setdefault(path, row["pre"])
+    files = [f for f, pre in first_pre.items()
+             if gitops._git_rc(["diff", "--quiet", pre, head, "--", f], wt)[0] != 0]
     touched = check_files.changed(files, ctx.cfg)
     answered = rec["check_files"]
     if touched and not (answered["state"] == "allowed" and answered["head"] == head):
         return check_files.ask(ctx, touched)
     if _pr_merged(ctx):
         return _merged(ctx)
-    repair_record.save(ctx.flow, phase="repaired")
+    repair_record.save(ctx.flow, phase="repaired", repaired_head=head)
     return StageResult("done", {})
 
 
@@ -111,13 +122,33 @@ def _judged(flow: Any, n: int) -> bool:
     return any(row["n"] == n and row["judged"] for row in repair_record.load(flow)["rounds"])
 
 
+def _post(flow: Any, n: int) -> str:
+    return next((row["post"] for row in repair_record.load(flow)["rounds"] if row["n"] == n), "")
+
+
+def _keep_post(ctx: Ctx, n: int) -> str:
+    """
+    The commit round `n` ended on, saved the first time it is known: a commit made by hand after it is then never
+    judged or reverted as the round's.
+    """
+    post = _post(ctx.flow, n)
+    if not post:
+        post = gitops.head_sha(ctx.worktree)
+        repair_record.end_round(ctx.flow, n, post, "")
+    return post
+
+
 def _judge_round(ctx: Ctx, n: int, pre: str) -> None:
-    """Commit and judge round `n`'s test edits from `pre`. A weakening edit is reverted and stops the flow."""
+    """Commit and judge round `n`'s test edits, `pre` to `post`. A weakening edit is reverted and stops the flow."""
     _commit_leftovers(ctx, n)
+    post = _keep_post(ctx, n)
+    at_post = gitops.head_sha(ctx.worktree) == post
     try:
-        work.judge_fixer_test_edits(ctx, pre, "full", n)
+        work.judge_fixer_test_edits(ctx, pre, "full", n, post=post)
     except FlowStop as stop:
         if stop.cls == "protected":  # judged: the edit is already reverted
+            if at_post:  # no later commit, so the revert belongs to the round
+                repair_record.end_round(ctx.flow, n, gitops.head_sha(ctx.worktree), "")
             repair_record.mark_judged(ctx.flow, n)
         raise
     repair_record.mark_judged(ctx.flow, n)
@@ -143,6 +174,7 @@ def _round(ctx: Ctx, current: CheckRun) -> StageResult:
     except heal.Blocked:
         # The round stays unjudged: the resume judges its edits before anything else runs on the tree.
         _commit_leftovers(ctx, n)
+        _keep_post(ctx, n)
         raise
     except Exception:
         if not _judged(flow, n):
@@ -163,15 +195,32 @@ def _round(ctx: Ctx, current: CheckRun) -> StageResult:
     return _green_end(ctx)
 
 
+def _pause_if_main_red(ctx: Ctx, current: CheckRun) -> None:
+    """
+    Before each round: another flow may have recorded main red since the comparison. A failure main already has stops
+    this flow as base-red, and the resume goes on as after any base-red stop. Rounds already used stay counted.
+    """
+    try:
+        main_red.pause_if_affected(ctx, current, list(repair_record.load(ctx.flow)["tried"]))
+    except FlowStop as stop:
+        red = mainsweep.current_red(Path(ctx.repo_root), int(ctx.cfg.check_sweep_every))
+        if stop.cls == "base-red" and red is not None:
+            repair_record.save(ctx.flow, phase="base_red", hold_recorded=True, base_sha=str(red.get("tip") or ""),
+                               files=[str(f) for f in red.get("files") or []],
+                               comparison={"verdict": "base", "reason": "main is recorded red with the same failure",
+                                           "names": {}, "own": []})
+        raise
+
+
 def _repair(ctx: Ctx) -> StageResult:
     """Phase `repair`: green goes on to the gate; a red gets one more round, while one is left."""
     flow = ctx.flow
     rec = repair_record.load(flow)
-    unfinished = [row["n"] for row in rec["rounds"] if not row["post"]]
+    unfinished = [row for row in rec["rounds"] if not row["result"]]
     if unfinished or rec["phase"] == "gave_up":
         current = _fresh(ctx)
-        for n in unfinished:
-            repair_record.end_round(flow, n, gitops.head_sha(ctx.worktree), "did not finish")
+        for row in unfinished:
+            repair_record.end_round(flow, row["n"], row["post"] or gitops.head_sha(ctx.worktree), "did not finish")
     else:
         current = heal._measure(ctx, "full", ctx.cfg.check_full)
         if current.ok and not current.reused:
@@ -183,6 +232,7 @@ def _repair(ctx: Ctx) -> StageResult:
         raise FlowStop("check", "the full check still fails at merge after %d repair rounds" % repair_record.MAX_ROUNDS,
                        evidence=current.output_path or None, tried=list(repair_record.load(flow)["tried"]))
     repair_record.save(flow, phase="repair")
+    _pause_if_main_red(ctx, current)
     return _round(ctx, current)
 
 
@@ -199,11 +249,14 @@ def _base_red_stop(ctx: Ctx) -> FlowStop:
     if every <= 0:
         reason += " " + HOLD_OFF
     elif not rec["hold_recorded"]:
-        reason += " " + NOT_RECORDED
+        reason += " " + (MAIN_MOVED if _main_moved(ctx, rec["base_sha"]) else NOT_RECORDED)
     red = mainsweep.current_red(Path(ctx.repo_root), every)
     if red is not None:
         reason += " " + mainsweep.fix_line(red)
     reason += " A resume after main is green goes on."
+    if red is None:
+        reason += " " + FORCE_CHECK
+    reason += " " + WHILE_RED
     return FlowStop("base-red", reason, evidence=rec["output_path"] or None,
                     tried=list(rec["tried"]) + ["compared the failing files with main"])
 
@@ -225,6 +278,23 @@ def _main_at(ctx: Ctx, sha: str) -> bool:
         raise FlowStop("environment", "could not read the main branch", evidence=str(exc)[:300], resumable=True)
 
 
+def _main_moved(ctx: Ctx, sha: str) -> bool:
+    """True when origin's base is readable and is no longer `sha`."""
+    try:
+        return not _main_at(ctx, sha)
+    except FlowStop:
+        return False
+
+
+def _note_merged_main(ctx: Ctx) -> None:
+    """Save `synced_head` when the branch now holds more of main than the approved head did."""
+    wt = ctx.worktree
+    base = "origin/" + ctx.cfg.base
+    approved = repair_record.load(ctx.flow)["approved_head"]
+    if gitops.git(["merge-base", "HEAD", base], wt) != gitops.git(["merge-base", approved, base], wt):
+        repair_record.save(ctx.flow, synced_head=gitops.head_sha(wt))
+
+
 def _resume_base_red(ctx: Ctx) -> StageResult:
     """Resume of a base-red stop: give the same stop while nothing changed, else merge main in and check again."""
     flow = ctx.flow
@@ -241,6 +311,7 @@ def _resume_base_red(ctx: Ctx) -> StageResult:
     if _pr_merged(ctx):
         return _merged(ctx)
     heal.sync_base(ctx)
+    _note_merged_main(ctx)
     run = _fresh(ctx)
     if run.ok:
         return _green_end(ctx)

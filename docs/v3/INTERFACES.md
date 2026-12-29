@@ -495,7 +495,7 @@ def remove_worktree(repo_root: Path, path: Path) -> None
 def changed_files(cwd: Path) -> List[str]          # uncommitted, including untracked
 def commit_all(cwd: Path, message: str, paths: Optional[List[str]] = None) -> Optional[str]
 def diff(cwd: Path, base_ref: str, head: str = "HEAD") -> str
-def diff_names(cwd: Path, base_ref: str, head: str = "HEAD") -> List[str]
+def diff_names(cwd: Path, base_ref: str, head: str = "HEAD", renames: bool = True) -> List[str]
 def fetch(cwd: Path) -> None
 def is_behind(cwd: Path, base_ref: str) -> bool
 def merge_in(cwd: Path, base_ref: str) -> Tuple[bool, List[str]]   # (clean, conflicted files); leaves the merge open on conflict

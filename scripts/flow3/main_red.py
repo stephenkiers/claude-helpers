@@ -60,12 +60,14 @@ def merge_block(ctx: Any) -> Optional[str]:
     """
     The refusal for a merge while main is red: the hold sentence and the fix line. None when main is not red, when
     this is the fix ticket, or when a person chose `--while-red` for this merge (flow data `merge_override.while_red`).
+    The choice holds only for the red it was made on (`merge_override.tip`).
     """
     from scripts.flow3 import mainsweep
     red = _red(ctx)
     if red is None or _is_fix(ctx, red):
         return None
-    if (ctx.flow.data("merge_override") or {}).get("while_red") is True:
+    override = ctx.flow.data("merge_override") or {}
+    if override.get("while_red") is True and override.get("tip") == red.get("tip"):
         return None
     hold = mainsweep.merge_hold({"red": red}, int(ctx.cfg.check_sweep_every)) or "The default branch is red."
     return "%s %s" % (hold, mainsweep.fix_line(red))
@@ -120,7 +122,8 @@ def pause_if_affected(ctx: Any, run: CheckRun, tried: List[str]) -> None:
     on_main, other = _sort(named, red)
     if not on_main:
         return
-    parts = ["the fast check fails on main's own failure%s: %s" % ("s" if len(on_main) > 1 else "", ", ".join(on_main))]
+    parts = ["the %s check fails on main's own failure%s: %s" % (
+        "full" if run.mode == "full" else "fast", "s" if len(on_main) > 1 else "", ", ".join(on_main))]
     if other:
         parts.append("other failures, not on main: %s" % ", ".join(other))
     reason = "%s. %s A resume after main is green merges main in and goes on." % (

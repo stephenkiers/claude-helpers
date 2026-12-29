@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import unicodedata
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from scripts.flow3 import gitops
 from scripts.flow3.paths import is_test_path
@@ -18,8 +18,13 @@ KEY = "merge_repair"
 MAX_ROUNDS = 2
 DIFF_LINE_LIMIT = 400
 
-HEADLINE = "NOT MERGED. You chose merge, the full check failed, and a fixer repaired it. Choose again."
+HEADLINE_START = "NOT MERGED. You chose merge and the full check failed."
+HEADLINE_END = "Choose again."
+FIXED_NOTE = "A fixer repaired it."
+MAIN_MERGED_NOTE = "No fixer changed anything. Main was merged in and the check now passes."
+HAND_NOTE = "No fixer changed anything. The check passes after commits made by hand."
 NO_CHANGE_NOTE = "Nothing was changed: the check passed when it ran again."
+SYNC_NOTE = "Main was merged into the branch during the repair; what main brought in is not shown."
 NO_REVIEW_NOTE = "No review round looked at the repair."
 NEXT_MERGE_NOTE = "The next merge runs the full check again."
 SEND_BACK_NOTE = "You can send the ticket back."
@@ -36,6 +41,8 @@ def _defaults() -> Dict[str, Any]:
         "approved_head": "", "what_failed": "", "tried": [], "output_path": "", "phase": "",
         "files": [], "unnameable": [], "base_sha": "", "comparison": None, "rounds": [],
         "rerun_done": False, "hold_recorded": False, "check_files": _default_check_files(),
+        "repaired_head": "",  # HEAD when the repair ended green; the commit the next merge decision is made at
+        "synced_head": "",  # HEAD after a base-red resume merged main in; "" when it never did
     }
 
 
@@ -147,32 +154,71 @@ def _existed_at(worktree: Path, commit: str, path: str) -> bool:
     return rc == 0
 
 
-def view(flow: FlowDir, worktree: Path, cfg: Any) -> Optional[Dict[str, Any]]:
-    """What the merge gate and Tower show after a repair; None unless the phase is `repaired`."""
+def repaired_head(flow: FlowDir) -> str:
+    """The commit a finished repair ended on; "" unless the phase is `repaired`."""
     rec = load(flow)
-    if rec["phase"] != "repaired":
+    return str(rec["repaired_head"] or "") if rec["phase"] == "repaired" else ""
+
+
+def _ranges(worktree: Path, rec: Dict[str, Any], head: str) -> List[Tuple[str, str]]:
+    """
+    The commit ranges that are the repair's: from the approved head to `head`. When main was merged in, the rounds
+    finished before the merge and then everything after it, so what main brought in is left out.
+    """
+    synced = rec["synced_head"]
+    if not synced:
+        return [(rec["approved_head"], head)]
+    out = [(row["pre"], row["post"]) for row in rec["rounds"]
+           if row["pre"] and row["post"] and row["pre"] != row["post"]
+           and gitops._git_rc(["merge-base", "--is-ancestor", row["post"], synced], worktree)[0] == 0]
+    out.append((synced, head))
+    return out
+
+
+def view(flow: FlowDir, worktree: Path, cfg: Any) -> Optional[Dict[str, Any]]:
+    """
+    What the merge gate and Tower show after a repair; None unless the phase is `repaired`, and None once the
+    worktree has moved past the repaired commit.
+    """
+    rec = load(flow)
+    head = rec["repaired_head"]
+    if rec["phase"] != "repaired" or not head:
+        return None
+    try:
+        current = gitops.head_sha(worktree)
+    except (gitops.GitError, OSError):
+        current = head
+    if current != head:
         return None
     approved = rec["approved_head"]
-    head = approved
-    for row in rec["rounds"]:
-        if row["post"]:
-            head = row["post"]
+    ranges = _ranges(worktree, rec, head)
 
-    all_lines = _clean(gitops.diff(worktree, approved, head)).splitlines()
+    all_lines: List[str] = []
+    for frm, to in ranges:
+        all_lines.extend(_clean(gitops.diff(worktree, frm, to)).splitlines())
     truncated = len(all_lines) > DIFF_LINE_LIMIT
     diff = "\n".join(all_lines[:DIFF_LINE_LIMIT])
-    diff_command = "git diff %s %s" % (approved, head)
+    diff_command = " && ".join("git diff %s %s" % pair for pair in ranges)
 
-    repair_files = sorted(set(gitops.diff_names(worktree, approved, head)))
+    repair_files = sorted({f for frm, to in ranges for f in gitops.diff_names(worktree, frm, to)})
+    edited = sorted({f for frm, to in ranges for f in gitops.diff_names(worktree, frm, to, renames=False)})
     branch_files = set(gitops.diff_names(worktree, "origin/" + cfg.base, approved))
     outside = [f for f in repair_files if f not in branch_files]
-    test_edits = [f for f in repair_files if is_test_path(f) and _existed_at(worktree, approved, f)]
+    before = [approved] + ([rec["synced_head"]] if rec["synced_head"] else [])
+    test_edits = [f for f in edited if is_test_path(f) and any(_existed_at(worktree, c, f) for c in before)]
 
-    headline = HEADLINE
     if head == approved:
-        headline = "%s %s" % (HEADLINE, NO_CHANGE_NOTE)
+        note = NO_CHANGE_NOTE
+    elif any(row["pre"] and row["post"] and row["pre"] != row["post"] for row in rec["rounds"]):
+        note = FIXED_NOTE
+    elif rec["synced_head"] and rec["synced_head"] != approved:
+        note = MAIN_MERGED_NOTE
+    else:
+        note = HAND_NOTE
+    headline = " ".join([HEADLINE_START, note, HEADLINE_END])
 
     return {
+        "main_merged_in": bool(rec["synced_head"]),
         "headline": headline,
         "what_failed": rec["what_failed"],
         "comparison": rec["comparison"],
@@ -198,6 +244,8 @@ def lines(view: Dict[str, Any]) -> List[str]:
     for row in view["rounds"]:
         out.append("  Round %d: %s" % (row["n"], row["result"] or "no result"))
     out.append("")
+    if view.get("main_merged_in"):
+        out.append(SYNC_NOTE)
     out.append("What the repair changed (%s):" % view["diff_command"])
     out.extend(view["diff"].splitlines() if view["diff"] else ["  (no changes)"])
     if view["diff_truncated"]:
@@ -208,7 +256,9 @@ def lines(view: Dict[str, Any]) -> List[str]:
     out.append("Files the repair touched outside the branch's own diff:")
     out.extend(["  %s" % f for f in view["outside_files"]] or ["  none"])
     check = view["check_files"]
-    out.append("Protected files: %s (%s)" % (check.get("state") or "empty", ", ".join(check.get("files") or []) or "none"))
+    names = ", ".join(check.get("files") or [])
+    outcome = {"allowed": "allowed by you", "undone": "undone"}.get(check.get("state"), "waiting for your answer")
+    out.append("Check files the repair changed: %s" % ("%s (%s)" % (names, outcome) if names else "none"))
     out.append("")
     out.append(NO_REVIEW_NOTE)
     out.append(NEXT_MERGE_NOTE)

@@ -90,7 +90,7 @@ def test_card_carries_repair_red_main_and_added_files_only_when_there_are_any() 
     repaired = commit(work, "a.txt", "repaired-line\n", "fix it")
     repair_record.end_round(flow, n, repaired, "green")
     repair_record.mark_judged(flow, n)
-    repair_record.save(flow, phase="repaired")
+    repair_record.save(flow, phase="repaired", repaired_head=repaired)
 
     state = mainsweep.state_path(work)
     assert state is not None
@@ -107,6 +107,8 @@ def test_card_carries_repair_red_main_and_added_files_only_when_there_are_any() 
     assert failed in text and "+repaired-line" in text, "the repair is missing: " + text
     assert "Main is frozen: no merges until it is green." in text, "nothing says main is frozen: " + text
     assert "No ticket is marked as fixing it" in text, text
+    assert "branch moved" not in text.lower(), "the repair's own commit was reported as a moved branch: " + text
+    assert not [w for w in recap.get("warnings", []) if "frozen" in str(w).lower()], "frozen main shown twice"
     added = [s["lines"] for s in recap["sections"] if s["title"] == WIDENED_TITLE]
     assert added and len(added[0]) == 2, recap["sections"]
     assert "pkg/from_build.py" in added[0][0] and "the build needed it" in added[0][0], added

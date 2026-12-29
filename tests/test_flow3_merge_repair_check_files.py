@@ -12,6 +12,7 @@ import os
 import sys
 import traceback
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Dict, List
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -27,8 +28,10 @@ os.environ.pop("CLAUDE_MERGE_LINE_HELD", None)
 from _test_harness import Harness  # noqa: E402
 from _template_repo import fresh_repo  # noqa: E402
 
-from scripts.flow3 import context, engine, gitops, heal, mergegate, questions, runner, stages  # noqa: E402
+from scripts.flow3 import check_files, context, engine, gitops, heal, mergegate, questions, runner  # noqa: E402
+from scripts.flow3 import stages  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
+from scripts.flow3.steps import merge_repair  # noqa: E402
 from scripts.flow3.types import Event, FlowState, StageResult  # noqa: E402
 
 h = Harness("flow3 merge repair check files")
@@ -48,14 +51,15 @@ if x.exists() and x.read_text() != "fixed\\n":
 LOOSENED = CHECK_PY + "# changed by the repair\n"
 
 
-def parked(name: str) -> "tuple[FlowDir, Path, Dict[str, Any]]":
-    """Merge a red ticket whose fixer also edits the check script; return the flow parked on its question."""
+def parked(name: str, writes: "Dict[str, str] | None" = None, run_cmd: str = "", flagged: str = CHECK_FILE,
+           extra: "Dict[str, str] | None" = None) -> "tuple[FlowDir, Path, Dict[str, Any]]":
+    """Merge a red ticket whose fixer also edits a check file; return the flow parked on its question."""
     cmd = "python3 " + CHECK_FILE
     yml = ["provider: local", "check:", "  fast: '%s'" % cmd, "  full: '%s'" % cmd,
            "  tests: '%s {files}'" % cmd, "  confirm_red: false", "  sweep_every: 0"]
     origin, clone, wt = TMP / (name + "-origin.git"), TMP / name, TMP / (name + "-wt")
-    fresh_repo(TMP, origin, clone, {".claude/flow.yaml": "\n".join(yml) + "\n", CHECK_FILE: CHECK_PY,
-                                    "tests/test_own.py": "# own\n"}, set_head=True)
+    fresh_repo(TMP, origin, clone, dict({".claude/flow.yaml": "\n".join(yml) + "\n", CHECK_FILE: CHECK_PY,
+                                         "tests/test_own.py": "# own\n"}, **(extra or {})), set_head=True)
     (origin / "flow3" / "issues").mkdir(parents=True, exist_ok=True)
     (origin / "flow3" / "issues" / "1.md").write_text("# Add feature X\n\nbody\n")
     flow = FlowDir.create(name, 1, "Add feature X", clone)
@@ -73,7 +77,7 @@ def parked(name: str) -> "tuple[FlowDir, Path, Dict[str, Any]]":
     flow.set_flow_state(FlowState(stage="merge_gate", status="merge_gate"))
     script = TMP / (name + "-script.json")
     script.write_text(json.dumps({"calls": [
-        {"role": "fixer", "write_files": {"x.txt": "fixed\n", CHECK_FILE: LOOSENED},
+        {"role": "fixer", "write_files": writes or {"x.txt": "fixed\n", CHECK_FILE: LOOSENED}, "run": run_cmd,
          "output": {"status": "done", "summary": "did it"}}]}))
     os.environ["FLOW3_FAKE_SCRIPT"] = str(script)
 
@@ -83,7 +87,7 @@ def parked(name: str) -> "tuple[FlowDir, Path, Dict[str, Any]]":
     assert (state.stage, state.status) == ("merge_repair", "waiting_human"), state
     batch = questions.open_batch(flow)
     assert batch is not None and len(batch["cards"]) == 1, batch
-    assert CHECK_FILE in json.dumps(batch["cards"][0]), batch
+    assert flagged in json.dumps(batch["cards"][0]), batch
     return flow, wt, batch["cards"][0]
 
 
@@ -133,6 +137,82 @@ def _not_allowed() -> None:
         assert state.status == "stopped" and state.stop is not None and state.stop.cls == "protected", (name, state)
         assert (wt / CHECK_FILE).read_text() == CHECK_PY, name
         assert gitops.git(["show", "HEAD:" + CHECK_FILE], wt).strip() == CHECK_PY.strip(), name
+        assert (wt / "x.txt").read_text() == "fixed\n", "the undo took the code fix with it: " + name
+        assert gitops.git(["show", "HEAD:x.txt"], wt) == "fixed", name
+
+
+@case("a renamed check file is asked about, and Undo restores the old name and drops the new one")
+def _renamed() -> None:
+    flow, wt, card = parked("rename", writes={"x.txt": "fixed\n"}, run_cmd="mv conftest.py helpers.py",
+                            flagged="conftest.py", extra={"conftest.py": "# conf\n"})
+    reply(flow, card, option(card, "undo"))
+    assert (wt / "conftest.py").read_text() == "# conf\n" and not (wt / "helpers.py").exists()
+    assert (wt / "x.txt").read_text() == "fixed\n"
+
+
+@case("a check file a person committed while the card was open is left alone by Undo")
+def _hand_commit_while_open() -> None:
+    flow, wt, card = parked("handopen")
+    by_hand = LOOSENED + "# by hand\n"
+    (wt / CHECK_FILE).write_text(by_hand)
+    gitops.commit_all(wt, "by hand")
+    reply(flow, card, option(card, "undo"))
+    state = flow.flow_state()
+    assert state.stop is not None and state.stop.cls == "protected", state
+    assert CHECK_FILE in state.stop.reason and "by hand" in state.stop.reason, state.stop.reason
+    assert (wt / CHECK_FILE).read_text() == by_hand
+
+
+@case("an Undo that fails to apply is not lost")
+def _undo_fails() -> None:
+    flow, wt, card = parked("undofail")
+    questions.apply_reply(context.build(flow), "%s: %s" % (card["id"], option(card, "undo")))
+    real = check_files._undo
+
+    def broken(ctx: Any, files: List[str]) -> Any:
+        raise gitops.GitError("index.lock exists")
+
+    check_files._undo = broken  # type: ignore[assignment]
+    try:
+        check_files.settle(context.build(flow))
+    except gitops.GitError:
+        pass
+    else:
+        raise AssertionError("the failed undo was swallowed")
+    finally:
+        check_files._undo = real  # type: ignore[assignment]
+    run(flow, Event("answered"))
+    state = flow.flow_state()
+    assert state.stop is not None and state.stop.cls == "protected", state
+    assert (wt / CHECK_FILE).read_text() == CHECK_PY
+
+
+@case("an Allow counts only for the head it was asked about")
+def _approval_head() -> None:
+    flow, wt, card = parked("head")
+    reply(flow, card, option(card, "allow"))
+    (wt / CHECK_FILE).write_text(LOOSENED + "# later\n")
+    gitops.commit_all(wt, "a later change to the check file")
+    asked: List[List[str]] = []
+    real = check_files.ask
+
+    def ask(ctx: Any, files: List[str]) -> StageResult:
+        asked.append(files)
+        return StageResult("needs_human", {})
+
+    check_files.ask = ask  # type: ignore[assignment]
+    try:
+        merge_repair._green_end(context.build(flow))
+    finally:
+        check_files.ask = real  # type: ignore[assignment]
+    assert asked == [[CHECK_FILE]], asked
+
+
+@case("the files that decide how checks run are told apart from ordinary source")
+def _which_files() -> None:
+    cfg = SimpleNamespace(check_fast="python3 ./scripts/check.py", check_full="", check_base="")
+    checks_like = ["sub/conftest.py", "justfile", "pyproject.toml", ".github/workflows/x.yml", CHECK_FILE]
+    assert check_files.changed(checks_like + ["src/app.py", "README.md"], cfg) == checks_like
 
 
 h.summarize_and_exit()

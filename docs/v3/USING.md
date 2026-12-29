@@ -857,7 +857,7 @@ Nothing merges without you. At the gate:
 ```
 gate <issue>                      show the screen: the diff summary, checks, open risks
 merge <issue> --merge             merge it (held while the default branch sweep is red)
-merge <issue> --merge --while-red merge it even though the default branch sweep is red
+merge <issue> --merge --while-red skip that hold for this merge; the full check must still pass
 merge <issue> --send-back NOTES   run fix again with your notes
 merge <issue> --finish sonnet     one more fix round on Sonnet over every open fix item, then ship (not reviewed)
 merge <issue> --finish hand       print the worktree to finish in; then `resume <issue> --commit`
@@ -901,8 +901,10 @@ section never stops the gate or the merge; if the guard fails it prints one `tes
 While the newest default branch sweep is red (see "The default branch sweep" below), `merge --merge` is held: it
 records nothing, changes nothing and exits 1 with the red tip, the merges since the last green sweep, and how to lift
 the hold. The screen shows the same in a `Default branch` section just under the pull request line. A green sweep
-(`main-check --force` once the default branch is fixed) lifts the hold. `merge --merge --while-red` merges this one
-anyway and journals that you merged while the default branch was red. `--send-back` and `--stop` are never held.
+(`main-check --force` once the default branch is fixed) lifts the hold. The ticket marked as fixing main is not held
+(see "The freeze on main"). `merge --merge --while-red` skips only the hold on merges for this one ticket, and
+journals that you merged while the default branch was red; the full check must still pass. It covers only the red it
+was chosen on. `--send-back` and `--stop` are never held.
 
 `merge --merge --expect-head SHA` merges only if the branch is still at that commit (Tower passes the head you
 approved). Without `--expect-head`, the commit is the one the merge gate showed. If the branch moved, nothing is
@@ -926,14 +928,17 @@ What the step does, in order:
 1. **Compare with main.** It runs the failing tests on the base commit the branch merges from. A failure that
    main already has is main's, not the ticket's. When a test file fails on both main and the branch, it also
    compares the names of the failing tests: a test that fails only on the branch is the ticket's own. If names
-   cannot be read on either side, the file result is used.
+   cannot be read on either side, the file result is used. A red on main counts only when a second run confirms it.
+   A repo without `check.tests` gets no comparison with main, so the failure is treated as the ticket's own unless
+   main is already recorded red with the same failure.
 2. **Stop when main is the cause.** If the failure is main's, the flow stops as `base-red` and names the frozen
    main (see "The freeze on main" below). Main's own failures are never repaired by this step.
 3. **Repair, at most two rounds.** When the failure is the ticket's, the step runs one fixer round at a time, two
    rounds at most. Between rounds, holds and shutdowns apply as usual.
-4. **Check-file question.** If a repair round would change a file the ticket may not change (a spec-test file or
-   a protected path), flow3 asks you first. Without your yes the flow stops as `protected`. Nothing is merged on
-   that yes.
+4. **Check-file question.** When a repair round changed a file that decides how checks run, flow3 asks you.
+   Without your yes the flow stops as `protected`. Nothing is merged on that yes. A round's edits to spec-test or
+   protected files are dropped as out of bounds, with no question. Other existing tests it edited are judged, and a
+   weakened one is reverted with a `protected` stop.
 5. **Back to the gate.** When the branch is green, or the rounds run out, the flow returns to the merge gate. You
    must choose merge again: a repair never merges by itself, and the gate shows what the step changed.
 
@@ -946,8 +951,8 @@ A red default branch sweep freezes main (see "The default branch sweep"). Freezi
 the repo, not only for the ticket whose check failed:
 
 - **Who may merge.** Nothing merges while main is red, except the marked fix ticket and a merge you choose with
-  `--while-red`. The fix ticket builds, repairs and merges as normal. Every other flow is paused, and its
-  merge is refused until a green check lifts the freeze.
+  `--while-red`. The fix ticket builds, repairs and merges as normal. Every other flow's merge is refused until a
+  green check lifts the freeze. A flow is paused only when its own check fails on main's failure.
 - **Marking the fix ticket.** Mark the one ticket you have started to fix main:
 
   ```
@@ -956,8 +961,9 @@ the repo, not only for the ticket whose check failed:
   ```
 
   The mark is refused when main is not recorded red. flow3 does not start the fix itself.
-- **`--while-red`.** `merge <issue> --merge --while-red` merges that one ticket anyway. It is journaled as your
-  decision. A merge approved before main turned red is held the same way until you choose it again.
+- **`--while-red`.** `merge <issue> --merge --while-red` skips only the hold on merges, for that one ticket; the
+  full check must still pass. It is journaled as your decision, and covers only the red it was chosen on. A merge
+  approved before main turned red is held the same way until you choose it again.
 - **Lifting it.** A green check lifts the freeze: `main-check --force` once main is fixed, or the next sweep that
   is green. Nothing else lifts it.
 - **Turning it off.** `check.sweep_every: 0` turns the sweep and the freeze off. Nothing is held, even if an old
@@ -1025,9 +1031,10 @@ runs at a time. Its log is under `~/.claude/flow3/<repo>/main-check/`.
 
 A red sweep exits 1 and prints the tip, the merges since the last green sweep as suspects, and the log path. The
 flow3 inbox shows a `DEFAULT BRANCH RED` block with one line, `main is red since the sweep at <tip>: N suspect
-merge(s)`, until a later sweep is green. A red sweep stops no running flow and no check, but it holds flow3's merge
-decision: `merge <issue> --merge` is refused until a sweep is green, unless you pass `--while-red` for that one merge
-(see "The merge gate"). With `check.sweep_every: 0` nothing is held, even if an old red is still in the state file. A
+merge(s)`, until a later sweep is green. A red sweep holds flow3's merge decision: `merge <issue> --merge` is refused
+until a sweep is green, except for the marked fix ticket or when you pass `--while-red` for that one merge (see "The
+merge gate"). A flow is paused only when its own check fails on main's failure, and flows do not merge main in while
+it is red (see "The freeze on main"). With `check.sweep_every: 0` nothing is held, even if an old red is still in the state file. A
 state file that cannot be read never holds a merge (one stderr line). Merges made outside flow3 (`gh pr merge`,
 `/merge-and-cleanup`, `/queued-merge`) are not held. If the last green commit
 is no longer in the history (main was rewritten), the next merge starts a sweep, and the suspects are the merges

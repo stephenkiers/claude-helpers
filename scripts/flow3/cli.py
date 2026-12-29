@@ -25,6 +25,7 @@ from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 from scripts.flow3 import awake, detach, driver as driver_mod, engine, epic, hold, human_steps, inbox, record, repoconfig, voice
 from scripts.flow3 import mainsweep, mustdo, principles, questions, scratch, ticket_metrics, tickets, tower_view, watch
 from scripts.flow3 import agents, budget_raise, gitops, recheck, shutdown, signoff, stop_note, suitability
+from scripts.flow3 import repair_record
 from scripts.flow3 import profile as profile_mod
 from scripts.flow3 import stages as stages_mod
 from scripts.flow3.engine import FlowBusy
@@ -440,6 +441,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--decision", default="")
     p.add_argument("--notes", default="")
     p.add_argument("--expect-head", default="")  # merge_decision: the head the human approved ("" for none)
+    p.add_argument("--while-red", dest="while_red", action="store_true")  # merge_decision: merge although main is red
     p.add_argument("--release", action="store_true")
     p.add_argument("--path", dest="paths", action="append", default=[])
     p.add_argument("--commit", action="store_true")
@@ -529,6 +531,8 @@ def _drive(flow: FlowDir, event: Event, detach: bool, stages: Mapping[str, engin
             if event.kind == "merge_decision":
                 extra += ["--decision", event.decision, "--notes", event.notes,
                           "--expect-head", event.expect_head]
+                if event.while_red:
+                    extra += ["--while-red"]
             if event.kind == "resume" and event.release:
                 extra += ["--release"] + ["--path=%s" % p for p in event.release_paths]
             if event.kind == "resume" and event.commit:
@@ -685,9 +689,14 @@ def _main_check_fix_ticket(root: Path, issue: int) -> int:
     if issue < 0:
         print("main-check: --fix-ticket takes a ticket number, or 0 to clear the mark", file=sys.stderr)
         return 1
+    if not mainsweep.read_state(root).get("red"):
+        if issue == 0:
+            print("main is not red, so no ticket is marked.")
+            return 0
+        print("main-check: main is not recorded red, so there is nothing to mark.", file=sys.stderr)
+        return 1
     if not mainsweep.set_fix_ticket(root, issue):
-        print("main-check: main is not recorded red, or the mark could not be saved; nothing changed.",
-              file=sys.stderr)
+        print("main-check: the mark could not be saved; nothing changed. Try again.", file=sys.stderr)
         return 1
     if issue:
         print("Marked #%d as the ticket fixing main." % issue)
@@ -2311,7 +2320,7 @@ def _signoff_before_merge(flow: FlowDir, args: Any, expect: str, build_ctx: Buil
             missing = _signoff_missing(flow, choices, command)
             if missing:
                 raise CliError(missing)
-            judged = expect or record.merge_reference(flow)
+            judged = expect or repair_record.repaired_head(flow) or record.merge_reference(flow)
             if judged:
                 try:
                     head = gitops.head_sha(Path(str(flow.get("worktree") or "")))
@@ -2414,12 +2423,11 @@ def cmd_merge(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
                            % (red, DRIVER, shlex.quote(str(flow.get("repo_root")))))
         # The head is carried on the event and written by the driver under its run lock (see engine._run_flow).
         _refuse_if_busy(flow)
-        # Every merge decision writes its override, so an old --while-red never carries over to a later merge.
-        flow.set_data("merge_override", {"while_red": bool(args.while_red)})
         _signoff_before_merge(flow, args, expect, build_ctx)
         if red:
             record.journal(flow, "The human merged while the default branch was red (--while-red): %s" % red)
-        event = Event("merge_decision", decision="merge", expect_head=expect)
+        # --while-red rides on the event: the driver writes it under its run lock, with the red it covers.
+        event = Event("merge_decision", decision="merge", expect_head=expect, while_red=bool(args.while_red))
         record.human_answer(flow, "merge")
     elif args.send_back is not None:
         notes = args.send_back.strip()
@@ -3047,7 +3055,8 @@ def cmd_drive(args: Any, stages: Mapping[str, engine.StageFn], build_ctx: BuildC
             extra += ["--path", path]
         return _detach(flow, extra)
     if args.event == "merge_decision":
-        event = Event("merge_decision", decision=args.decision, notes=args.notes, expect_head=args.expect_head)
+        event = Event("merge_decision", decision=args.decision, notes=args.notes, expect_head=args.expect_head,
+                      while_red=bool(args.while_red))
     elif args.event == "resume":
         event = Event("resume", release=bool(args.release), release_paths=tuple(args.paths), commit=bool(args.commit))
     else:
