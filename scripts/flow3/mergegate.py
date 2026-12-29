@@ -96,7 +96,7 @@ def check_section(flow: Any, *, repo: str, has_tests_command: bool, full_command
                                        has_spec_files=bool(_d(flow.data("spec_tests")).get("files")),
                                        has_tests_command=has_tests_command, full_command=full_command)
     except Exception:  # noqa: BLE001 - the screen still shows, with the checks marked as not run
-        return ["  %s the full suite (`%s`) has not passed on this tree." % (gate_checks.BANNER, full_command),
+        return ["  %s the full suite (`%s`) has no green result on this tree." % (gate_checks.BANNER, full_command),
                 "  check not run on this tree (the record could not be read)"]
 
 

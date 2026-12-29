@@ -78,13 +78,13 @@ def _earlier(kind: str, evs: Sequence[Mapping[str, Any]], shown: str) -> str:
         tree = str(ev.get("tree") or "")
         if kind_of(ev.get("mode")) != kind or not tree or tree == shown or event_ok(ev) is None:
             continue
-        return "; on an earlier tree, %s, it %s" % (tree[:12], "passed" if event_ok(ev) else "failed")
+        return "; on an earlier tree, %s, it was %s" % (tree[:12], "green" if event_ok(ev) else "red")
     return ""
 
 
 def _banner(full: Optional[Mapping[str, Any]], full_command: str) -> List[str]:
     if full is None:
-        return ["  %s the full suite (`%s`) has not passed on this tree. It must pass right before merging; a "
+        return ["  %s the full suite (`%s`) has no green result on this tree. It must pass right before merging; a "
                 "failure means no merge and leads to a repair and back to the gate." % (BANNER, full_command)]
     if not full["ok"]:
         return ["  %s the full suite (`%s`) FAILED on this tree. It must pass right before merging; a failure "
