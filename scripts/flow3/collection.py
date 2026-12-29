@@ -8,6 +8,7 @@ import os
 import signal
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import IO, List, Literal, Optional, Sequence, Set, Tuple
@@ -123,7 +124,7 @@ def _last_line(sink: IO[bytes]) -> str:
     return lines[-1][:_LAST_LINE_MAX] if lines else ""
 
 
-def _run_one(cmd: str, worktree: Path, limit: int) -> Tuple[Verdict, str]:
+def _run_one(cmd: str, worktree: Path, limit: float) -> Tuple[Verdict, str]:
     """
     Run one filled check.collect command in the worktree and judge its exit code. Output goes to a file, and only
     the shell's own exit is waited for, so a background child that keeps the output open cannot change the verdict.
@@ -152,8 +153,12 @@ def _run_one(cmd: str, worktree: Path, limit: int) -> Tuple[Verdict, str]:
 
 
 def run_collect(cfg: RepoConfig, worktree: Path, files: Sequence[str],
-                timeout_secs: Optional[int] = None) -> CollectResult:
-    """Judge each repo-relative test file by check.collect's exit code, one run per file, in the worktree."""
+                timeout_secs: Optional[int] = None, deadline_secs: Optional[int] = None) -> CollectResult:
+    """
+    Judge each repo-relative test file by check.collect's exit code, one run per file, in the worktree.
+    `timeout_secs` is the limit for one file's run. `deadline_secs`, when given, bounds the whole pass: a file not
+    reached before it is judged unknown, and the summary says time ran out.
+    """
     # Keep the original text of a path that cannot be normalised; it is reported as unknown below.
     keyed: Set[Tuple[str, Optional[str]]] = set()
     for f in files:
@@ -173,7 +178,9 @@ def run_collect(cfg: RepoConfig, worktree: Path, files: Sequence[str],
 
     cmd_template = cfg.check_collect
     limit = timeout_secs if timeout_secs is not None else cfg.check_timeout_secs
+    deadline = time.monotonic() + deadline_secs if deadline_secs is not None else None
     results: List[FileVerdict] = []
+    out_of_time = 0
     for path, norm in entries:
         if norm is None:
             results.append(FileVerdict(path, "unknown", "not a path inside the worktree"))
@@ -181,17 +188,29 @@ def run_collect(cfg: RepoConfig, worktree: Path, files: Sequence[str],
         if not (worktree / norm).exists():
             results.append(FileVerdict(path, "unknown", "not found in the worktree"))
             continue
+        file_limit: float = limit
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                results.append(FileVerdict(path, "unknown", "not reached: the time for the check ran out"))
+                out_of_time += 1
+                continue
+            file_limit = min(limit, left)
         try:
             cmd = fill_tests_command(cmd_template, worktree, [norm])
         except ConfigError as e:
             results.append(FileVerdict(path, "unknown", str(e)))
             continue
-        verdict, detail = _run_one(cmd, worktree, limit)
+        verdict, detail = _run_one(cmd, worktree, file_limit)
         results.append(FileVerdict(path, verdict, detail))
 
     verdicts_t = tuple(results)
-    return CollectResult("check.collect", cmd_template, verdicts_t,
-                         _summary(cmd_template, n, verdicts_t))
+    summary = _summary(cmd_template, n, verdicts_t)
+    if out_of_time:
+        summary = (summary + " " if summary else "") + (
+            "Ran out of time after %ds: %d of %d test files were not checked, so they are unknown."
+            % (deadline_secs or 0, out_of_time, n))
+    return CollectResult("check.collect", cmd_template, verdicts_t, summary)
 
 
 def uncollected_test_files(result: CollectResult) -> Tuple[str, ...]:

@@ -336,31 +336,137 @@ def _is_ancestor(ctx: Ctx, older: str, newer: str) -> bool:
     return True
 
 
-def _record_fix_try(ctx: Ctx, before: str, stopped: bool) -> None:
-    """Keep one ship fixer try in `ship_fix`, stopped or not, so a resume knows what the fixer already did."""
-    after = gitops.head_sha(ctx.worktree)
+def _mark(ctx: Ctx, **values: Any) -> None:
+    """Set some keys of the ship fixer's record, keeping the rest."""
+    ctx.flow.set_data("ship_fix", {**ctx.flow.data("ship_fix"), **values})
+
+
+def _in_commit(ctx: Ctx, sha: str, path: str) -> bool:
+    return bool(gitops.git(["ls-tree", sha, "--", path], ctx.worktree, check=False))
+
+
+def _record_fix_try(ctx: Ctx, start: str, stopped: bool, judged: bool = True) -> None:
+    """
+    Keep the ship fixer's record in `ship_fix`, over every try on this flow. The record is accumulated, never
+    replaced: `before` stays the earliest commit the unreviewed changes sit on (while the earlier `after` is an
+    ancestor of this try's start), `files` is the union of every try's files, and `after` and `stopped` move
+    forward. A try that changed nothing never clears what an earlier try changed. `start` is this try's own start
+    commit (`try_before`); `judged` says its test edits went to the edit judge.
+    """
+    wt = ctx.worktree
+    after = gitops.head_sha(wt)
     try:
-        files = [f for f in gitops.git(["diff", "--name-only", before, after], ctx.worktree).splitlines() if f]
+        files = [f for f in gitops.git(["diff", "--name-only", start, after], wt).splitlines() if f]
     except gitops.GitError:
-        files = []
-    ctx.flow.set_data("ship_fix", {"before": before, "after": after, "files": files, "stopped": stopped})
+        files = ["(the changed files could not be listed)"] if start != after else []
+    before = start
+    prior = ctx.flow.data("ship_fix")
+    prior_files = [str(f) for f in prior.get("files") or [] if str(f)]
+    if prior_files:
+        prior_before, prior_after = str(prior.get("before") or ""), str(prior.get("after") or "")
+        if prior_before and prior_after and _is_ancestor(ctx, prior_after, start):
+            before = prior_before
+        files = sorted(set(prior_files) | set(files))
+    ctx.flow.set_data("ship_fix", {"before": before, "after": after, "files": files, "stopped": stopped,
+                                   "try_before": start, "judged": judged, "recorded": True})
+
+
+def _undo_try(ctx: Ctx, start: str) -> None:
+    """
+    Put back every file the fixer changed since `start`, and commit that. A blocked fixer's partial edits are not
+    shipped: the fix the fixer said would break the limits is not part of the code.
+    """
+    wt = ctx.worktree
+    changed = [f for f in gitops.git(["diff", "--name-only", "--no-renames", start, "HEAD"], wt).splitlines() if f]
+    if not changed:
+        return
+    for f in changed:
+        if _in_commit(ctx, start, f):
+            gitops.git(["checkout", start, "--", f], wt)
+        else:
+            gitops.git(["rm", "-q", "-f", "--", f], wt, check=False)
+    heal.commit(ctx, "flow3 #%d: undo the ship fixer's partial edits, which did not finish the fix" % ctx.issue)
+
+
+def _judge_pending(ctx: Ctx) -> None:
+    """
+    Judge the test edits of a ship fixer try that did not reach its judge (a judge with no usable result, or a stop
+    after the fixer's commit). Runs before any test run or push, so an edit to a test is judged first (#928).
+    """
+    rec = ctx.flow.data("ship_fix")
+    start = str(rec.get("try_before") or "")
+    if rec.get("judged") is not False or not start:
+        return
+    # A try that was recorded ends at its `after`; one that was not (the run died mid-try) is judged up to HEAD.
+    after = str(rec.get("after") or "") if rec.get("recorded") else ""
+    post = after if (after and _is_ancestor(ctx, start, after)) else ""
+    try:
+        work.judge_fixer_test_edits(ctx, start, "tests", 1, post=post, include_new=True)
+    except FlowStop as stop:
+        if stop.cls == "protected":
+            _mark(ctx, judged=True, recorded=True, after=gitops.head_sha(ctx.worktree), stopped=True)
+        raise
+    _mark(ctx, judged=True)
 
 
 def _ship_fixer(ctx: Ctx, changed: List[str], used: Dict[str, bool]) -> Any:
-    """The ship fixer: the check fixer over the ticket's changed files, with its try recorded either way."""
-    inner = work.check_fixer(ctx, changed, limits=work.fixer_limits(ctx))
+    """
+    The ship fixer: the check fixer over the ticket's changed files, with one try recorded either way. The check
+    fixer does not judge its edits (judge=False): ship judges them over this try's commits, with the test files the
+    ticket added included. A try that spent the one fix is recorded as stopped; one that failed before the model
+    changed anything is not, so a resume may call the fixer again.
+    """
+    inner = work.check_fixer(ctx, changed, judge=False, limits=work.fixer_limits(ctx))
 
     def fix(run: CheckRun, rnd: int) -> None:
         used["fixer"] = True
-        before = gitops.head_sha(ctx.worktree)
-        stopped = True
+        start = gitops.head_sha(ctx.worktree)
+        _mark(ctx, try_before=start, judged=False, recorded=False)  # recorded=False: 'after' is not this try's yet
+        state = {"spent": False, "judged": False}
         try:
             inner(run, rnd)
-            stopped = False
+            state["spent"] = True
+            work.judge_fixer_test_edits(ctx, start, run.mode, rnd, include_new=True)
+            state["judged"] = True
+        except heal.Blocked:
+            state["spent"] = True
+            _undo_try(ctx, start)
+            state["judged"] = True
+            raise
+        except FlowStop as stop:
+            if stop.cls == "protected":
+                state["spent"] = state["judged"] = True
+            elif gitops.head_sha(ctx.worktree) != start:
+                state["spent"] = True
+            raise
+        except BaseException:
+            state["spent"] = gitops.head_sha(ctx.worktree) != start  # a runner or budget failure with no edit is not a try
+            raise
         finally:
-            _record_fix_try(ctx, before, stopped)
+            _record_fix_try(ctx, start, state["spent"], state["judged"])
 
     return fix
+
+
+def _spent_already(ctx: Ctx, prior: Dict[str, Any], head_now: str) -> bool:
+    """
+    True when an earlier stopped try has already used the one automatic fix on this code: HEAD is where it left the
+    branch, or only base merges were added since (a base move gives no new try). A hand commit allows a new try.
+    """
+    if not prior.get("stopped"):
+        return False
+    after = str(prior.get("after") or "")
+    if not after:
+        return False
+    if after == head_now:
+        return True
+    try:
+        if not _is_ancestor(ctx, after, head_now):
+            return False
+        extra = gitops.git(["log", "--first-parent", "--no-merges", "--format=%H", after + "..HEAD"], ctx.worktree)
+    except gitops.GitError:
+        return True
+    return not extra.strip()
 
 
 def _prove_and_check(ctx: Ctx, same: bool) -> Dict[str, Any]:
@@ -372,21 +478,15 @@ def _prove_and_check(ctx: Ctx, same: bool) -> Dict[str, Any]:
     """
     wt = ctx.worktree
     changed = work.changed_since_base(ctx)
-    prior = ctx.flow.data("ship_fix")
+    _judge_pending(ctx)  # an earlier try's test edits are judged before any test run or push
     used = {"fixer": False}
     for number in range(1, MAX_PASSES + 1):
         head_now = gitops.head_sha(wt)
-        # A resume that finds HEAD where a stopped try left it gives no second try for the same code.
-        stuck = bool(prior.get("stopped")) and prior.get("after") == head_now
+        # A resume on code the stopped try left, or on that code plus base merges only, gives no second try.
+        stuck = _spent_already(ctx, ctx.flow.data("ship_fix"), head_now)
         fixer = None if (not changed or used["fixer"] or stuck) else _ship_fixer(ctx, changed, used)
-        try:
-            tests = work.prove_ticket_tests(ctx, fixer=fixer)
-        except FlowStop:
-            if used["fixer"]:
-                # The try is spent even when the fixer returned normally: a resume on this code calls no fixer.
-                ctx.flow.set_data("ship_fix", dict(ctx.flow.data("ship_fix"), after=gitops.head_sha(wt),
-                                                   stopped=True))
-            raise
+        # The fixer's own record (_ship_fixer) says whether its one try was spent, so a failed call is not.
+        tests = work.prove_ticket_tests(ctx, fixer=fixer)
         noted = gitops.tree_id(wt)
         fast: Optional[CheckRun] = None
         if not same:
@@ -421,7 +521,11 @@ def _collect(ctx: Ctx) -> Tuple[Optional[Dict[str, Any]], List[str], str]:
         candidates = work.collection_candidates(ctx)
         if not candidates:
             return None, [], ""
-        result = collection.run_collect(ctx.cfg, ctx.worktree, candidates)
+        # Bounded: one file runs at most two minutes, and the whole pass at most one check timeout, so a slow
+        # check.collect cannot hold the ship for files x timeout. Files not reached are reported as unknown.
+        result = collection.run_collect(ctx.cfg, ctx.worktree, candidates,
+                                        timeout_secs=min(120, ctx.cfg.check_timeout_secs),
+                                        deadline_secs=ctx.cfg.check_timeout_secs)
     except (FlowStop, OSError, ValueError, gitops.GitError) as exc:
         reason = "not checked: %s" % (getattr(exc, "reason", "") or str(exc) or type(exc).__name__)
         return {"ok": None, "summary": reason, "unknown": []}, [], "- Collection: %s" % reason

@@ -16,8 +16,8 @@ import shlex
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, cast
 
-from scripts.flow3 import (check_attempts, config, gitops, heal, human_steps, north_star, prompts, record, repoconfig,
-                           schemas, testpaths, voice)
+from scripts.flow3 import (check_attempts, config, gitops, heal, human_steps, main_red, north_star, prompts, record,
+                           repoconfig, schemas, testpaths, voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3 import plan_interfaces
 from scripts.flow3.paths import is_test_path  # noqa: F401  (re-exported: implement.py and tests use work.is_test_path)
@@ -282,13 +282,73 @@ def _existed_before(ctx: Ctx, path: str) -> bool:
                for ref in refs)
 
 
-def judge_fixer_test_edits(ctx: Ctx, pre: str, mode: str, rnd: int, post: str = "") -> None:
+def _text_at(ctx: Ctx, sha: str, path: str) -> Optional[str]:
+    """The text of `path` at commit `sha`, or None when the file is not in that commit."""
+    if not gitops.git(["ls-tree", sha, "--", path], ctx.worktree, check=False):
+        return None
+    return gitops.git(["show", "%s:%s" % (sha, path)], ctx.worktree, check=False)
+
+
+LOST_TEST_FILES = "lost"  # key in the ticket tests record: test files a fixer removed or emptied
+
+
+def _lost_reason(ctx: Ctx, path: str) -> str:
+    """Why a test file proves nothing at HEAD (deleted or renamed, or no longer defines a test); "" when it does."""
+    now = _text_at(ctx, "HEAD", path)
+    if now is None:
+        return "deleted or renamed"
+    return "" if testpaths.defines_tests(now) else "no longer defines a test"
+
+
+def _gutted(ctx: Ctx, pre: str, files: Sequence[str]) -> List[Tuple[str, str]]:
+    """
+    The (file, reason) pairs for test files that defined a test at `pre` and no longer proves anything at HEAD. A
+    file that defined no test at `pre` is never named. Read from the commits, so it judges what will be shipped.
+    """
+    out: List[Tuple[str, str]] = []
+    for f in files:
+        before = _text_at(ctx, pre, f)
+        if before is None or not testpaths.defines_tests(before):
+            continue
+        why = _lost_reason(ctx, f)
+        if why:
+            out.append((f, why))
+    return out
+
+
+def _saved_lost(ctx: Ctx) -> List[str]:
+    return [str(f) for f in ctx.flow.data(TICKET_TESTS).get(LOST_TEST_FILES) or []]
+
+
+def _check_lost(ctx: Ctx) -> None:
+    """
+    Stop, resumably, while a test file a fixer removed or emptied is still lost. Without this a resume would not
+    see the file (a deleted one drops out of the ticket's list) and could read the rest as green. A file restored
+    by a person is no longer lost and is dropped from the record.
+    """
+    saved = _saved_lost(ctx)
+    if not saved:
+        return
+    still = [(f, _lost_reason(ctx, f)) for f in saved]
+    still = [(f, why) for f, why in still if why]
+    if len(still) != len(saved):
+        _save_ticket_tests(ctx, LOST_TEST_FILES, [f for f, _ in still])
+    if still:
+        raise FlowStop("check", "the ticket's own test files were removed or emptied by a fixer, so they prove nothing "
+                       "and nothing was merged: %s" % "; ".join("%s (%s)" % fw for fw in still),
+                       tried=["looked for the test files a fixer removed or emptied"], resumable=True)
+
+
+def judge_fixer_test_edits(ctx: Ctx, pre: str, mode: str, rnd: int, post: str = "", include_new: bool = False) -> None:
     """
     A check fixer may not quietly weaken a test that already existed to turn a red check green (#928). The
     existing tests changed from `pre` to `post` (the current head by default) go to the edit judge. An edit that
     keeps or tightens the test is kept and recorded (`data.fixer_test_edits`, shown at the merge gate). Any other
     edit is reverted and the flow stops, naming what the test would no longer prove. A file changed again after
     `post` is left as it is and named in the stop.
+
+    With `include_new` the test files the ticket added are judged too (any test file that exists at `pre`), so a
+    fixer cannot gut a test the ticket wrote. The stop then says 'tests' rather than 'existing tests'.
     """
     wt = ctx.worktree
     post = post or gitops.head_sha(wt)
@@ -296,9 +356,11 @@ def judge_fixer_test_edits(ctx: Ctx, pre: str, mode: str, rnd: int, post: str = 
         return
     spec = {str(x) for x in ctx.flow.get("protected") or []}
     changed = [f for f in gitops.git(["diff", "--name-only", "--no-renames", pre, post], wt).splitlines()
-               if f and f not in spec and is_test_path(f) and _existed_before(ctx, f)]
+               if f and f not in spec and is_test_path(f)
+               and (_existed_before(ctx, f) or (include_new and _text_at(ctx, pre, f) is not None))]
     if not changed:
         return
+    kind = "tests" if include_new else "existing tests"
     diff = cap(gitops.git(["diff", "--no-renames", pre, post, "--"] + changed, wt))
     why = list_text(["%s: edited by a check fixer while fixing a red %s check (round %d); the plan did not ask for it"
                      % (f, mode, rnd) for f in changed])
@@ -331,8 +393,8 @@ def judge_fixer_test_edits(ctx: Ctx, pre: str, mode: str, rnd: int, post: str = 
         heal.commit(ctx, "flow3 #%d: revert check-fixer edits that may weaken existing tests" % ctx.issue)
         outcome = ("the edits were reverted" if not left else "the edits were reverted, except where a later commit "
                    "changed the file again (left as it is: %s)" % ", ".join(left))
-        raise FlowStop("protected", "a check fixer edited existing tests in a way that may weaken them, to turn a red "
-                       "check green; %s: %s" % (outcome, "; ".join(weak)),
+        raise FlowStop("protected", "a check fixer edited %s in a way that may weaken them, to turn a red "
+                       "check green; %s: %s" % (kind, outcome, "; ".join(weak)),
                        evidence="Fix the red check by hand, or approve the test change, then resume.")
 
 
@@ -788,6 +850,41 @@ def require_ticket_tests_green(ctx: Ctx) -> None:
                    % (why, ", ".join(missing)), tried=["looked for a recorded pass on this tree"])
 
 
+HUMAN_SOURCES = ("human", "epic", "reused")
+
+
+def _answer_lines(ctx: Ctx) -> Tuple[List[str], List[str]]:
+    """
+    The recorded decisions as one line each, `- question: answer`, split into the human's answers (source human,
+    epic or reused) and every other recorded decision. Reads the document record.write_decision stores:
+    `card` holds the question, `answer` (a dict) the answer. Anything missing or of another type is tolerated.
+    """
+    human: List[str] = []
+    other: List[str] = []
+    for doc in record.read_decisions(ctx.flow):
+        if not isinstance(doc, dict):
+            continue
+        card = doc.get("card") if isinstance(doc.get("card"), dict) else {}
+        ans = doc.get("answer") if isinstance(doc.get("answer"), dict) else {}
+        question = " ".join(str(card.get("decision") or card.get("question") or doc.get("question_id") or "").split())
+        text = " ".join(str(ans.get("text") or "").split())
+        chosen = str(ans.get("option_id") or "")
+        if not text and chosen:
+            for opt in card.get("options") or []:
+                if isinstance(opt, dict) and str(opt.get("id") or "") == chosen:
+                    text = " ".join(str(opt.get("label") or "").split())
+                    break
+        for key, label in (("words", "in their words"), ("plan_instead", "plan instead")):
+            extra = " ".join(str(ans.get(key) or "").split())
+            if extra:
+                text = ("%s (%s: %s)" % (text, label, extra)) if text else "(%s: %s)" % (label, extra)
+        if not text:
+            continue
+        line = "- %s: %s" % (question or str(doc.get("question_id") or ""), text)
+        (human if str(ans.get("source") or "") in HUMAN_SOURCES else other).append(line)
+    return human, other
+
+
 def fixer_limits(ctx: Ctx) -> str:
     """
     The limits a fixer works under: the ticket's goal, acceptance criteria, non-goals, the settled decisions
@@ -810,11 +907,11 @@ def fixer_limits(ctx: Ctx) -> str:
                for s in plan.get("settled") or [] if isinstance(s, dict) and s.get("chosen")]
     if settled:
         parts.append("Settled decisions:\n" + "\n".join(settled))
-    answers = ["- %s: %s" % (" ".join(str(d.get("question") or "").split()),
-                             " ".join(str(d.get("answer") or "").split()))
-               for d in record.read_decisions(ctx.flow) if str(d.get("answer") or "").strip()]
-    if answers:
-        parts.append("The human's answers:\n" + "\n".join(answers))
+    human, other = _answer_lines(ctx)
+    if human:
+        parts.append("The human's answers:\n" + "\n".join(human))
+    if other:
+        parts.append("Other recorded decisions:\n" + "\n".join(other))
     parts.append("The fix must agree with the purpose of this change and with these decisions. Do not loosen a "
                  "test or drop behaviour to get a green. If the only fix would break one of them, change nothing "
                  "and return `blocked` with `needs` set to `human` and name the decision. Do not use "
@@ -823,11 +920,13 @@ def fixer_limits(ctx: Ctx) -> str:
 
 
 def _ticket_tests_red(ctx: Ctx, run: CheckRun, files: Sequence[str], tried: List[str], reason: str = "") -> FlowStop:
-    """The stop for ticket tests that stay red: names the test files, the output and, for a blocked fixer, why."""
+    """
+    The stop for ticket tests that stay red, or that the fixer left unable to prove anything. `reason` is the whole
+    lead sentence when a caller has one (a blocked fixer, a test the fixer removed); the default names the red files.
+    """
     names = ", ".join(str(f) for f in files)
-    text = "the ticket's own test files (%s) are red on this code, so nothing was merged" % names
-    if reason:
-        text += ". The fixer was blocked: %s" % reason
+    lead = reason.rstrip(". ") if reason else "the ticket's own test files (%s) are red on this code" % names
+    text = "%s, so nothing was merged" % lead
     return FlowStop("check", text, evidence=run.output_path or None, tried=tried,
                     failing_tests=heal.failing_tests(run), resumable=True)
 
@@ -843,6 +942,7 @@ def prove_ticket_tests(ctx: Ctx, fixer: Optional[Callable[[CheckRun, int], None]
         FlowStop: `config`, when check.tests cannot run them; `check`, when they stay red or the fixer is blocked;
             `protected`, when the test-edit judge stops a fixer edit.
     """
+    _check_lost(ctx)  # before the early return: a deleted only test file leaves nothing to list
     files = ticket_test_files(ctx)
     if not files:
         return None
@@ -859,13 +959,28 @@ def prove_ticket_tests(ctx: Ctx, fixer: Optional[Callable[[CheckRun, int], None]
             tried = [check_attempts.ran_red(run.command)]
             if fixer is None:
                 raise _ticket_tests_red(ctx, run, files, tried)
+            # A red that is main's own failure is not this ticket's to fix: stop before the one fixer try (#1509).
+            main_red.pause_if_affected(ctx, run, tried)
             fixed = True
+            pre = gitops.head_sha(ctx.worktree)
             _, blocked = guard_blocked(fixer, run, 1)
             if blocked is not None:
                 tried.append(check_attempts.ONE_FIXER_ROUND)
-                raise _ticket_tests_red(ctx, run, files, tried, str(getattr(blocked, "worker_reason", "") or
-                                                                     getattr(blocked, "what", "") or blocked))
-            files = ticket_test_files(ctx)  # read again: the fixer may have added a test file
+                why = str(getattr(blocked, "worker_reason", "") or getattr(blocked, "what", "") or blocked)
+                raise _ticket_tests_red(ctx, run, files, tried,
+                                        "the ticket's own test files (%s) are red on this code; the fixer was blocked: %s"
+                                        % (", ".join(files), why))
+            gone = _gutted(ctx, pre, files)
+            if gone:
+                # A test the fixer deleted, renamed or emptied proves nothing; keep it on record so a resume still
+                # stops until it is back, and stop before any run can read it as green.
+                _save_ticket_tests(ctx, LOST_TEST_FILES, sorted(set(_saved_lost(ctx)) | {f for f, _ in gone}))
+                tried.append(check_attempts.ONE_FIXER_ROUND)
+                raise _ticket_tests_red(ctx, run, files, tried,
+                                        "the fixer removed or emptied a ticket test, so it proves nothing: %s"
+                                        % ", ".join("%s (%s)" % fw for fw in gone))
+            # Read again (the fixer may have added a test file), and keep the files it was asked about.
+            files = sorted(set(files) | set(ticket_test_files(ctx)))
             run, _ = run_ticket_tests(ctx, files)
             if not run.ok:
                 tried += [check_attempts.ONE_FIXER_ROUND, check_attempts.SPEC_TESTS_AGAIN_RED]
