@@ -237,7 +237,7 @@ def question_cap_stop(cls: str, reason: str, qs: Sequence[Dict[str, Any]], round
                     tried=["answered %d rounds of questions" % rounds], resumable=True)
 
 
-def check_fixer(ctx: Ctx, allowed: Sequence[str], judge: bool = True) -> Callable[[CheckRun, int], None]:
+def check_fixer(ctx: Ctx, allowed: Sequence[str], judge: bool = True, limits: str = "") -> Callable[[CheckRun, int], None]:
     """
     The fixer heal.check calls on a red check. Round 1 is one `fixer` call on the role's configured
     model with the trimmed failure; round 2 is the same on the next model up. Both edit only `allowed`
@@ -245,6 +245,7 @@ def check_fixer(ctx: Ctx, allowed: Sequence[str], judge: bool = True) -> Callabl
 
     For the full check, an empty `allowed` means any file except protected ones (the merge repair).
     With `judge` false the caller judges the test edits itself, with judge_fixer_test_edits.
+    A non-empty `limits` text (see fixer_limits) is appended to the task after the check output.
     """
     allowed_list = allowed_with_released(ctx, allowed, role="fixer")
 
@@ -253,6 +254,8 @@ def check_fixer(ctx: Ctx, allowed: Sequence[str], judge: bool = True) -> Callabl
         model = base if rnd <= 1 else config.stronger(base)
         task = ("The %s check failed. Fix the code so it passes. This is fixer round %d."
                 "\n\nCheck output (trimmed):\n%s" % (run.mode, rnd, run.trimmed or "(no output was captured)"))
+        if limits:
+            task += "\n\n" + limits
         protected = protected_paths(ctx, role="fixer")
         shown = allowed_list
         if run.mode == "full" and not allowed_list:
@@ -469,7 +472,7 @@ def tests_command_hint(files: Sequence[str], repo_root: Path) -> List[str]:
     return out
 
 
-def _changed_since_base(ctx: Ctx) -> List[str]:
+def changed_since_base(ctx: Ctx) -> List[str]:
     """
     Every file the flow's commits added or modified since the base branch, repo-relative. Rename detection is
     off: with it on, a test file that was renamed and edited has status R and the filter would drop it.
@@ -495,9 +498,9 @@ def _spec_files(ctx: Ctx) -> List[str]:
 def ticket_test_files(ctx: Ctx) -> List[str]:
     """
     The ticket's own tests: the spec files (always) plus every test file the flow's commits added or modified
-    (testpaths.is_test_case_path). Sorted, each once. Raises as `_changed_since_base` does.
+    (testpaths.is_test_case_path). Sorted, each once. Raises as `changed_since_base` does.
     """
-    return sorted(set(_spec_files(ctx)) | {f for f in _changed_since_base(ctx) if testpaths.is_test_case_path(f)})
+    return sorted(set(_spec_files(ctx)) | {f for f in changed_since_base(ctx) if testpaths.is_test_case_path(f)})
 
 
 def _holds_no_tests(ctx: Ctx, path: str) -> bool:
@@ -664,25 +667,18 @@ def _journal_not_recorded(ctx: Ctx) -> None:
                              "changes, or the run reported no tree of its own.")
 
 
-def _record_collection(ctx: Ctx, ticket_files: Sequence[str]) -> None:
+def _candidates_and_unreadable(ctx: Ctx) -> Tuple[List[str], List[str]]:
     """
-    Record, once per tree, which test files pytest's discovery rules would never collect, among the ticket's
-    test files and the changed Python files under a test path that define tests under another name. Inform
-    only: it never stops the flow.
+    The collection candidates (the ticket's test files, then the changed Python files under a test path that
+    define tests under another name) and the changed files that could not be read.
     """
-    try:
-        tree = gitops.tree_id(ctx.worktree)
-    except gitops.GitError:
-        return
-    earlier = ctx.flow.data(TICKET_TESTS).get("collection")
-    if isinstance(earlier, dict) and earlier.get("tree") == tree:
-        return
-    candidates = {str(f) for f in ticket_files}
+    candidates = set(_spec_files(ctx))
     unreadable: List[str] = []
     try:
-        changed = _changed_since_base(ctx)
+        changed = changed_since_base(ctx)
     except (gitops.GitError, FlowStop):
         changed = []  # ticket_test_files raises for this; a report does not
+    candidates |= {f for f in changed if testpaths.is_test_case_path(f)}
     for f in changed:
         if f in candidates or not f.endswith(".py") or not is_test_path(f) or testpaths.is_support_path(f):
             continue
@@ -693,7 +689,31 @@ def _record_collection(ctx: Ctx, ticket_files: Sequence[str]) -> None:
             continue
         if testpaths.defines_tests(text):
             candidates.add(f)
-    report = testpaths.collection_report(ctx.worktree, sorted(candidates))
+    return sorted(candidates), unreadable
+
+
+def collection_candidates(ctx: Ctx) -> List[str]:
+    """
+    The files collection is checked for: the ticket's test files plus the misnamed test files the changed
+    files show. Repo-relative, sorted, no duplicates.
+    """
+    return _candidates_and_unreadable(ctx)[0]
+
+
+def _record_collection(ctx: Ctx) -> None:
+    """
+    Record, once per tree, which test files pytest's discovery rules would never collect, among the
+    collection candidates (see collection_candidates). Inform only: it never stops the flow.
+    """
+    try:
+        tree = gitops.tree_id(ctx.worktree)
+    except gitops.GitError:
+        return
+    earlier = ctx.flow.data(TICKET_TESTS).get("collection")
+    if isinstance(earlier, dict) and earlier.get("tree") == tree:
+        return
+    candidates, unreadable = _candidates_and_unreadable(ctx)
+    report = testpaths.collection_report(ctx.worktree, candidates)
     uncollected = [{"path": u.path, "reason": u.reason} for u in report.uncollected]
     _save_ticket_tests(ctx, "collection", {"tree": tree, "uncollected": uncollected,
                                            "unchecked": sorted(set(report.unchecked) | set(unreadable))})
@@ -712,7 +732,7 @@ def run_ticket_tests(ctx: Ctx, files: Sequence[str]) -> Tuple[CheckRun, List[str
         FlowStop: `config`, when check.tests cannot run every file.
     """
     require_tests_command(ctx, files)
-    _record_collection(ctx, files)
+    _record_collection(ctx)
     before = _clean_tree(ctx)
     run, group = run_spec_tests_grouped(ctx, files)
     if before and before == run.tree:
@@ -768,6 +788,95 @@ def require_ticket_tests_green(ctx: Ctx) -> None:
                    % (why, ", ".join(missing)), tried=["looked for a recorded pass on this tree"])
 
 
+def fixer_limits(ctx: Ctx) -> str:
+    """
+    The limits a fixer works under: the ticket's goal, acceptance criteria, non-goals, the settled decisions
+    of the plan, and the human's answers. Parts with nothing in them are left out.
+    """
+    plan = ctx.flow.data("plan").get("plan") or {}
+    parts: List[str] = []
+    goal = " ".join(str(plan.get("goal") or "").split())
+    if goal:
+        parts.append("Goal of this change:\n%s" % goal)
+    acceptance = ["- %s: %s" % (ac.get("id") or "", " ".join(str(ac.get("text") or "").split()))
+                  for ac in plan.get("acceptance_criteria") or [] if isinstance(ac, dict) and ac.get("text")]
+    if acceptance:
+        parts.append("Acceptance criteria:\n" + "\n".join(acceptance))
+    non_goals = [" ".join(str(g).split()) for g in plan.get("non_goals") or [] if str(g).strip()]
+    if non_goals:
+        parts.append("Non-goals:\n" + list_text(non_goals))
+    settled = ["- %s: chose %s" % (" ".join(str(s.get("question") or "").split()),
+                                   " ".join(str(s.get("chosen") or "").split()))
+               for s in plan.get("settled") or [] if isinstance(s, dict) and s.get("chosen")]
+    if settled:
+        parts.append("Settled decisions:\n" + "\n".join(settled))
+    answers = ["- %s: %s" % (" ".join(str(d.get("question") or "").split()),
+                             " ".join(str(d.get("answer") or "").split()))
+               for d in record.read_decisions(ctx.flow) if str(d.get("answer") or "").strip()]
+    if answers:
+        parts.append("The human's answers:\n" + "\n".join(answers))
+    parts.append("The fix must agree with the purpose of this change and with these decisions. Do not loosen a "
+                 "test or drop behaviour to get a green. If the only fix would break one of them, change nothing "
+                 "and return `blocked` with `needs` set to `human` and name the decision. Do not use "
+                 "`needs_answers`.")
+    return "\n\n".join(parts)
+
+
+def _ticket_tests_red(ctx: Ctx, run: CheckRun, files: Sequence[str], tried: List[str], reason: str = "") -> FlowStop:
+    """The stop for ticket tests that stay red: names the test files, the output and, for a blocked fixer, why."""
+    names = ", ".join(str(f) for f in files)
+    text = "the ticket's own test files (%s) are red on this code, so nothing was merged" % names
+    if reason:
+        text += ". The fixer was blocked: %s" % reason
+    return FlowStop("check", text, evidence=run.output_path or None, tried=tried,
+                    failing_tests=heal.failing_tests(run), resumable=True)
+
+
+def prove_ticket_tests(ctx: Ctx, fixer: Optional[Callable[[CheckRun, int], None]] = None) -> Optional[Dict[str, Any]]:
+    """
+    Prove the ticket's own tests are green on the current (clean, base-synced) tree. Returns None when the ticket
+    has no test files. A green recorded for this tree is reused and not run again. On a red with a `fixer`, the
+    fixer is called once, then the test files are read again and run once more. A blocked fixer or a second red
+    stops the flow as `check`, resumable; nothing is merged.
+
+    Raises:
+        FlowStop: `config`, when check.tests cannot run them; `check`, when they stay red or the fixer is blocked;
+            `protected`, when the test-edit judge stops a fixer edit.
+    """
+    files = ticket_test_files(ctx)
+    if not files:
+        return None
+    require_tests_command(ctx, files)
+    heal.require_clean(ctx.worktree)
+    run: Optional[CheckRun] = None
+    reused = ticket_tests_state(ctx, files) == "green"
+    fixed = False
+    if not reused:
+        run, _ = run_ticket_tests(ctx, files)
+        if run.ok and ticket_tests_state(ctx, files) != "green":
+            run, _ = run_ticket_tests(ctx, files)  # green but not recorded for this tree: run it once more
+        if not run.ok:
+            tried = [check_attempts.ran_red(run.command)]
+            if fixer is None:
+                raise _ticket_tests_red(ctx, run, files, tried)
+            fixed = True
+            _, blocked = guard_blocked(fixer, run, 1)
+            if blocked is not None:
+                tried.append(check_attempts.ONE_FIXER_ROUND)
+                raise _ticket_tests_red(ctx, run, files, tried, str(getattr(blocked, "worker_reason", "") or
+                                                                     getattr(blocked, "what", "") or blocked))
+            files = ticket_test_files(ctx)  # read again: the fixer may have added a test file
+            run, _ = run_ticket_tests(ctx, files)
+            if not run.ok:
+                tried += [check_attempts.ONE_FIXER_ROUND, check_attempts.SPEC_TESTS_AGAIN_RED]
+                raise _ticket_tests_red(ctx, run, files, tried)
+    require_ticket_tests_green(ctx)
+    tree = _clean_tree(ctx)
+    entry = _recorded_trees(ctx).get(tree) or {}
+    command = str((run.command if run is not None else entry.get("command")) or "")
+    return {"ok": True, "tree": tree, "reused": reused, "command": command, "files": list(files), "fixed": fixed}
+
+
 def unit_files_touched(ctx: Ctx, files: Sequence[str], since: str) -> bool:
     """
     True only when `files` is a non-empty list of plain file paths, every one exists in HEAD, and every one
@@ -803,7 +912,7 @@ def check_ticket_tests(ctx: Ctx, fixer_allowed: Sequence[str]) -> Optional[Check
     """
     files = ticket_test_files(ctx)
     if not files:
-        _record_collection(ctx, files)  # a misnamed test file is still reported
+        _record_collection(ctx)  # a misnamed test file is still reported
         record.journal(ctx.flow, "Ticket tests: this ticket has no test files of its own.")
         return None
     run, _ = run_ticket_tests(ctx, files)
