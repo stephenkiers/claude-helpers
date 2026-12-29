@@ -1,6 +1,6 @@
 """
 Check files: the files that decide how the checks run (a justfile, a Makefile, a test config, the CI workflows, and
-the file a configured check command names). A merge repair that changes one of them is not trusted on its own.
+the file a configured check, install, pre-merge or test command names). A merge repair that changes one of them is not trusted on its own.
 
 `ask` puts one must_ask card to the person, with the change to those files. `settle` reads the answer when the
 stage is entered again. An approval counts for the head it was asked about only; anything other than a clear
@@ -44,24 +44,38 @@ def _is_check_name(path: str) -> bool:
     return any(fnmatch.fnmatchcase(base, pattern) for pattern in NAME_PATTERNS)
 
 
+def _command_list(cfg: Any) -> List[str]:
+    """Every command that decides how the checks, the install, pre-merge and the tests run."""
+    commands: List[str] = [str(getattr(cfg, "check_fast", "") or ""), str(getattr(cfg, "check_full", "") or ""),
+                           str(getattr(cfg, "install", "") or "")]
+    commands += [str(c or "") for c in (getattr(cfg, "pre_merge", None) or [])]
+    tests = getattr(cfg, "check_tests", "") or ""
+    commands.append(str(tests))
+    for pair in (getattr(cfg, "check_tests_by_pattern", None) or []):
+        commands.append(str(pair[1] or ""))
+    return commands
+
+
 def _command_tokens(cfg: Any) -> List[str]:
-    """The words of the repo's configured check commands (each one a possible file name)."""
+    """The words of the repo's check, install, pre-merge and test commands (each one a possible file name)."""
     out: List[str] = []
-    for attr in ("check_fast", "check_full", "check_base"):
-        command = str(getattr(cfg, attr, "") or "")
+    for command in _command_list(cfg):
         try:
             words = shlex.split(command)
         except ValueError:
             words = command.split()
         for word in words:
             word = word[2:] if word.startswith("./") else word
-            if word:
+            if word and not (word.startswith("{") and word.endswith("}")):
                 out.append(word)
     return out
 
 
 def changed(paths: Sequence[str], cfg: Any) -> List[str]:
-    """The paths, in the order given, that control the checks: by name, by the workflows folder, or named in a check command."""
+    """
+    The paths, in the order given, that control the checks: by name, by the workflows folder, or named in a check,
+    install, pre-merge or test command.
+    """
     named = _command_tokens(cfg)
     out: List[str] = []
     for path in paths:
@@ -153,7 +167,7 @@ def _undo_plan(ctx: Ctx, files: List[str]) -> Dict[str, List[Tuple[str, str]]]:
         hit = [f for f in files if f in names]
         if not hit:
             continue
-        for path in hit + _rename_partners(ctx, row["pre"], row["post"], set(hit)):
+        for path in dict.fromkeys(hit + _rename_partners(ctx, row["pre"], row["post"], set(hit))):
             plan.setdefault(path, []).append((row["pre"], row["post"]))
     return plan
 

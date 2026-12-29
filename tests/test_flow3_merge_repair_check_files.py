@@ -297,4 +297,53 @@ def _which_files() -> None:
     assert check_files.changed(checks_like + ["src/app.py", "README.md"], cfg) == checks_like
 
 
+@case("a script named only in pre_merge, install, or a check.tests command is a check file")
+def _named_elsewhere() -> None:
+    base = dict(check_fast="", check_full="", install="", pre_merge=(), check_tests="", check_tests_by_pattern=())
+    cases = [
+        ("pre_merge", dict(base, pre_merge=("sh scripts/pre-merge.sh",))),
+        ("install", dict(base, install="bash scripts/install.sh")),
+        ("check.tests single", dict(base, check_tests="python3 scripts/run_tests.py {files}")),
+        ("check.tests mapping", dict(base, check_tests_by_pattern=(("*.py", "python3 scripts/mapped.py {files}"),))),
+    ]
+    named = ["scripts/pre-merge.sh", "scripts/install.sh", "scripts/run_tests.py", "scripts/mapped.py"]
+    for label, fields in cases:
+        cfg = SimpleNamespace(**fields)
+        path = named[[c[0] for c in cases].index(label)]
+        assert check_files.changed([path, "src/unrelated.py"], cfg) == [path], (label, path)
+
+
+@case("Undo of a round that renamed one check file to another undoes both names once, with no leftover")
+def _rename_both_check_files() -> None:
+    origin, clone = TMP / "renameboth-origin.git", TMP / "renameboth"
+    wf = ".github/workflows/"
+    body = "name: a\non: push\n"
+    fresh_repo(TMP, origin, clone, {wf + "a.yml": body, "x.txt": "base\n"}, set_head=True)
+    flow = FlowDir.create("renameboth", 9, "Unit", clone)
+    cfg = SimpleNamespace(commit_hooks=False, check_fast="", check_full="", check_base="")
+    ctx = SimpleNamespace(flow=flow, worktree=clone, issue=9, cfg=cfg)
+    pre = gitops.head_sha(clone)
+    gitops.git(["mv", wf + "a.yml", wf + "b.yml"], clone)
+    gitops.commit_all(clone, "repair round renames a check file")
+    n = repair_record.begin_round(flow, pre)
+    repair_record.end_round(flow, n, gitops.head_sha(clone), "green")
+    undone, protected = check_files._undo(ctx, [wf + "a.yml", wf + "b.yml"])
+    assert sorted(undone) == [wf + "a.yml", wf + "b.yml"] and protected == [], (undone, protected)
+    assert gitops.git(["show", "HEAD:" + wf + "a.yml"], clone) == body.strip()
+    assert gitops.git(["ls-tree", "--name-only", "HEAD", "--", wf + "b.yml"], clone) == ""
+    assert gitops.git(["status", "--porcelain"], clone) == ""
+
+
+@case("a repair round that edits a script named only in merge.pre_merge asks the check-files card")
+def _pre_merge_script() -> None:
+    cmd = "python3 " + CHECK_FILE
+    yml = ["provider: local", "check:", "  fast: '%s'" % cmd, "  full: '%s'" % cmd,
+           "  tests: '%s {files}'" % cmd, "  confirm_red: false", "  sweep_every: 0",
+           "merge:", "  pre_merge: ['sh scripts/pre-merge.sh']"]
+    flow, wt, card = parked("premerge", writes={"x.txt": "fixed\n", "scripts/pre-merge.sh": "exit 0\n# loosened\n"},
+                            flagged="scripts/pre-merge.sh",
+                            extra={".claude/flow.yaml": "\n".join(yml) + "\n", "scripts/pre-merge.sh": "exit 0\n"})
+    assert "scripts/pre-merge.sh" in json.dumps(card), card
+
+
 h.summarize_and_exit()
