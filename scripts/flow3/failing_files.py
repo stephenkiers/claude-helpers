@@ -20,7 +20,6 @@ from scripts.flow3.context import Ctx
 # A token that may be a repo-relative path, as it appears inside a failing-test name.
 _TOKEN = re.compile(r"[A-Za-z0-9_@./+-]+")
 _SUMMARY_MARKER = "AGGREGATE SUMMARY"
-_TAIL_CHARS = 20000
 _BASE_MODE = "repair-base"
 _BRANCH_MODE = "repair-files"
 _TRUNCATED_REASON = "the check log was cut short, so the failing test files may not all be named"
@@ -42,11 +41,10 @@ class Comparison:
     base_names: Dict[str, List[str]]
     branch_only_names: Dict[str, List[str]]
     reason: str
-    base_output: str
 
 
 def _unknown(reason: str) -> Comparison:
-    return Comparison("unknown", [], [], {}, {}, reason, "")
+    return Comparison("unknown", [], [], {}, {}, reason)
 
 
 def _failed_names(text: str) -> List[str]:
@@ -249,7 +247,7 @@ def compare(ctx: Ctx, files: List[str], base_sha: str) -> Comparison:
         return _unknown("the failing files could not be run on the branch: %s" % exc)
     if run.ok:
         return Comparison("not_reproduced", [], [], {}, {},
-                          "the failing files pass when run alone on the branch", "")
+                          "the failing files pass when run alone on the branch")
     if run.timed_out:
         return _unknown("the failing files timed out on the branch")
     if run.exit_code == 127:
@@ -265,15 +263,13 @@ def compare(ctx: Ctx, files: List[str], base_sha: str) -> Comparison:
     # 2. The same files on main, where they exist there. A file that does not exist on main is branch-only.
     base_files: List[str] = []
     base_names: Dict[str, List[str]] = {}
-    base_output = ""
     try:
         on_base = _files_on_base(ctx.repo_root, base_sha, branch_files)
-        reason, named, text = _run_base(ctx, base_sha, template, on_base) if on_base else ("", None, "")
+        reason, named, _ = _run_base(ctx, base_sha, template, on_base) if on_base else ("", None, "")
     except (gitops.GitError, OSError) as exc:
         raise FlowStop("environment", "could not run the failing files on main", evidence=str(exc)[:300],
                        resumable=True)
     if on_base:
-        base_output = text[-_TAIL_CHARS:]
         if reason:
             return _unknown(reason)
         if named is not None:
@@ -307,4 +303,4 @@ def compare(ctx: Ctx, files: List[str], base_sha: str) -> Comparison:
         verdict = "mixed"
         reason = ("%s also fail on main at %s; %s are the ticket's own"
                   % (", ".join(main_own) or "some files", base_sha[:12], ", ".join(own)))
-    return Comparison(verdict, base_files, branch_files, base_names, branch_only, reason, base_output)
+    return Comparison(verdict, base_files, branch_files, base_names, branch_only, reason)
