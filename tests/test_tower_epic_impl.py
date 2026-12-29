@@ -172,7 +172,7 @@ def test_epic_add_shows_the_plan_queues_it_and_never_launches_the_epic():
     finally:
         addplan.provider_for = original
     text = out.getvalue()
-    for want in ("Epic #100 Title 100", "#104 Title 104", "closed, met", "#102 requires #101"):
+    for want in ("Epic #100 Title 100", "#104 Title 104", "closed (met only if its work is merged)", "#102 requires #101"):
         assert want in text, (want, text)
 
     launched: list[int] = []

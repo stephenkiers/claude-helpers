@@ -271,6 +271,11 @@ h.test_result("it shows while an item waits, offers no resume, and says blocked 
               and "resume" not in [a["kind"] for a in stops[0]["actions"]]
               and any("until #%d is closed" % f.n in c["text"] for c in stops[0]["followups"][0]["choices"]),
               str(stops)[:800])
+waits = [dict(signoff.choices_for({}, issue, split))["blocked"] for issue, split in ((7, True), (7, False), (0, False))]
+h.test_result("blocked says what releases it: a split ticket closed with a merged PR, else merged work",
+              "until #7 is closed with a merged PR linked" in waits[0]
+              and "until #7's work is merged" in waits[1] and "until this ticket's work is merged" in waits[2]
+              and all("`deps.strict_closed: false`" in w and "until until" not in w for w in waits), str(waits))
 
 # ---- fixed after all ----------------------------------------------------------------------------
 f = Flow()

@@ -533,7 +533,7 @@ Every card that offers to file an issue asks when it should run (#1290):
 |---|---|---|
 | Fix it here | `fix` | It is fixed in this ticket; nothing is filed. |
 | File it and start now | `file_start` | The issue is filed and queued in Tower. |
-| File it, blocked by this ticket | `file_blocked` | The issue is filed and queued in Tower, and waits until this ticket is done or closed. |
+| File it, blocked by this ticket | `file_blocked` | The issue is filed and queued in Tower, and waits until this ticket's work is merged (closing it unmerged does not release it unless `deps.strict_closed: false`). |
 | File it for later | `file_it` | The issue is filed. Nothing is queued. |
 | Leave it | `leave` or `leave_it` | Nothing is filed; the record keeps the finding. |
 
