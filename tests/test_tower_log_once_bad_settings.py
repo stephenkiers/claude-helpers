@@ -69,6 +69,7 @@ class FakeGateway:
 REPO = "repo-log"
 orch = Orchestrator(REPO, TMP / "no-root", FakeGateway(), {"max_running": 10}, issue_states=lambda numbers: {})
 CONTROL = orch.dir / "control.json"
+orch.dir.mkdir(parents=True, exist_ok=True)  # the constructor does no I/O; the repo folder must exist first
 CONTROL.write_text("{not json")
 cap.take()
 orch.tick(NOW)
