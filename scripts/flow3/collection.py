@@ -1,6 +1,6 @@
 """
 Judges whether the test files a flow added are run by the repo's full suite, through `check.collect`: one run per
-file, and exit 0 means the file is collected. Nothing calls this yet; the gate and fix wiring is a later slice of #648.
+file, and exit 0 means the file is collected. Ship runs it, and it only informs: a result is shown, it never blocks a merge.
 """
 
 import contextlib

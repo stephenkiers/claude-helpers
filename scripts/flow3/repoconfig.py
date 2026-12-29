@@ -162,7 +162,7 @@ class RepoConfig:
     # test file that no pattern matches stops the flow before any test is written.
     check_tests_by_pattern: Tuple[Tuple[str, str], ...] = ()
     # The command that says whether the full suite runs one test file: {files} is that one file's absolute,
-    # shell-quoted path; exit 0 means it is run. Used by scripts/flow3/collection.py, which nothing calls yet (#648).
+    # shell-quoted path; exit 0 means it is run. Used by scripts/flow3/collection.py: ship runs it and it only informs.
     check_collect: Optional[str] = None
     # low (default): a principle or a step's recommendation never answers a judgment question; it is
     # shown on the card as the recommendation. normal: PLAN.md section 6 as written.
@@ -814,7 +814,7 @@ def render(values: Dict[str, Any]) -> str:
             lines += ["  # tests: <the command that runs named test files; {files} is replaced by their paths;",
                       "  #         unset, a ticket with test files stops until it is set>"]
         if chk.get("collect") is not None:
-            lines += ["  # collect: exits 0 when the full suite runs the one test file in {files} (not yet used by the driver)",
+            lines += ["  # collect: exits 0 when the full suite runs the one test file in {files} (ship runs it; it only informs)",
                       "  collect: %s" % _q(str(chk["collect"]))]
         else:
             lines += ["  # collect: <command that exits 0 when the full suite runs the test file in {files}>"]
