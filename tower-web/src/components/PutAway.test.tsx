@@ -141,6 +141,65 @@ test("a token that changes while the view is open blocks the confirm", async () 
   expect(posts).toHaveLength(0);
 });
 
+test.each([
+  { name: "a merge command", agent: { role: "merge", pid: 7, verified: true } },
+  {
+    name: "an unverified agent",
+    agent: { role: "reviewer", pid: 7, verified: false },
+  },
+])("$name is listed as blocking and disables the confirm", async ({ agent }) => {
+  render(view(drops({ agents: [agent] })));
+  await open();
+  expect(pageText()).toContain("cannot be put away until they end");
+  expect(pageText()).not.toContain("Agents that will be stopped");
+  expect(confirmButton()).toBeDisabled();
+});
+
+test("the issue is closed only when the box is ticked, and it starts unticked", async () => {
+  render(view(drops()));
+  await open();
+  await userEvent.click(screen.getByRole("checkbox"));
+  expect(pageText()).not.toContain("issue stays open");
+  await userEvent.click(button("Cancel"));
+  await open();
+  expect(screen.getByRole("checkbox")).not.toBeChecked();
+  await userEvent.click(screen.getByRole("checkbox"));
+  await userEvent.click(confirmButton());
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0]?.payload.close_issue).toBe(true);
+});
+
+test("a waiting list of steps is named", async () => {
+  render(view(drops({ panel_waiting: true })));
+  await open();
+  expect(pageText()).toContain("A list of steps is waiting for your answer");
+});
+
+test("a merged hint offers the command for a merged pull request", async () => {
+  render(
+    <QueryClientProvider client={client}>
+      <PutAway
+        repo="alpha"
+        issue={12}
+        info={{
+          can: true,
+          why: "",
+          command: "flow3 abandon 12 --repo alpha",
+          drops: drops({ merged_hint: true }),
+          merged_command: "flow3 merged-elsewhere 12 --repo alpha",
+        }}
+        flow="12-ticket-aaaa"
+        followups={[]}
+        waitedOnBy={[]}
+      />
+    </QueryClientProvider>,
+  );
+  await open();
+  expect(
+    button("Copy the command to close this flow after its pull request was merged"),
+  ).toBeInTheDocument();
+});
+
 test("Escape closes the confirm view and returns focus to Put away", async () => {
   render(view(drops()));
   await open();

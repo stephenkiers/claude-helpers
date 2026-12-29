@@ -409,6 +409,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--expect", default="", metavar="TOKEN", help="the token of the summary that was reviewed")
     p.add_argument("--drop-steps", dest="drop_steps", action="store_true",
                    help="also record the ticket's open human steps as dropped")
+    p.add_argument("--close-issue", dest="close_issue", action="store_true",
+                   help="also close the issue after the flow is put away, without asking")
     _common(p)
     p = sub.add_parser("signoff", help="show or answer the issues flow3 wants to file and has no yes for; never "
                                        "resumes the flow")
@@ -2510,8 +2512,9 @@ def cmd_abandon(args: Any, build_ctx: BuildCtx = _default_ctx) -> int:
     merge command, or an agent that cannot be verified or stopped, refuses it. If the ticket row cannot be marked
     removed, the flow is moved back, as with `remove`.
 
-    On a terminal it also asks whether to close the issue; only a y closes it, after the flow has moved. Without a
-    terminal nothing is asked and the issue stays open. A close that fails is printed and the flow stays put away.
+    --close-issue closes the issue after the move without asking. Otherwise, on a terminal it asks; only a y closes
+    it, and the question names the tickets that closing would let start. Without a terminal or the flag the issue
+    stays open. A close that fails is printed and the flow stays put away.
 
     A flow3 role (FLOW3_ROLE set) may not abandon a flow at all, so an agent reading untrusted text cannot put away
     other tickets. A Claude session without a role may still pass --yes.
@@ -2520,8 +2523,13 @@ def cmd_abandon(args: Any, build_ctx: BuildCtx = _default_ctx) -> int:
         raise CliError("a flow3 role may not abandon a flow")
     flow = _find(args, args.issue)
     try:
+        # Only probed when the lock file exists, so none is created. Refused before anything is shown or asked;
+        # the locked check below stays.
+        if (flow.path / ".run.lock").exists() and inbox.is_running(flow):
+            raise _busy_abandon(flow, args.issue)
         _refuse_unless_put_away(flow)
         _refuse_unsigned(flow, args.issue)
+        _refuse_unreadable_agents(flow)
         warning = _dependents_warning(flow, args.issue)
         info = put_away.summary(flow)
     except FileNotFoundError:
@@ -2531,20 +2539,36 @@ def cmd_abandon(args: Any, build_ctx: BuildCtx = _default_ctx) -> int:
     if expect and expect != info["token"]:
         raise CliError(put_away.CHANGED_TEXT)
     drop_steps = bool(getattr(args, "drop_steps", False))
+    asked_close = bool(getattr(args, "close_issue", False))
+    close_flags = ["--close-issue"] if asked_close else []
+    if put_away.blocking_agents(info):
+        agents_dir = flow.path / "agents"
+        raise CliError(agents.leftover_note(agents_dir, drop=False)
+                       or "an agent of %s is still running, so the flow was not moved" % flow.name)
     via: Optional[human_steps.Via] = None
     if drop_steps:
-        via = _via(args, "drop")
+        try:
+            via = _via(args, "drop")
+        except CliError:
+            raise CliError("`abandon --drop-steps` can't run in a Claude session or a flow3 role. Run it "
+                           "yourself.") from None
     elif put_away.needs_step_choice(info):
-        steps = "; ".join(human_steps.plain(s["text"] or s["id"]) for s in info["steps"]) or "(could not be read)"
+        waiting_on = [human_steps.plain(s["text"] or s["id"]) for s in info["steps"]]
+        if info["panel_waiting"]:
+            waiting_on.append("a list of steps is waiting for your answer")
+        if "steps" in info["unknown"]:
+            waiting_on.append("(could not be read)")
         raise CliError("%s has open human steps: %s. Nothing was moved. To record them as dropped and put the flow "
-                       "away, run `%s`." % (flow.name, steps, _abandon_command(flow, args.issue, ["--drop-steps"])))
+                       "away, you (not a Claude session) run `%s`."
+                       % (flow.name, "; ".join(waiting_on),
+                          _abandon_command(flow, args.issue, ["--drop-steps"] + close_flags)))
     for line in put_away.lines(info):
         print(line)
     if warning:
         print(warning)
     if info["merged_hint"]:
         print("If its pull request was merged, close the flow with `%s` instead." % _merged_command(flow, args.issue))
-    flags = ["--expect", str(info["token"]), "--yes"] + (["--drop-steps"] if drop_steps else [])
+    flags = ["--expect", str(info["token"]), "--yes"] + (["--drop-steps"] if drop_steps else []) + close_flags
     if put_away.needs_yes(info) and not args.yes:
         if not sys.stdin.isatty():
             raise CliError("Nothing was moved. Putting this flow away needs a yes: run `%s` to confirm."
@@ -2554,8 +2578,8 @@ def cmd_abandon(args: Any, build_ctx: BuildCtx = _default_ctx) -> int:
             print("Nothing was moved.")
             return 1
     # Asked before the move, with no lock held; acted on only after it.
-    close_issue = (sys.stdin.isatty() and sys.stdout.isatty()
-                   and _says_yes("Also close issue #%d? [y/N] " % args.issue))
+    close_issue = asked_close or (sys.stdin.isatty() and sys.stdout.isatty()
+                                  and _says_yes(_close_prompt(flow, args.issue)))
     name = flow.name
     worktree = flow.get("worktree")
     worktree_path = str(worktree) if worktree and Path(str(worktree)).exists() else None
@@ -2573,6 +2597,7 @@ def cmd_abandon(args: Any, build_ctx: BuildCtx = _default_ctx) -> int:
             _refuse_unsigned(flow, args.issue)
             if put_away.summary(flow)["token"] != info["token"]:
                 raise CliError(put_away.CHANGED_TEXT)
+            _refuse_unreadable_agents(flow)  # before the scan below, which deletes what it cannot read
             agents_dir = flow.path / "agents"
             try:
                 verified, unverified = agents.scan(agents_dir)
@@ -2628,6 +2653,35 @@ def cmd_abandon(args: Any, build_ctx: BuildCtx = _default_ctx) -> int:
     else:
         print("Issue #%d stays open." % args.issue)
     return 0
+
+
+def _busy_abandon(flow: FlowDir, issue: int) -> FlowBusy:
+    """The refusal when the run lock is held: it may be a driver (which `hold` pauses) or a short command."""
+    return FlowBusy("another process is already running %s. If #%d is being worked on, pause it with `%s hold %d "
+                    "--repo %s`; it stops after its current step, then run abandon again. Otherwise try again in a "
+                    "moment." % (flow.name, issue, DRIVER, issue, shlex.quote(str(flow.get("repo")))))
+
+
+def _refuse_unreadable_agents(flow: FlowDir) -> None:
+    """Refuse while an agent record cannot be read: it may stand for a process that is still running."""
+    bad = agents.unreadable_records(flow.path / "agents")
+    if bad:
+        raise CliError("%s has an agent record that cannot be read, so the flow was not moved: %s. Check that no agent "
+                       "of this flow is still running, delete the file, then run this again."
+                       % (flow.name, ", ".join(str(p) for p in bad)))
+
+
+def _close_prompt(flow: FlowDir, issue: int) -> str:
+    """The close-the-issue question. A closed issue counts as a met requirement, so it says what closing starts."""
+    try:
+        waiting = ["#%d" % n for n in tickets.waiting_on(str(flow.get("repo")), issue)]
+    except Exception:
+        lead = "Could not check which tickets closing #%d would let start. " % issue
+    else:
+        who = " and ".join([", ".join(waiting[:-1]), waiting[-1]] if len(waiting) > 1 else waiting)
+        lead = ("Closing #%d also lets %s start, although this work was not finished. " % (issue, who)
+                if waiting else "")
+    return "%sAlso close issue #%d? [y/N] " % (lead, issue)
 
 
 def _says_yes(prompt: str) -> bool:
@@ -3005,7 +3059,7 @@ def _put_away_locks(flow: FlowDir) -> Iterator[None]:
                 return
         if attempt + 1 < LOCK_TRIES:
             time.sleep(LOCK_RETRY_SECS)
-    raise FlowBusy("another process is already running %s" % flow.name)
+    raise _busy_abandon(flow, int(flow.get("issue") or 0))
 
 
 def _abandon_command(flow: FlowDir, issue: int, flags: List[str]) -> str:
@@ -3346,7 +3400,8 @@ def _start_answered(flow: FlowDir) -> None:
             with _flow_priority(flow):
                 _detach(flow, ["answered"])
     except LockHeld:
-        print("%s: already starting; nothing more was launched." % flow.name)
+        print("%s: another command is using this flow; nothing more was launched. If it does not start, run `%s`."
+              % (flow.name, engine.resume_command(flow)))
 
 
 def _after_step_change(flow: FlowDir) -> None:

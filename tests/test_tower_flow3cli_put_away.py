@@ -91,8 +91,34 @@ def t_drop_steps_runs_without_claudecode() -> None:
     assert [s.status for s in hs.load(FlowDir(moved(flow)[0])).steps] == ["dropped"]
 
 
-for label, test in (("T17: the confirmed argv puts a merge-gate flow away", t_confirmed_argv_puts_a_merge_gate_flow_away),
-                    ("T17: drop_steps drops the steps, without CLAUDECODE", t_drop_steps_runs_without_claudecode)):
+def t_close_issue_adds_the_flag_and_the_long_limit() -> None:
+    seen: List[Tuple[List[str], Any]] = []
+
+    def record(argv: List[str], stdin_bytes: Any, env: Dict[str, str], timeout: Any, cwd: Any) -> Tuple[int, str, str]:
+        seen.append((argv, timeout))
+        return (0, "", "")
+
+    gateway = flow3cli.Gateway(dry_run=False, runner=record)
+    gateway.abandon(REPO, 7, yes=True)
+    gateway.abandon(REPO, 7, yes=True, close_issue=True)
+    assert "--close-issue" not in seen[0][0], seen
+    assert "--close-issue" in seen[1][0] and seen[1][1] == gateway.answer_timeout, seen
+
+
+def t_a_failed_close_is_not_plain_success() -> None:
+    from scripts.tower import orchestrator
+    stdout = "Abandoned x.\nIssue #7 could not be closed and is still open: offline\n"
+    out = orchestrator._close_outcome({"ok": True, "error": None, "gateway": {"stdout": stdout}})
+    assert out["ok"] is False and "was put away" in out["error"] and "offline" in out["error"], out
+    fine = {"ok": True, "error": None, "gateway": {"stdout": "Issue #7 was closed.\n"}}
+    assert orchestrator._close_outcome(fine) == fine
+
+
+for label, test in (("a failed close is not plain success", t_a_failed_close_is_not_plain_success),
+                    ("T17: the confirmed argv puts a merge-gate flow away", t_confirmed_argv_puts_a_merge_gate_flow_away),
+                    ("T17: drop_steps drops the steps, without CLAUDECODE", t_drop_steps_runs_without_claudecode),
+                    ("close_issue adds --close-issue and the long limit",
+                     t_close_issue_adds_the_flag_and_the_long_limit)):
     try:
         test()
         H.test_result(label, True)

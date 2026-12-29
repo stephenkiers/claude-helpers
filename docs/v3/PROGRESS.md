@@ -832,7 +832,9 @@ If this session restarts: read this file first, then continue from the first uni
     further work and keeps it to come back to later. Abandon is the other way: the flow's record is moved, not
     deleted, and the ticket is not relaunched. The worktree, branch and pull request are left in place (see
     "Abandon" in the front door and USING.md): the human chose to keep them when asked (U10-Q1), so a new run
-    starts on the abandoned work. On a terminal `abandon` asks whether to close the issue.
+    starts on the abandoned work. `abandon` closes the issue only when asked to: a yes at its terminal prompt, the
+    `--close-issue` flag, or the unticked "Also close issue" box in Tower (the human chose "Ask in Tower too"). Both
+    name the tickets that closing would let start. A failed close leaves the flow put away and is reported.
 
 ## Spend (notional USD, real model calls)
 

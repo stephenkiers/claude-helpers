@@ -28,7 +28,8 @@ def refusal_of(payload):
     return None
 
 
-for payload in ({"issue": 1}, FULL, dict(FULL, yes=False, drop_steps=False)):
+for payload in ({"issue": 1}, FULL, dict(FULL, yes=False, drop_steps=False), dict(FULL, close_issue=True),
+                dict(FULL, close_issue=False)):
     error = refusal_of(payload)
     h.test_result("abandon accepts %r" % (payload,), error is None, str(error))
 
@@ -42,7 +43,7 @@ BAD = [("expect", bad) for bad in (
     123456789012,         # not a string
     [TOKEN],
 )]
-BAD += [(field, bad) for field in ("yes", "drop_steps") for bad in ("true", "false", 1, 0)]
+BAD += [(field, bad) for field in ("yes", "drop_steps", "close_issue") for bad in ("true", "false", 1, 0)]
 
 for field, bad in BAD:
     h.test_result("abandon refuses %s=%r" % (field, bad), refusal_of(dict(FULL, **{field: bad})) is not None)

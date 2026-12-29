@@ -590,6 +590,8 @@ export interface CommandPayloads {
     /** 12 lowercase hex characters from the summary the person reviewed. */
     expect?: string;
     drop_steps?: boolean;
+    /** Also close the issue; a person ticked the box. */
+    close_issue?: boolean;
   };
   /** Run a stopped flow's fast check again; no model call, never resumes (#1398). */
   recheck: { issue: number };

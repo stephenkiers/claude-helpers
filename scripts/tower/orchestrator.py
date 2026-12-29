@@ -141,6 +141,17 @@ def _gateway_error(res: Any) -> Optional[str]:
     return "%s: %s" % (msg, detail[:2000]) if detail else msg
 
 
+def _close_outcome(out: dict[str, Any]) -> dict[str, Any]:
+    """``flow3 abandon --close-issue`` exits 0 when only the close failed; Tower must not show that as plain
+    success."""
+    raw = out.get("gateway")
+    text = str(raw.get("stdout") or "") if isinstance(raw, dict) else ""
+    for line in text.splitlines():
+        if line.startswith("Issue #") and "could not be closed" in line:
+            return dict(out, ok=False, error="The flow was put away, but %s" % line)
+    return out
+
+
 def _answer_text(answer: Any) -> str:
     """A display string for a card's answer (the receipt's ``answer`` is always a string)."""
     if answer is None:
@@ -779,8 +790,11 @@ class Orchestrator:
                     out = self._gw(self.gateway.resume, repo, issue, priority=prio)
                 elif kind == "abandon":
                     # Put away (#1394): flow3 refuses a live driver, a changed flow and an unconfirmed one
+                    close = {"close_issue": True} if p.get("close_issue") is True else {}
                     out = self._gw(self.gateway.abandon, repo, issue, yes=p.get("yes") is True,
-                                   expect=p.get("expect") or "", drop_steps=p.get("drop_steps") is True)
+                                   expect=p.get("expect") or "", drop_steps=p.get("drop_steps") is True, **close)
+                    if close and out.get("ok"):
+                        out = _close_outcome(out)
                 elif kind == "signoff":  # #1290: answers the issues flow3 wants to file; the flow is not resumed
                     out = self._gw(self.gateway.signoff, repo, issue, p["followups"])
                 elif kind == "recheck":  # #1398: flow3 refuses a held or unstopped flow, as resume does

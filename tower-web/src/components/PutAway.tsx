@@ -20,6 +20,76 @@ import { dependentsText, SaveFollowups } from "./FollowupChoices";
  * stays off while issues still need a yes or a no; those are saved here first (#1290).
  */
 
+/** Agents running these roles refuse a put away. Same as MERGE_COMMAND_ROLES in scripts/flow3/engine.py. */
+const MERGE_COMMAND_ROLES = ["merge", "pre_merge", "post_merge"];
+
+/** The rule of `blocking_agents` in scripts/flow3/put_away.py; change both together. */
+function isBlocking(agent: PutAwayDrops["agents"][number]): boolean {
+  return !agent.verified || MERGE_COMMAND_ROLES.includes(agent.role);
+}
+
+/** True while an agent is running that flow3 will not stop, so the flow cannot be put away. */
+export function hasBlockingAgents(
+  drops: PutAwayDrops | null | undefined,
+): boolean {
+  return (drops?.agents ?? []).some(isBlocking);
+}
+
+function AgentList(props: {
+  title: string;
+  agents: PutAwayDrops["agents"];
+}) {
+  if (props.agents.length === 0) return null;
+  return (
+    <div>
+      <p className="font-medium">{props.title}</p>
+      <ul className="list-disc pl-5">
+        {props.agents.map((a) => (
+          <li key={`${a.role}-${a.pid}`}>
+            {`${a.role} (pid ${a.pid})${a.verified ? "" : ", not verified"}`}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** The unchecked "also close the issue" choice, with what closing would let start. */
+export function CloseIssueChoice(props: {
+  issue: number;
+  waitedOnBy: number[] | null | undefined;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  const waiting = props.waitedOnBy;
+  const names = (waiting ?? []).map((n) => `#${n}`);
+  const who =
+    names.length > 1
+      ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`
+      : names[0];
+  return (
+    <div className="w-full text-sm text-slate-700">
+      <label className="flex items-center gap-2">
+        <input
+          type="checkbox"
+          checked={props.checked}
+          onChange={(e) => props.onChange(e.target.checked)}
+        />
+        {`Also close issue #${props.issue}`}
+      </label>
+      {waiting === null ? (
+        <p className="text-amber-800">
+          Closing it may let other tickets start; this could not be checked.
+        </p>
+      ) : names.length > 0 ? (
+        <p className="text-amber-800">
+          {`Closing it lets ${who} start, although this work was not finished.`}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 /** Lists what Put away would drop. Renders nothing when there is nothing to show (#1513). */
 export function PutAwayDropsList(props: {
   drops: PutAwayDrops | null | undefined;
@@ -36,7 +106,8 @@ export function PutAwayDropsList(props: {
     !hasPr &&
     steps.length === 0 &&
     agents.length === 0 &&
-    unknown.length === 0
+    unknown.length === 0 &&
+    !drops.panel_waiting
   )
     return null;
   return (
@@ -62,18 +133,17 @@ export function PutAwayDropsList(props: {
           </ul>
         </div>
       ) : null}
-      {agents.length > 0 ? (
-        <div>
-          <p className="font-medium">Agents that will be stopped</p>
-          <ul className="list-disc pl-5">
-            {agents.map((a) => (
-              <li key={`${a.role}-${a.pid}`}>
-                {`${a.role} (pid ${a.pid})${a.verified ? "" : ", not verified"}`}
-              </li>
-            ))}
-          </ul>
-        </div>
+      {drops.panel_waiting ? (
+        <p>A list of steps is waiting for your answer; it will be discarded</p>
       ) : null}
+      <AgentList
+        title="Agents that will be stopped"
+        agents={agents.filter((a) => !isBlocking(a))}
+      />
+      <AgentList
+        title="Still running; this flow cannot be put away until they end"
+        agents={agents.filter(isBlocking)}
+      />
       {unknown.map((u) => (
         <p key={u} className="text-amber-800">
           {`The ${UNKNOWN_LABEL[u]} could not be read.`}
@@ -95,16 +165,18 @@ export function putAwayPayload(
   issue: number,
   drops: PutAwayDrops | null | undefined,
   dropSteps: boolean,
-): { issue: number; yes?: boolean; expect?: string; drop_steps?: boolean } {
-  if (!drops) return { issue };
-  const payload: {
-    issue: number;
-    yes?: boolean;
-    expect?: string;
-    drop_steps?: boolean;
-  } = { issue, yes: true, expect: drops.token };
-  if (dropSteps) payload.drop_steps = true;
-  return payload;
+  closeIssue = false,
+): {
+  issue: number;
+  yes?: boolean;
+  expect?: string;
+  drop_steps?: boolean;
+  close_issue?: boolean;
+} {
+  const close = closeIssue ? { close_issue: true } : {};
+  if (!drops) return { issue, ...close };
+  const payload = { issue, yes: true, expect: drops.token, ...close };
+  return dropSteps ? { ...payload, drop_steps: true } : payload;
 }
 
 /**
@@ -149,6 +221,7 @@ export function PutAway(props: {
   const [confirming, setConfirming] = useState(false);
   // The summary the person reviewed when the confirm view opened.
   const [stored, setStored] = useState<PutAwayDrops | null>(null);
+  const [closeIssue, setCloseIssue] = useState(false);
   const confirmRef = useRef<HTMLDivElement>(null);
   const putRef = useRef<HTMLButtonElement>(null);
   const returnFocus = useRef(false);
@@ -166,6 +239,7 @@ export function PutAway(props: {
 
   const openConfirm = () => {
     setStored(info.drops ?? null);
+    setCloseIssue(false);
     setConfirming(true);
   };
   const cancel = () => {
@@ -212,6 +286,8 @@ export function PutAway(props: {
     (info.drops?.token ?? null) !== (stored?.token ?? null);
   const showMerged = Boolean(info.merged_command) && stored?.merged_hint === true;
   const dropSteps = hasOpenSteps(stored);
+  // The live summary too: an agent may have started or ended since the view opened.
+  const blocked = hasBlockingAgents(stored) || hasBlockingAgents(info.drops);
 
   return (
     <div className="space-y-1">
@@ -263,9 +339,16 @@ export function PutAway(props: {
           }}
         >
           <span className="text-sm text-slate-700">
-            Put this flow away? Its worktree and branch are kept, and the issue
-            stays open.
+            {closeIssue
+              ? "Put this flow away? Its worktree and branch are kept."
+              : "Put this flow away? Its worktree and branch are kept, and the issue stays open."}
           </span>
+          <CloseIssueChoice
+            issue={issue}
+            waitedOnBy={props.waitedOnBy}
+            checked={closeIssue}
+            onChange={setCloseIssue}
+          />
           {dropSteps ? (
             <>
               <p className="w-full text-sm text-slate-700">
@@ -274,12 +357,19 @@ export function PutAway(props: {
               <button
                 type="button"
                 className="rounded border border-amber-600 px-3 py-1 text-amber-800 disabled:opacity-50"
-                disabled={disabled || unsigned > 0 || changed || cmd.busy || cmd.sent}
+                disabled={
+                  disabled ||
+                  unsigned > 0 ||
+                  changed ||
+                  blocked ||
+                  cmd.busy ||
+                  cmd.sent
+                }
                 onClick={() => {
                   setConfirming(false);
                   cmd.send({
                     kind: "abandon",
-                    payload: putAwayPayload(issue, stored, true),
+                    payload: putAwayPayload(issue, stored, true, closeIssue),
                   });
                 }}
               >
@@ -290,12 +380,19 @@ export function PutAway(props: {
             <button
               type="button"
               className="rounded border border-amber-600 px-3 py-1 text-amber-800 disabled:opacity-50"
-              disabled={disabled || unsigned > 0 || changed || cmd.busy || cmd.sent}
+              disabled={
+                disabled ||
+                unsigned > 0 ||
+                changed ||
+                blocked ||
+                cmd.busy ||
+                cmd.sent
+              }
               onClick={() => {
                 setConfirming(false);
                 cmd.send({
                   kind: "abandon",
-                  payload: putAwayPayload(issue, stored, false),
+                  payload: putAwayPayload(issue, stored, false, closeIssue),
                 });
               }}
             >

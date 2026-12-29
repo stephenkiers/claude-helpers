@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -28,7 +29,7 @@ for name in ("CLAUDECODE", "FLOW3_ROLE"):  # the suite may itself run inside a C
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import agents, cli, detach, human_steps as hs, provider, put_away, signoff, tickets  # noqa: E402
+from scripts.flow3 import agents, cli, detach, human_steps as hs, inbox, provider, put_away, signoff, tickets  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import FlowState, make_stop  # noqa: E402
 from scripts.workflow.fsutil import nonblocking_flock  # noqa: E402
@@ -98,12 +99,12 @@ class Output(io.StringIO):
         return self.tty
 
 
-def abandon(n, *flags, stdin="", tty=False, on_read=None):
+def abandon(n, *flags, stdin="", tty=False, on_read=None, build_ctx=None):
     out, old = Output(tty), sys.stdin
     sys.stdin = Input(stdin, tty, on_read)
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            rc = cli.main(["abandon", str(n), "--repo", REPO] + list(flags), stages={})
+            rc = cli.main(["abandon", str(n), "--repo", REPO] + list(flags), stages={}, build_ctx=build_ctx)
     except SystemExit as exc:
         rc = exc.code
     finally:
@@ -317,5 +318,191 @@ finally:
     tickets.remove = real_remove
 check("T12 the flow is moved back with its steps still open",
       rc == 1 and stayed(flow) and statuses(flow.path) == ["open"], out)
+
+
+# ---- T13: a failure after an agent was stopped names it ------------------------------------------
+def t13_stopped_agent_named():
+    proc = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    threading.Thread(target=proc.wait, daemon=True).start()
+    try:
+        flow, n = new_flow("running")
+        agents.record(flow.path / "agents", proc.pid, "implementer", "leftover")
+        tickets.remove = broken_remove
+        try:
+            rc, out = abandon(n, "--yes")
+        finally:
+            tickets.remove = real_remove
+        check("T13 the error names the agents already stopped",
+              rc == 1 and stayed(flow)
+              and "These agents had already been stopped: implementer (pid %d)" % proc.pid in out, out)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+
+
+t13_stopped_agent_named()
+
+
+# ---- T14: blocking agents refuse first and are worded as blocking --------------------------------
+def t14_blocking_agents():
+    proc = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    threading.Thread(target=proc.wait, daemon=True).start()
+    try:
+        flow, n = new_flow("waiting_human", "Sign the form")
+        agents.record(flow.path / "agents", proc.pid, "merge", "leftover")
+        text = put_away.lines(put_away.summary(flow))
+        check("T14 a merge command is not listed as going to be stopped",
+              any("cannot be put away until it ends" in line for line in text)
+              and not any("will be stopped" in line for line in text), text)
+        rc, out = abandon(n, "--yes")
+        check("T14 it refuses before the step choice",
+              rc == 1 and stayed(flow) and "open human steps" not in out and proc.poll() is None, out)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+
+
+t14_blocking_agents()
+
+# ---- T15: agent records: reading deletes nothing, an unreadable one refuses ----------------------
+flow, n = new_flow("waiting_human")
+ask(flow, "Which store?")
+(flow.path / "agents").mkdir()
+stale = flow.path / "agents" / "99999999.json"
+stale.write_text(json.dumps({"pid": 99999999, "pgid": 99999999, "role": "implementer", "label": "x",
+                             "started": "then"}))
+garbled = flow.path / "agents" / "99999998.json"
+garbled.write_text("{")
+inbox.item_for(flow, {"name": flow.name, "repo": REPO, "issue": n, "title": "Ticket", "stage": "implement",
+                      "status": "waiting_human", "last_activity": ""}, [])
+info = put_away.summary(flow)
+check("T15 the inbox leaves stale and garbled records on disk", stale.exists() and garbled.exists())
+check("T15 a garbled record makes the agents unknown", "agents" in info["unknown"], info)
+rc, out = abandon(n, "--yes")
+check("T15 abandon refuses on a garbled record and names it",
+      rc == 1 and stayed(flow) and str(garbled) in out and garbled.exists(), out)
+
+# ---- T16: the role refusal, and control characters -----------------------------------------------
+flow, n = new_flow("stopped")
+os.environ["FLOW3_ROLE"] = "implementer"
+rc, out = abandon(n, "--yes")
+os.environ.pop("FLOW3_ROLE")
+check("T16 a flow3 role cannot abandon", rc == 1 and stayed(flow) and row_state(n) != "removed", out)
+flow, n = new_flow("waiting_human")
+ask(flow, "Which\x1b[31m store?\r")
+hs.propose(flow, [{"do": "Sign\x1b[2J the\rform"}], preselect_build=False, text_sha="abc")
+hs.confirm(flow, [f["id"] for f in hs.load(flow).proposal["found"]], "build")
+text = put_away.lines(put_away.summary(flow))
+check("T16 no escape or carriage return reaches the lines",
+      len(text) >= 2 and not any("\x1b" in line or "\r" in line for line in text), text)
+
+# ---- T17: a waiting panel is named, and drop-steps in a Claude session says why ------------------
+flow, n = new_flow("waiting_human")
+hs.propose(flow, [{"do": "Register the domain"}], preselect_build=False, text_sha="abc")
+text = put_away.lines(put_away.summary(flow))
+check("T17 the lines name the waiting list", any("list of steps is waiting" in line for line in text), text)
+rc, out = abandon(n, "--yes")
+check("T17 the refusal names the waiting list, not an unreadable one",
+      rc == 1 and "a list of steps is waiting for your answer" in out and "could not be read" not in out
+      and "not a Claude session" in out, out)
+os.environ["CLAUDECODE"] = "1"
+rc, out = abandon(n, "--yes", "--drop-steps")
+os.environ.pop("CLAUDECODE")
+check("T17 a Claude session is told it cannot drop steps",
+      rc == 1 and stayed(flow) and "can't run in a Claude session" in out, out)
+
+# ---- T18: a torn last event line -----------------------------------------------------------------
+for label, old, goes in (("an old torn line", True, True), ("a freshly torn line", False, False)):
+    flow, n = new_flow("running")
+    events = flow.path / "events.jsonl"
+    with events.open("a") as fh:
+        fh.write('{"ts": ')
+    if old:
+        os.utime(events, (time.time() - 3600,) * 2)
+    rc, out = abandon(n, "--yes")
+    check("T18 %s" % label, put_away_ok(flow, rc) if goes else (rc == 1 and stayed(flow)), out)
+
+# ---- T19: a held run lock refuses before anything is shown ---------------------------------------
+flow, n = new_flow("running")
+ask(flow, "Which store?")
+with nonblocking_flock(flow.path / ".run.lock"):
+    rc, out = abandon(n)
+check("T19 it is refused as busy, names hold, and shows no summary",
+      rc == 1 and stayed(flow) and "already running" in out and "hold %d" % n in out
+      and "Which store?" not in out, out)
+
+# ---- T20: a resume that cannot start says how to run it ------------------------------------------
+flow, n = new_flow("waiting_human")
+out = io.StringIO()
+with nonblocking_flock(flow.path / ".run-anyway.lock"), contextlib.redirect_stdout(out):
+    cli._start_answered(flow)
+check("T20 the message gives the resume command", "resume %s %d" % (REPO, n) in out.getvalue(), out.getvalue())
+
+# ---- T21: dropping every step on a steps-only ticket ---------------------------------------------
+for label, done_first in (("only open steps", False), ("one done and one open", True)):
+    flow, n = new_flow("waiting_human")
+    hs.propose(flow, [{"do": "First"}, {"do": "Second"}], preselect_build=False, text_sha="abc")
+    ids = [f["id"] for f in hs.load(flow).proposal["found"]]
+    hs.confirm(flow, ids, "steps_only")
+    if done_first:
+        hs.complete(flow, ids[0], None, now="2026-12-01T00:00:00+00:00")
+    before = hs.load(flow).outcome
+    hs.drop_all(flow, "put away", now="2026-12-02T00:00:00+00:00")
+    after = hs.load(flow).outcome
+    check("T21 %s" % label, after == (before if done_first else "not_happening"), (before, after))
+
+# ---- T22: the merged hint ------------------------------------------------------------------------
+for status, pr, hint in (("merge_gate", 0, True), ("running", 4711, True), ("stopped", 4711, False)):
+    flow, n = new_flow(status)
+    if pr:
+        flow.set("pr", pr)
+    check("T22 merged_hint for %s" % status, put_away.summary(flow)["merged_hint"] is hint)
+
+
+# ---- T23: closing the issue ----------------------------------------------------------------------
+def closer(original=None, fail=False):
+    """A build_ctx whose provider records (issue, the flow directory had already moved) for each close."""
+    calls = []
+
+    class Fake:
+        def close_issue(self, issue):
+            calls.append((issue, original is None or not original.path.exists()))
+            if fail:
+                raise RuntimeError("no network")
+
+    return (lambda flow: types.SimpleNamespace(provider=Fake())), calls
+
+
+for label, answers, closes in (("y then y", "y\ny\n", True), ("y then n", "y\nn\n", False),
+                               ("y then EOF", "y\n", False)):
+    flow, n = new_flow("waiting_human")
+    ctx, calls = closer(flow)
+    rc, out = abandon(n, stdin=answers, tty=True, build_ctx=ctx)
+    check("T23 %s" % label, put_away_ok(flow, rc) and calls == ([(n, True)] if closes else []), out)
+flow, n = new_flow("waiting_human")
+ctx, calls = closer()
+rc, out = abandon(n, "--yes", stdin="y\n", build_ctx=ctx)
+check("T23 without a terminal nothing is asked or closed",
+      put_away_ok(flow, rc) and not calls and "Also close" not in out and "stays open" in out, out)
+flow, n = new_flow("waiting_human")
+ctx, calls = closer()
+rc, out = abandon(n, "--yes", "--close-issue", build_ctx=ctx)
+check("T23 --close-issue closes without asking",
+      put_away_ok(flow, rc) and [c[0] for c in calls] == [n] and "Also close" not in out, out)
+flow, n = new_flow("waiting_human")
+ctx, calls = closer(fail=True)
+rc, out = abandon(n, "--yes", "--close-issue", build_ctx=ctx)
+check("T23 a failed close keeps the flow put away and says the issue is open",
+      put_away_ok(flow, rc) and "could not be closed and is still open" in out, out)
+flow, n = new_flow("waiting_human")
+rc, out = abandon(n, "--close-issue")
+check("T23 the suggested command keeps --close-issue", rc == 1 and stayed(flow) and "--close-issue" in out, out)
+flow, n = new_flow("waiting_human")
+waiter = next(NUMBERS)
+tickets.add(REPO, waiter, "Waiter", requires=[n])
+ctx, calls = closer()
+rc, out = abandon(n, "--yes", stdin="n\n", tty=True, build_ctx=ctx)
+check("T23 the close question names the ticket that would start",
+      put_away_ok(flow, rc) and "Closing #%d also lets #%d start" % (n, waiter) in out and not calls, out)
 
 h.summarize_and_exit()

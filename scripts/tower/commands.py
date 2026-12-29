@@ -267,7 +267,7 @@ def validate(kind: Any, payload: Any) -> None:
         if not isinstance(sha, str) or not _SHA256_RE.fullmatch(sha):
             raise ValueError("run_anyway: text_sha must be 64 lowercase hex characters")
     if kind == "abandon":
-        for key in ("yes", "drop_steps"):
+        for key in ("yes", "drop_steps", "close_issue"):
             if key in payload and not isinstance(payload[key], bool):
                 raise ValueError("abandon: %s must be a boolean" % key)
         if "expect" in payload and (not isinstance(payload["expect"], str)

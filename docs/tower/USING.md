@@ -602,7 +602,10 @@ Disk sizes are measured only when Disk is opened. Running and Timings use the sn
   confirmation lists what is dropped (open questions, open steps, agents that will be stopped), and it asks first what
   happens to any issue waiting for your yes. It says which queued tickets wait on this one. The confirmation has a
   button that also drops steps, for when the open steps are no longer needed. After a put away, the ticket leaves the
-  queue and is not relaunched; its pull request, worktree and branch stay. A new run for the issue reuses that
+  queue and is not relaunched; its pull request, worktree and branch stay. The issue stays open unless you tick **Also
+  close issue**, which is unticked each time and names the queued tickets that closing would let start; if the close
+  fails, the flow is still put away and the card shows the error. The button is off while a merge command or an
+  unverified agent is still running. A new run for the issue reuses that
   worktree and branch, so it starts on the abandoned work; for a fresh start, remove them first with the
   `git worktree remove` and `git branch -D` commands that `abandon` prints.
   A flow with a live driver is refused and nothing is moved. The group still shows a `merged-elsewhere` command to copy
