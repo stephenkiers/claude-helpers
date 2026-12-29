@@ -55,14 +55,42 @@ if cur != "pass":
 '''
 
 
+# Judges by file content, so a result belongs to a tree: `fast` is red while lint.txt says bad, `tests` while
+# src.txt does. Each run logs its mode and the tree it ran on; `collect` exits with the number in ctl/collect.
+JUDGE_PY = '''
+import os, subprocess, sys, time
+d, mode = sys.argv[1], sys.argv[2]
+tree = subprocess.run(["git", "rev-parse", "HEAD^{tree}"], stdout=subprocess.PIPE, universal_newlines=True).stdout.strip()
+open(d + "/seen", "a").write(mode + " " + tree + "\\n")
+if mode == "collect":
+    want = open(d + "/collect").read().strip()
+    if want == "hang":
+        time.sleep(60)
+    sys.exit(int(want))
+name = {"fast": "lint.txt", "tests": "src.txt"}.get(mode, "")
+if name and os.path.exists(name) and "bad" in open(name).read():
+    print("FAILED %s says bad" % name)
+    sys.exit(1)
+'''
+
+
 class Box:
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, judged: bool = False, collect: bool = False, more: str = "") -> None:
         self.name = name
         self.ctl = TMP / (name + "-ctl")
         self.ctl.mkdir()
         (self.ctl / "check.py").write_text(CHECK_PY)
         yml = ["provider: local", "check:", "  fast: 'python3 %s/check.py %s fast'" % (self.ctl, self.ctl),
                "  full: 'python3 %s/check.py %s full'" % (self.ctl, self.ctl)]
+        if judged:  # check.tests is set, and every check judges the tree it runs on
+            (self.ctl / "judge.py").write_text(JUDGE_PY)
+            call = "'python3 %s/judge.py %s" % (self.ctl, self.ctl)
+            yml = ["provider: local", "check:", "  fast: %s fast'" % call, "  full: %s full'" % call,
+                   "  tests: %s tests {files}'" % call]
+            if collect:
+                yml.append("  collect: %s collect {files}'" % call)
+            if more:
+                yml.append("  " + more)
         self.origin = TMP / (name + "-origin.git")
         self.clone = TMP / name
         sh(["git", "init", "--bare", "-q", "-b", "main", str(self.origin)], TMP)
@@ -105,6 +133,35 @@ class Box:
     def check_runs(self) -> int:
         p = self.ctl / "runs"
         return len(p.read_text().split()) if p.exists() else 0
+
+    def seen(self, mode: str) -> List[str]:
+        """The trees `mode` ran on, in order, from what the check command itself wrote."""
+        p = self.ctl / "seen"
+        rows = [r.split() for r in p.read_text().splitlines()] if p.exists() else []
+        return [r[1] for r in rows if r[0] == mode]
+
+    def commit(self, files: Dict[str, str]) -> None:
+        for rel, text in files.items():
+            self.write(rel, text)
+        sh(["git", "add", "-A"], self.wt)
+        sh(["git", "commit", "-q", "-m", "work"], self.wt)
+
+    def base_commit(self, files: Dict[str, str]) -> None:
+        for rel, text in files.items():
+            (self.clone / rel).write_text(text)
+        sh(["git", "add", "-A"], self.clone)
+        sh(["git", "commit", "-q", "-m", "base moved"], self.clone)
+        sh(["git", "push", "-q", "origin", "main"], self.clone)
+
+    def tree(self) -> str:
+        return gitops.tree_id(self.wt)
+
+    def stop(self) -> Optional[FlowStop]:
+        try:
+            ship.run(self.ctx)
+        except FlowStop as exc:
+            return exc
+        return None
 
     def pr(self, n: int) -> Optional[Dict[str, Any]]:
         p = self.origin / "flow3" / "prs" / ("%d.json" % n)
@@ -293,6 +350,107 @@ h.test_result("update: what conflicted is recorded for the gate",
               b.flow.data("base_conflicts").get("merges") ==
               [{"files": ["shared.txt"], "summary": "Kept the main text."}],
               str(b.flow.data("base_conflicts")))
+
+# -- the ticket's own tests at ship (#1166)
+TEST_FILE = "tests/test_ticket.py"
+CASE = "def test_it():\n    pass\n"
+PROSE = {"mode": "ok", "output": {"title": "T", "body": "B"}}
+
+
+def fixer_writes(b: Box, files: Dict[str, str]) -> None:
+    b.script({"mode": "ok", "write_files": files, "output": {"status": "done", "summary": "Changed it."}})
+
+
+b = Box("t1", judged=True)
+b.script(PROSE)
+b.commit({TEST_FILE: CASE, "own.txt": "mine\n"})
+b.base_commit({"src.txt": "bad\n"})  # the branch alone is green; the merged tree is not
+fixer_writes(b, {"own.txt": "a change that repairs nothing\n"})
+stop = b.stop()
+h.test_result("red ticket tests stop ship with class check, naming the file",
+              stop is not None and stop.cls == "check" and TEST_FILE in stop.reason, str(stop))
+h.test_result("red ticket tests: nothing is pushed, no PR, no evidence",
+              not b.origin_has_branch() and b.pr(1) is None and b.flow.data("gate_checks") == {})
+h.test_result("red ticket tests: one fixer round, one more run", len(b.seen("tests")) == 2, str(b.seen("tests")))
+
+b = Box("t2", judged=True)
+b.commit({TEST_FILE: CASE, "src.txt": "bad\n"})
+before = b.tree()
+fixer_writes(b, {"src.txt": "good\n"})
+res = ship.run(b.ctx)
+ev = b.flow.data("gate_checks")
+pushed = sh(["git", "rev-parse", "refs/heads/%s^{tree}" % b.branch], b.origin)
+h.test_result("a fixer commit makes the fast check run again on the new tree",
+              res.kind == "done" and pushed != before and b.seen("fast") == [before, pushed]
+              and b.seen("tests") == [before, pushed], str((b.seen("fast"), b.seen("tests"), pushed)))
+h.test_result("the evidence names the pushed tree and head, both checks green on it",
+              ev.get("tree") == pushed and ev.get("head") == gitops.head_sha(b.wt)
+              and {k: (v["ok"], v["tree"]) for k, v in ev.get("checks", {}).items()}
+              == {"fast": (True, pushed), "tests": (True, pushed)}, str(ev))
+h.test_result("ship never runs the full check", b.seen("full") == [])
+h.test_result("with check.collect unset nothing is recorded about collection",
+              "collect" not in ev["checks"] and ev["uncollected"] == [])
+
+res = ship.run(b.ctx)
+ev = b.flow.data("gate_checks")
+h.test_result("a recorded green for the same tree is not run again, and is marked reused",
+              len(b.seen("tests")) == 2 and ev["checks"]["tests"]["reused"] is True and "judge.py" in
+              ev["checks"]["tests"]["command"], str(ev))
+
+b = Box("t3", judged=True)
+b.commit({TEST_FILE: CASE, "src.txt": "bad\n"})
+b.commit({"lint.txt": "ok\n"})
+fixer_writes(b, {"src.txt": "good\n", "lint.txt": "bad\n"})
+stop = b.stop()
+h.test_result("a fixer that breaks the fast check stops the ship before the push",
+              stop is not None and stop.cls == "check" and not b.origin_has_branch(), str(stop))
+
+b = Box("t4", judged=True)
+b.commit({TEST_FILE: CASE, "src.txt": "bad\n"})
+fixer_writes(b, {"src.txt": "good\n"})
+_passes, ship.MAX_CHECK_PASSES = ship.MAX_CHECK_PASSES, 1  # no repeat left once the fixer has committed
+stop = b.stop()
+ship.MAX_CHECK_PASSES = _passes
+h.test_result("when the repeats run out, ship stops with class check, names the file and pushes nothing",
+              stop is not None and stop.cls == "check" and TEST_FILE in stop.reason
+              and not b.origin_has_branch(), str(stop))
+
+b = Box("t5", judged=True)
+b.commit({TEST_FILE: CASE, "shared.txt": "mine\n"})
+b.base_commit({"shared.txt": "theirs\n"})
+b.script({"mode": "ok", "write_files": {"shared.txt": "both\n"},
+          "output": {"status": "done", "summary": "Kept both."}})
+res = ship.run(b.ctx)
+h.test_result("after a conflict merge the ticket tests ran on the merged tree",
+              res.kind == "done" and gitops.is_behind(b.wt, "origin/main") is False
+              and b.flow.data("base_conflicts").get("merges") and b.seen("tests") == [b.tree()],
+              str((res.kind, b.seen("tests"), b.tree())))
+
+b = Box("t6", judged=True, collect=True)
+b.commit({"own.txt": "x\n"})
+b.script(PROSE)
+res = ship.run(b.ctx)
+h.test_result("a ticket with no test files runs neither its tests nor check.collect",
+              res.kind == "done" and b.seen("tests") == [] and b.seen("collect") == []
+              and list(b.flow.data("gate_checks")["checks"]) == ["fast"])
+
+for name, answer, ok, listed, words in (
+        ("c0", "0", True, [], "are run by the full suite"),
+        ("c1", "1", False, [TEST_FILE], "not run by the full suite"),
+        ("c127", "127", None, [], "could not check"),
+        ("chang", "hang", None, [], "could not check")):
+    b = Box(name, judged=True, collect=True, more="timeout_secs: 5" if answer == "hang" else "")
+    b.commit({TEST_FILE: CASE})
+    b.script(PROSE)
+    (b.ctl / "collect").write_text(answer)
+    res = ship.run(b.ctx)
+    ev = b.flow.data("gate_checks")
+    got = ev["checks"]["collect"]
+    h.test_result("check.collect answering %s never stops ship and reads as it should" % answer,
+                  res.kind == "done" and b.origin_has_branch() and got["ok"] is ok and got["tree"] == b.tree()
+                  and ev["uncollected"] == listed and words in got["summary"], str(ev))
+    step = next((b.flow.path / "steps").glob("*ship.md")).read_text()
+    h.test_result("check.collect answering %s is in the ship record" % answer, words in step, step)
 
 heal._sleep, runner._sleep = _REAL_SLEEPS
 h.summarize_and_exit()

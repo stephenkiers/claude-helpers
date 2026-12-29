@@ -162,7 +162,7 @@ class RepoConfig:
     # test file that no pattern matches stops the flow before any test is written.
     check_tests_by_pattern: Tuple[Tuple[str, str], ...] = ()
     # The command that says whether the full suite runs one test file: {files} is that one file's absolute,
-    # shell-quoted path; exit 0 means it is run. Used by scripts/flow3/collection.py, which nothing calls yet (#648).
+    # shell-quoted path; exit 0 means it is run. The ship stage runs it (collection.py).
     check_collect: Optional[str] = None
     # low (default): a principle or a step's recommendation never answers a judgment question; it is
     # shown on the card as the recommendation. normal: PLAN.md section 6 as written.

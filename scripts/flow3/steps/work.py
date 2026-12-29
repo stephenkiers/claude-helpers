@@ -469,7 +469,7 @@ def tests_command_hint(files: Sequence[str], repo_root: Path) -> List[str]:
     return out
 
 
-def _changed_since_base(ctx: Ctx) -> List[str]:
+def changed_since_base(ctx: Ctx) -> List[str]:
     """
     Every file the flow's commits added or modified since the base branch, repo-relative. Rename detection is
     off: with it on, a test file that was renamed and edited has status R and the filter would drop it.
@@ -495,9 +495,9 @@ def _spec_files(ctx: Ctx) -> List[str]:
 def ticket_test_files(ctx: Ctx) -> List[str]:
     """
     The ticket's own tests: the spec files (always) plus every test file the flow's commits added or modified
-    (testpaths.is_test_case_path). Sorted, each once. Raises as `_changed_since_base` does.
+    (testpaths.is_test_case_path). Sorted, each once. Raises as `changed_since_base` does.
     """
-    return sorted(set(_spec_files(ctx)) | {f for f in _changed_since_base(ctx) if testpaths.is_test_case_path(f)})
+    return sorted(set(_spec_files(ctx)) | {f for f in changed_since_base(ctx) if testpaths.is_test_case_path(f)})
 
 
 def _holds_no_tests(ctx: Ctx, path: str) -> bool:
@@ -641,6 +641,12 @@ def _recorded_trees(ctx: Ctx) -> Dict[str, Any]:
     return dict(trees) if isinstance(trees, dict) else {}
 
 
+def recorded_ticket_tests(ctx: Ctx, tree: str) -> Dict[str, Any]:
+    """The recorded run of the ticket's own tests on `tree` ({ok, files, command}), or {} when there is none."""
+    entry = _recorded_trees(ctx).get(tree)
+    return dict(entry) if isinstance(entry, dict) else {}
+
+
 def _save_ticket_tests(ctx: Ctx, key: str, value: Any) -> None:
     ctx.flow.set_data(TICKET_TESTS, {**ctx.flow.data(TICKET_TESTS), key: value})
 
@@ -680,7 +686,7 @@ def _record_collection(ctx: Ctx, ticket_files: Sequence[str]) -> None:
     candidates = {str(f) for f in ticket_files}
     unreadable: List[str] = []
     try:
-        changed = _changed_since_base(ctx)
+        changed = changed_since_base(ctx)
     except (gitops.GitError, FlowStop):
         changed = []  # ticket_test_files raises for this; a report does not
     for f in changed:

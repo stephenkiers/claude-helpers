@@ -4,20 +4,28 @@ The ship stage (PLAN.md section 7.7): commit, check, push, and open the pull req
 The push is a normal push. The PR text comes from one cheap call, with a plain rendering of the plan as
 the fallback, so shipping never fails for want of prose. A re-ship after a send-back finds the PR that
 already exists and reuses it.
+
+Nothing is pushed until the fast check and the ticket's own tests are both green on the exact tree pushed
+(`_checks_green`). The full suite never runs here: it runs once per merge attempt, in the merge stage. What did
+run is written last, for the pushed tree, in the flow's `gate_checks` data; the merge gate reads it.
 """
 
 import time
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-from scripts.flow3 import (finding_summary, gitops, heal, human_steps, main_red, prompts, questions, record, schemas,
-                           ticket_metrics)
+from scripts.flow3 import (check_attempts, collection, finding_summary, gitops, heal, human_steps, main_red, prompts,
+                           questions, record, schemas, ticket_metrics)
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import PullRequest
 from scripts.flow3.steps import implement, review, work
-from scripts.flow3.types import CallSpec, FlowStop, StageResult
+from scripts.flow3.types import CallSpec, CheckRun, FlowStop, StageResult
 
 STAGE = "ship"
 MAX_QUESTION_ROUNDS = 3
+# How often the fast check and the ticket's own tests are repeated until both are green on one tree. A fixer's
+# commit makes the other result stale, so one repeat is normal; more means the two keep undoing each other.
+MAX_CHECK_PASSES = 3
+GATE_CHECKS = "gate_checks"
 _MAX_TITLE = 100
 
 
@@ -310,6 +318,89 @@ def _merge_base_in(ctx: Ctx, base: str) -> Optional[bool]:
     return synced
 
 
+def _tests_not_green(files: Sequence[str], why: str, run: Optional[CheckRun], tried: List[str]) -> FlowStop:
+    """The `check` stop of a ship whose ticket tests are not green. Nothing was pushed."""
+    return FlowStop("check", "the ticket's own tests are not green on the tree to ship (%s), so nothing was pushed: %s"
+                    % (why, ", ".join(files)),
+                    evidence=(run.output_path or None) if run is not None else None, tried=tried,
+                    failing_tests=heal.failing_tests(run) if run is not None else [])
+
+
+def _ticket_tests(ctx: Ctx, files: Sequence[str]) -> None:
+    """
+    Run the ticket's own tests with the fixer round the fix stage uses; the fixer may edit any file the ticket
+    changed.
+
+    Raises:
+        FlowStop: `check`, naming the files, when they stay red.
+    """
+    try:
+        run = work.check_ticket_tests(ctx, work.changed_since_base(ctx))
+    except FlowStop as stop:
+        if stop.cls != "check":
+            raise
+        raise FlowStop("check", "the ticket's own tests fail on the tree to ship, so nothing was pushed: %s"
+                       % ", ".join(files), evidence=stop.evidence, tried=stop.tried, resumable=stop.resumable,
+                       failing_tests=stop.failing_tests) from stop
+    if run is not None and not run.ok:
+        raise _tests_not_green(files, "the fixer reported that it is blocked", run,
+                               [check_attempts.ran_red(run.command), "asked a fixer, which reported that it is blocked"])
+
+
+def _checks_green(ctx: Ctx) -> Tuple[CheckRun, Optional[Dict[str, Any]]]:
+    """
+    Repeat the fast check and the ticket's own tests until both are green on HEAD's tree. A recorded green for
+    the same clean tree counts and is not run again. Returns the fast run and the evidence entry of the ticket's
+    tests (None when the ticket has no test files, which leaves the fast check alone).
+
+    Raises:
+        FlowStop: `check`, when either is red or they never meet on one tree; `config`, when check.tests cannot
+            run the ticket's test files.
+    """
+    ran = False
+    for _ in range(MAX_CHECK_PASSES):
+        work.require_tests_command(ctx, work.ticket_test_files(ctx))  # before a check is paid for
+        fast = heal.check(ctx, "fast")
+        files = work.ticket_test_files(ctx)  # read again: healing the check may have merged the base in
+        if not files:
+            return fast, None
+        if work.ticket_tests_state(ctx, files) != "green":
+            _ticket_tests(ctx, files)
+            ran = True
+        tree = gitops.tree_id(ctx.worktree)
+        if fast.tree == tree and work.ticket_tests_state(ctx) == "green":
+            command = str(work.recorded_ticket_tests(ctx, tree).get("command") or "")
+            return fast, {"ok": True, "tree": tree, "reused": not ran, "command": command}
+    why = "the worktree has uncommitted changes, so no result counts for it" if gitops.changed_files(ctx.worktree) \
+        else "the fast check and these tests were not both green on one tree"
+    raise _tests_not_green(work.ticket_test_files(ctx), why, None,
+                           ["ran the fast check and the ticket's own tests %d times" % MAX_CHECK_PASSES])
+
+
+def _collect(ctx: Ctx, tree: str) -> Tuple[Optional[Dict[str, Any]], List[str]]:
+    """
+    Ask `check.collect` whether the full suite runs the ticket's test files. Returns the evidence entry (None when
+    it is not set or the ticket has no test files) and the files it does not run. `ok` is None when that could not
+    be checked for a file, which is never read as "all collected". Reports only: it never stops the ship.
+    """
+    if ctx.cfg.check_collect is None:
+        return None, []
+    entry: Dict[str, Any] = {"ok": None, "tree": tree, "reused": False, "command": ctx.cfg.check_collect,
+                             "unknown": []}
+    try:
+        files = work.ticket_test_files(ctx)
+        if not files:
+            return None, []
+        result = collection.run_collect(ctx.cfg, ctx.worktree, files)
+    except (FlowStop, OSError, ValueError, gitops.GitError) as exc:
+        entry["summary"] = "could not check: %s" % exc
+        return entry, []
+    entry["ok"] = False if result.uncollected else (None if result.unknown else True)
+    entry["unknown"] = list(result.unknown)
+    entry["summary"] = ("could not check: " if entry["ok"] is None else "") + result.summary
+    return entry, list(result.uncollected)
+
+
 def run(ctx: Ctx) -> StageResult:
     """Ship the branch. Safe to re-enter and to repeat after a send-back."""
     wt = ctx.worktree
@@ -322,9 +413,10 @@ def run(ctx: Ctx) -> StageResult:
     if synced is None:
         return StageResult("needs_human", {})
 
-    check = heal.check(ctx, "fast")
+    check, tests = _checks_green(ctx)
     gitops.push(wt, branch)
     head = gitops.head_sha(wt)
+    tree = gitops.tree_id(wt, head)
     finding_summary.ensure(ctx)  # for the PR text and the merge card; a failure never stops the ship
 
     pr: Optional[PullRequest] = ctx.provider.find_pr(branch)
@@ -349,9 +441,16 @@ def run(ctx: Ctx) -> StageResult:
         "- Base merged in first: %s." % ("yes" if synced else "not needed"),
         "- Committed leftovers: %s." % (committed[:12] if committed else "nothing to commit"),
         "- Fast check: passed%s." % (" (reused a recorded pass)" if check.reused and check.ok else ""),
+        "- Ticket's own tests: %s." % ("this ticket has no test files" if tests is None else
+                                       "passed" + (" (reused a recorded pass)" if tests["reused"] else "")),
         "- Pushed `%s` (a normal push)." % branch,
         "- Pull request #%d %s (%s): %s" % (pr.number, "reused" if reused else "opened", source, pr.url),
     ]
+    collected, uncollected = _collect(ctx, tree)
+    if collected is not None:
+        did.append("- Does the full suite run the ticket's test files: %s" % collected["summary"])
+        if collected["ok"] is not True:
+            record.journal(ctx.flow, "Does the full suite run the ticket's test files: %s" % collected["summary"])
     # Read from the stored data, not from this run's _merge_base_in: a ship that stopped after the questions were
     # set aside still names them on the run that finishes.
     set_aside = [str(i) for i in ctx.flow.data("base_set_aside").get("ids") or []]
@@ -365,4 +464,11 @@ def run(ctx: Ctx) -> StageResult:
         ctx.flow.set_data("base_set_aside", {})
     record.journal(ctx.flow, "Shipped: %s PR #%d (%s)." % ("reused" if reused else "opened", pr.number, pr.url))
     _refresh_steps(ctx)
+    done: Dict[str, Any] = {"fast": {"ok": check.ok, "tree": check.tree, "reused": check.reused,
+                                     "command": check.command}}
+    if tests is not None:
+        done["tests"] = tests
+    if collected is not None:
+        done["collect"] = collected
+    ctx.flow.set_data(GATE_CHECKS, {"tree": tree, "head": head, "checks": done, "uncollected": uncollected})
     return StageResult("done", {})

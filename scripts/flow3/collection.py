@@ -1,6 +1,7 @@
 """
 Judges whether the test files a flow added are run by the repo's full suite, through `check.collect`: one run per
-file, and exit 0 means the file is collected. Nothing calls this yet; the gate and fix wiring is a later slice of #648.
+file, and exit 0 means the file is collected. The ship
+stage calls it (steps/ship.py) and records the answer for the merge gate; it reports and never stops a flow.
 """
 
 import contextlib
