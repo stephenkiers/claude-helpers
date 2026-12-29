@@ -1,10 +1,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 import { TicketCard } from "./components/TicketCard";
 import { matchesQuery } from "./search";
+import type { RequirementLink } from "./types";
 
-test("the blocked badge lists requirements on hover and focus", () => {
+test("the blocked badge lists the unmet requirements on click", () => {
+  const unmet: RequirementLink[] = [
+    { issue: 3, met: false, why: "open", title: "Three", queued: false },
+    { issue: 4, met: false, why: "open", title: "Four" },
+  ];
   render(
     <QueryClientProvider client={new QueryClient()}>
       <TicketCard
@@ -14,34 +19,44 @@ test("the blocked badge lists requirements on hover and focus", () => {
           issue: 1,
           title: "One",
           epic: null,
+          ownPriority: 30,
           priority: 30,
           created: "",
+          column: "plan",
           status: "running",
-          stage: "plan",
           flow: "1-one",
           stale: false,
-          needsYou: null,
           baseSecs: null,
+          isEpic: false,
           requires: [
             { issue: 2, met: true, why: "closed", title: "Two" },
-            { issue: 3, met: false, why: "open", queued: false },
+            ...unmet,
           ],
+          held: [],
+          suitability: null,
+          steps: null,
+          marker: { tag: "blocked", blockers: unmet },
+          launchFailed: false,
+          needsYou: false,
+          blocked: true,
+          blocking: false,
+          blocks: [],
         }}
         liveSecs={null}
         pending={false}
-        onOpen={vi.fn()}
       />
     </QueryClientProvider>,
   );
   const badge = screen.getByTestId("blocked-o.r-1");
-  fireEvent.focus(badge);
-  expect(screen.getByTestId("blocked-item-o.r-1-2")).toHaveClass(
-    "line-through",
-  );
+  fireEvent.click(badge);
+  expect(screen.queryByTestId("blocked-item-o.r-1-2")).toBeNull();
   expect(screen.getByTestId("blocked-item-o.r-1-3")).toHaveTextContent(
     "not queued",
   );
-  fireEvent.blur(badge);
+  expect(screen.getByTestId("blocked-item-o.r-1-4")).not.toHaveTextContent(
+    "not queued",
+  );
+  fireEvent.click(badge);
   expect(screen.queryByTestId("blocked-list-o.r-1")).toBeNull();
   // A flow card gets the badge only, not the queued card's requires line.
   expect(screen.queryByTestId("requires-o.r-1")).toBeNull();

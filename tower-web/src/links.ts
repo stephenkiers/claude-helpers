@@ -37,13 +37,32 @@ export function flowUrl(repo: string, flow: string): string {
   return `/flow/${encodeURIComponent(repo)}/${encodeURIComponent(flow)}`;
 }
 
-/** The linked ticket's flow page, else its GitHub issue when the repo key is <owner>.<name> or issue_url_base is known. */
+export type TicketTab = "needs" | "overview" | "journal";
+
+/** A ticket's page: /ticket/<repo>/<issue>, with an optional tab and selected flow. */
+export function ticketUrl(
+  repo: string,
+  issue: number,
+  search: { tab?: TicketTab; flow?: string } = {},
+): string {
+  const params = new URLSearchParams();
+  if (search.tab) params.set("tab", search.tab);
+  if (search.flow) params.set("flow", search.flow);
+  const query = params.toString();
+  return `/ticket/${encodeURIComponent(repo)}/${issue}${query ? `?${query}` : ""}`;
+}
+
+/**
+ * The linked ticket's page when Tower holds it (it has a flow, a stage or a queue entry), else its GitHub
+ * issue when the repo key is <owner>.<name> or issue_url_base is known.
+ */
 export function ticketHref(
   repo: string,
-  link: TicketLink,
+  link: TicketLink & { queued?: boolean },
   issueUrlBase: string | null = null,
 ): string | null {
-  if (link.has_flow) return flowUrl(repo, link.flow ?? String(link.issue));
+  if (link.has_flow || link.stage || link.queued === true)
+    return ticketUrl(repo, link.issue);
   if (issueUrlBase) return issueUrl(issueUrlBase, link.issue);
   const m = /^([^.]+)\.(.+)$/.exec(repo);
   return m ? `https://github.com/${m[1]}/${m[2]}/issues/${link.issue}` : null;

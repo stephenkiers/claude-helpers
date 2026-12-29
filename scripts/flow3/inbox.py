@@ -25,6 +25,7 @@ from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequ
 from scripts.flow3 import (agents, budget_raise, dead_driver, hold, human_steps, mainsweep, paths, questions, recheck,
                            record, reply_state, score, shutdown, signoff, state, stop_actions, stop_card, stop_copy,
                            tickets)
+from scripts.flow3.split_status import finished_split
 from scripts.flow3.types import HUMAN_ANSWER
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
@@ -136,7 +137,7 @@ def last_refusal(tried: Any) -> Optional[str]:
 
 def split_into(doc: Dict[str, Any], st: Any) -> List[int]:
     """The tickets a flow was split into (its `split` stop), in filing order; [] for any other flow."""
-    if st.status != "stopped" or st.stop is None or st.stop.cls != "split":
+    if not finished_split(st.status, st.stop.cls if st.stop is not None else None):
         return []
     plan = (doc.get("data") or {}).get("plan")
     filed = ((plan or {}).get("split") or {}).get("filed") if isinstance(plan, dict) else None
@@ -272,7 +273,7 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
         if item["cls"] == "not_fit":
             # The check's view: looks-like, reason, suggestion and the copy prompt (built in code, see record.not_fit_view).
             item["suitability"] = record.not_fit_view(flow) or {}
-        item["copy"] = stop_copy.describe(item["cls"], item["reason"])  # plain wording (#1396)
+        item["copy"] = stop_copy.describe_stop(stop)  # plain wording (#1396), the same as Tower's
         headline = stop_actions.headline_for(stop)
         if headline:
             item["copy"]["headline"] = headline
@@ -715,6 +716,15 @@ def render(data: Dict[str, Any]) -> str:
             out += _card_lines(copy.get("headline"), card, s.get("actions") or [])
         elif copy.get("headline"):
             out.append("    %s. %s" % (copy["headline"], copy.get("recommended", "")))
+            if s["cls"] == "check" and copy.get("what_happened"):
+                out.append("    %s" % copy["what_happened"])
+        failing = copy.get("failing")
+        if failing and failing.get("names"):
+            line = "    failing tests: %s" % "; ".join(failing["names"])
+            more = int(failing.get("more") or 0)
+            if more > 0:
+                line += (" and at least %d more" if failing.get("at_least") else " and %d more") % more
+            out.append(line)
         out.append("    class: %s" % s["cls"])
         if s["cls"] == "not_fit":
             # Not a resume: the choices are run anyway, remove, or edit the ticket and run again.

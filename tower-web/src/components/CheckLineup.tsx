@@ -449,7 +449,7 @@ export function CheckLineup({
   );
 }
 
-/** One line for a flow drawer: "Tests: running for 3m 0s" or "Tests: waiting, 2nd in line (behind #670)". Null when none. */
+/** One line for a flow's summary: "Tests: running for 3m 0s" or "Tests: waiting, 2nd in line (behind #670)". Null when none. */
 export function flowTestsLine(
   tickets: LineupTicket[] | undefined,
   repo: string,

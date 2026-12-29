@@ -676,6 +676,7 @@ _fl11 = _start716("f716-11", 11, _c11, _blocked716("cannot edit tests/test_a.py"
 
 
 def _spy716(*a, **k):
+    # Matched below on the launch's own module argument: a worktree path can contain "drive".
     _popen716.append(a)
     return _real_popen716(*a, **k)
 
@@ -686,7 +687,7 @@ try:
 finally:
     subprocess.Popen = _real_popen716
 h.test_result("716-11 the same refusal with --detach launches no detached driver",
-              _rc11 == 1 and NOTHING716 in _err11 and not any("drive" in str(a) for a in _popen716)
+              _rc11 == 1 and NOTHING716 in _err11 and not any("scripts.flow3" in a[0] for a in _popen716)
               and _unchanged716(_fl11), "rc=%s err=%r popen=%r" % (_rc11, _err11, _popen716))
 
 # 12. a tracked edit after the stop lets the resume through

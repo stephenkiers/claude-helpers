@@ -15,11 +15,11 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from scripts.flow3 import (budget_raise, check_errors, checks, config, entries, gitops, human_steps, main_red, record,
-                           runner, schemas)
+from scripts.flow3 import (budget_raise, check_attempts, check_errors, checks, config, entries, gitops, human_steps,
+                           main_red, record, runner, schemas)
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps.common import API_ERROR_MARKER, OUT_OF_TURNS_MARKER
-from scripts.flow3.types import (STOP_FOR, CallResult, CallSpec, CheckRun, Failure,
+from scripts.flow3.types import (MAX_FAILING_TESTS, STOP_FOR, CallResult, CallSpec, CheckRun, Failure,
                                  FlowStop)
 from scripts.workflow import check_queue
 
@@ -39,7 +39,7 @@ _FAILED_TEST_LINES = (
     re.compile(r"^test (\S.*?) \.\.\. FAILED\s*$"),
     re.compile(r"^\s*not ok \d+\s*-?\s*(\S.*?)\s*$"),
 )
-_MAX_NAMES = 10
+_MAX_NAMES = MAX_FAILING_TESTS
 _OUTPUT_READ_CAP = 16 * 1024 * 1024
 _DEP_READ_CAP = 200 * 1024
 _TIMING = re.compile(r"\s*[\[(]\d+(?:\.\d+)?\s*m?s[\])]\s*$")
@@ -158,7 +158,25 @@ def _read_tail(run: CheckRun) -> str:
 _SUMMARY_MARKER = "AGGREGATE SUMMARY"
 
 
-def _failing_tests(output: str) -> List[str]:
+# strict (names shown to people): unittest's closing "FAILED (failures=1)" line is not a test, and a line
+# starting ERROR is kept only when it looks like a test (a pytest id, a test file path or a unittest name).
+_UNITTEST_SUMMARY = re.compile(r"\((?:failures|errors|skipped|expected failures|unexpected successes)=\d+.*\)")
+_TEST_FILE = re.compile(r"(?:.*/)?(?:test_[^/]*\.py|[^/]*_test\.[^/]*|[^/]*\.test\.[^/]*|[^/]*\.spec\.[^/]*)")
+_UNITTEST_NAME = re.compile(
+    r"(?:\S.* \([A-Za-z_]\w*(?:\.\w+)+\)"
+    r"|\w+ \([A-Za-z_]\w*(?:\.\w+)+\)(?: \[.*\])?(?: \((?:.*=.*|<subtest>)\))?"
+    r"|(?:setUpModule|tearDownModule) \(\w+(?:\.\w+)*\))")
+
+
+def _looks_like_test(name: str) -> bool:
+    if "::" in name:
+        return True
+    if _TEST_FILE.fullmatch(name.split(None, 1)[0]):
+        return True
+    return bool(_UNITTEST_NAME.fullmatch(name))
+
+
+def _failing_tests(output: str, strict: bool = False) -> List[str]:
     names: List[str] = []
     head, marker, tail = output.rpartition(_SUMMARY_MARKER)
     if marker and "Suites failed:" in tail:
@@ -168,6 +186,9 @@ def _failing_tests(output: str) -> List[str]:
             match = pattern.match(line)
             if match:
                 name = _TIMING.sub("", match.group(1))[:200]
+                if strict and (not name.strip() or _UNITTEST_SUMMARY.fullmatch(name) or (
+                        line.lstrip().startswith("ERROR") and not _looks_like_test(name))):
+                    break
                 if name not in names:
                     names.append(name)
                 break
@@ -192,7 +213,7 @@ def failure_text(run: CheckRun) -> str:
 
 def failing_tests(run: CheckRun) -> List[str]:
     """Names of the failed tests in the whole check log, or [] when the log names none."""
-    return _failing_tests(_read_output(run))
+    return _failing_tests(_read_output(run), strict=True)
 
 
 def classify_check(first: CheckRun, rerun: Optional[CheckRun]) -> Failure:
@@ -1218,9 +1239,14 @@ def _stop_check(ctx: Ctx, cls: str, run: CheckRun, reason: str, tried: List[str]
     text = failure_text(run)
     if cls == "check-work" and not failing_text(run):
         # The output names no failing test, so the command is not evidence of which check failed: it is not named.
-        return _stop(ctx, cls, "%s; the output names no failing test%s" % (reason, ". " + text if text else ""), run.output_path, tried)
-    return _stop(ctx, cls, "%s (%s)%s" % (reason, run.command, ". " + text if text else ""),
+        stop = _stop(ctx, cls, "%s; the output names no failing test%s" % (reason, ". " + text if text else ""), run.output_path, tried)
+        stop.failing_tests = failing_tests(run)
+        return stop
+    stop = _stop(ctx, cls, "%s (%s)%s" % (reason, run.command, ". " + text if text else ""),
                  run.output_path, tried, resumable=cls == "environment")
+    if cls == "check-work":
+        stop.failing_tests = failing_tests(run)
+    return stop
 
 
 def _measure(ctx: Ctx, mode: str, command: str,
@@ -1272,7 +1298,7 @@ def _heal_environment(ctx: Ctx, run: CheckRun, mode: str, command: str, tried: L
 
     kind = failure.detail.get("kind")
     if kind == "timeout":
-        tried.append("re-ran the check once after the timeout")
+        tried.append(check_attempts.RERAN_AFTER_TIMEOUT)
         _heal(ctx, "environment", "re-running the check once after a timeout", mode=mode)
         new_run = _run_check(ctx, mode, command, priority)
         if new_run.ok:
@@ -1291,7 +1317,7 @@ def _heal_environment(ctx: Ctx, run: CheckRun, mode: str, command: str, tried: L
     new_run = _run_check(ctx, mode, command, priority)
     if new_run.ok:
         return new_run, True
-    tried.append("re-ran the check after the install")
+    tried.append(check_attempts.RERAN_AFTER_INSTALL)
     # A red that names failing tests is a test red, even when its output mentions a missing tool: the install worked.
     # A timeout is never a test red, whatever its log holds.
     if classify_check(new_run, None).cls == "environment" and (new_run.timed_out or not _failing_tests(_read_output(new_run))):
@@ -1380,7 +1406,7 @@ def fixer_round(ctx: Ctx, mode: str, command: str, current: CheckRun, fixer: Cal
     """
     wt = ctx.worktree
     _heal(ctx, "check-work", "fixer round %d" % rnd, mode=mode, round=rnd)
-    tried.append("fixer round %d" % rnd)
+    tried.append(check_attempts.fixer_round(rnd))
     try:
         fixer(current, rnd)
     except Blocked as blocked:
@@ -1446,7 +1472,7 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
         if held:
             tried.append(_MAIN_HELD)
         if not held and _is_clean(wt) and _behind_base(ctx) and sync_base(ctx, red_before=True):
-            tried.append("merged the base into the branch")
+            tried.append(check_attempts.MERGED_BASE)
             rerun = _run_check(ctx, mode, command, priority)
             if rerun.ok:
                 return _passed(ctx, rerun)
@@ -1456,7 +1482,7 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
                 return _passed(ctx, current)
             _record_red(ctx, current)
         else:
-            tried.append("used the failing result already recorded for this tree")
+            tried.append(check_attempts.USED_RECORDED_RED)
     else:
         # F6: Use helper to handle environment failures
         current, install_called = _heal_environment(ctx, run, mode, command, tried, priority)
@@ -1471,7 +1497,7 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
             tried.append(_MAIN_HELD)
         synced = bool(not held and _is_clean(wt) and _behind_base(ctx) and sync_base(ctx, red_before=True))
         if synced:
-            tried.append("merged the base into the branch")
+            tried.append(check_attempts.MERGED_BASE)
         if synced or checks.confirm_red(ctx.flow, ctx.cfg.check_confirm_red, current, mode):
             rerun = _run_check(ctx, mode, command, priority)
             if rerun.ok:
@@ -1479,7 +1505,7 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
                 _heal(ctx, "check-flaky", "re-ran once and it passed", mode=mode, tests=found.detail.get("tests", []))
                 return _passed(ctx, rerun)
             current, confirmed = rerun, not synced
-            tried.append("re-ran the check once; it failed again")
+            tried.append(check_attempts.RERAN_FAILED)
             if synced and not installed:
                 # The merge can bring in new dependencies, so the red after it gets the environment heal (#939).
                 current, installed = _heal_environment(ctx, rerun, mode, command, tried, priority)
@@ -1518,7 +1544,7 @@ def _heal_install(ctx: Ctx, tried: List[str]) -> CheckRun:
     install = ctx.cfg.install or ""
     _heal(ctx, "environment", "running the install command once", install=install)
     irun = _install(ctx)
-    tried.append("ran `%s` (exit %d)" % (install, irun.exit_code))
+    tried.append(check_attempts.ran_exit(install, irun.exit_code))
     checks.clear_reds(ctx.flow.path)
     return irun
 

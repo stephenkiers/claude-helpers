@@ -817,8 +817,11 @@ If this session restarts: read this file first, then continue from the first uni
     of the same kind, but never a `risk` or `purpose` question. Split siblings share one rulings group, so an answer
     given in one child can be offered in another. Decisions 57 and 58 are otherwise unchanged; the overrule warning
     names the sibling tickets (decision 58).
-    Split groups are not swept by Tower until #1145 registers the parent: heal's epic sweep reads only registry
-    epics, so open cards in split siblings are not re-checked against new rulings until then.
+    Once Start on the parent's card has made the parent an epic (#1145), Tower's sweep re-checks split siblings
+    against new rulings like any other epic group. Nested parts (a part split again) keep the outer epic's rulings
+    group, found by following split parents up to the outermost live epic that owns them. That group's member list
+    (`epic_rulings.group_doc`) holds every unfinished split part at any depth, so the sweep, the sibling list and the
+    overrule warning see them.
     Dependency lines: both providers now read `Depends on` and `Blocked by` through `provider.dependency_numbers`,
     which skips fenced code and accepts only issue references after the keyword. A line that mixes in other text
     is not a dependency.

@@ -825,7 +825,8 @@ def _run_stage(flow: FlowDir, stage: str, stages: Mapping[str, StageFn],
     except FlowStop as stop:
         return Event("stage_failed", stage=stage, stop_cls=stop.cls, reason=stop.reason,
                      evidence=stop.evidence, tried=tuple(stop.tried), blocked=_blocked_of(ctx, stop),
-                     resets_at=getattr(stop, "resets_at", None))
+                     resets_at=getattr(stop, "resets_at", None),
+                     failing_tests=tuple(getattr(stop, "failing_tests", None) or ()))
     except Exception as exc:  # a stage bug must become a recorded stop, never a lost traceback
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         errors = flow.path / "errors"

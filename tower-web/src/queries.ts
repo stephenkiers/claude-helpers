@@ -93,6 +93,18 @@ export function useLiveSnapshot(): UseQueryResult<Snapshot> {
   });
 }
 
+/** Part of the snapshot as other hooks last fetched it; never fetches it itself. */
+export function useCachedSnapshot<T>(
+  select: (snapshot: Snapshot) => T,
+): T | undefined {
+  return useQuery({
+    queryKey: qk.snapshot,
+    queryFn: getSnapshot,
+    enabled: false,
+    select,
+  }).data;
+}
+
 /** Refresh the snapshot. The returned function is stable and resolves once the refetch has finished. */
 export function useInvalidateSnapshot(): () => Promise<void> {
   const qc = useQueryClient();
@@ -141,7 +153,7 @@ export function useCheckLimits() {
   });
 }
 
-/** One shared query: the panel and every open flow drawer read the same cached answer. */
+/** One shared query: the panel and every open ticket page read the same cached answer. */
 export function useCheckQueue(): UseQueryResult<LineupTicket[]> {
   return useQuery({
     queryKey: qk.checkQueue,

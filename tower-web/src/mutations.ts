@@ -4,6 +4,7 @@ import {
   useMutationState,
   useQueryClient,
 } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import {
   controlOrchestrator,
   postCommand,
@@ -12,9 +13,14 @@ import {
   setView,
 } from "./api";
 import type { StoredColor } from "./components/repoColors";
-import { useInvalidateSnapshot } from "./queries";
-import type { CommandRecord, Priority } from "./types";
-import { useCommand } from "./useCommand";
+import {
+  COMMAND_KEY,
+  qk,
+  useCachedSnapshot,
+  useInvalidateSnapshot,
+} from "./queries";
+import type { CommandInput, CommandRecord, Priority, Snapshot } from "./types";
+import { isFailure, isTerminal, SEND_KEY, useCommand } from "./useCommand";
 
 /**
  * The per-repo controls on the orchestrator and top-bar UI. Every mutation carries its repo in the
@@ -100,7 +106,7 @@ export function useRepoColorFailure(
   });
   const mine = saves.filter((s) => s.repo === repo);
   const last = mine[mine.length - 1];
-  if (!last || last.status !== "error") return undefined;
+  if (last?.status !== "error") return undefined;
   const err = last.error;
   return {
     id: last.id,
@@ -126,4 +132,72 @@ export function usePriorityMutation(
       cmd.send({ kind: "set_priority", payload: { issue, priority } }, repo);
     },
   };
+}
+
+const commandsOf = (s: Snapshot) => s.commands;
+
+/**
+ * `repo#issue` -> the priority last sent for it and not yet settled, from any page. A send that failed (refused,
+ * expired, dry run) is left out, and so is one the snapshot already lists as done: from then on the snapshot's
+ * own priority is the truth.
+ */
+export function usePendingPriorities(): ReadonlyMap<string, Priority> {
+  const qc = useQueryClient();
+  const sends = useMutationState({
+    filters: { mutationKey: SEND_KEY },
+    select: (m) => ({
+      vars: m.state.variables as { repo: string; c: CommandInput } | undefined,
+      id: (m.state.data as { id: string } | undefined)?.id ?? null,
+      failed: m.state.status === "error",
+      at: m.state.submittedAt,
+    }),
+  });
+  const commands = useCachedSnapshot(commandsOf);
+
+  // The control that sent it polls the command; that answer can be ahead of the snapshot.
+  const [, setPolled] = useState(0);
+  useEffect(
+    () =>
+      qc.getQueryCache().subscribe((event) => {
+        if (
+          event.type === "updated" &&
+          event.query.queryKey[0] === COMMAND_KEY
+        ) {
+          setPolled((n) => n + 1);
+        }
+      }),
+    [qc],
+  );
+
+  const latest = new Map<string, (typeof sends)[number]>();
+  const chosen = new Map<string, Priority>();
+  for (const send of sends) {
+    if (send.vars?.c.kind !== "set_priority") continue;
+    const { issue, priority } = send.vars.c.payload as {
+      issue: number;
+      priority: Priority;
+    };
+    const key = `${send.vars.repo}#${issue}`;
+    const old = latest.get(key);
+    if (old && old.at > send.at) continue;
+    latest.set(key, send);
+    chosen.set(key, priority);
+  }
+  for (const [key, { vars, id, failed }] of latest) {
+    const repo = vars?.repo ?? "";
+    const listed = commands?.[repo]?.find((r) => r.id === id);
+    const polled =
+      id === null
+        ? undefined
+        : qc.getQueryData<CommandRecord | null>(qk.command(repo, id));
+    if (
+      failed ||
+      isTerminal(listed) ||
+      isFailure(polled) ||
+      polled?.status === "dry_run"
+    ) {
+      chosen.delete(key);
+    }
+  }
+  return chosen;
 }

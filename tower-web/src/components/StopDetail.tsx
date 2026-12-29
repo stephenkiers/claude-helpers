@@ -224,6 +224,25 @@ export function StopSummary(props: {
           ))}
         </ul>
       ) : null}
+      {copy?.failing && copy.failing.names.length > 0 ? (
+        <div className="text-sm" data-testid="stop-failing">
+          <p className="font-medium text-slate-800">Failing tests</p>
+          <ul className="list-disc pl-5 text-xs text-slate-700">
+            {copy.failing.names.map((name, i) => (
+              <li key={`${i}-${name}`} className="break-all">
+                {name}
+              </li>
+            ))}
+          </ul>
+          {copy.failing.more > 0 ? (
+            <p className="text-xs text-slate-600">
+              {copy.failing.at_least
+                ? `and at least ${copy.failing.more} more`
+                : `and ${copy.failing.more} more`}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
       {blocked ? (
         <BlockedDetail blocked={blocked} repo={repo} flow={flow} />
       ) : null}

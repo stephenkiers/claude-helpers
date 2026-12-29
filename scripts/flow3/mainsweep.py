@@ -9,6 +9,11 @@ No counter is stored. The only state is one small JSON file per repo in the conf
 `checked_at`, and `red` while the newest sweep is red. "Merges since" is the first-parent count from `last_green`
 to the tip, and the suspects are that same range. A repo with no origin has no file and no sweep.
 
+The sweep runs the full check in a throwaway worktree whose folder is always `scratch.SWEEP_CHECKOUT`
+(`0000-driver-merge-test`); a red records that folder name (`red.folder`) and the report names it, since a test may
+match a word against the path. A red is cleared only by a run: a recorded pass elsewhere is not reused while the
+sweep is red.
+
 While the newest sweep is red, flow3's merge decision is held (`merge_hold`, read through `current_hold`) until a
 sweep is green or the human passes `merge --merge --while-red` for one merge; `check.sweep_every: 0` never holds.
 
@@ -109,6 +114,11 @@ def red_report(base: str, red: Dict[str, Any]) -> str:
     lines += ["  " + s for s in suspects[:SUSPECTS_SHOWN]]
     if len(suspects) > SUSPECTS_SHOWN:
         lines.append("  ... and %d more" % (len(suspects) - SUSPECTS_SHOWN))
+    folder = red.get("folder")
+    if folder:
+        lines.append("Folder: %s" % folder)
+        lines.append("  If this fails only here, suspect a test that matches a word against a path. To reproduce, "
+                     "run the full check in a detached worktree of the tip whose folder is named %s." % folder)
     lines.append("Output: %s" % (red.get("output_path") or "(not recorded)"))
     return "\n".join(lines)
 
@@ -480,12 +490,16 @@ def _position(repo_root: Path, state: Dict[str, Any], tip: str, every: int, forc
         if base:
             merges, suspects = _since(repo_root, base, tip)
     red = state.get("red")
-    red_tip = str(red.get("tip") or "") if isinstance(red, dict) else ""
-    if red_tip and every > 0 and not force:
-        # Main is red: a new tip is due, the red tip is not (run `--force` to check it again).
-        return (DUE if tip != red_tip else NOT_DUE), merges, suspects
-    if red_tip and not last:
-        return DUE, merges, suspects  # a saved red never leads to FIRST
+    if isinstance(red, dict) and every > 0 and not force:
+        red_tip = str(red.get("tip") or "")
+        if red_tip and tip != red_tip:
+            return DUE, merges, suspects  # main is red and has moved past the red commit
+        if red.get("by"):
+            # A flow measured this commit red (`report_red`): it is not due again (`--force` checks it).
+            return NOT_DUE, merges, suspects
+    # A red with no recorded green sweep is due, not a starting point: FIRST would clear the red with no run.
+    if isinstance(red, dict) and not last:
+        return DUE, merges, suspects
     return decide(last, ancestor, merges, every, force), merges, suspects
 
 
@@ -552,8 +566,12 @@ def start_if_due_at(repo_root: Path, cfg: Any, spawner: Optional[Spawner] = None
             return StartResult(RUNNING, every, merges)
         log = spawn_log(root, cfg.base)
         (spawner or _spawn)(["main-check", "--repo-root", str(root)], log)
-        why = ("the last green sweep %s is no longer in its history" % str(state.get("last_green"))[:12]
-               if decision == LOST else "%d merges since the last green sweep" % (merges or 0))
+        if decision == LOST:
+            why = "the last green sweep %s is no longer in its history" % str(state.get("last_green"))[:12]
+        elif not state.get("last_green"):
+            why = "the newest sweep is red and no green sweep is recorded"
+        else:
+            why = "%d merges since the last green sweep" % (merges or 0)
         return StartResult(STARTED, every, merges, log=log, why=why)
     except Exception as exc:  # the caller's merge already happened; a sweep fault must never fail it
         return StartResult(FAULT, every, detail=str(exc) or type(exc).__name__)
@@ -627,14 +645,14 @@ def _check_tip(repo_root: Path, cfg: Any, tip: str, out_dir: Path, err: Any) -> 
     """
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     with scratch.scratch_dir("flow3-main-check-", repo_root, err=err) as tmp:
-        wt = tmp / "tip"
+        wt = tmp / scratch.SWEEP_CHECKOUT
         gitops.git(["worktree", "add", "--detach", str(wt), tip], repo_root)
         if cfg.install:
             inst = checks.run(cfg.install, wt, "install", cfg.check_timeout_secs, out_dir / ("%s-install.log" % stamp),
                               agents_dir=scratch.agents_dir(tmp))
             if not inst.ok:
-                raise SweepFault("the install command failed on the tip (exit %d); see %s"
-                                 % (inst.exit_code, inst.output_path))
+                raise SweepFault("the install command failed on the tip in %s (exit %d); see %s"
+                                 % (scratch.SWEEP_CHECKOUT, inst.exit_code, inst.output_path))
         result = checks.run(cfg.check_full, wt, MODE, cfg.check_timeout_secs, out_dir / ("%s-full.log" % stamp),
                             agents_dir=scratch.agents_dir(tmp))
         files, names = _name_red(result, wt, cfg)
@@ -695,9 +713,9 @@ def _locked(repo_root: Path, cfg: Any, path: Path, every: int, force: bool, out:
              % (state["lost_anchor"][:12], base))
     repo = state["repo"]
     tree = gitops.tree_id(repo_root, tip)
-    red_now = state.get("red")
-    same_red = isinstance(red_now, dict) and str(red_now.get("tip") or "") == tip
-    if not same_red and checks.pass_on_record(repo, tree, [cfg.check_full]):  # a red tip is always checked again
+    # A recorded pass is keyed by tree and command, not by checkout folder, so it cannot clear a red the folder
+    # name may have caused. Only a run clears a red.
+    if not isinstance(state.get("red"), dict) and checks.pass_on_record(repo, tree, [cfg.check_full]):
         _record(repo_root, path, base, tip, "green", [])
         _say(out, "Green: the full check already passed on %s's tree at %s (recorded pass reused; nothing run)."
              % (base, tip[:12]))
@@ -709,7 +727,7 @@ def _locked(repo_root: Path, cfg: Any, path: Path, every: int, force: bool, out:
         _record(repo_root, path, base, tip, "green", [])
         _say(out, "Green: the full check passed on %s at %s." % (base, tip[:12]))
         return 0
-    extra: Dict[str, Any] = {"base": base}
+    extra: Dict[str, Any] = {"base": base, "folder": scratch.SWEEP_CHECKOUT}
     if files:
         extra["files"] = files
     if names:
@@ -743,8 +761,9 @@ def status(repo_root: Path, cfg: Any, out: Any = None) -> int:
                                           " (checked %s)" % state["checked_at"] if state.get("checked_at") else ""))
     _say(out, "Merges since: %s" % ("unknown" if merges is None else merges))
     _say(out, "check.sweep_every: %d%s" % (every, " (off)" if every <= 0 else ""))
-    _say(out, "Due: %s" % {DUE: "yes", LOST: "yes (the last green sweep is no longer in the history)",
-                           FIRST: "no (the next merge records the starting point)"}.get(decision, "no"))
+    due = "no" if every <= 0 else {DUE: "yes", LOST: "yes (the last green sweep is no longer in the history)",
+                                   FIRST: "no (the next merge records the starting point)"}.get(decision, "no")
+    _say(out, "Due: %s" % due)
     _say(out, "Running: %s" % ("yes" if is_running(Path(repo_root)) else "no"))
     if isinstance(state.get("red"), dict):
         _say(out, "")
