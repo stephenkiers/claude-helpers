@@ -182,6 +182,6 @@ test("the typed-note confirm lists what is dropped and sends the token", async (
     issue: 12,
     yes: true,
     expect: TOKEN,
-    drop_steps: true,
   });
+  expect(sent()[0]?.payload.drop_steps).toBeUndefined();
 });
