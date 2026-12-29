@@ -237,7 +237,9 @@ _CARDS: Dict[str, _Text] = {
         {"resume": "Do this once {dependency} is merged."}),
 }
 
-_STAGE_WORDS = {"merge_gate": "the merge gate"}
+_STAGE_WORDS = {"merge_gate": "the merge gate", "merge_repair": "the repair before merge"}
+# The freeze sentence main_red/mainsweep put in a base-red reason: "<Main> is frozen: ..." up to the resume sentence.
+_FREEZE_RE = re.compile(r"\S+ is frozen: .*?(?= A resume |$)")
 
 
 def _stage(facts: Mapping[str, Any]) -> str:
@@ -267,6 +269,11 @@ def compose(card_id: str, facts: Mapping[str, Any]) -> Dict[str, Any]:
     pick = text.pick if text.pick in kinds else kinds[0]
     pick_why = fill(text.pick_why)
     effects = {k: fill(text.effects.get(k, _EFFECTS[k])) for k in kinds}
+    why_blocked = fill(text.why)
+    freeze = _clean(facts.get("freeze"), 300)
+    if card_id == "base-red" and freeze:
+        # The stop's reason carries the freeze line (which ticket fixes main); the card shows the same line.
+        why_blocked = "%s %s" % (why_blocked, freeze)
     if facts.get("resume_blocked"):
         blocker = _clean(facts.get("resume_blocker"), 200) or "The worktree is not ready for a resume."
         for kind in _RESUMES & set(kinds):
@@ -279,7 +286,7 @@ def compose(card_id: str, facts: Mapping[str, Any]) -> Dict[str, Any]:
     headline = "Waiting on #%s" % number if card_id == "dependency" and number else text.headline
     order = [pick] + [k for k in kinds if k != pick]
     return _document(headline, [(k, effects[k]) for k in order], pick,
-                     {"source": "code", "why_blocked": fill(text.why), "why_matters": fill(text.matters),
+                     {"source": "code", "why_blocked": why_blocked, "why_matters": fill(text.matters),
                       "decision": fill(text.decision), "recommended_why": pick_why})
 
 
@@ -409,10 +416,12 @@ def _facts(flow: FlowDir, stop: StopInfo) -> Dict[str, Any]:
     goal = plan.get("goal") if isinstance(plan, Mapping) else None
     title = str(flow.get("title") or "")
     blocker = _resume_blocker(flow, stop)
+    freeze = _FREEZE_RE.search(stop.reason or "")
     return {"cls": stop.cls, "reason": stop.reason, "stage": stop.stage, "issue": flow.get("issue"), "title": title,
             "purpose": goal if isinstance(goal, str) and goal.strip() else title,
             "files": (stop.blocked or {}).get("files"), "dependency": stop_copy.waiting_on(stop.reason),
-            "resume_blocked": bool(blocker), "resume_blocker": blocker}
+            "resume_blocked": bool(blocker), "resume_blocker": blocker,
+            "freeze": freeze.group(0) if freeze else ""}
 
 
 def _last_check_tail(flow: FlowDir, stop: StopInfo) -> str:

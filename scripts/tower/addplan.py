@@ -105,9 +105,10 @@ def task_list_refs(body: str) -> list[int]:
 
 
 def _running_flows(repo: str) -> dict[int, str]:
-    """issue -> stage of its flow that is not done."""
+    """issue -> stage of its flow that is not done. A finished split (non-empty ``split_into``) is not running."""
     return {f["issue"]: str(f.get("stage") or "unknown") for f in reader.snapshot(repo).get("flows") or []
-            if isinstance(f, dict) and isinstance(f.get("issue"), int) and f.get("status") not in ("done", "unreadable")}
+            if isinstance(f, dict) and isinstance(f.get("issue"), int) and f.get("status") not in ("done", "unreadable")
+            and not (isinstance(f.get("split_into"), list) and f.get("split_into"))}
 
 
 def _known(repo: str) -> dict[int, dict[str, Any]]:
@@ -179,6 +180,7 @@ def build(repo: str, issue: int, provider: Any, *, title: Optional[str] = None, 
     never offered), a held ticket is searched again, a running flow flow3 started is offered so that
     accepting adopts it, each link carries ``title``, the ticket's payload carries ``kind: "epic"`` and
     ``decline`` is empty. ValueError when the epic itself has a running flow.
+    A finished split does not count as the epic's running flow, so its parent can become an epic.
     """
     prio = None if priority is None else tickets.parse_priority(priority)
     given = list(dict.fromkeys(int(n) for n in requires))

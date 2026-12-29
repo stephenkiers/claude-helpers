@@ -10,7 +10,8 @@ function entry(over: Partial<NeedsEntry> = {}): NeedsEntry {
   return {
     repo: "alpha",
     issue: 12,
-    kind: "question",
+    kind: "decision",
+    status: "waiting_human",
     priority: 30,
     cards: [],
     waiting_secs: 60,
@@ -24,9 +25,19 @@ function entry(over: Partial<NeedsEntry> = {}): NeedsEntry {
 }
 
 const gate = () =>
-  entry({ kind: "merge_gate", stage: "merge_gate", head: "abcdef123456" });
+  entry({
+    kind: "merge",
+    status: "merge_gate",
+    stage: "merge_gate",
+    head: "abcdef123456",
+  });
 const stop = () =>
-  entry({ kind: "stop", stage: "implement", reason: "checks failed" });
+  entry({
+    kind: "problem",
+    status: "stopped",
+    stage: "implement",
+    reason: "checks failed",
+  });
 
 let client: QueryClient;
 

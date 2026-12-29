@@ -1463,7 +1463,8 @@ f19 = Box("f19-driver-install", install=True, files={"poetry.lock": "v1\n"})
 heal.install(f19.ctx, [])
 f19_blocked = heal.Blocked("environment", "a tool is missing", evidence=None, tried=[])
 f19_blocked.needs = "environment"
-f19_healed = heal._install_for_blocked_fixer(f19.ctx, f19_blocked, [], False)
+f19_healed = heal._install_for_blocked_fixer(f19.ctx, f19_blocked, [], False, "fast", f19.ctx.cfg.check_fast,
+                                             heal.check_queue.PRIORITY_NORMAL)
 h.test_result("F19: a driver-committed lockfile does not stop the blocked fixer's install",
               f19.installs() == 2 and f19_healed is not None, "installs=%d" % f19.installs())
 

@@ -64,7 +64,7 @@ h.test_result("one whose reason names no ticket still waits, in plain words",
 h.test_result("waiting entries are not counted in rest or top",
               all(e["issue"] == 6 for e in out["top"]) and out["rest"] == {}, str(out["top"]))
 h.test_result("waiting_items and waiting_issues leave it out",
-              [i["issue"] for _k, i, _r in needs.waiting_items(s)] == [6] and needs.waiting_issues(s) == {6: "stop"})
+              [i["issue"] for _k, i, _r in needs.waiting_items(s)] == [6] and needs.waiting_issues(s) == {6: "problem"})
 h.test_result("a waiting dependency stop can be put away, with the put-away fields",
               waiting[5]["put_away"]["can"] is True
               and {"can", "why", "command", "drops", "merged_command"} <= set(waiting[5]["put_away"]),

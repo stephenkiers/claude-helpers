@@ -73,7 +73,7 @@ from scripts.flow3.state import FlowDir
 from scripts.flow3.tickets import occupies_slot
 from scripts.workflow import check_queue
 
-from . import commands, heals, precedents, reader, tickets, timeline, timings
+from . import addplan, commands, heals, precedents, reader, splitstart, tickets, timeline, timings
 from .paths import repo_dir
 from .store import LockBusy, atomic_write_json, locked, read_json
 from .util import exc_line, one_line, parse_iso
@@ -85,6 +85,8 @@ LAUNCH_GRACE_SECS = 300
 BACKFILL_EVERY_TICKS = 12
 GATEWAY_KINDS = ("resume", "release_resume", "commit_resume", "commit_release_resume", "reply", "answer_option", "merge",
                  "abandon", "signoff", "recheck", "resume_note", "raise_budget", "read_note", "say_note")
+# Refused for a split parent: each of these resumes the flow.
+RESUME_KINDS = ("resume", "release_resume", "commit_resume", "commit_release_resume", "resume_note")
 # Flow statuses that may wait on the human; their issues' states are looked up each tick (#1394).
 WAITING_STATUSES = ("stopped", "waiting_human", "merge_gate")
 log = logging.getLogger("tower")
@@ -685,6 +687,30 @@ class Orchestrator:
         self._receipt(cid, "make_rule", issue, out)
         return out
 
+    def _start_split(self, cid: str, issue: int) -> dict[str, Any]:
+        """Turn a finished split parent into an epic over its parts, queueing the open ones. Writes a receipt.
+
+        ``queued`` lists only the parts whose row is now a queued Tower row. A part already running, done or
+        failed to launch keeps its state and is not queued again, so it is left out of ``queued``. Closed parts
+        are not queued either; they are in ``skipped``.
+        """
+        try:
+            plan = splitstart.plan(self.repo, issue, addplan.provider_for(self.repo))
+            if plan["error"]:
+                out: dict[str, Any] = {"ok": False, "error": plan["error"]}
+            else:
+                tickets.convert_split(self.repo, plan["parent"], plan["title"], plan["parts"],
+                                      children=plan["children"])
+                now_rows = {r.get("issue"): r for r in tickets.load(self.repo)}
+                queued = [p["issue"] for p in plan["parts"]
+                          if (now_rows.get(p["issue"]) or {}).get("state") == "queued"
+                          and (now_rows.get(p["issue"]) or {}).get("source") == "tower"]
+                out = {"ok": True, "error": None, "queued": queued, "skipped": plan["skipped"]}
+        except Exception as exc:  # the receipt is still written, so the human sees what happened
+            out = {"ok": False, "error": _one_line(exc)}
+        self._receipt(cid, "start_split", issue, out)
+        return out
+
     def _hold_command(self, cid: str, kind: str, p: dict[str, Any]) -> dict[str, Any]:
         """Place or lift a hold through the gateway, with a receipt. A failure is recorded, never raised."""
         scope, target = p["scope"], p.get("target")
@@ -760,6 +786,8 @@ class Orchestrator:
             tickets.set_requires(repo, p["issue"], p["requires"])
         elif kind == "close_epic":
             return self._close_epic(p["issue"])
+        elif kind == "start_split":
+            return self._start_split(cid, p["issue"])
         elif kind == "requeue":
             tickets.requeue(repo, p["issue"])
         elif kind == "pause":
@@ -780,6 +808,10 @@ class Orchestrator:
             return self._step_command(cid, kind, p)
         elif kind in GATEWAY_KINDS:
             issue = p["issue"]
+            if kind in RESUME_KINDS and tickets.issue_flow_status(repo, issue) == "split":
+                out = {"ok": False, "error": "#%d was split; press Start on its card in Tower" % issue}
+                self._receipt(cid, str(kind), issue, out)
+                return out
             prio = tickets.priority_of(repo, issue)
             if kind == "reply":
                 return self._reply(cid, issue, p["text"], prio)
@@ -863,23 +895,49 @@ class Orchestrator:
     def _lookup_states(self, rows: list[dict[str, Any]], flows: list[dict[str, Any]],
                        now: datetime) -> dict[int, str]:
         """One batched issue-state lookup for the requirements of live tickets no done flow meets, the epics,
-        the issue each dependency stop waits on (heals.py resumes it once that is closed), and the issue of every flow that waits on the human (stopped, waiting or at the merge gate), so Needs
-        you can set finished work aside without a GitHub call of its own (#1394).
+        the issue each dependency stop waits on (heals.py resumes it once that is closed), the issue of every flow
+        that waits on the human (stopped, waiting or at the merge gate), and the issue of every ticket in
+        launch_failed, so Needs you can set finished work aside without a GitHub call of its own (#1394). A failed
+        launch whose issue is closed is finished work, not a launch to requeue.
 
-        No call when there are none. A raised lookup is logged and returns cached result briefly (back off,
+        Also asks for each unfinished split parent (a flow with a non-empty ``split_into``, whose registry
+        row is not done): its own issue and its parts. A parent whose saved state is ``closed`` is asked
+        about alone, its parts left out; it stays asked about, so a reopened parent is seen, and its parts are
+        asked about again on the next tick. Parts wanted for another reason (a live row's requires) are asked
+        about as before. A missing or unreadable saved file counts as nothing known. Merged numbers are left
+        out. No call when there are none. A raised lookup is logged and returns cached result briefly (back off,
         do not demote). The result, or the error, is saved for the server when it differs from what is saved.
         """
         merged = {f.get("issue") for f in flows if f.get("status") == "done"}
+        try:
+            saved_doc = read_json(_issue_states_path(self.repo), {})
+            saved = saved_doc.get("states") if isinstance(saved_doc, dict) else None
+            saved = saved if isinstance(saved, dict) else {}
+        except (OSError, ValueError):
+            saved = {}
+        closed_saved = {int(k) for k, v in saved.items() if str(k).isdigit() and v == "closed"}
         wanted: set[int] = set()
         for tk in rows:
             if tk.get("state") in ("done", "removed"):
                 continue
             wanted.update(n for n in tk.get("requires") or []
                           if isinstance(n, int) and not isinstance(n, bool) and n not in merged)
-            if tk.get("kind") == "epic":
-                wanted.add(tk["issue"])  # an epic closed elsewhere is done
+            if tk.get("kind") == "epic" or tk.get("state") == "launch_failed":
+                wanted.add(tk["issue"])  # an epic closed elsewhere is done; a failed launch closed elsewhere is too
+        done_rows = {tk.get("issue") for tk in rows if tk.get("state") == "done"}
+        for f in flows:
+            kids = f.get("split_into")
+            parent = f.get("issue")
+            if not isinstance(kids, list) or not kids or not isinstance(parent, int) or parent in done_rows:
+                continue
+            targets = [parent] if parent in closed_saved else [parent, *kids]
+            for n in targets:
+                if isinstance(n, int) and not isinstance(n, bool) and n not in merged:
+                    wanted.add(n)
+        # A split parent's flow stays stopped for good, so once its row is done it is not asked about again.
         wanted.update(f["issue"] for f in flows if f.get("status") in WAITING_STATUSES
-                      and isinstance(f.get("issue"), int) and not isinstance(f.get("issue"), bool))
+                      and isinstance(f.get("issue"), int) and not isinstance(f.get("issue"), bool)
+                      and not (f.get("split_into") and f["issue"] in done_rows))
         wanted.update(f["waiting_on"] for f in flows if f.get("status") == "stopped"
                       and isinstance(f.get("waiting_on"), int))
         states: dict[int, str] = {}

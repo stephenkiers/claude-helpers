@@ -9,13 +9,13 @@ import type {
   CommandRecord,
   Decision,
   DiskRow,
+  FeedbackKind,
   FlowDetail,
   HoldPreview,
   HoldScope,
   LineupTicket,
   MergeRecap,
   NeedsEntry,
-  NeedsKind,
   Priority,
   Receipt,
   Snapshot,
@@ -141,7 +141,7 @@ export function postCommand<K extends CommandKind>(
 export function postCardFeedback(
   repo: string,
   issue: number,
-  kind: NeedsKind,
+  kind: FeedbackKind,
   text: string,
   entry: NeedsEntry,
 ): Promise<{ ok: boolean }> {

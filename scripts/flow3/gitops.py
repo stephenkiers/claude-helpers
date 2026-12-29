@@ -288,8 +288,10 @@ def diff(cwd: Path, base_ref: str, head: str = "HEAD", context: Optional[int] = 
     return proc.stdout.decode("utf-8", "replace")
 
 
-def diff_names(cwd: Path, base_ref: str, head: str = "HEAD") -> List[str]:
-    out = git(["diff", "--name-only", "%s...%s" % (base_ref, head)], cwd)
+def diff_names(cwd: Path, base_ref: str, head: str = "HEAD", renames: bool = True) -> List[str]:
+    """The paths changed between base_ref and head. With renames False a rename lists both its old and new path."""
+    args = ["diff", "--name-only"] + ([] if renames else ["--no-renames"])
+    out = git(args + ["%s...%s" % (base_ref, head)], cwd)
     return [line for line in out.splitlines() if line]
 
 

@@ -303,7 +303,7 @@ def statement_15_needs():
     h.test_result("15 a hidden repo's card at 99 is not shown", 2 not in shown, repr(sorted(shown)))
     h.test_result("15 a hidden repo's stop at 99 is not shown", 3 not in shown, repr(sorted(shown)))
     h.test_result("15 a hidden repo's 99 card is not counted in rest either",
-                  res3["rest"].get("hid", {}).get("question", 0) == 0, repr(res3["rest"]))
+                  res3["rest"].get("hid", {}).get("decision", 0) == 0, repr(res3["rest"]))
 
 
 # ---- 19. end to end: flow3 priority -> Tower snapshot -> driver env -> runner band ------------------

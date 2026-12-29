@@ -8,7 +8,8 @@ import { TicketRow } from "./TicketRow";
 const entry: NeedsEntry = {
   repo: "alpha",
   issue: 12,
-  kind: "merge_gate",
+  kind: "merge",
+  status: "merge_gate",
   priority: 30,
   cards: [],
   waiting_secs: 60,

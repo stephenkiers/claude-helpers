@@ -97,8 +97,14 @@ def is_broken_merge(kind: str, stage: object, cls: object) -> bool:
         return False
     if cls == "not_fit":
         return False
+    if cls == "base-red":
+        # A merge held because main is red is main's problem, not this ticket's broken merge.
+        return False
     if cls == "driver-died":
         return stage == "merge"
+    if stage == "merge_repair":
+        # A repair that ends with the full check still red is a broken merge; a base-red pause is main's, not the ticket's.
+        return cls == "check"
     if stage not in BROKEN_MERGE_STAGES:
         return False
     return cls in STOP_CLASSES and cls not in ("human", "limit")

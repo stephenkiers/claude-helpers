@@ -47,7 +47,9 @@ export function TicketHeader(props: {
   if ((ref?.priority_reason?.effective ?? entry.priority) >= PRIORITY_URGENT) {
     tagText.push("Urgent");
   }
-  tagText.push(entry.stage);
+  if (entry.stage !== null) {
+    tagText.push(entry.stage);
+  }
   if (props.setAside) {
     tagText.push("set aside");
   }
@@ -63,21 +65,27 @@ export function TicketHeader(props: {
     ? "no longer waiting"
     : `waiting ${formatWaited(entry.waiting_secs)}`;
   let summary = "";
-  if (entry.kind === "question") {
+  if (entry.status === "waiting_human") {
     const n = entry.cards.length;
     summary = `${n} question${n === 1 ? "" : "s"} · ${waiting}`;
-  } else if (entry.kind === "merge_gate") {
+  } else if (entry.status === "merge_gate") {
     summary = `merge gate · ${waiting}`;
-  } else if (entry.kind === "human_steps") {
+  } else if (entry.kind === "your_steps") {
     // The steps' own wording: "your turn", not the question wording.
     const s = entry.steps;
     const left = s ? stepsSummary(s) : "";
     summary = `your turn${left ? ` · ${left}` : ""} · ${waiting}`;
-  } else if (entry.kind === "stop") {
+  } else if (entry.status === "stopped") {
     summary = `stopped · ${waiting}`;
+  } else if (entry.status === "launch_failed") {
+    summary = `launch failed · ${waiting}`;
+  } else if (entry.status === "ready_to_close") {
+    summary = readOnly
+      ? "ready to close · no longer waiting"
+      : "ready to close";
   }
 
-  const summaryLine = `${tagText.join(" · ")} · ${summary}${unsent ? ` · ${unsent} picked, not sent` : ""}`;
+  const summaryLine = `${[...tagText, summary].filter(Boolean).join(" · ")}${unsent ? ` · ${unsent} picked, not sent` : ""}`;
 
   return (
     <div

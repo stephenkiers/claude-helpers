@@ -52,12 +52,16 @@ function ticket(issue: number, over: Partial<TicketRow> = {}): TicketRow {
   };
 }
 
-async function show(flows: ReadableFlowRow[], tickets: TicketRow[]) {
+async function show(
+  flows: ReadableFlowRow[],
+  tickets: TicketRow[],
+  entries: unknown[] = [],
+) {
   const snapshot = {
     repos: ["alpha"],
     view: { repos: {} },
     flows: { alpha: flows },
-    needs: { top: [], rest: {} },
+    needs: { top: [], rest: {}, entries },
     counts: {},
     tickets: { alpha: tickets },
   } as unknown as Snapshot;
@@ -110,6 +114,17 @@ test("a shutdown-held card reads Shutdown · waiting and offers no release", asy
   }
 });
 
+test("a card whose only hold is a shutdown hold shows Hold and offers no release", async () => {
+  await show([], [ticket(13, { held_by: [shutdownHold(13)] })]);
+  const card = screen.getByTestId("card-alpha-13");
+  expect(
+    within(card).getByRole("button", { name: /^hold$/i }),
+  ).toBeInTheDocument();
+  expect(
+    within(card).queryByRole("button", { name: /release/i }),
+  ).not.toBeInTheDocument();
+});
+
 test("a running card under a draining shutdown will park", async () => {
   await show([flow({ issue: 12, held_by: [shutdownHold(12)] })], []);
   expect(screen.getByTestId("card-alpha-12")).toHaveTextContent(
@@ -130,6 +145,13 @@ test("a draining shutdown keeps the markers of cards that wait on the human", as
       } as Partial<ReadableFlowRow>),
     ],
     [],
+    [12, 13, 14].map((issue) => ({
+      repo: "alpha",
+      issue,
+      flow: `${issue}-thing-aaaa`,
+      kind: "problem",
+      status: "stopped",
+    })),
   );
   const column = screen.getByTestId("column-implement");
   for (const issue of [12, 13, 14]) {

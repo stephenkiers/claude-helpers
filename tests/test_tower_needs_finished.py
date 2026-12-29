@@ -80,7 +80,7 @@ h.test_result("they land in the finished group", sorted(finished) == [1, 3, 5, 6
 h.test_result("finished entries are not counted in top or rest",
               len(res["top"]) == 2 and res["rest"] == {}, str(res["top"]) + str(res["rest"]))
 h.test_result("waiting_issues (the ticket read model's rule) leaves finished work out",
-              needs.waiting_issues(s) == {2: "stop", 4: "stop"}, str(needs.waiting_issues(s)))
+              needs.waiting_issues(s) == {2: "problem", 4: "problem"}, str(needs.waiting_issues(s)))
 h.test_result("a closed issue says why",
               finished[1]["group"] == "finished" and finished[1]["group_why"] == "Its issue is closed.",
               str(finished[1]))
@@ -138,6 +138,10 @@ h.test_result("the states are saved for the server",
 asked.clear()
 o._lookup_states([], [{"issue": 13, "status": "running"}], NOW)
 h.test_result("no waiting flow and no ticket: no lookup", asked == [], str(asked))
+asked.clear()
+o._lookup_states([{"issue": 30, "state": "launch_failed", "kind": None, "requires": []}], [], NOW)
+h.test_result("the lookup asks for a failed launch's own issue, so a closed one can be set aside",
+              asked == [[30]], str(asked))
 
 # ---- Put away: the abandon command -------------------------------------------------------------------------
 commands.validate("abandon", {"issue": 10})
@@ -154,5 +158,20 @@ h.test_result("abandon writes a receipt", (o.dir / "receipts" / "ab01.json").is_
 dry = Gateway(dry_run=True).abandon("alpha", 10)
 h.test_result("Gateway.abandon builds flow3 abandon ISSUE --repo REPO and runs nothing in dry-run",
               dry["argv"][-4:] == ["abandon", "10", "--repo", "alpha"] and dry["dry_run"] is True, str(dry))
+
+# --- a failed launch whose issue is closed is finished work, not a launch to requeue --------------------
+failed_row = {"issue": 30, "title": "T30", "state": "launch_failed", "kind": None, "priority": 50,
+              "requires": [], "held_by": [], "last_error": "boom", "next_attempt_at": "2026-12-01T11:00:00+00:00"}
+open_failed = needs.waiting_items(snap(), [failed_row])
+h.test_result("an open failed launch is a waiting item with a launch_failed entry",
+              [s for s, _i, _r in open_failed] == ["launch_failed"])
+closed_failed = needs.waiting_items(snap(states={30: "closed"}), [failed_row])
+closed_entries = needs.queue({"alpha": snap(states={30: "closed"})}, {"alpha": [failed_row]}, {}, NOW,
+                                        top=3, with_entries=True)
+h.test_result("a closed failed launch gives no waiting item", closed_failed == [])
+h.test_result("a closed failed launch gives no needs entry, count or top row",
+              closed_entries["entries"] == [] and closed_entries["top"] == [] and closed_entries["rest"] == {})
+h.test_result("a closed failed launch is not a needs_you ticket row",
+              needs.waiting_issues(snap(states={30: "closed"}), [failed_row]) == {})
 
 h.summarize_and_exit()

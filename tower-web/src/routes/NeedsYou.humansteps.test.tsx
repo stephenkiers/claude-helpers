@@ -28,7 +28,8 @@ function entry(over: Partial<NeedsEntry>): NeedsEntry {
   return {
     repo: "alpha",
     issue: 12,
-    kind: "question",
+    kind: "decision",
+    status: "waiting_human",
     priority: 30,
     cards: [],
     waiting_secs: 60,
@@ -60,7 +61,8 @@ test("a ticket with three steps and one done is one collapsed 'your turn' row", 
   const top = [
     entry({ issue: 5, title: "Ticket five", flow: "5-ticket-bbbb" }),
     entry({
-      kind: "human_steps",
+      kind: "your_steps",
+      status: "human_steps",
       steps: {
         gate: "before_build",
         total: 3,

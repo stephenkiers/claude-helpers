@@ -76,6 +76,7 @@ KINDS: dict[str, tuple[str, ...]] = {
     "retire_precedent": ("decision_key", "retired"),
     "requeue": ("issue",),
     "close_epic": ("issue",),
+    "start_split": ("issue",),
     "check_move": ("key", "ticket", "enqueued", "to"),
     "check_limit": ("value",),
     "make_rule": ("issue", "epic", "text"),

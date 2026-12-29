@@ -13,7 +13,9 @@ import { sanitizeId, ticketDomId, useJump } from "../focus";
 import { flowUrl } from "../links";
 import { useInvalidateSnapshot, useReceipt } from "../queries";
 import {
+  type FlowNeedsEntry,
   type Hold,
+  hasFlow,
   isNotFit,
   isPlacedHold,
   type NeedsEntry,
@@ -27,6 +29,7 @@ import { AppLink } from "./AppLink";
 import { Card } from "./Card";
 import { CardFeedback, StaleNote } from "./CardFeedback";
 import { CardNote } from "./CardNote";
+import { CloseEpic } from "./CloseEpic";
 import { CommandState } from "./CommandState";
 import { CopyFlowCommand } from "./CopyFlowCommand";
 import { HoldControl } from "./HoldControl";
@@ -165,7 +168,7 @@ function ReplyBox(props: {
 }
 
 function StopBox(props: {
-  entry: NeedsEntry;
+  entry: FlowNeedsEntry;
   disabled?: boolean;
   /** The page around the row already links to the flow. */
   hideFlowLink?: boolean;
@@ -495,7 +498,10 @@ export function TicketRow(props: {
       {embedded ? null : (
         <HoldControl
           repo={entry.repo}
-          scope={covering?.scope ?? "ticket"}
+          scope={
+            covering?.scope ??
+            (entry.status === "ready_to_close" ? "epic" : "ticket")
+          }
           target={covering ? covering.target : entry.issue}
           held={covering}
         />
@@ -523,7 +529,21 @@ export function TicketRow(props: {
             No longer waiting here. Re-sort to remove.
           </p>
         )}
-        {entry.kind === "question" && (
+        {entry.status === "launch_failed" && (
+          <>
+            <p className="text-sm">{entry.reason}</p>
+            <p className="text-sm text-slate-600">
+              Tower will not launch it again until it is requeued.
+            </p>
+          </>
+        )}
+        {entry.status === "ready_to_close" && (
+          <>
+            <p className="text-sm">{entry.reason}</p>
+            {!readOnly && <CloseEpic repo={entry.repo} issue={entry.issue} />}
+          </>
+        )}
+        {entry.kind === "decision" && (
           <RefRepo.Provider value={entry.repo}>
             {cards.map((c) => {
               // The retained list stands in only while the entry is unenriched.
@@ -603,7 +623,7 @@ export function TicketRow(props: {
             />
           </RefRepo.Provider>
         )}
-        {entry.kind === "human_steps" &&
+        {entry.kind === "your_steps" &&
           expanded &&
           !readOnly &&
           entry.steps && (
@@ -613,7 +633,7 @@ export function TicketRow(props: {
               view={entry.steps}
             />
           )}
-        {entry.kind === "human_steps" && (
+        {entry.kind === "your_steps" && (
           <PutAway
             repo={entry.repo}
             issue={entry.issue}
@@ -624,7 +644,7 @@ export function TicketRow(props: {
             disabled={readOnly}
           />
         )}
-        {entry.kind === "merge_gate" && (
+        {entry.kind === "merge" && hasFlow(entry) && (
           <>
             {expanded && <MergeRecapPanel entry={entry} />}
             <MergeGate entry={entry} expanded={expanded} disabled={readOnly} />
@@ -640,7 +660,7 @@ export function TicketRow(props: {
             />
           </>
         )}
-        {entry.kind === "stop" &&
+        {entry.status === "stopped" &&
           expanded &&
           !readOnly &&
           !isNotFit(entry) &&
@@ -651,7 +671,8 @@ export function TicketRow(props: {
               view={entry.steps}
             />
           )}
-        {entry.kind === "stop" &&
+        {entry.status === "stopped" &&
+          hasFlow(entry) &&
           (isNotFit(entry) ? (
             <NotFitBlock
               repo={entry.repo}

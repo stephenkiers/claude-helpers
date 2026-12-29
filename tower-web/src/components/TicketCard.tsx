@@ -15,6 +15,7 @@ import {
   type Priority,
   type PriorityReason,
   type RequirementLink,
+  type SplitCard,
   type Suitability,
 } from "../types";
 import { AppLink } from "./AppLink";
@@ -22,6 +23,7 @@ import { CloseEpic } from "./CloseEpic";
 import { HoldControl } from "./HoldControl";
 import { yourTurnLabel } from "./HumanSteps";
 import { PriorityBadge } from "./PriorityBadge";
+import { SplitParts } from "./SplitParts";
 import { StatusChip } from "./StatusChip";
 import { TicketTitle } from "./TicketTitle";
 
@@ -60,6 +62,8 @@ export interface BoardItem {
   held: Hold[];
   /** Why this card's flow was not restarted after a shutdown. */
   shutdownSkip?: string;
+  /** A split parent's card: its parts and whether Start is offered. */
+  split?: SplitCard | null;
   /** Set on a ticket flow3 should not run; shown neutrally, not as stopped. */
   suitability: Suitability | null;
   /** The human steps to show, when it has any. Done and dropped count as finished. */
@@ -77,6 +81,7 @@ export interface BoardItem {
   blocks: number[];
   setAside?: SetAside;
 }
+
 
 const BAR_KIND: Record<NeedsYouKind, string> = {
   problem: "problem",
@@ -106,6 +111,11 @@ function markerDetail(item: BoardItem): string | null {
   return item.steps ? yourTurnLabel(item.steps) : null;
 }
 
+/** Whether a hold covers this card's ticket (any scope). */
+export function isHeld(item: BoardItem): boolean {
+  return (item.held?.length ?? 0) > 0;
+}
+
 export function TicketCard({
   item,
   liveSecs,
@@ -122,9 +132,14 @@ export function TicketCard({
   const { marker } = item;
   // An epic is held through its members, so its card's control is the epic hold.
   const holdScope = item.isEpic ? "epic" : "ticket";
-  const holdOnCard = item.held.find(
-    (h) => h.scope === holdScope && h.target === item.issue,
-  );
+  // A split parent's card can carry a hold placed before Start (ticket scope) or after (epic scope), so the
+  // hold is found by this card's scope first, then by the other scope on the same issue.
+  // Only placed holds are candidates: a shutdown hold cannot be released, so it is never passed on.
+  const placedHere = item.held
+    .filter(isPlacedHold)
+    .filter((h) => h.target === item.issue);
+  const holdOnCard =
+    placedHere.find((h) => h.scope === holdScope) ?? placedHere[0];
   const readyEpic = item.isEpic && item.status === "ready_to_close";
   const detail = markerDetail(item);
   const dim = marker.tag === "blocked" ? "opacity-60" : undefined;
@@ -199,11 +214,12 @@ export function TicketCard({
           />
         </div>
       </div>
+      {item.split ? <SplitParts repo={item.repo} card={item.split} /> : null}
       {readyEpic ? <CloseEpic repo={item.repo} issue={item.issue} /> : null}
       {item.column === "done" ? null : (
         <HoldControl
           repo={item.repo}
-          scope={holdScope}
+          scope={holdOnCard?.scope ?? holdScope}
           target={item.issue}
           held={holdOnCard}
         />

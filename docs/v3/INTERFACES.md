@@ -499,7 +499,7 @@ def remove_worktree(repo_root: Path, path: Path) -> None
 def changed_files(cwd: Path) -> List[str]          # uncommitted, including untracked
 def commit_all(cwd: Path, message: str, paths: Optional[List[str]] = None) -> Optional[str]
 def diff(cwd: Path, base_ref: str, head: str = "HEAD") -> str
-def diff_names(cwd: Path, base_ref: str, head: str = "HEAD") -> List[str]
+def diff_names(cwd: Path, base_ref: str, head: str = "HEAD", renames: bool = True) -> List[str]   # renames=False (--no-renames): a rename lists both old and new path
 def fetch(cwd: Path) -> None
 def is_behind(cwd: Path, base_ref: str) -> bool
 def merge_in(cwd: Path, base_ref: str) -> Tuple[bool, List[str]]   # (clean, conflicted files); leaves the merge open on conflict
@@ -836,7 +836,7 @@ flow waiting on steps or at `merge_gate`, with or without steps, at most once pe
 Server (`scripts/tower/server.py`): `GET /api/step-prompt?repo=<repo>&issue=<n>&step=<id>` returns `{"prompt": string}`,
 with the same token check as the other `/api` reads.
 
-Web (`tower-web/src/types.ts`, `tower-web/src/components/HumanSteps.tsx`): `NeedsEntry.kind` accepts `human_steps`;
+Web (`tower-web/src/types.ts`, `tower-web/src/components/HumanSteps.tsx`): a human-steps entry has `kind: your_steps` and `status: human_steps`;
 `NeedsEntry.steps?: HumanStepsView | null`; `HumanSteps(props: {repo, issue, view})`.
 
 ## Stages

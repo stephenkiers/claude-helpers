@@ -203,7 +203,7 @@ _ALERT_SUSTAINED_FAILURES = 3
 
 
 def _alert_loop(app: Any, poll_secs: float) -> None:
-    """Announce each new stop through a macOS notification; never raises.
+    """Announce each new needs-you item through a macOS notification; never raises.
 
     A failing pass is logged once per distinct message (so a repeating failure does not spam the log),
     and once more when it has failed several passes in a row, so a dead alerter is visible.

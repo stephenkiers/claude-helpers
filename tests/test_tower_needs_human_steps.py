@@ -47,13 +47,13 @@ def test_parked_on_three_steps() -> None:
 
     engine.run_flow(flow, Event("start"), {"worktree": worktree}, lambda f: f)
     before = entries("parked")
-    ok = (len(before) == 1 and before[0]["kind"] == "human_steps" and before[0]["issue"] == 1
+    ok = (len(before) == 1 and before[0]["kind"] == "your_steps" and before[0]["issue"] == 1
           and len((before[0].get("steps") or {}).get("steps") or []) == 3 and bool(before[0].get("since")))
     h.test_result("T28 a flow parked on three steps is one human_steps entry with three steps", ok, str(before))
 
     hs.complete(flow, hs.load(flow).steps[0].id, None, now=datetime.now(timezone.utc).isoformat())
     after = entries("parked")
-    ok = (len(after) == 1 and after[0]["kind"] == "human_steps"
+    ok = (len(after) == 1 and after[0]["kind"] == "your_steps"
           and (after[0]["steps"]["total"], after[0]["steps"]["done"]) == (3, 1)
           and after[0]["since"] == before[0]["since"])
     h.test_result("T28 finishing one step keeps the entry and its since time", ok, str((before, after)))
@@ -66,7 +66,7 @@ def test_merge_gate_with_open_step() -> None:
     flow.event("merge_gate")
     got = entries("gated")
     steps = ((got[0].get("steps") if got else None) or {}).get("steps") or []
-    ok = (len(got) == 1 and got[0]["kind"] == "merge_gate"
+    ok = (len(got) == 1 and got[0]["kind"] == "merge"
           and [(s["text"], s["status"]) for s in steps] == [("Turn on billing", "open")])
     h.test_result("T28 a merge gate with an open step is one merge_gate entry carrying the steps", ok, str(got))
 
@@ -78,13 +78,13 @@ def test_stopped_card_carries_steps() -> None:
 
     with_steps = new_flow("stopsteps", 3, "Create the cloud project", "Register the domain")
     engine.run_flow(with_steps, Event("start"), {"worktree": failing}, lambda f: f)
-    got = [e for e in entries("stopsteps") if e["kind"] == "stop"]
+    got = [e for e in entries("stopsteps") if e["kind"] == "problem"]
     steps = (got[0].get("steps") or {}).get("steps") or [] if got else []
     h.test_result("a stopped flow with steps carries them on its entry", len(steps) == 2, str(got))
 
     plain = FlowDir.create("stopplain", 4, "Plain ticket", _TMP / "stopplain")
     engine.run_flow(plain, Event("start"), {"worktree": failing}, lambda f: f)
-    got = [e for e in entries("stopplain") if e["kind"] == "stop"]
+    got = [e for e in entries("stopplain") if e["kind"] == "problem"]
     h.test_result("a stopped flow without steps gets steps None", len(got) == 1 and got[0].get("steps") is None, str(got))
 
 

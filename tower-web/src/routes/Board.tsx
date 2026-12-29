@@ -6,7 +6,11 @@ import { keyOf } from "../focus";
 import { usePendingPriorities } from "../mutations";
 import { boardNeedsYou } from "../needsYouView";
 import { useLiveSnapshot } from "../queries";
+import { effectivePriority, toPriority } from "../priority";
 import { matchesQuery } from "../search";
+import { ticketIndex, ticketKey } from "../ticketRef";
+import type { Marker } from "../ticketStatus";
+import { isNotFit, isPlacedHold, isReadable, type Snapshot } from "../types";
 import { useAgeSecs } from "../useNow";
 import { BoardColumn } from "./board/BoardColumn";
 import { BoardFilters } from "./board/BoardFilters";
@@ -28,6 +32,126 @@ import { useBoardSearch } from "./board/useBoardSearch";
 
 const DAY = 86400;
 
+/**
+ * With the server's needs entries, a card whose ticket row says nothing about needs_you takes its marker from
+ * the entry for the flow it shows. The flow status alone decides nothing.
+ */
+function withEntryMarkers(cards: BoardItem[], snap: Snapshot): BoardItem[] {
+  const { entries } = snap.needs;
+  if (entries === undefined) return cards;
+  const index = ticketIndex(snap);
+  return cards.map((card): BoardItem => {
+    const row = index.get(ticketKey(card.repo, card.issue));
+    if (typeof row?.needs_you === "boolean") return card;
+    const { marker } = card;
+    // Blocked, Close epic and "not for flow3" are not read from the flow status.
+    if (marker.tag === "blocked" || isNotFit(card)) return card;
+    if (marker.tag === "needs" && marker.closeEpic) return card;
+    const entry = entries.find(
+      (e) =>
+        e.repo === card.repo && e.issue === card.issue && e.flow === card.flow,
+    );
+    if (entry) return { ...card, marker: { tag: "needs", kind: entry.kind } };
+    return card.flow === null ? card : { ...card, marker: { tag: "none" } };
+  });
+}
+
+/**
+ * The split parents' cards, by ticket key: a finished split parent shows its parts in place of its usual
+ * card. A closed parent maps to null, so it has no card at all. A split flow with no split card changes
+ * nothing.
+ */
+function splitCards(snap: Snapshot): Map<string, BoardItem | null> {
+  const index = ticketIndex(snap);
+  const out = new Map<string, BoardItem | null>();
+  for (const [repo, rows] of Object.entries(snap.flows)) {
+    for (const r of rows) {
+      if (!isReadable(r) || !r.split_into?.length || !r.split) continue;
+      const rrepo = r.repo || repo;
+      if (snap.view?.repos?.[rrepo]?.shown === false) continue;
+      const key = ticketKey(rrepo, r.issue);
+      const split = r.split;
+      if (split.closed) {
+        out.set(key, null);
+        continue;
+      }
+      const row = index.get(key);
+      const ready = row?.kind === "epic" && row.state === "ready_to_close";
+      // A hold on the parent is either scope: the flow row carries an epic hold only once the parent is an
+      // epic, and the parent's ticket row carries a ticket hold placed before Start. Merged, without duplicates.
+      const flowHeld = r.held_by ?? [];
+      const held = [
+        ...flowHeld,
+        ...(row?.held_by ?? []).filter(
+          (h) =>
+            !flowHeld.some((x) => x.scope === h.scope && x.target === h.target),
+        ),
+      ];
+      // Start and Close are the human's move, unless a placed hold covers the parent.
+      const yourMove =
+        (split.can_start || ready) && !held.some(isPlacedHold);
+      let marker: Marker = { tag: "none" };
+      if (row?.blocked === true) {
+        marker = {
+          tag: "blocked",
+          blockers: row.requires.filter((q) => !q.met),
+        };
+      } else if (yourMove) {
+        marker = ready
+          ? { tag: "needs", kind: "merge", closeEpic: true }
+          : { tag: "needs", kind: "information" };
+      }
+      const own = toPriority(r.priority ?? row?.priority);
+      out.set(key, {
+        key,
+        repo: rrepo,
+        issue: r.issue,
+        title: r.title,
+        epic: r.epic ?? row?.epic ?? null,
+        ownPriority: own,
+        priority: effectivePriority(row, own),
+        priorityReason: row?.priority_reason,
+        created:
+          (typeof r.created === "string" ? r.created : "") || row?.added || "",
+        column: ready ? "merge_gate" : "not_started",
+        // Close wins over Start: a ready parent shows Close even when a part is still missing from its requires.
+        status: ready ? "ready_to_close" : split.can_start ? "split" : null,
+        flow: r.name,
+        stale: false,
+        baseSecs: null,
+        isEpic: split.started || ready,
+        requires: row?.requires ?? [],
+        requiredBy: row?.required_by ?? [],
+        held,
+        suitability: null,
+        steps: null,
+        marker,
+        launchFailed: false,
+        needsYou: yourMove,
+        blocked: row?.blocked === true,
+        blocking: row?.blocking === true,
+        blocks: row?.blocks ?? [],
+        split,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * The Board's cards, with each split parent's card standing for its ticket's usual one. A split card keeps
+ * its own marker: the needs entries do not yet know a split parent waiting for Start.
+ */
+function allCards(snap: Snapshot): BoardItem[] {
+  const splits = splitCards(snap);
+  return [
+    ...withEntryMarkers(boardCards(snap), snap).filter(
+      (i) => !splits.has(i.key),
+    ),
+    ...[...splits.values()].filter((i): i is BoardItem => i !== null),
+  ];
+}
+
 export function Board(props: {
   /** The filters from the URL. Without it the Board holds them itself. */
   search?: BoardSearch;
@@ -43,7 +167,7 @@ export function Board(props: {
   const pending = usePendingPriorities();
 
   const snap = snapQ.data;
-  const all = useMemo(() => (snap ? boardCards(snap) : []), [snap]);
+  const all = useMemo(() => (snap ? allCards(snap) : []), [snap]);
 
   if (!snap) return <p className="text-slate-500">Loading board...</p>;
 

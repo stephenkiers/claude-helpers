@@ -15,31 +15,40 @@ import {
   useJumpOnActiveChange,
   useSetAside,
 } from "../focus";
-import { needKey } from "../needsRule";
 import { otherTickets, visible, worktreeOf } from "../needsYouView";
 import { PRIORITY_URGENT } from "../priority";
 import { matchesQuery, type SearchFields } from "../search";
 import { ticketIndex, ticketKey } from "../ticketRef";
-import { ENTRY_STATUS, needsYouKind } from "../ticketStatus";
-import type {
-  NeedsEntry,
-  Snapshot,
-  TicketRow as TicketRowData,
+import { needsYouKind, searchKind } from "../ticketStatus";
+import {
+  type NeedsEntry,
+  type NeedsYouKind,
+  needsEntries,
+  type Snapshot,
+  type TicketRow as TicketRowData,
 } from "../types";
 import { useEntryMemory } from "../useEntryMemory";
 
+/** The `status:` word a ticket row with no entry gets from its kind. */
+const ROW_STATUS: Record<NeedsYouKind, string | null> = {
+  decision: "waiting_human",
+  merge: "merge_gate",
+  problem: "stopped",
+  your_steps: "waiting_human",
+  information: null,
+};
+
 function otherFields(repo: string, row: TicketRowData): SearchFields {
-  // The same words the entry rows use (kind:question, status:stopped ...), so the search means one thing.
-  const needs = needsYouKind(row);
-  const kind = needs ? needKey(needs) : null;
+  // The same words the entry rows use (kind:decision, status:stopped ...), so the search means one thing.
+  const kind = needsYouKind(row);
   return {
     issue: row.issue,
     title: row.title,
     stage: row.stage ?? "",
     repo,
     epic: row.epic ?? null,
-    kind,
-    status: kind && kind !== "information" ? entryStatus(kind) : null,
+    kind: kind ? searchKind(kind) : null,
+    status: kind ? ROW_STATUS[kind] : null,
     reason: null,
   };
 }
@@ -57,20 +66,16 @@ const remembered = new WeakMap<
   { selected: Selected; entry: NeedsEntry }
 >();
 
-/** The `status:` word of an entry kind; a ticket on its human steps is a waiting_human flow. */
-function entryStatus(kind: NeedsEntry["kind"]): string {
-  return kind === "human_steps" ? "waiting_human" : ENTRY_STATUS[kind];
-}
-
 function needsFields(e: NeedsEntry): SearchFields {
   return {
     issue: e.issue,
     title: e.title,
-    stage: e.stage,
+    stage: e.stage ?? "",
     repo: e.repo,
     epic: e.epic ?? null,
-    kind: e.kind,
-    status: entryStatus(e.kind),
+    kind: searchKind(e.kind),
+    // A ticket on its human steps is a waiting_human flow.
+    status: e.status === "human_steps" ? "waiting_human" : e.status,
     reason: e.reason,
   };
 }
@@ -106,7 +111,7 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   // "Left the snapshot" (read-only) is judged against this unfiltered list; the repo filter
   // (visible) is applied only when building `listed`, so hiding a repo hides its rows instead of
   // turning them into false "No longer waiting here" rows.
-  const serverList = snapshot.needs.entries ?? snapshot.needs.top;
+  const serverList = needsEntries(snapshot);
   const serverKeys = serverList.map(keyOf);
   const serverSet = new Set(serverKeys);
   const serverShown = serverList.filter((e) => visible(snapshot, e));
@@ -128,6 +133,11 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   const [openByHand, setOpenByHand] = useState<ReadonlySet<string>>(new Set());
   const aside = useSetAside();
   const jump = useJump();
+  const { releaseGone } = aside;
+  // A ready-to-close epic that leaves the list drops its set-aside mark, so it comes back open (see focus.ts).
+  useEffect(() => {
+    releaseGone(needsEntries(snapshot));
+  }, [snapshot, releaseGone]);
 
   const selectedEntry = selected && lastSeen.get(selected.key);
   const held =

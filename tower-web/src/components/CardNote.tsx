@@ -251,7 +251,7 @@ export function CardNote(props: { entry: NeedsEntry; disabled?: boolean }) {
   const mode: Mode =
     entry.group === "finished"
       ? "finished"
-      : entry.kind === "merge_gate"
+      : entry.kind === "merge"
         ? "merge_gate"
         : "stop";
   const cmd = useCommand(entry.repo);

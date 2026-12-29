@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
 
-from scripts.flow3 import finding_summary, gate_checks, inbox, mergegate, mustdo, repoconfig, signoff
+from scripts.flow3 import finding_summary, gate_checks, inbox, mainsweep, mergegate, mustdo, repoconfig, repair_record, signoff
 from scripts.flow3.state import FlowDir
 
 _GIT_TIMEOUT = 20
@@ -100,6 +100,7 @@ def _record_sections(flow: FlowDir, repo: str) -> Tuple[List[Dict[str, Any]], Li
              ("Deferred, with reasons", lambda: mergegate._deferred(ctx)),
              ("Measurements not run", lambda: mergegate._measurements(ctx)),
              ("Existing tests edited without asking you", lambda: mergegate._test_edits(ctx)),
+             ("Files added to a worker's list without asking", lambda: mergegate._widened(ctx)),
              ("Decided by the panel", lambda: mergegate._panel_decided(ctx)[1]),
              ("Decisions made without you", lambda: mergegate._decisions(ctx)))
     sections: List[Dict[str, Any]] = []
@@ -136,7 +137,7 @@ def _unfixed(flow: FlowDir) -> Dict[str, Any]:
 
 
 def _verdict(facts: Dict[str, Any], base: str, issue: int, sections: List[Dict[str, Any]],
-             head: str, shipped: str, unsigned: int = 0) -> Tuple[str, List[str]]:
+             head: str, shipped: str, unsigned: int = 0, repaired: str = "") -> Tuple[str, List[str]]:
     """(level, warnings). `danger`: do not merge without looking. `warn`: read first. `ok`: nothing found."""
     danger: List[str] = []
     warn: List[str] = []
@@ -151,7 +152,7 @@ def _verdict(facts: Dict[str, Any], base: str, issue: int, sections: List[Dict[s
         warn.append("Could not test whether this branch merges cleanly with %s." % base)
     if facts["behind"] is None:
         warn.append("Could not compare the branch with origin/%s." % base)
-    if shipped and head and not head.startswith(shipped):
+    if shipped and head and head != repaired and not head.startswith(shipped):  # a shown repair is expected
         warn.append("The branch moved since it was shipped (%s, now %s). Resume it in flow3 to re-ship and "
                     "ask again." % (shipped[:7], head[:7]))
     for section in sections:
@@ -189,7 +190,11 @@ def build(flow: FlowDir, repo: str) -> Dict[str, Any]:
         followups = signoff.public_rows(flow)
     except Exception as exc:  # flow3 refuses the merge while any is open, so an unread list is said out loud
         errors.append("Could not read the issues waiting for your yes: %s" % type(exc).__name__)
-    level, warnings = _verdict(facts, base, issue, sections, head, shipped, len(followups))
+    try:
+        repaired = repair_record.repaired_head(flow)
+    except Exception:  # an unreadable record keeps the "branch moved" warning
+        repaired = ""
+    level, warnings = _verdict(facts, base, issue, sections, head, shipped, len(followups), repaired)
     unfixed: Dict[str, Any] = {"problems": [], "items": []}
     try:
         unfixed = _unfixed(flow)
@@ -200,11 +205,43 @@ def build(flow: FlowDir, repo: str) -> Dict[str, Any]:
     if errors:
         level = "warn" if level == "ok" else level
         warnings += errors
+    repair, main_frozen = _repair_and_freeze(flow, cwd)  # main_frozen has its own field, not also a warning
+    if repair or main_frozen:
+        level = "warn" if level == "ok" else level  # never lowers a level
     try:
         cost: Optional[float] = round(flow.total_cost(), 2)
     except Exception:
         cost = None
     url = str(ship.get("url") or "")
     return {"level": level, "warnings": warnings, "base": base, "head": head, "facts": facts,
-            "sections": sections, "unfixed": unfixed, "followups": followups,
+            "sections": sections, "unfixed": unfixed, "followups": followups, "repair": repair,
+            "main_frozen": main_frozen,
             "waited_on_by": inbox.waited_on_by({"repo": repo, "issue": issue}), "cost_usd": cost, "pr_url": url if url.startswith("https://") else None}
+
+
+def _repair_and_freeze(flow: FlowDir, cwd: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """The merge repair view (None unless a repair ran) and the frozen-main line (None unless main is red).
+    A state that cannot be read gives None and never breaks the card."""
+    repo_root = str(flow.get("repo_root") or "")
+    cfg: Any = None
+    try:
+        cfg = repoconfig.load(Path(repo_root))
+    except Exception:
+        cfg = None
+    repair: Optional[Dict[str, Any]] = None
+    try:
+        if cfg is not None and cwd:
+            repair = repair_record.view(flow, Path(cwd), cfg)
+    except Exception:
+        repair = None
+    main_frozen: Optional[str] = None
+    try:
+        every = int(getattr(cfg, "check_sweep_every", mainsweep.DEFAULT_EVERY)) if cfg is not None else mainsweep.DEFAULT_EVERY
+        red = mainsweep.current_red(Path(repo_root), every) if repo_root else None
+        if red is not None:
+            main_frozen = mainsweep.fix_line(red)
+            if str(red.get("fix_ticket") or "") == str(flow.get("issue") or ""):
+                main_frozen += " This ticket is marked as the fix, so it may merge."
+    except Exception:
+        main_frozen = None
+    return repair, main_frozen

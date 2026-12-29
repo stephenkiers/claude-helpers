@@ -24,6 +24,7 @@ export type CommandKind =
   | "make_rule"
   | "hold"
   | "release"
+  | "start_split"
   | "run_anyway"
   | "remove_not_fit"
   | "step_done"
@@ -86,7 +87,19 @@ export function isNotFit(
 
 /** A whole number 0-100 (scripts/flow3/tickets.py); higher runs first. */
 export type Priority = number;
+/** The kind words the reply API and `kind:` keys use (scripts/tower/server.py). */
 export type NeedsKind = "question" | "merge_gate" | "stop" | "human_steps";
+/**
+ * The kind a "This card isn't helping" note is filed under: the card's real type (scripts/tower/server.py
+ * `_card_feedback`). question, merge_gate and stop are the older names and stay accepted so saved notes read the same.
+ */
+export type FeedbackKind =
+  | "question"
+  | "merge_gate"
+  | "stop"
+  | "human_steps"
+  | "launch_failed"
+  | "ready_to_close";
 
 /** When a step has to be done: before the build starts, or before the merge. */
 export type StepWhen = "before_build" | "before_merge";
@@ -264,6 +277,15 @@ export interface StopBlocked {
   released?: boolean;
 }
 
+/** Where a needs entry stands: the status the server gives it (scripts/tower/needs.py). */
+export type NeedsStatus =
+  | "waiting_human"
+  | "merge_gate"
+  | "stopped"
+  | "launch_failed"
+  | "ready_to_close"
+  | "human_steps";
+
 export type FollowupChoice = "now" | "blocked" | "later" | "leave";
 
 /** An issue flow3 wants to file and has no yes for (scripts/flow3/signoff.py `public_rows`, #1290). */
@@ -293,17 +315,23 @@ export interface Followup {
   draft: string | null;
 }
 
+/**
+ * One thing waiting on the human (scripts/tower/needs.py `queue`). `kind` is the one definition of why
+ * (NeedsYouKind); `status` is the flow or ticket state it came from. Flow, stage and since are null for
+ * entries that have no flow (launch_failed, ready_to_close).
+ */
 export interface NeedsEntry {
   repo: string;
   issue: number;
-  kind: NeedsKind;
+  kind: NeedsYouKind;
+  status: NeedsStatus;
   priority: Priority;
   cards: QuestionCard[];
   waiting_secs: number;
   title: string;
-  flow: string;
-  stage: string;
-  since: string;
+  flow: string | null;
+  stage: string | null;
+  since: string | null;
   reason: string | null;
   /** Stop class (e.g. check, limit) and the stop record's evidence, for a stop entry. */
   cls?: string | null;
@@ -452,6 +480,25 @@ export interface UnfixedFindings {
   items: UnfixedItem[];
 }
 
+/** The merge repair view (scripts/flow3/repair_record.py `view`); absent unless a repair ran. */
+export interface MergeRepairView {
+  headline: string;
+  what_failed: string;
+  /** The Comparison flow3 made of main and the branch (verdict, reason, ...), or null. */
+  comparison: Record<string, unknown> | null;
+  rounds: { n: number; pre: string; post: string; judged: boolean; result: string }[];
+  /** The repair's diff as plain text; never render it as HTML. */
+  diff: string;
+  diff_truncated: boolean;
+  /** The command that shows the full diff. */
+  diff_command: string;
+  /** Existing test files the repair edited. */
+  test_edits: string[];
+  /** Files the repair touched that the ticket's own diff does not. */
+  outside_files: string[];
+  check_files?: { files: string[]; state: string; head: string } | null;
+}
+
 export interface MergeRecap {
   level: "ok" | "warn" | "danger";
   warnings: string[];
@@ -472,6 +519,10 @@ export interface MergeRecap {
   unfixed?: UnfixedFindings;
   followups?: Followup[] | null;
   waited_on_by?: number[] | null;
+  /** The merge repair, when one ran; absent for older data. */
+  repair?: MergeRepairView | null;
+  /** The frozen-main line while main is red; absent or null otherwise. */
+  main_frozen?: string | null;
   cost_usd: number | null;
   pr_url: string | null;
 }
@@ -506,8 +557,44 @@ export interface ReadableFlowRow {
   held_by?: Hold[];
   /** Why the flow was not restarted after a shutdown. */
   shutdown_skip?: string;
+  /** The stop class (e.g. check, limit) of a stopped flow; read by Board.tsx. */
+  stop_cls?: string;
+  /** The split card, present only when the flow row has a non-empty split_into; else absent. */
+  split?: SplitCard | null;
   /** Set on a not_fit stopped flow: why flow3 will not run it. */
   suitability?: Suitability | null;
+}
+
+/** The state of one part of a split, in words the card shows (scripts/tower/splitstart.py PART_STATES). */
+export type SplitPartState =
+  | "not_queued"
+  | "waiting"
+  | "queued"
+  | "running"
+  | "needs_you"
+  | "stopped"
+  | "split"
+  | "launch_failed"
+  | "done";
+
+export interface SplitPart {
+  issue: number;
+  title: string;
+  state: SplitPartState;
+  /** The parts this part waits for. */
+  blocked_by: number[];
+}
+
+/** A split parent's card (scripts/tower/splitstart.py `card`). */
+export interface SplitCard {
+  parent: number;
+  flow: string;
+  started: boolean;
+  can_start: boolean;
+  closed: boolean;
+  parts: SplitPart[];
+  /** True when a part's order is unknown (missing or damaged depends_on), read from GitHub at Start. */
+  depends_unknown: boolean;
 }
 
 /** A flow whose state could not be read (reader.py `_unreadable`): no issue, title or stage. */
@@ -630,6 +717,7 @@ export interface CommandPayloads {
     say?: string;
   };
   release: { scope: HoldScope; target?: number };
+  start_split: { issue: number };
   /** Run a not_fit ticket anyway; `text_sha` is the judged text it was checked on. */
   run_anyway: { issue: number; text_sha: string };
   remove_not_fit: { issue: number };
@@ -743,7 +831,7 @@ export interface TicketLink {
 /** One requirement of a ticket row. `why`: merged, closed, stopped, open or unknown. */
 export interface RequirementLink extends TicketLink {
   met: boolean;
-  why: "merged" | "closed" | "stopped" | "open" | "unknown";
+  why: "merged" | "closed" | "stopped" | "open" | "unknown" | "split";
   /** Whether Tower holds a ticket for it. */
   queued?: boolean;
   /** Where an imported link came from; null when it was typed. */
@@ -781,13 +869,28 @@ export interface AddPlan {
 /** The lifecycle Tower shows for a ticket (scripts/tower/readmodel.py `ticket_state`). */
 export type TicketState = "not_started" | "running" | "done" | "ready_to_close";
 
-/** Why a ticket needs a human (scripts/tower/readmodel.py `needs_you_kind`). */
+/**
+ * Why a human is needed: the one definition, shared by needs entries and ticket rows
+ * (scripts/tower/needs.py `waiting_issues`, read through scripts/tower/readmodel.py `needs_you_kind`).
+ */
 export type NeedsYouKind =
   | "decision"
   | "problem"
   | "merge"
   | "information"
   | "your_steps";
+
+/** A needs entry that belongs to a flow: flow and stage are set. */
+export type FlowNeedsEntry = NeedsEntry & { flow: string; stage: string };
+
+export function hasFlow(e: NeedsEntry): e is FlowNeedsEntry {
+  return e.flow !== null && e.stage !== null;
+}
+
+/** The needs entries of a snapshot: the full list when the server sends it, else the top ones. */
+export function needsEntries(snapshot: Snapshot): NeedsEntry[] {
+  return snapshot.needs.entries ?? snapshot.needs.top;
+}
 
 /**
  * A ticket's priority and where any inherited part comes from (scripts/tower/readmodel.py).

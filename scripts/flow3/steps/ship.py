@@ -9,7 +9,8 @@ already exists and reuses it.
 import time
 from typing import Any, Dict, List, Optional, Set
 
-from scripts.flow3 import finding_summary, gitops, heal, human_steps, prompts, questions, record, schemas, ticket_metrics
+from scripts.flow3 import (finding_summary, gitops, heal, human_steps, main_red, prompts, questions, record, schemas,
+                           ticket_metrics)
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import PullRequest
 from scripts.flow3.steps import implement, review, work
@@ -271,7 +272,12 @@ def _merge_base_in(ctx: Ctx, base: str) -> Optional[bool]:
     synced = False
     looped = False
     while gitops.is_behind(ctx.worktree, "origin/" + base):
-        looped = True
+        looped = True  # the branch is behind base, so nothing held or answered is set aside
+        if main_red.hold_sync(ctx):
+            # #1509: a red main is not merged in here; the merge stage merges it in once main is green.
+            record.journal(ctx.flow, "Did not merge %s in, because %s is red; the merge stage merges it in once it "
+                                     "is green." % (base, base))
+            break
         try:
             if held:
                 raise heal.Undecided(held, [str(f) for f in state.get("files") or []])
