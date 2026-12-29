@@ -797,6 +797,14 @@ kind (not `risk` or `purpose`) is checked against your earlier answers by the sa
 (`questions.epic_answers: off` turns that check off). A reused answer is journaled (`answer_reused`) and listed at
 the merge gate as "your earlier answer in this flow (X)"; send back with notes naming the id to change it.
 
+A `risk` or `purpose` question is still never answered for you from an earlier answer. For fix workers, flow3 makes
+sure they know what you said instead (#1553). A fix unit's prompt lists your own answers in this flow about its
+findings or its files, in their latest form (an overruled answer shows only the new one). If a worker still asks
+something you answered, it is reminded once and told to carry your answer out, or to ask again and say what is
+different. If it asks again, you get one card as usual; it names your earlier answer and the worker's reason, or says
+it gave none, and nothing is chosen for you. A new decision about the same finding comes straight to you. The journal
+and the event log (`repeat_question`) show each reminder and how it ended: carried out, asked again, or stopped.
+
 ## Holds
 
 A hold is a human pause on tickets. It is placed on one ticket, on an epic (its member tickets), or on a whole

@@ -63,6 +63,9 @@ Repair = Callable[[List[Dict[str, Any]]], List[Dict[str, Any]]]
 # Who asked: {"unit", "files", "other_files", "unit_ids"} for a question from a worker on one unit. A step that
 # can add a file to that unit's list also sets "cannot_add": a function from a path to why it cannot be added, or "",
 # and may set "releasable": a function that is true for a protected spec test the human (alone) may release.
+# It may also set "about": a function from a question to {"findings", "files"}, what the question concerns, which is
+# stored on its card (flow_rulings.relevant reads it). And "asked_again": by question id, the human's earlier answer the
+# worker was reminded of and asked again anyway, as {"id", "question", "answer", "reason"}.
 Owner = Dict[str, Any]
 
 # What the driver does for each kind of bookkeeping question. The text is what the worker is told.
@@ -1710,6 +1713,10 @@ def _decide(ctx: Ctx, q: Dict[str, Any], text: str, by_id: Dict[str, Principle],
     if q.get("human_only") is True:
         # A suitability card: no principle, scout, rule, low-stakes basis, epic ruling or matcher answers it.
         return _Outcome(question=q)
+    if _asked_again(owner, q):
+        # The human answered this before, and the worker, told so, asks again (#1553). Only they may answer it now.
+        _risk_if_protected(ctx, q)
+        return _Outcome(question=q)
     out = _decide_alone(ctx, q, text, by_id, owner, stage, sources, cache, propose)
 
     def open_single() -> bool:
@@ -1825,6 +1832,21 @@ def _journal_reuse(ctx: Ctx, answer: Answer, how: str) -> None:
         pass  # the event log is unwritable; the answer and its decision record still stand
 
 
+def _asked_again(owner: Optional[Owner], q: Mapping[str, Any]) -> Dict[str, str]:
+    """The human's earlier answer that this question asks again (see Owner), or {}."""
+    return dict(((owner or {}).get("asked_again") or {}).get(str(q.get("id") or "")) or {})
+
+
+def _risk_if_protected(ctx: Ctx, q: Dict[str, Any]) -> None:
+    """Make a question that names a protected path a risk one, unless its kind is already the human's alone."""
+    named = [] if str(q.get("kind") or "") in NEVER_BY_PRINCIPLE else protected_named(ctx, q)
+    if named:
+        # Whether a protected file may change is never a detail: it goes to the human as a risk.
+        q["kind"] = "risk"
+        if not str(q.get("risk") or "").strip():
+            q["risk"] = "This question is about a protected path (%s); only you can allow a change there." % ", ".join(named)
+
+
 def _decide_alone(ctx: Ctx, q: Dict[str, Any], text: str, by_id: Dict[str, Principle],
                   owner: Optional[Owner] = None, stage: str = "", sources: Optional[Sources] = None,
                   cache: Optional[Dict[str, Any]] = None, propose: bool = False) -> _Outcome:
@@ -1834,14 +1856,8 @@ def _decide_alone(ctx: Ctx, q: Dict[str, Any], text: str, by_id: Dict[str, Princ
         # The driver built this card for the human: no principle, scout or default answers it. Only _decide may still
         # settle it, with the human's own earlier answer (_reuse_by_rule) or a verified low-stakes basis (_low_stakes).
         return out
+    _risk_if_protected(ctx, q)
     kind = str(q.get("kind") or "")
-    named = [] if kind in NEVER_BY_PRINCIPLE else protected_named(ctx, q)
-    if named:
-        # Whether a protected file may change is never a detail: it goes to the human as a risk.
-        kind = "risk"
-        q["kind"] = kind
-        if not str(q.get("risk") or "").strip():
-            q["risk"] = "This question is about a protected path (%s); only you can allow a change there." % ", ".join(named)
     if is_merged(q):
         # One answer for several findings is never given for the human, by a principle, a settle or _assume.
         return out
@@ -2059,6 +2075,13 @@ def resolve(ctx: Ctx, stage: str, questions: List[Dict[str, Any]], repair: Optio
         card["unit"] = str((owner or {}).get("unit") or "")
         card["earlier"] = dict(o.earlier) if o.earlier else None
         card["epic_checked"] = o.epic_checked
+        about = (owner or {}).get("about")
+        if about is not None:
+            card["about"] = about(o.question)
+        again = _asked_again(owner, o.question)
+        if again:
+            card["asked_again"] = again
+            card["human_only"] = True  # so no epic sweep answers the open card with the answer being doubted
         return card
 
     waiting = [o for o in outcomes if o.answer is None]
@@ -2434,6 +2457,12 @@ def _render_card(card: Dict[str, Any], shared_risks: Optional[Set[str]] = None) 
                   "Nothing is applied until you answer."
                   % (earlier.get("ruling_id"), where, earlier.get("answer_text"), points,
                      str(earlier.get("reason") or "").strip())]
+    again = card.get("asked_again")
+    if again:
+        why = "The worker was reminded of it and asks again: %s" % again["reason"] if again.get("reason") else (
+            "The worker was reminded of it and asks again; the worker gave no reason.")
+        lines += ["", "**You answered this before in this ticket** (%s, \"%s\"): \"%s\". %s"
+                  % (again.get("id"), again.get("question"), again.get("answer"), why)]
     lines.append("")
     return lines
 
@@ -2879,7 +2908,8 @@ def _repose(ctx: Ctx, card: Dict[str, Any], feedback: str, rel: str) -> Tuple[Op
         return None, "the new version offers a file the driver cannot add: %s" % _refused_text(question["refused_options"])
     new = build_card(ctx, stage, question, bearing=list((card.get("before") or {}).get("principles") or []),
                      revisit=card.get("revisit"), purpose=str((card.get("ticket") or {}).get("purpose") or ""))
-    for key in ("glossary", "unit", "earlier", "epic_checked", "covers", "refused_options"):
+    for key in ("glossary", "unit", "earlier", "epic_checked", "covers", "refused_options", "about", "asked_again",
+                "human_only"):
         if key in card:
             new[key] = card[key]
     new["what_changed"] = changed

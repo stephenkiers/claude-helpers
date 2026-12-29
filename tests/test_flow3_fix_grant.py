@@ -26,7 +26,7 @@ os.environ.pop("FLOW3_LIMIT_CEILING_SECS", None)
 from _test_harness import Harness  # noqa: E402
 from _template_repo import fresh_repo  # noqa: E402
 
-from scripts.flow3 import context, gitops, heal, mergegate, questions, runner  # noqa: E402
+from scripts.flow3 import context, gitops, heal, mergegate, principles, questions, record, runner  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.steps import fix, work  # noqa: E402
 from scripts.flow3.types import ANSWER_SOURCES, Answer, FlowStop  # noqa: E402
@@ -498,6 +498,173 @@ res = run_answered(b, "q1: put it wherever you like", {"role": "fixer", "output"
 h.test_result("a question that names no protected test makes no extra call and says nothing about protected tests",
               getattr(res, "kind", "") == "done" and b.roles() == ["fixer", "fix_verify"]
               and "protected test" not in json.dumps(card) and round_of(b)["spec_approved_edited"] == [], "%s %s" % (res, b.roles()))
+
+# -- what the human already answered (#1553) -----------------------------------------------------------------
+HEAD = "## Already answered"
+AGAIN = "Already answered by the person. You asked again:"
+FIXED = {"role": "fixer", "output": DONE, "write_files": {"src/a.py": "x\n"}}
+MATCH = {"role": "epic_matcher", "output": {"ruling_id": "q1", "option_id": "b", "confidence": "high", "reason": "Same choice."}}
+
+
+def other(qid: str, text: str, **over: Any) -> Dict[str, Any]:
+    """A risk question with plain options and another text than question()'s."""
+    return question(qid, question=text, options=[
+        {"id": "a", "label": "Rename it", "consequence": "Old callers break."},
+        {"id": "b", "label": "Keep the name", "consequence": "Nothing breaks."}], **over)
+
+
+def repeats_seen(box: Box) -> List[str]:
+    return [str(e.get("outcome")) for e in box.flow.events() if e.get("kind") == "repeat_question"]
+
+
+def attempt_two(name: str, *calls: Dict[str, Any], answers: str = "q1: b") -> Any:
+    """The human answers q1 (and q2) in attempt 1; the verifier sends r0-1 back, so `calls` run from attempt 2."""
+    box = Box(name, [finding("r0-1", "src/a.py")])
+    box.script([asks("unit-a1-1", *[other(line.split(":")[0], "Rename %s?" % line.split(":")[0])
+                                    for line in answers.splitlines()])])
+    fix.run(box.ctx)
+    return box, run_answered(box, answers, FIXED, not_yet, *calls)
+
+
+# The reported case: two risk questions answered in one unit, then the next unit asks both again as q-q1 and q-q2.
+b, res = attempt_two("rep-reported", asks("unit-a2-1", other("q-q1", "Rename q1?"), other("q-q2", "Rename q2?")),
+                     {**FIXED, "label": "unit-a2-1-answers", "write_files": {"src/a.py": "y\n"}}, VERIFY,
+                     answers="q1: b\nq2: a")
+sent = [x["prompt"] for x in b.launches()]
+h.test_result("#1553: the next attempt's prompt has both answers, each with its id, option and consequence",
+              all(t in sent[2] for t in (HEAD, "Question q1: ", "They chose `b`: Keep the name", "Nothing breaks.",
+                                         "Question q2: ", "They chose `a`: Rename it", "Old callers break.")), sent[2])
+h.test_result("#1553: two repeated questions get one reminder, and a worker that carries on makes no card",
+              getattr(res, "kind", "") == "done" and b.roles() == ["fixer", "fix_verify", "fixer", "fixer", "fix_verify"]
+              and AGAIN in sent[3] and "q-q1: they answered this as question q1" in sent[3]
+              and "q-q2: they answered this as question q2" in sent[3] and not open_cards(b), "%s %s" % (res, b.roles()))
+h.test_result("#1553: the driver stores no answer to the repeated questions",
+              [d.name for d in b.flow.path.rglob("q-q*")] == [], str(list(b.flow.path.rglob("q-q*"))))
+h.test_result("#1553: each reminder and its outcome is an event and a journal line",
+              repeats_seen(b) == ["reminded", "reminded", "carried_out", "carried_out"]
+              and (b.flow.path / "journal.md").read_text().count("carried on without asking again") == 2,
+              str(repeats_seen(b)))
+
+# A unit about another finding and file has no block; its worker's prompt is the one a unit without answers gets.
+b = Box("rep-unrelated", [finding("r0-1", "src/a.py"), finding("r0-2", "src/b.py")])
+b.script([asks("unit-a1-1", question("q1", NEW))])
+fix.run(b.ctx)
+run_answered(b, "q1: a", FIXED, {**FIXED, "label": "unit-a1-2", "write_files": {"src/b.py": "x\n"}}, {
+    "role": "fix_verify", "output": {"results": [{"finding_id": i, "addressed": True, "evidence": "ok"}
+                                                 for i in ("r0-1", "r0-2")]}})
+second = next((x["prompt"] for x in b.launches() if x["label"] == "unit-a1-2"), "")
+h.test_result("#1553: a unit about another finding and file is not told the answer", bool(second) and HEAD not in second, second)
+stage = fix._Stage(b.ctx, {"log": [], "units": {}, "items": {}})
+h.test_result("#1553: a unit that shares only a file gets the answer, and so does a send-back unit",
+              all([r["id"] for r in stage._earlier({"id": i, "files": [NEW], "ids": ["n1"]})] == ["q1"]
+                  for i in ("a1-9", fix.SENDBACK_UNIT)))
+
+# Asked again after the reminder: one card, with the earlier answer and the reason, and nothing chosen for them.
+for name, why, says in (("reason", "The old name is now used twice.", "asks again: The old name is now used twice."),
+                        ("none", "", "the worker gave no reason")):
+    asked2 = other("q-q1", "Rename q1?", **({"asked_again_because": why} if why else {}))
+    b, res = attempt_two("rep-again-" + name, asks("unit-a2-1", asked2), asks("unit-a2-1-answers", asked2))
+    cards, page = open_cards(b), (b.flow.path / "questions.md").read_text()
+    h.test_result("#1553: asked again (%s), exactly one card says what they answered before" % name,
+                  [c["id"] for c in cards] == ["q-q1"] and b.roles() == ["fixer", "fix_verify", "fixer", "fixer"]
+                  and '**You answered this before in this ticket** (q1, "' in page and '"Keep the name"' in page
+                  and says in page and repeats_seen(b) == ["reminded", "asked_again"], "%s %s" % (cards, page))
+    h.test_result("#1553: the card asked again (%s) has no preselected option and keeps the recommendation" % name,
+                  cards[0].get("recommended") == "a" and not cards[0].get("answer") and not cards[0].get("earlier")
+                  and cards[0].get("human_only") is True, str(cards[0]))
+res = run_answered(b, "q-q1: a", {**FIXED, "write_files": {"src/a.py": "z\n"}}, VERIFY)
+rows = fix.flow_rulings.relevant(b.ctx.flow, b.ctx.repo, ["r0-1"], [])
+h.test_result("#1553: the answer to the question asked again is delivered and is the latest form",
+              getattr(res, "kind", "") == "done" and AGAIN not in b.launches()[0]["prompt"]
+              and [(r["id"], r["answer"]) for r in rows] == [("q-q1", "a")], "%s %s" % (res, rows))
+
+# A question of a reusable kind, asked again, is still only the human's: no principle, scout or matcher settles it.
+soft = other("q-q1", "Rename q1?", kind="behaviour")
+b, res = attempt_two("rep-soft", asks("unit-a2-1", soft), asks("unit-a2-1-answers", soft))
+h.test_result("#1553: a behaviour question asked again goes to the human without another call",
+              [c["id"] for c in open_cards(b)] == ["q-q1"] and b.roles() == ["fixer", "fix_verify", "fixer", "fixer"], str(b.roles()))
+
+# Another id: the matcher says whether it is the same decision. A new decision, or a failed call, goes straight on.
+for name, verdict, reminded in (("same", MATCH, True), ("new", {"role": "epic_matcher", "output": {
+        "ruling_id": "", "option_id": "", "confidence": "none", "reason": "Another decision."}}, False),
+                                ("unsure", {**MATCH, "output": {**MATCH["output"], "confidence": "low"}}, False),
+                                ("failed", {"role": "epic_matcher", "mode": "crash"}, False)):
+    fresh = other("q9", "Should the old name stay?")
+    b, res = attempt_two("rep-match-" + name, asks("unit-a2-1", fresh), *([verdict] * (3 if name == "failed" else 1)),
+                         *([FIXED, VERIFY] if reminded else []))
+    prompts_sent = "\n".join(x["prompt"] for x in b.launches() if x["role"] == "fixer")
+    h.test_result("#1553: a question under another id, matcher says %s" % name,
+                  (AGAIN in prompts_sent) is reminded and [c["id"] for c in open_cards(b)] == ([] if reminded else ["q9"])
+                  and "epic_matcher" in b.roles() and (reminded or "asked_again" not in open_cards(b)[0]),
+                  "%s %s" % (b.roles(), open_cards(b)))
+
+fresh = other("q9", "Should the old name stay?")
+b, res = attempt_two("rep-match-again", asks("unit-a2-1", fresh), MATCH, asks("unit-a2-1-answers", fresh))
+h.test_result("#1553: a matched question asked again is a card naming the earlier answer, without a second matcher call",
+              [(c["id"], c.get("asked_again", {}).get("id")) for c in open_cards(b)] == [("q9", "q1")]
+              and b.roles().count("epic_matcher") == 1, "%s %s" % (b.roles(), open_cards(b)))
+
+# A new question beside a repeat is asked as normal; the reminder goes out with its answer, once.
+b, res = attempt_two("rep-mixed", asks("unit-a2-1", other("q-q1", "Rename q1?"), other("q9", "Drop the log?")))
+h.test_result("#1553: a mixed batch cards only the new question", [c["id"] for c in open_cards(b)] == ["q9"], str(open_cards(b)))
+res = run_answered(b, "q9: b", FIXED, VERIFY)
+first = b.launches()[0]["prompt"]
+h.test_result("#1553: the new answer and the reminder reach the worker together",
+              getattr(res, "kind", "") == "done" and AGAIN in first and "q9" in first and "Keep the name" in first
+              and repeats_seen(b) == ["reminded", "carried_out"], "%s %s" % (res, first))
+
+# A crash between the reminder and the reply: the question goes to the human, and the worker is not reminded again.
+b, res = attempt_two("rep-crash-setup", asks("unit-a2-1", other("q-q1", "Rename q1?"), other("q9", "Drop the log?")))
+real_resume = work.resume_worker
+
+
+def dies(*_a: Any, **_k: Any) -> Any:
+    raise RuntimeError("crashed")
+
+
+work.resume_worker = dies  # type: ignore[assignment]
+try:
+    run_answered(b, "q9: b")
+except RuntimeError:
+    pass
+finally:
+    work.resume_worker = real_resume  # type: ignore[assignment]
+b.script([])
+b.ctx = context.build(b.flow)
+fix.run(b.ctx)
+h.test_result("#1553: after a crash the repeated question is on a card, with no second reminder",
+              [c["id"] for c in open_cards(b)] == ["q-q1"] and b.roles() == []
+              and "the run stopped before the worker replied" in str(open_cards(b)[0].get("asked_again"))
+              and repeats_seen(b) == ["reminded", "asked_again"], "%s %s" % (open_cards(b), repeats_seen(b)))
+res = run_answered(b, "q-q1: a", FIXED, VERIFY)
+first = b.launches()[0]["prompt"]
+h.test_result("#1553: the answer held when the run crashed is not lost",
+              getattr(res, "kind", "") == "done" and "q9" in first and "q-q1" in first and AGAIN not in first,
+              "%s %s" % (res, first))
+
+# An overruled answer is shown in its latest form only; an answer the human did not give is never shown as theirs.
+b = Box("rep-latest", [finding("r0-1", "src/a.py")])
+about = {"findings": ["r0-1"], "files": ["src/a.py"]}
+for qid, source in (("q1", "human"), ("q2", "assumed"), ("q3", "principle"), ("q4", "reused")):
+    more = {"ruling_id": "q1"} if source == "reused" else {}
+    record.write_decision(b.flow, {**other(qid, "Rename %s?" % qid), "about": about},
+                          Answer(qid, "a", "Rename it", source, **more), "fix")
+principles.mark_overruled(b.ctx.repo, b.flow.name, "q1", "b", "Callers depend on it")
+b.script([FIXED, VERIFY])
+fix.run(b.ctx)
+first = b.launches()[0]["prompt"]
+h.test_result("#1553: the prompt has the overruled answer's latest form only, and only the human's answers",
+              "They chose `b`: Keep the name" in first and "Callers depend on it" in first and "`a`" not in first.split(HEAD)[1]
+              and not any("Question %s:" % i in first for i in ("q2", "q3", "q4")), first)
+
+# Long answers are capped, and the block says how many were left out.
+long_rows = [{"id": "q%d" % i, "question": "Q" * 3000, "options": [], "answer": "", "answer_text": "", "words": "W" * 3000,
+              "plan_instead": "", "reason": ""} for i in range(9)]
+text = fix.repeats.block(long_rows)
+h.test_result("#1553: long answers are cut, the oldest are left out, and the block says so",
+              len(text) < 10000 and "Question q0:" in text and "Question q8:" not in text and "older answers left out.)" in text,
+              "%d %s" % (len(text), text[-300:]))
+h.test_result("#1553: no answers, no block", fix.repeats.block([]) == "")
 
 
 if __name__ == "__main__":

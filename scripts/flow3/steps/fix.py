@@ -55,7 +55,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple, cast
 
-from scripts.flow3 import (config, entries, followups, gitops, heal, human_steps, mustdo, plan_interfaces, prompts, questions,
+from scripts.flow3 import (config, entries, flow_rulings, followups, gitops, heal, human_steps, mustdo, plan_interfaces, prompts, questions,
                            record, repoconfig, schemas, signoff, spec_weaken, tickets, voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3.followup_match import Marker, finding_key, render_marker
@@ -63,7 +63,7 @@ from scripts.flow3.provider import ProviderError
 from scripts.flow3.steps import common
 from scripts.flow3.steps import implement as implement_stage
 from scripts.flow3.steps import review as review_stage
-from scripts.flow3.steps import work
+from scripts.flow3.steps import repeats, work
 from scripts.flow3.types import Answer, CallResult, CallSpec, FlowStop, StageResult
 
 STAGE = "fix"
@@ -579,7 +579,18 @@ class _Stage:
         owner = {"unit": str(unit["id"]), "cannot_add": self.cannot_add, "releasable": self.releasable}
         card = questions.build_card(self.ctx, STAGE, questions.check_adds(question, owner))
         card["unit"] = str(unit["id"])
+        card["about"] = {"findings": [str(i) for i in unit["ids"]], "files": [path]}
         return card
+
+    def _about(self, unit: Doc, q: Doc) -> Dict[str, List[str]]:
+        """
+        What a worker's question concerns: the unit's findings, and the files its options add or protected files it
+        names, else the files the unit may change.
+        """
+        files = [str(f) for o in q.get("options") or [] if isinstance(o, dict) for f in o.get("adds_files") or []]
+        files += questions.protected_named(self.ctx, q)
+        return {"findings": [str(i) for i in unit["ids"]],
+                "files": list(dict.fromkeys(_norm_path(f) for f in files or unit["files"]))}
 
     def _park_asks(self) -> None:
         """Park on the follow-up cards. The progress is saved first, so a crash in between puts the same cards again."""
@@ -610,7 +621,8 @@ class _Stage:
             said = _approved_text(a, asked["options"])
             held[qid] = self._ruled(unit, qid, held[qid], path, yes and a.source == "human",
                                     "%s (%s)" % (change, said) if change else said)
-        self.p["pending"] = {"unit": pend["unit"], "session": pend.get("session"),
+        self.p["pending"] = {**{k: pend[k] for k in ("remind", "told") if k in pend},
+                             "unit": pend["unit"], "session": pend.get("session"),
                              "answers": {q: dataclasses.asdict(a) for q, a in held.items()}}
         self.save()
         return True
@@ -633,7 +645,8 @@ class _Stage:
         if self.p["pending"].get("asks"):
             self._park_asks()
             return None
-        if granted and unit.get("answer_release"):  # a resume after a crash tells the worker what was approved again
+        # A resume after a crash tells the worker again what was approved, or what comes with a reminder.
+        if granted and (unit.get("answer_release") or self.p["pending"].get("remind")):
             self.p["pending"]["answers"] = {q: dataclasses.asdict(a) for q, a in granted.items()}
             self.save()
         return {**questions.take_answers(self.ctx, STAGE), **granted}
@@ -652,7 +665,94 @@ class _Stage:
                               protected=work.list_text(work.protected_paths(self.ctx, role="fixer")),
                               interfaces=plan_interfaces.interfaces_text(plan_interfaces.plan_of(self.ctx)),
                               directions=voice.directions_text(self.ctx.flow),
-                              human_results=human_steps.results_block(self.ctx.flow))
+                              human_results=human_steps.results_block(self.ctx.flow),
+                              earlier_answers=repeats.block(self._earlier(unit)))
+
+    # -- questions the human already answered (#1553) ----------------------------------------
+
+    def _earlier(self, unit: Doc, q: Optional[Doc] = None) -> List[Doc]:
+        """The human's answers in this flow about this unit's findings or files (or what `q` concerns), newest first."""
+        files = [*unit["files"], *(unit.get("release") or []), *(str(r["file"]) for r in unit.get("answer_release") or [])]
+        files += self._about(unit, q)["files"] if q is not None else []
+        return flow_rulings.relevant(self.ctx.flow, self.ctx.repo, [str(i) for i in unit["ids"]],
+                                     [_norm_path(f) for f in files])
+
+    def _sort_repeats(self, unit: Doc, u: Doc, qs: List[Doc], stopped: bool) -> Tuple[List[Doc], Dict[str, Doc]]:
+        """
+        The questions to remind the worker about, as {question, earlier}, and by id those it was reminded of already and
+        asks again, as the card shows them. Every other question is a new one. The worker is reminded once per
+        question and once per earlier answer, so the reminders end. `stopped`: these questions were held when a run
+        stopped after the reminder, before the worker replied.
+        """
+        remind: List[Doc] = []
+        again: Dict[str, Doc] = {}
+        done = u.get("reminded") or {}
+        for q in qs:
+            rows = self._earlier(unit, q)
+            mark = done.get(repeats.same_id(q.get("id")))
+            if mark is not None:  # its latest form, when the answer was changed since
+                earlier = next((r for r in rows if r["id"] == mark["earlier"]["id"]), mark["earlier"])
+            else:
+                earlier = repeats.find(self.ctx, q, rows)
+            if not earlier:
+                continue
+            if mark is None and all(m["earlier"]["id"] != earlier["id"] for m in done.values()):
+                remind.append({"question": q, "earlier": earlier})
+                continue
+            again[str(q.get("id"))] = repeats.asked_again(
+                q, earlier, "the run stopped before the worker replied to the reminder" if stopped else "")
+        return remind, again
+
+    def _note(self, text: str) -> None:
+        """Say it in the fix step's record and, at once, in the journal."""
+        self.log(text)
+        record.journal(self.ctx.flow, text)
+
+    def _reminder_ended(self, unit: Doc, u: Doc, outcome: str, only: Optional[List[str]] = None) -> None:
+        """Record how each open reminder (or those of the earlier answers in `only`) ended: once per reminder."""
+        said = {"carried_out": "carried on without asking again", "asked_again": "asked again; the question is yours",
+                "stopped": "stopped without finishing"}[outcome]
+        for mark in (u.get("reminded") or {}).values():
+            if mark["outcome"] or (only is not None and mark["earlier"]["id"] not in only):
+                continue
+            mark["outcome"] = outcome
+            self._note("Fix %s: reminded that you answered question %s (as %s), the worker %s." % (
+                unit["id"], mark["asked"], mark["earlier"]["id"], said))
+            self.ctx.flow.event("repeat_question", unit=str(unit["id"]), question=mark["asked"],
+                                earlier=mark["earlier"]["id"], outcome=outcome)
+
+    def _resume(self, unit: Doc, u: Doc, session: Optional[str], answers: Dict[str, Answer], remind: List[Doc],
+                message: str) -> CallResult:
+        """
+        Resume the worker with the answers and the reminders. A reminder is marked given, and the questions and the
+        answers sent with it are held, before the call: a run that stops here asks the human next, not the worker.
+        """
+        p, uid = self.p, str(unit["id"])
+        text = questions.answers_for_prompt(answers)
+        if remind:
+            for pair in remind:
+                q, earlier = pair["question"], pair["earlier"]
+                u.setdefault("reminded", {})[repeats.same_id(q.get("id"))] = {
+                    "asked": str(q.get("id")), "outcome": "",
+                    "earlier": {k: earlier[k] for k in ("id", "question", "answer", "answer_text")}}
+            p["pending"] = {"unit": uid, "session": session, "questions": [r["question"] for r in remind],
+                            "reminded": True, "told": {q: dataclasses.asdict(a) for q, a in answers.items()}}
+            self.save()
+            for pair in remind:
+                qid, eid = str(pair["question"].get("id")), str(pair["earlier"]["id"])
+                self._note("Fix %s asked question %s, which you answered as %s. The worker was reminded once." % (uid, qid, eid))
+                self.ctx.flow.event("repeat_question", unit=uid, question=qid, earlier=eid, outcome="reminded")
+            text = "\n\n".join(t for t in (text, repeats.reminder_text(remind)) if t)
+        result, blocked = work.guard_blocked(
+            work.resume_worker, self.ctx, "fixer", session, self.prompt(unit), text, unit["files"], message,
+            "unit-%s-answers" % uid,
+            done_when=lambda: work.unit_files_touched(self.ctx, unit["files"], str(u.get("base") or "")))
+        if blocked:
+            raise blocked
+        p["pending"] = {}
+        if remind:
+            self.save()
+        return cast(CallResult, result)
 
     def run_unit(self, unit: Doc) -> bool:
         """Run one unit. True when the stage parked for the human."""
@@ -690,6 +790,7 @@ class _Stage:
             self.log("Fix %s was left unfinished. Left: %s" % (uid, left))
             ctx.flow.event("heal", cls="unit-shortfall", action="fix left open for the merge gate", unit=uid)
             p["pending"] = {}
+            self._reminder_ended(unit, u, "stopped")
             self._release([])  # the unit's fixer is done: its check fixer must not edit released files
             if ctx.cfg.check_per_unit:
                 work.check_unit(ctx, unit["files"])
@@ -702,11 +803,13 @@ class _Stage:
             ctx.flow.event("heal", cls="blocked", action="fix left open for the merge gate", unit=uid,
                            needs=stop.needs)
             p["pending"] = {}
+            self._reminder_ended(unit, u, "stopped")
             u["unfinished"] = True
             summary = "blocked: " + stop.reason
         else:
             if result is None:
                 return True
+            self._reminder_ended(unit, u, "carried_out")
             summary = str((result.output or {}).get("summary") or "")
         return self._end_unit(unit, u, summary)
 
@@ -816,58 +919,56 @@ class _Stage:
         """The fixer call, its question rounds and the check. None when the stage parked for the human."""
         ctx, p = self.ctx, self.p
         uid = str(unit["id"])
-        prompt = self.prompt(unit)
         message = "flow3 #%d fix %s: %s" % (ctx.issue, uid, ", ".join(unit["ids"]) or "notes from the merge gate")
         pend = p["pending"]
+        told: Dict[str, Answer] = {}  # answers a stopped run may not have delivered, sent with the next ones
+        stopped = False
         if pend.get("unit") == uid and pend.get("questions"):
-            # The last run stopped at the question-round cap with these still open: ask them, on a fresh budget.
-            u["asked"] = 0
+            stopped = bool(pend.get("reminded"))
+            told = _load_answers(pend.get("told") or {})
+            if not stopped:
+                # The last run stopped at the question-round cap with these still open: ask them, on a fresh budget.
+                u["asked"] = 0
             result = work.held_result("fixer", pend.get("session"), pend["questions"])
         elif pend.get("unit") == uid:
             answers = self._answers(unit)
             if answers is None:
                 return None
-            prompt = self.prompt(unit)  # after the answers: they may have added files or released a spec test
-            answered, blocked = work.guard_blocked(
-                work.resume_worker, ctx, "fixer", pend.get("session"), prompt,
-                questions.answers_for_prompt(answers), unit["files"], message, "unit-%s-answers" % uid,
-                done_when=lambda: work.unit_files_touched(ctx, unit["files"], str(u.get("base") or "")))
-            if blocked:
-                raise blocked
-            result = cast(CallResult, answered)
-            p["pending"] = {}
+            result = self._resume(unit, u, pend.get("session"), {**_load_answers(pend.get("told") or {}), **answers},
+                                  list(pend.get("remind") or []), message)
         else:
             u["base"] = gitops.head_sha(self.wt)
             self.save()
-            result = work.run_unit_checked(ctx, unit, "fixer", prompt, message, check=False)[0]
+            result = work.run_unit_checked(ctx, unit, "fixer", self.prompt(unit), message, check=False)[0]
         while work.needs_answers(result):
-            u["asked"] += 1
             qs = work.asked_questions(result)
+            remind, again = self._sort_repeats(unit, u, qs, stopped)
+            stopped = False
+            left = [q for q in qs if not any(q is r["question"] for r in remind)]
+            if remind and not left:  # only repeats: a reminder is not a question round
+                result, told = self._resume(unit, u, result.session_id, told, remind, message), {}
+                continue
+            u["asked"] += 1
+            held = {"told": {q: dataclasses.asdict(a) for q, a in told.items()}} if told else {}
             if u["asked"] > MAX_QUESTION_ROUNDS:
-                p["pending"] = {"unit": uid, "session": result.session_id, "questions": qs}
+                p["pending"] = {"unit": uid, "session": result.session_id, "questions": qs, **held}
                 self.save()
                 raise work.question_cap_stop("implement", "the fix for %s kept asking questions instead of finishing"
                                              % uid, qs, u["asked"] - 1)
-            auto, cards = questions.resolve(ctx, STAGE, qs, owner={
+            auto, cards = questions.resolve(ctx, STAGE, left, owner={
                 "unit": uid, "files": [str(f) for f in unit["files"]], "unit_ids": [uid],
-                "cannot_add": self.cannot_add, "releasable": self.releasable}, propose=True,
-                repair=implement_stage.worker_repair(ctx, "fixer", result.session_id, prompt,
+                "cannot_add": self.cannot_add, "releasable": self.releasable,
+                "about": lambda q: self._about(unit, q), "asked_again": again}, propose=True,
+                repair=implement_stage.worker_repair(ctx, "fixer", result.session_id, self.prompt(unit),
                                                      [str(f) for f in unit["files"]], message, "fix-unit-%s-repair" % uid))
+            self._reminder_ended(unit, u, "asked_again", [a["id"] for a in again.values()])
             if cards:
-                p["pending"] = {"unit": uid, "session": result.session_id}
+                p["pending"] = {"unit": uid, "session": result.session_id, **held, **({"remind": remind} if remind else {})}
                 p["phase"] = "waiting_unit"
                 self.save()
                 return None
             p["pending"] = {}
-            auto = self.grant(unit, auto)
-            prompt = self.prompt(unit)
-            result_new, blocked = work.guard_blocked(
-                work.resume_worker, ctx, "fixer", result.session_id, prompt,
-                questions.answers_for_prompt(auto), unit["files"], message, "unit-%s-answers" % uid,
-                done_when=lambda: work.unit_files_touched(ctx, unit["files"], str(u.get("base") or "")))
-            if blocked:
-                raise blocked
-            result = cast(CallResult, result_new)
+            result, told = self._resume(unit, u, result.session_id, {**told, **self.grant(unit, auto)}, remind, message), {}
         self._release([])  # the unit's fixer is finished: the per-unit check fixer must not see the release
         if ctx.cfg.check_per_unit:
             work.check_unit_or_blocked(ctx, unit["files"])  # a blocked fixer leaves the red for the merge gate

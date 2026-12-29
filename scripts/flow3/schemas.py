@@ -95,6 +95,8 @@ QUESTION: Schema = _obj(
         # Why the answer matters, in business terms: what changes for the human depending on the answer.
         "impact": _STR,
         "open_point": _STR,  # what is still unsettled after the rebuttal round
+        # A fix worker asking what the human already answered in this flow says why: what changed or what is different.
+        "asked_again_because": _STR,
         # Why the recommendation was made: which expert arguments, criticisms or replies decided it.
         "recommendation_reason": _obj(
             {
