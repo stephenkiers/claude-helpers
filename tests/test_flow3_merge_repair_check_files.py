@@ -28,7 +28,7 @@ os.environ.pop("CLAUDE_MERGE_LINE_HELD", None)
 from _test_harness import Harness  # noqa: E402
 from _template_repo import fresh_repo  # noqa: E402
 
-from scripts.flow3 import check_files, context, engine, gitops, heal, mergegate, questions, runner  # noqa: E402
+from scripts.flow3 import check_files, context, engine, gitops, heal, mergegate, questions, repair_record, runner  # noqa: E402
 from scripts.flow3 import stages  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.steps import merge_repair  # noqa: E402
@@ -146,8 +146,13 @@ def _renamed() -> None:
     flow, wt, card = parked("rename", writes={"x.txt": "fixed\n"}, run_cmd="mv conftest.py helpers.py",
                             flagged="conftest.py", extra={"conftest.py": "# conf\n"})
     reply(flow, card, option(card, "undo"))
+    state = flow.flow_state()
+    assert state.stop is not None and state.stop.cls == "protected", state
     assert (wt / "conftest.py").read_text() == "# conf\n" and not (wt / "helpers.py").exists()
     assert (wt / "x.txt").read_text() == "fixed\n"
+    assert gitops.git(["show", "HEAD:conftest.py"], wt) == "# conf"
+    assert gitops.git(["ls-tree", "--name-only", "HEAD", "--", "helpers.py"], wt) == ""
+    assert gitops.git(["status", "--porcelain"], wt) == ""
 
 
 @case("a check file a person committed while the card was open is left alone by Undo")
@@ -206,6 +211,83 @@ def _approval_head() -> None:
     finally:
         check_files.ask = real  # type: ignore[assignment]
     assert asked == [[CHECK_FILE]], asked
+
+
+def unit(name: str) -> "tuple[FlowDir, Path, Any]":
+    """A repo with a flow and a ctx, no check run: the rounds are made by hand in round_of."""
+    origin, clone = TMP / (name + "-origin.git"), TMP / name
+    fresh_repo(TMP, origin, clone, {CHECK_FILE: CHECK_PY, "x.txt": "base\n", "conftest.py": "# conf\n"}, set_head=True)
+    flow = FlowDir.create(name, 9, "Unit", clone)
+    cfg = SimpleNamespace(commit_hooks=False, check_fast="python3 " + CHECK_FILE,
+                          check_full="python3 " + CHECK_FILE, check_base="")
+    return flow, clone, SimpleNamespace(flow=flow, worktree=clone, issue=9, cfg=cfg)
+
+
+def round_of(flow: FlowDir, clone: Path, writes: Dict[str, str], pre: str, remove: List[str] = []) -> None:
+    """Record a repair round from `pre` that writes and removes files and commits them."""
+    for path in remove:
+        (clone / path).unlink()
+    for path, text in writes.items():
+        (clone / path).write_text(text)
+    gitops.commit_all(clone, "repair round")
+    n = repair_record.begin_round(flow, pre)
+    repair_record.end_round(flow, n, gitops.head_sha(clone), "green")
+
+
+@case("Undo of a round that also fixed code keeps the code fix")
+def _keeps_code() -> None:
+    flow, clone, ctx = unit("keepcode")
+    round_of(flow, clone, {"x.txt": "fixed\n", CHECK_FILE: LOOSENED}, gitops.head_sha(clone))
+    undone, protected = check_files._undo(ctx, [CHECK_FILE])
+    assert undone == [CHECK_FILE] and protected == [], (undone, protected)
+    assert gitops.git(["show", "HEAD:x.txt"], clone) == "fixed"
+    assert gitops.git(["show", "HEAD:" + CHECK_FILE], clone) == CHECK_PY.strip()
+
+
+@case("Undo leaves a check file alone when a merge of main changed it after the round")
+def _between_rounds() -> None:
+    flow, clone, ctx = unit("between")
+    round_of(flow, clone, {CHECK_FILE: LOOSENED}, gitops.head_sha(clone))
+    by_main = CHECK_PY + "# main\n"
+    (clone / CHECK_FILE).write_text(by_main)
+    gitops.commit_all(clone, "merge of main")
+    undone, protected = check_files._undo(ctx, [CHECK_FILE])
+    assert undone == [] and protected == [CHECK_FILE], (undone, protected)
+    assert (clone / CHECK_FILE).read_text() == by_main
+    assert gitops.git(["show", "HEAD:" + CHECK_FILE], clone) == by_main.strip()
+
+
+@case("a check file main changed, with no repair round touching it, is not asked about")
+def _main_merged_no_round() -> None:
+    flow, clone, ctx = unit("mainmerged")
+    (clone / CHECK_FILE).write_text(LOOSENED)
+    gitops.commit_all(clone, "main's change to the check file")
+    asked: List[List[str]] = []
+    real = check_files.ask
+
+    def ask(_ctx: Any, files: List[str]) -> StageResult:
+        asked.append(files)
+        return StageResult("needs_human", {})
+
+    check_files.ask = ask  # type: ignore[assignment]
+    try:
+        merge_repair._green_end(ctx)
+    finally:
+        check_files.ask = real  # type: ignore[assignment]
+    assert asked == [], asked
+    assert repair_record.load(flow)["phase"] == "repaired"
+    assert gitops.git(["show", "HEAD:" + CHECK_FILE], clone) == LOOSENED.strip()
+
+
+@case("Undo of a round that renamed a check file restores the old name, drops the new one, and commits")
+def _rename_unit() -> None:
+    flow, clone, ctx = unit("renameunit")
+    round_of(flow, clone, {"helpers.py": "# conf\n"}, gitops.head_sha(clone), remove=["conftest.py"])
+    undone, protected = check_files._undo(ctx, ["conftest.py"])
+    assert sorted(undone) == ["conftest.py", "helpers.py"] and protected == [], (undone, protected)
+    assert gitops.git(["show", "HEAD:conftest.py"], clone) == "# conf"
+    assert gitops.git(["ls-tree", "--name-only", "HEAD", "--", "helpers.py"], clone) == ""
+    assert gitops.git(["status", "--porcelain"], clone) == ""
 
 
 @case("the files that decide how checks run are told apart from ordinary source")

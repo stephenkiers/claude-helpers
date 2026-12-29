@@ -13,6 +13,7 @@ The state lives in the merge repair record (`check_files`): "waiting" while the 
 """
 
 import fnmatch
+import os
 import shlex
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -139,9 +140,12 @@ def _rename_partners(ctx: Ctx, pre: str, post: str, flagged: set) -> List[str]:
     return partners
 
 
-def _undo_plan(ctx: Ctx, files: List[str]) -> Dict[str, Dict[str, str]]:
-    """Each path to undo -> {'pre': the commit before the first round that changed it, 'post': the last such round's end}."""
-    plan: Dict[str, Dict[str, str]] = {}
+def _undo_plan(ctx: Ctx, files: List[str]) -> Dict[str, List[Tuple[str, str]]]:
+    """
+    Each path to undo -> the (pre, post) of every repair round that changed it, in round order. A round that renamed
+    a flagged file gives its new name too, so the renamed copy is removed.
+    """
+    plan: Dict[str, List[Tuple[str, str]]] = {}
     for row in repair_record.load(ctx.flow)["rounds"]:
         if not row["pre"] or not row["post"]:
             continue
@@ -150,31 +154,40 @@ def _undo_plan(ctx: Ctx, files: List[str]) -> Dict[str, Dict[str, str]]:
         if not hit:
             continue
         for path in hit + _rename_partners(ctx, row["pre"], row["post"], set(hit)):
-            entry = plan.setdefault(path, {"pre": row["pre"], "post": row["post"]})
-            entry["post"] = row["post"]
+            plan.setdefault(path, []).append((row["pre"], row["post"]))
     return plan
+
+
+def _unbroken(ctx: Ctx, path: str, spans: List[Tuple[str, str]]) -> bool:
+    """True when no commit between the rounds changed `path`: each round began where the one before it ended."""
+    return all(_content(ctx, spans[i + 1][0], path) == _content(ctx, spans[i][1], path)
+               for i in range(len(spans) - 1))
 
 
 def _undo(ctx: Ctx, files: List[str]) -> Tuple[List[str], List[str]]:
     """
-    Put back the check files the rounds changed, and commit only those paths. A path that HEAD changed after the
-    last round (a hand commit, a merge of main) is left alone. Returns (undone, protected). Safe to run again: a
-    path already at its `pre` content is skipped, and nothing is committed when nothing changed.
+    Put back the check files the rounds changed, and commit only those paths. Only the asked-about files are touched,
+    never other work. A path is left alone (and reported as protected) when HEAD differs from the last round's end, or
+    when anything else (a hand commit, a merge of main) changed it between two rounds. Returns (undone, protected).
+    Safe to run again: a path already at its first `pre` content is skipped, and nothing is committed when nothing
+    changed.
     """
     undone: List[str] = []
     protected: List[str] = []
-    for path, entry in _undo_plan(ctx, files).items():
+    for path, spans in _undo_plan(ctx, files).items():
+        pre, post = spans[0][0], spans[-1][1]
         head_content = _content(ctx, "HEAD", path)
-        if head_content != _content(ctx, entry["post"], path):
+        if head_content == _content(ctx, pre, path):
+            continue
+        if head_content != _content(ctx, post, path) or not _unbroken(ctx, path, spans):
             protected.append(path)
             continue
-        pre_content = _content(ctx, entry["pre"], path)
-        if head_content == pre_content:
-            continue
-        if pre_content is None:
-            gitops.git(["rm", "-q", "-f", "--", path], ctx.worktree)
+        if _content(ctx, pre, path) is None:
+            # Tracked at HEAD, so `git add -A -- path` stages the deletion of the file removed here.
+            if os.path.lexists(os.path.join(str(ctx.worktree), path)):
+                os.remove(os.path.join(str(ctx.worktree), path))
         else:
-            gitops.git(["checkout", entry["pre"], "--", path], ctx.worktree)
+            gitops.git(["checkout", pre, "--", path], ctx.worktree)
         undone.append(path)
     if undone:
         gitops.commit_all(ctx.worktree, "flow3 #%d: undo the repair's change to check files (%s)"

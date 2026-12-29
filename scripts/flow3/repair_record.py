@@ -200,9 +200,9 @@ def view(flow: FlowDir, worktree: Path, cfg: Any) -> Optional[Dict[str, Any]]:
     diff = "\n".join(all_lines[:DIFF_LINE_LIMIT])
     diff_command = " && ".join("git diff %s %s" % pair for pair in ranges)
 
-    repair_files = sorted({f for frm, to in ranges for f in gitops.diff_names(worktree, frm, to)})
-    edited = sorted({f for frm, to in ranges for f in gitops.diff_names(worktree, frm, to, renames=False)})
-    branch_files = set(gitops.diff_names(worktree, "origin/" + cfg.base, approved))
+    repair_files = sorted({f for frm, to in ranges for f in gitops.diff_names(worktree, frm, to, renames=False)})
+    edited = repair_files
+    branch_files = set(gitops.diff_names(worktree, "origin/" + cfg.base, approved, renames=False))
     outside = [f for f in repair_files if f not in branch_files]
     before = [approved] + ([rec["synced_head"]] if rec["synced_head"] else [])
     test_edits = [f for f in edited if is_test_path(f) and any(_existed_at(worktree, c, f) for c in before)]
