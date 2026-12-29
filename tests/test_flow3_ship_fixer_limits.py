@@ -94,8 +94,9 @@ sh(["git", "push", "-q", "origin", "main"], clone)
 script, log = TMP / "script.json", TMP / "log.jsonl"
 writes = {"app.txt": "x one\n", TICKET: "def test_t():\n    pass\n", "lib.txt": "tampered\n"}
 script.write_text(json.dumps({
-    "calls": [{"role": "fixer", "output": {"status": "done", "summary": "did it"}, "write_files": writes}],
-    "default": {"output": {"status": "done", "summary": "did it", "title": "T", "body": "B"}}}))
+    "calls": [{"role": "fixer", "output": {"status": "done", "summary": "did it"}, "write_files": writes},
+              {"role": "fixer", "output": {"status": "done", "summary": "did it"}}],
+    "default": {"output": {"title": "T", "body": "B"}}}))
 os.environ["FLOW3_FAKE_SCRIPT"], os.environ["FLOW3_FAKE_LOG"] = str(script), str(log)
 stop = None
 try:
