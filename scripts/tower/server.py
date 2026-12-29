@@ -576,9 +576,9 @@ class TowerApp:
         orchestrators: Dict[str, Dict[str, Any]] = {}
         recent: Dict[str, List[Dict[str, Any]]] = {}
         for repo in repos:
-            try:
-                control = read_json(self.home / repo / "control.json", default={})
-            except OSError:
+            try:  # strict, so a bad file is not warned on every poll; control_problem() below shows it
+                control = read_json_strict(self.home / repo / "control.json", {}, dict)
+            except (OSError, UnreadableJson):
                 control = {}
             paused[repo] = bool(control.get("paused")) if isinstance(control, dict) else False
             root = control.get("repo_root") if isinstance(control, dict) else None
@@ -700,7 +700,10 @@ class TowerApp:
         """Tower repo name -> the checkout its orchestrator was started on (from control.json)."""
         out: Dict[str, str] = {}
         for repo in self.known_repos():
-            control = read_json(self.home / repo / "control.json", default={})
+            try:  # strict: a bad file is warned about once per distinct problem, not on every call
+                control = read_json_strict(self.home / repo / "control.json", {}, dict)
+            except UnreadableJson:
+                continue
             root = control.get("repo_root") if isinstance(control, dict) else None
             if isinstance(root, str) and root:
                 out[repo] = root
