@@ -332,7 +332,7 @@ def edit(text, number, new):
 
 
 def changed(diff, signs=("+", "-")):
-    return [l for l in diff.splitlines() if l.startswith(signs) and not l.startswith(("+++", "---"))]
+    return [line for line in diff.splitlines() if line.startswith(signs) and not line.startswith(("+++", "---"))]
 
 
 def rewritten_own_change():
@@ -361,7 +361,7 @@ def rewritten_own_change():
         added = changed(d, ("+",))
         check("T26/T27 conflicted rebase of %s" % name, got == (False, [name]) and "other.txt" not in names
               and "+ticket10" in added and "+resolved extra" in added and "<<<<<<<" not in d and ">>>>>>>" not in d
-              and not any("MAIN" in l for l in (changed(d) if name == "f.txt" else added)), d)
+              and not any("MAIN" in line for line in (changed(d) if name == "f.txt" else added)), d)
 
     repo = ticket()
     git(repo, "checkout", "-q", "-b", "parent")
