@@ -32,7 +32,7 @@ os.environ.pop("CLAUDE_MERGE_LINE_HELD", None)
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import context, gitops, heal, mergegate, runner  # noqa: E402
+from scripts.flow3 import context, gitops, heal, mergegate, runner, suite_scan  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.types import FlowStop  # noqa: E402
 from scripts.workflow import check_queue, merge_line, merge_queue  # noqa: E402
@@ -459,6 +459,141 @@ def _t18() -> None:
     assert full, requests
     assert all(r["priority"] == check_queue.PRIORITY_GATE for r in full), full
     assert all(r["line_held"] for r in full), "the check slot was requested before the line was taken: %s" % full
+
+
+# -- #1166: the one full run of a merge attempt, and the ticket's test files in its output -----------
+
+def scan_box(name: str, says: str) -> Box:
+    """A flow whose commits add tests/test_new.py and tests/test_lost.py; the full check prints `says`."""
+    b = Box(name)
+    (b.wt / "tests").mkdir()
+    for f in ("test_new.py", "test_lost.py"):
+        (b.wt / "tests" / f).write_text("def test_x():\n    pass\n")
+    gitops.commit_all(b.wt, "Add tests")
+    gitops.push(b.wt, b.branch)
+    b.flow.set_data("ship", {**b.flow.data("ship"), "head": gitops.head_sha(b.wt)})
+    (b.ctl / "says").write_text(says)
+    (b.ctl / "check.py").write_text(CHECK_PY + "sys.stdout.write(open(d + '/says').read())\n")
+    return b
+
+
+def merged_scan(b: Box) -> Tuple[Dict[str, Any], str]:
+    """Merge and return the merge data and the merge step's record text."""
+    assert mergegate.run(b.ctx).kind == "done"
+    merge = b.flow.data("merge")
+    assert merge.get("merged") is True and "tests/test_new.py" in b.main_files(), merge
+    return merge, "\n".join(p.read_text() for p in sorted(b.flow.path.glob("steps/*merge*")))
+
+
+@case("#1166 a ticket test file the full run never mentions is a warning, and the merge goes on after one full run")
+def _scan_missing() -> None:
+    b = scan_box("scan-missing", "tests/test_new.py ....  [100%]\n")
+    merge, step = merged_scan(b)
+    assert b.runs("full") == 1, (b.ctl / "runs").read_text()
+    assert len(merge["warnings"]) == 1 and "1 of the ticket's 2 test files" in merge["warnings"][0], merge
+    assert "tests/test_lost.py" in merge["warnings"][0] and "test_new.py" not in merge["warnings"][0], merge
+    assert "Warning: The full suite passed" in b.journal() and "tests/test_lost.py" in b.journal(), b.journal()
+    assert "- Warning: The full suite passed" in step and "tests/test_lost.py" in step, step
+
+
+@case("#1166 no warning when the full run mentions every ticket test file")
+def _scan_all() -> None:
+    b = scan_box("scan-all", "tests/test_new.py .\ntests/test_lost.py .\n")
+    merge, step = merged_scan(b)
+    assert merge["warnings"] == [] and "mentions every one of the ticket's 2 test files" in step, (merge, step)
+
+
+@case("#1166 output that lists no files, or none at all, could not be checked and warns about no file")
+def _scan_unlisted() -> None:
+    for name, says in (("scan-dots", "....\n4 passed\n"), ("scan-empty", "")):
+        b = scan_box(name, says)
+        merge, step = merged_scan(b)
+        assert merge["warnings"] == [] and merge["suite_scan"]["checked"] is False, merge
+        assert "Could not be checked" in step and "Could not be checked" in b.journal(), step
+        assert "test_lost" not in step, step
+
+
+@case("#1166 a recorded green full run is reused without a new run, and its own output is scanned")
+def _scan_reused() -> None:
+    b = scan_box("scan-reused", "tests/test_new.py .\n")
+    assert heal.check(b.ctx, "full").ok
+    merge, _ = merged_scan(b)
+    assert b.runs("full") == 1 and "tests/test_lost.py" in merge["warnings"][0], merge
+
+    b = scan_box("scan-gone", "tests/test_new.py .\n")
+    Path(heal.check(b.ctx, "full").output_path).unlink()
+    merge, step = merged_scan(b)
+    assert b.runs("full") == 1 and merge["warnings"] == [] and "Could not be checked" in step, merge
+
+
+@case("#1166 output too long to read whole could not be checked")
+def _scan_truncated() -> None:
+    b = scan_box("scan-long", "tests/test_new.py .\n" * 50)
+    real, suite_scan.READ_CAP = suite_scan.READ_CAP, 100
+    try:
+        merge, step = merged_scan(b)
+    finally:
+        suite_scan.READ_CAP = real
+    assert merge["warnings"] == [] and "too long to read whole" in step, (merge, step)
+
+
+@case("#1166 a scan that breaks does not stop the merge")
+def _scan_raises() -> None:
+    b = scan_box("scan-raises", "tests/test_new.py .\n")
+    real = suite_scan.scan_run
+
+    def broken(*_a: Any) -> Any:
+        raise RuntimeError("boom")
+    suite_scan.scan_run = broken  # type: ignore[assignment]
+    try:
+        merge, step = merged_scan(b)
+    finally:
+        suite_scan.scan_run = real  # type: ignore[assignment]
+    assert merge["warnings"] == [] and "Could not be checked" in step, (merge, step)
+
+
+@case("#1166 when base moves during the check, each attempt runs the full suite once")
+def _scan_attempts() -> None:
+    b = scan_box("scan-attempts", "tests/test_new.py .\ntests/test_lost.py .\n")
+    real = mergegate._base_moved
+    seen: List[int] = []
+
+    def moves_once(ctx: Any) -> bool:
+        if not seen:
+            seen.append(b.runs("full"))
+            other = TMP / "scan-attempts-other"
+            sh(["git", "clone", "-q", str(b.origin), str(other)], TMP)
+            (other / "other.txt").write_text("o\n")
+            sh(["git", "add", "-A"], other)
+            sh(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "other"], other)
+            sh(["git", "push", "-q", "origin", "main"], other)
+        return real(ctx)
+    mergegate._base_moved = moves_once  # type: ignore[assignment]
+    try:
+        merge, _ = merged_scan(b)
+    finally:
+        mergegate._base_moved = real  # type: ignore[assignment]
+    assert seen == [1] and merge["attempts"] == 2 and b.runs("full") == 2, (seen, merge, b.runs("full"))
+
+
+@case("#1166 how a file counts as mentioned, and which output lists files")
+def _scan_forms() -> None:
+    f = "web/tests/test_a.py"
+    listed = "x/test_z.py .\n"
+    table = [("web/tests/test_a.py ....", True), ("/abs/repo/web/tests/test_a.py ok", True),
+             ("tests/test_a.py ok", True), ("[1/9] test_a.py finished", True), ("./web/tests/test_a.py::test_q PASSED", True),
+             ("\x1b[32mweb/tests/test_a.py\x1b[0m", True), ("api/tests/test_a.py ok", False),
+             ("web/tests/test_a.pyc", False), ("web/tests/my_test_a.py ok", False),
+             ("$ pytest web/tests/test_a.py", False)]
+    for line, want in table:
+        got = suite_scan.scan([f], listed + line)
+        assert got.checked and (got.missing == ()) == want, (line, got)
+    brackets = suite_scan.scan(["app/[id]/page.test.ts"], listed + "app/[id]/page.test.ts ok")
+    assert brackets.checked and not brackets.missing, brackets
+    for text in ("....\n", "x/test_z.py:12: DeprecationWarning\n", "$ pytest x/test_z.py\n....\n",
+                 "....\n=== warnings summary ===\nx/test_z.py::test_q\n"):
+        got = suite_scan.scan([f], text)
+        assert not got.checked and not got.missing, (text, got)
 
 
 h.summarize_and_exit()

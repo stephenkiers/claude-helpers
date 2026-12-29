@@ -16,7 +16,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from scripts.flow3 import (
     check_attempts, checks, config, finding_dedupe, finding_summary, gate_checks, gitops, heal, human_steps, main_red,
-    mainsweep, mustdo, north_star, panel_decided, record, repair_record, repoconfig, signoff,
+    mainsweep, mustdo, north_star, panel_decided, record, repair_record, repoconfig, signoff, suite_scan,
     ticket_metrics,
 )
 from scripts.flow3.context import Ctx
@@ -683,6 +683,22 @@ def _clear_merge_passed(ctx: Ctx) -> None:
     human_steps.leave_gate(ctx.flow, "before_merge")
 
 
+def _scan_suite(ctx: Ctx, full: Any) -> Dict[str, Any]:
+    """
+    Look for the ticket's test files in the green full run's output and journal what was found. Returns the scan's data
+    with its sentence as `line`. Only a report: it never raises and never stops the merge.
+    """
+    try:
+        from scripts.flow3.steps import work  # lazy: the work steps are not needed to merge
+        found = suite_scan.scan_run(work.ticket_test_files(ctx), full, ctx.flow.events())
+    except Exception as exc:  # noqa: BLE001 - a hint must not cost a merge whose check is green
+        found = suite_scan.Scan(False, (), why="the ticket's test files could not be listed (%s)" % type(exc).__name__)
+    if found.files or not found.checked:
+        with contextlib.suppress(Exception):
+            record.journal(ctx.flow, ("Warning: " if found.missing else "") + found.line())
+    return {**found.data(), "line": found.line()}
+
+
 def _merge_locked(ctx: Ctx) -> Optional[Dict[str, Any]]:
     """Merge the PR. None means nothing was merged because the branch left the approved head."""
     _clear_merge_passed(ctx)  # a merge run that was killed may have left the gate marked passed
@@ -708,6 +724,7 @@ def _merge_locked(ctx: Ctx) -> Optional[Dict[str, Any]]:
         full = heal.check(ctx, "full", raise_on_fail=False, priority=check_queue.PRIORITY_GATE, tried=tried)
         if not full.ok:
             raise _RepairNeeded(full, tried)
+        scanned = _scan_suite(ctx, full)
         for command in ctx.cfg.pre_merge:
             clean = heal._was_clean(wt)
             run = _run_command(ctx, command, wt, "pre_merge")
@@ -732,7 +749,7 @@ def _merge_locked(ctx: Ctx) -> Optional[Dict[str, Any]]:
         _steps_gate(ctx)  # a step added or ticked since the start of this attempt still holds the merge
         _frozen_stop(ctx)
         if _merge_once(ctx, pr, branch, head, title):
-            return {"attempts": attempts, "head": head}
+            return {"attempts": attempts, "head": head, "suite_scan": scanned}
         record.journal(ctx.flow, "Merge attempt %d: the provider reported base moved; going round again." % attempts)
     raise FlowStop("merge-contended", "base moved during the check %d times" % config.MAX_MERGE_ATTEMPTS,
                    evidence=str(ctx.flow.path / "events.jsonl"),
@@ -880,9 +897,11 @@ def _run_in_line(ctx: Ctx) -> StageResult:
         except Exception:  # noqa: BLE001 - housekeeping never fails a merge
             pass
         mainsweep.start_if_due(ctx)  # the regression sweep every check.sweep_every merges; never raises (#792)
-        warnings = _post_merge(ctx, wt, branch, str(won["head"]))
+        scanned = _d(won.get("suite_scan"))  # empty on a resumed merge: the journal has what the first run found
+        warnings = ([str(scanned["line"])] if scanned.get("missing") else []) + _post_merge(
+            ctx, wt, branch, str(won["head"]))
         ctx.flow.set_data("merge", {"attempts": won["attempts"], "merged": True, "merged_sha": merged_sha,
-                                    "warnings": warnings})
+                                    "warnings": warnings, **({"suite_scan": scanned} if scanned else {})})
         record.write_step_record(ctx.flow, "merge", [
             ("Given", "PR #%d from `%s` into `%s`, merge method `%s`." % (
                 pr, branch, ctx.cfg.base, ctx.cfg.merge_method)),
@@ -891,7 +910,8 @@ def _run_in_line(ctx: Ctx) -> StageResult:
                 "- Full check on the exact tree, pre-merge commands: %d." % len(ctx.cfg.pre_merge),
                 "- Merged head `%s`; the provider reports the PR merged." % won["head"][:12],
                 "- Base is now at `%s`." % (merged_sha[:12] or "unknown"),
-            ] + ["- Warning: " + w for w in warnings])),
+            ] + (["- " + str(scanned["line"])] if scanned and not scanned.get("missing") else [])
+              + ["- Warning: " + w for w in warnings])),
         ] + record.human_steps_sections(ctx.flow))
         record.journal(ctx.flow, "Merged PR #%d after %d attempt(s)%s." % (
             pr, won["attempts"], " with %d warning(s)" % len(warnings) if warnings else ""))
