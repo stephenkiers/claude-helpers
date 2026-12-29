@@ -189,6 +189,7 @@ the opposers of an option) and `Expert.stance`, from lane A's `questions.py`; ca
   nothing new). **Show all** follows the chips when some repo is hidden.
 - **Disk.** Worktree sizes beside ticket state, with a suggested action. Nothing is deleted.
 - **Copy command.** Each ticket has the shell line that opens Claude in its worktree.
+  Every error has one too, which opens Claude in the folder for that error (#1564).
 - **Notifications.** Two notifiers; routing between them is a follow-up, so one new item can raise both.
   - A macOS alert, sent by a Tower started with `up` on the Mac that runs it. It reads `needs.entries` for repos
     in the saved Default filter, or before any filter was saved not hidden in `view.json` (every needs-you kind, human steps included; one summary at start, each new item once, or one summary
