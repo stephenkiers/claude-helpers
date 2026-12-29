@@ -411,6 +411,7 @@ If this session restarts: read this file first, then continue from the first uni
     removing those is the human's call. A new `run` for the issue reuses that worktree and branch, so
     the output gives the `git worktree remove` and `git branch -D` commands for a fresh start.
     Abandon re-checks "stopped" under the run lock, so a resume cannot change the flow between the check and the move.
+    *Amended by 76 (#1513): abandon takes any flow with no live driver.*
 56. **Stored grants and merge-gate priority (2026-12-03, amends 50 and 55).** *Amends decisions 50 and 55 in
     the queue's ordering; their limits and fall-through rules stand.* A granted ticket is recorded as `granted`
     and is never revoked, so a running check is never demoted. Waiters are granted in the order (priority desc,

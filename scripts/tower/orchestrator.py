@@ -777,7 +777,8 @@ class Orchestrator:
                     return self._read_note(cid, issue, p["text"], p.get("from_suggestion") is True)
                 if kind == "resume":
                     out = self._gw(self.gateway.resume, repo, issue, priority=prio)
-                elif kind == "abandon":  # Put away (#1394): flow3 refuses a live driver, a changed flow and an unconfirmed one
+                elif kind == "abandon":
+                    # Put away (#1394): flow3 refuses a live driver, a changed flow and an unconfirmed one
                     out = self._gw(self.gateway.abandon, repo, issue, yes=p.get("yes") is True,
                                    expect=p.get("expect") or "", drop_steps=p.get("drop_steps") is True)
                 elif kind == "signoff":  # #1290: answers the issues flow3 wants to file; the flow is not resumed

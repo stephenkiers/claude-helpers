@@ -2486,6 +2486,13 @@ def cmd_read_note(args: Any) -> int:
     return 0
 
 
+def _already_stopped_note(stopped_names: List[str]) -> str:
+    """Added to an abandon error once agents were stopped: those processes are gone even though the flow stayed."""
+    if not stopped_names:
+        return ""
+    return " These agents had already been stopped: %s." % ", ".join(stopped_names)
+
+
 def cmd_abandon(args: Any, build_ctx: BuildCtx = _default_ctx) -> int:
     """
     Put a flow away: its directory is moved, whole, to `<flow home>/_abandoned/<repo>/`, so it leaves `status`
@@ -2505,7 +2512,12 @@ def cmd_abandon(args: Any, build_ctx: BuildCtx = _default_ctx) -> int:
 
     On a terminal it also asks whether to close the issue; only a y closes it, after the flow has moved. Without a
     terminal nothing is asked and the issue stays open. A close that fails is printed and the flow stays put away.
+
+    A flow3 role (FLOW3_ROLE set) may not abandon a flow at all, so an agent reading untrusted text cannot put away
+    other tickets. A Claude session without a role may still pass --yes.
     """
+    if os.environ.get("FLOW3_ROLE"):
+        raise CliError("a flow3 role may not abandon a flow")
     flow = _find(args, args.issue)
     try:
         _refuse_unless_put_away(flow)
@@ -2571,22 +2583,25 @@ def cmd_abandon(args: Any, build_ctx: BuildCtx = _default_ctx) -> int:
                                or "an agent of %s is still running, so the flow was not moved" % name)
             if verified:
                 stopped, failures = agents.stop_all(agents_dir)
-                if failures:
-                    raise CliError("could not stop these agents, so %s was not moved: %s"
-                                   % (name, "; ".join(failures)))
                 stopped_names = ["%s (pid %d)" % (r.role, r.pid) for r in stopped]
+                if failures:
+                    raise CliError("could not stop these agents, so %s was not moved: %s%s"
+                                   % (name, "; ".join(failures), _already_stopped_note(stopped_names)))
             was_not_fit = _is_not_fit(flow)
             dest = _move_aside(flow)
             # The ticket leaves the queue too: a row left as launched is relaunched by Tower once it has no flow.
-            _mark_removed(flow, dest, dest.parent.name, args.issue, warn_missing=was_not_fit)
+            try:
+                _mark_removed(flow, dest, dest.parent.name, args.issue, warn_missing=was_not_fit)
+            except CliError as e:
+                raise CliError("%s%s" % (e, _already_stopped_note(stopped_names))) from None
             if drop_steps:
                 dropped = _drop_steps_after_move(dest, via, name)
     except FileNotFoundError:
         # Another abandon moved the directory after this process looked it up.
         raise CliError("no flow for issue %d" % args.issue) from None
     except OSError as e:
-        raise CliError("could not move %s: %s; the flow was not moved and is still at %s"
-                       % (flow.path, e, flow.path)) from None
+        raise CliError("could not move %s: %s; the flow was not moved and is still at %s%s"
+                       % (flow.path, e, flow.path, _already_stopped_note(stopped_names))) from None
     _forget_parked(dest.parent.name, args.issue)
     print("Abandoned %s. Its record was moved to %s." % (name, dest))
     show_branch = branch_state in ("exists", "unknown")

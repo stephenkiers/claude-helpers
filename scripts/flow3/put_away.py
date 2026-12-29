@@ -17,9 +17,9 @@ from typing import Any, Dict, List, Mapping, Optional
 from scripts.flow3 import agents, dead_driver, human_steps, questions
 from scripts.flow3.state import FlowDir
 
-__all__ = ["ACCEPTED", "CHANGED_TEXT", "refusal", "summary", "needs_yes", "needs_step_choice", "lines"]
+__all__ = ["CHANGED_TEXT", "refusal", "summary", "needs_yes", "needs_step_choice", "lines"]
 
-ACCEPTED = ("stopped", "waiting_human", "merge_gate")
+_ACCEPTED = ("stopped", "waiting_human", "merge_gate")
 CHANGED_TEXT = "This ticket changed since you looked; review it again."
 
 _UNREADABLE = (human_steps.StepError, OSError, ValueError, TypeError, KeyError)
@@ -34,7 +34,7 @@ def refusal(flow: FlowDir, *, launching: bool, now: datetime) -> str:
     if launching:
         return "A driver is starting for this ticket, so it cannot be put away yet. Try again in a moment."
     status = flow.flow_state().status
-    if status in ACCEPTED:
+    if status in _ACCEPTED:
         return ""
     if status == "running":
         try:
@@ -128,15 +128,17 @@ def needs_step_choice(info: Mapping[str, Any]) -> bool:
 def lines(info: Mapping[str, Any]) -> List[str]:
     """Plain text lines describing what putting the flow away would leave or stop."""
     out: List[str] = []
+    # Question and step text come from the issue or model output; every string is cleaned before printing.
     for q in info["questions"]:
-        out.append("Open question: %s" % (q["text"] or q["id"]))
+        out.append("Open question: %s" % human_steps.plain(q["text"] or q["id"]))
     if info["pr"] is not None:
         out.append("Pull request #%d stays open" % int(info["pr"]))
     for s in info["steps"]:
-        out.append("Open step: %s" % (s["text"] or s["id"]))
+        out.append("Open step: %s" % human_steps.plain(s["text"] or s["id"]))
     for a in info["agents"]:
         if a["verified"]:
-            out.append("Agent %s (pid %d) is running and will be stopped" % (a["role"], int(a["pid"])))
+            out.append("Agent %s (pid %d) is running and will be stopped"
+                       % (human_steps.plain(a["role"]), int(a["pid"])))
     for part in info["unknown"]:
         out.append("%s could not be read, so there may be more" % part)
     return out

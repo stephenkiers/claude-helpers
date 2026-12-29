@@ -107,7 +107,13 @@ export function putAwayPayload(
   return payload;
 }
 
-function hasOpenSteps(drops: PutAwayDrops): boolean {
+/**
+ * True when a flow that is not stopped has open steps, a waiting step panel or unreadable steps, so putting it
+ * away needs `drop_steps`. The rule is the same as `needs_step_choice` in scripts/flow3/put_away.py; change both
+ * together. False when there is no summary.
+ */
+export function hasOpenSteps(drops: PutAwayDrops | null | undefined): boolean {
+  if (!drops) return false;
   return (
     drops.status !== "stopped" &&
     ((drops.steps ?? []).length > 0 ||
@@ -205,7 +211,7 @@ export function PutAway(props: {
   const changed =
     (info.drops?.token ?? null) !== (stored?.token ?? null);
   const showMerged = Boolean(info.merged_command) && stored?.merged_hint === true;
-  const dropSteps = stored !== null && hasOpenSteps(stored);
+  const dropSteps = hasOpenSteps(stored);
 
   return (
     <div className="space-y-1">

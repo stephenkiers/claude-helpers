@@ -602,7 +602,9 @@ Disk sizes are measured only when Disk is opened. Running and Timings use the sn
   confirmation lists what is dropped (open questions, open steps, agents that will be stopped), and it asks first what
   happens to any issue waiting for your yes. It says which queued tickets wait on this one. The confirmation has a
   button that also drops steps, for when the open steps are no longer needed. After a put away, the ticket leaves the
-  queue and is not relaunched; its pull request, worktree and branch stay, and anyone returning to it redoes the work.
+  queue and is not relaunched; its pull request, worktree and branch stay. A new run for the issue reuses that
+  worktree and branch, so it starts on the abandoned work; for a fresh start, remove them first with the
+  `git worktree remove` and `git branch -D` commands that `abandon` prints.
   A flow with a live driver is refused and nothing is moved. The group still shows a `merged-elsewhere` command to copy
   where it applies. `GET /api/snapshot` carries these entries in `needs.finished` and their count in
   `counts.needs_finished`.

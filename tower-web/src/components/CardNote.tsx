@@ -6,7 +6,7 @@ import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
 import { CopyFlowCommand } from "./CopyFlowCommand";
 import { dependentsText } from "./FollowupChoices";
-import { PutAwayDropsList, putAwayPayload } from "./PutAway";
+import { hasOpenSteps, PutAwayDropsList, putAwayPayload } from "./PutAway";
 import { RaiseLimit, ResumeWithNote } from "./StopActionForms";
 import { claudePrompt, resumeBlocker } from "./WaysForward";
 
@@ -47,13 +47,7 @@ function ConfirmButton(props: {
     : "";
   const unsigned = putAway && (entry.followups ?? []).length > 0;
   // Open steps on a flow that is not stopped are dropped only by the Put away button on this card.
-  const stepsOpen =
-    drops !== undefined &&
-    drops !== null &&
-    drops.status !== "stopped" &&
-    ((drops.steps ?? []).length > 0 ||
-      drops.panel_waiting === true ||
-      (drops.unknown ?? []).includes("steps"));
+  const stepsOpen = hasOpenSteps(drops);
   return (
     <div className="space-y-1">
       {warning ? <p className="text-amber-800">{warning}</p> : null}
