@@ -1,6 +1,13 @@
 """
 Thin, explicit wrappers over git for Flow v3. Every call is a subprocess with an argument list (no
-shell). Nothing here ever force-pushes: Flow v3 merges base into the branch rather than rewriting history.
+shell).
+
+- `push` never forces.
+- `push_lease` is the only forced push, and it always pins the expected remote sha.
+- `rebase_onto`, `rebase_continue`, `rebase_abort` and `squash_since` are the functions that rewrite local
+  history.
+
+No step calls the history-rewriting functions yet: Flow v3 still merges base into the branch.
 """
 
 import fnmatch
@@ -15,6 +22,10 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 class GitError(Exception):
     """A git command failed. The message carries the command and its stderr."""
+
+
+class LeaseRejected(GitError):
+    """The remote branch is not at the expected sha, so nothing was pushed."""
 
 
 # Paths in git's output come back as they are on disk, not C-quoted, so a non-ASCII name read from `diff
@@ -524,12 +535,106 @@ def rebase_abort(cwd: Path) -> None:
     git(["rebase", "--abort"], cwd)
 
 
+def squash_since(cwd: Path, merge_base: str, message: str) -> Optional[str]:
+    """
+    Replace every commit after merge_base with one commit of the same tree, using `reset --soft` and a
+    commit. Returns the new sha. Returns None, and moves nothing, when HEAD's tree already equals
+    merge_base's tree. Raises GitError for an operation in progress, staged changes, a merge_base that is
+    not an ancestor of HEAD, or a failed commit; after a failed commit HEAD is restored to its old sha.
+    The commit runs the repo's commit hooks. Unstaged edits stay in the worktree, uncommitted.
+    """
+    phrase = in_progress(cwd, strict=True)
+    if phrase:
+        raise GitError("cannot squash: %s" % phrase)
+    if _git_rc(["diff", "--cached", "--quiet"], cwd)[0] != 0:
+        raise GitError("cannot squash: there are staged changes")
+    mb = _commit_id(cwd, merge_base)
+    if _git_rc(["merge-base", "--is-ancestor", mb, "HEAD"], cwd)[0] != 0:
+        raise GitError("%s is not an ancestor of HEAD" % merge_base)
+    if tree_id(cwd, mb) == tree_id(cwd, "HEAD"):
+        return None
+    saved = head_sha(cwd)
+    git(["reset", "--soft", mb], cwd)
+    try:
+        git(_identity_args(cwd) + ["commit", "-q", "-m", message], cwd)
+    except GitError as exc:
+        rc, _out, err = _git_rc(["reset", "--soft", saved], cwd)
+        if rc != 0:
+            raise GitError("%s; restoring HEAD to %s also failed: %s" % (exc, saved, err.strip()))
+        raise
+    return head_sha(cwd)
+
+
 def push(cwd: Path, branch: str) -> None:
     """A normal push of branch to origin. Never forces."""
     args = ["push", "origin", "%s:%s" % (branch, branch)]
     for arg in args:
         assert not arg.startswith("--force") and not arg.startswith("+"), "force push is not allowed"
     git(args, cwd)
+
+
+# Environment for remote calls: C locale so git's English messages can be matched, and no prompt for credentials.
+_REMOTE_ENV = {"LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0"}
+
+
+def _check_branch(cwd: Path, branch: str) -> None:
+    """GitError when branch is empty, starts with '-', or is not a valid branch name."""
+    if not branch or branch.startswith("-"):
+        raise GitError("not a branch name: %r" % branch)
+    if _git_rc(["check-ref-format", "refs/heads/" + branch], cwd)[0] != 0:
+        raise GitError("not a valid branch name: %r" % branch)
+
+
+def remote_head(cwd: Path, branch: str) -> Optional[str]:
+    """The sha of refs/heads/<branch> on origin, or None when the branch is absent there.
+    GitError when the remote cannot be read or the branch name is invalid."""
+    _check_branch(cwd, branch)
+    rc, out, err = _git_rc(["ls-remote", "origin", "refs/heads/" + branch], cwd, env=_REMOTE_ENV)
+    if rc != 0:
+        raise GitError("git ls-remote failed (exit %d): %s" % (rc, err.strip()))
+    # ls-remote patterns match by suffix, so a line may name a longer ref: compare the ref name exactly.
+    for line in out.splitlines():
+        fields = line.split()
+        if len(fields) == 2 and fields[1] == "refs/heads/" + branch:
+            return fields[0]
+    return None
+
+
+_FULL_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+_ZERO_SHAS = ("0" * 40, "0" * 64)
+
+
+def push_lease(cwd: Path, branch: str, sha: str, expected: str) -> None:
+    """
+    Force-push sha to refs/heads/<branch> on origin, but only if the remote branch is still at expected:
+    `--force-with-lease=<branch>:<expected>`. A remote that has moved raises LeaseRejected and nothing is
+    pushed. Any other failure (hook, auth, network) raises a plain GitError.
+    Git reports success when the remote already holds sha, even with a stale expected, so a retry after a
+    lost reply is safe.
+    sha and expected must be full lowercase hex object ids and not all zeros, else GitError before any push.
+    An empty sha would delete the remote branch, and an empty expected would mean the branch must not exist.
+    """
+    _check_branch(cwd, branch)
+    for name, value in (("sha", sha), ("expected", expected)):
+        if not _FULL_SHA.fullmatch(value or "") or value in _ZERO_SHAS:
+            raise GitError("%s is not a full object id: %r" % (name, value))
+    rc, _out, err = _git_rc(["-c", "push.followTags=false", "-c", "push.recurseSubmodules=no", "push",
+                             "--force-with-lease=%s:%s" % (branch, expected), "origin",
+                             "%s:refs/heads/%s" % (sha, branch)], cwd, env=_REMOTE_ENV)
+    if rc == 0:
+        return
+    # Match the stale-info text in stderr only, so the branch name in a message is never what matches.
+    if "(stale info)" in err:
+        raise LeaseRejected("the remote branch moved; nothing was pushed: %s" % err.strip())
+    try:
+        current: Optional[str] = remote_head(cwd, branch)
+    except GitError:
+        raise GitError("git push failed (exit %d): %s" % (rc, err.strip()))
+    if current == sha:
+        return
+    if current != expected:
+        raise LeaseRejected("the remote branch moved; nothing was pushed: %s" % err.strip())
+    raise GitError("git push failed (exit %d): %s" % (rc, err.strip()))
 
 
 def revert_paths(cwd: Path, paths: List[str]) -> None:
