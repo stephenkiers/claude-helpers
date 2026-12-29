@@ -78,20 +78,96 @@ def plan_files(d: Doc) -> List[str]:
     return [str(f) for u in plan.get("units") or [] if isinstance(u, dict) for f in u.get("files") or []]
 
 
-def overlapping(where: str, files: Iterable[str]) -> Optional[List[str]]:
-    """The planned files that are the finding's file, or a directory on either side that holds the other; None when
-    the finding names no usable file, so the overlap cannot be checked."""
-    mine = _path(where)
-    if not mine:
-        return None
+_LEAD = "`'\"([{<"
+_TRAIL = "`'\")]}>.,:;!?"
+_SUFFIX = re.compile(r"(:\d+(-\d+)?|(::?[A-Za-z_][\w.]*)+)$")
+
+
+def _clean(text: str) -> str:
+    """A path-like piece with its wrapping characters, trailing punctuation and line or function suffix removed. A
+    leading dot is kept, so '.github/x.yml' survives."""
+    piece = text.strip().lstrip(_LEAD).rstrip(_TRAIL)
+    return _SUFFIX.sub("", piece).rstrip(_TRAIL)
+
+
+def _by_path(mine: str, theirs: str) -> bool:
+    """The same file, or one path is a directory holding the other."""
+    return theirs == mine or mine.startswith(theirs + "/") or theirs.startswith(mine + "/")
+
+
+def _by_name(mine: str, theirs: str) -> bool:
+    """The finding is a bare file name (a dot, no "/") equal to the planned file's last part."""
+    return "/" not in mine and "." in mine and posixpath.basename(theirs) == mine
+
+
+def _hits(mine: str, planned: List[str]) -> Tuple[List[str], bool]:
+    """The planned files `mine` overlaps: those matching by path when there are any (True), else those matching by
+    bare file name only (False)."""
+    by_path = [t for t in planned if _by_path(mine, t)]
+    if by_path:
+        return by_path, True
+    return [t for t in planned if _by_name(mine, t)], False
+
+
+def _pieces(where: str) -> List[str]:
+    """The path-like pieces of a location text of several words: split on whitespace, commas, semicolons and round
+    brackets, each cleaned by _clean. Only pieces with a "/" or a dot are kept."""
     out: List[str] = []
+    for raw in re.split(r"[\s,;()]+", where):
+        piece = _clean(raw)
+        if "/" in piece or "." in piece:
+            out.append(piece)
+    return out
+
+
+def _overlap(where: str, files: Iterable[str]) -> Tuple[Optional[List[str]], bool]:
+    """overlapping, and whether every overlap found is by path (False when a file name alone matched, or none did)."""
+    planned: List[str] = []
     for f in files:
-        theirs = _path(f)
-        if theirs and (theirs == mine or mine.startswith(theirs + "/") or theirs.startswith(mine + "/")):
-            if theirs not in out:
-                out.append(theirs)
-    # One bare word that matches nothing planned may be a name and not a path.
-    return out if out or "/" in mine or "." in mine else None
+        p = _path(f)
+        if p and p not in planned:
+            planned.append(p)
+    if not planned:
+        return None, False
+    if len(where.split()) <= 1:
+        # Brackets can be part of a path, such as `app/[id]` or `app/(auth)`, so the path as written is tried first.
+        raw = _path(where)
+        if raw:
+            out, exact = _hits(raw, planned)
+            if out:
+                return out, exact
+        mine = _path(_clean(where))
+        if not mine:
+            return None, False
+        out, exact = _hits(mine, planned)
+        # One bare word that matches nothing planned may be a name and not a path.
+        return (out if out or "/" in mine or "." in mine else None), exact
+    found: List[str] = []
+    exact = False
+    for piece in _pieces(where):
+        mine = _path(piece)
+        if not mine:
+            continue
+        hits, by_path = _hits(mine, planned)
+        exact = exact or by_path
+        for theirs in hits:
+            if theirs not in found:
+                found.append(theirs)
+    return (found or None), exact
+
+
+def overlapping(where: str, files: Iterable[str]) -> Optional[List[str]]:
+    """The planned files that overlap the finding's location `where`. The planned files are the usable paths in
+    `files` (see _path); None when there are none, or when `where` names no usable file, so the overlap cannot be
+    checked.
+
+    A location of one word is one path: a planned file that is that path, sits in that directory, or holds it. A bare
+    file name (a dot and no "/") matches a planned file whose last part equals it only when no planned file matches by
+    path. The result is [] when the path overlaps none. A location of several words is split (whitespace, commas,
+    semicolons, round brackets), and each piece with a "/" or a dot is compared the same way. The result is the planned
+    files that matched, each once, or None when none matched: the text may name a file the split did not recognise, so
+    an empty list is never returned for several words."""
+    return _overlap(where, files)[0]
 
 
 def _question(bid: str, b: Doc) -> Doc:
@@ -103,11 +179,11 @@ def _question(bid: str, b: Doc) -> Doc:
     raised = _names(b.get("raised_by")) or "the panel"
     title = _title(b)
     risk = str(b.get("leave_risk") or "").strip()
-    both = overlapping(where, shown.get("files") or [])
+    both, exact = _overlap(where, shown.get("files") or [])
     overlap = "Could not check for file overlap." if both is None else (
         "Warning: this plan also changes %s, so the two may conflict." % ", ".join(both) if both else "")
     rec = recommended_option(b)
-    if both and rec == common.FILE_START_OPTION:
+    if both and exact and rec == common.FILE_START_OPTION:
         rec = common.FILE_BLOCKED_OPTION
     options: List[Doc] = [dict(o) for o in common.filing_options(
         int(shown.get("issue") or 0), tower_live=bool(shown.get("live", True)), overlap=overlap)]
@@ -191,7 +267,7 @@ def file_followup(ctx: Ctx, d: Doc, bid: str, b: Doc, save: Save, why: str,
     rec: Doc = d.setdefault("filed", {}).setdefault(bid, {})
     finding = make_finding(ctx, d, bid, b, why, open_followups)
     out = followups.file_and_queue(ctx, rec, finding, timing, lambda: save(d))
-    signoff.close_as(ctx.flow, finding.key, out.issue, d)
+    signoff.close_as(ctx.flow, finding.key, out.issue, d, rec)
 
 
 def list_followup(ctx: Ctx, d: Doc, bid: str, b: Doc, save: Save, source: str, why: str,
@@ -284,10 +360,10 @@ def outcome_text(d: Doc, bid: str) -> str:
         return "%s; %s" % (who, {"declined": "you chose to leave it", "dropped": "fixed here, so not filed"}.get(
             str(filed.get("signoff")), "%s (%s)" % (signoff.PENDING_TEXT, filed["pending"])))
     if filed.get("issue"):
-        queue = str((filed.get("queue") or {}).get("message") or "")
-        if filed.get("queue_error"):
-            queue = "but not queued: %s" % filed["queue_error"]
+        queue = followups.queue_text(filed)
         tail = "; %s" % queue if queue else ""
+        if filed.get("matched") == "likely":
+            return "likely already tracked as #%s (title match), not filed%s" % (filed["issue"], tail)
         if filed.get("matched"):
             return "already tracked as #%s%s" % (filed["issue"], tail)
         return ("filed as #%s with your yes" if filed.get("pending") else "filed as #%s (recommended, not asked)" if auto

@@ -11,7 +11,7 @@ import { TicketRow } from "./TicketRow";
 
 const ALL: Followup["choices"] = [
   { id: "now", text: "file it and queue it to start now" },
-  { id: "blocked", text: "file it; it waits until #12 is done or closed" },
+  { id: "blocked", text: "file it; it waits until #12's work is merged" },
   { id: "later", text: "file it and start nothing" },
   { id: "leave", text: "do not file it" },
 ];
@@ -39,7 +39,8 @@ function entry(over: Partial<NeedsEntry> = {}): NeedsEntry {
   return {
     repo: "alpha",
     issue: 12,
-    kind: "merge_gate",
+    kind: "merge",
+    status: "merge_gate",
     priority: 30,
     cards: [],
     waiting_secs: 60,
@@ -57,7 +58,8 @@ function entry(over: Partial<NeedsEntry> = {}): NeedsEntry {
 
 const stop = (over: Partial<NeedsEntry> = {}) =>
   entry({
-    kind: "stop",
+    kind: "problem",
+    status: "stopped",
     stage: "fix",
     reason: "check failed",
     cls: "check",
@@ -257,7 +259,7 @@ test("a split ticket's card offers the choices and no Resume", () => {
 
 test("the dependents words match flow3's own", () => {
   expect(dependentsText(5, [12])).toBe(
-    "#12 waits on #5. It stays blocked until #5 is done or its issue is closed, even if unmerged.",
+    "#12 waits on #5. It stays blocked until #5's work is merged (closing it unmerged does not release them unless `deps.strict_closed: false`).",
   );
   expect(dependentsText(5, [])).toBe("");
   expect(dependentsText(5, undefined)).toBe("");
@@ -322,4 +324,33 @@ test("the merge gate says when the choices are applied", () => {
   expect(screen.getByText(/applied only when you merge/)).toBeInTheDocument();
   rerender(row(entry()));
   expect(screen.queryByText(/applied only when you merge/)).toBeNull();
+});
+
+test("a title match or a duplicate is named before a yes, and an exact match is not", () => {
+  render(
+    row(
+      entry({
+        followups: [
+          item("f1", { issue: 40, matched: "likely" }),
+          item("f2", { issue: 41, matched: true, duplicates: "r0-1" }),
+          item("f3", { issue: 42, matched: true }),
+        ],
+      }),
+    ),
+  );
+  expect(
+    within(screen.getByTestId("followup-f1")).getByText(
+      /^Likely already tracked as #40 \(title match\)\. Check that it is the same problem before choosing now or blocked\./,
+    ),
+  ).toBeVisible();
+  expect(
+    within(screen.getByTestId("followup-f2")).getByText(
+      /^Already tracked as #41 \(it duplicates r0-1\)\. Check that it is the same problem/,
+    ),
+  ).toBeVisible();
+  expect(
+    within(screen.getByTestId("followup-f3")).getByText(
+      "Already tracked as #42. A yes uses that issue, not a new one.",
+    ),
+  ).toBeVisible();
 });

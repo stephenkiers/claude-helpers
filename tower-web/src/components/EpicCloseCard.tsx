@@ -1,28 +1,10 @@
 import { ticketHref } from "../links";
 import { useRepoMeta } from "../ticketRef";
 import type { TicketRow } from "../types";
-import { useCommand } from "../useCommand";
-import { CommandState } from "./CommandState";
+import { CloseEpic } from "./CloseEpic";
 import { PriorityBadge } from "./PriorityBadge";
 import { RepoPill } from "./RepoPill";
 import { TicketTitle } from "./TicketTitle";
-
-export function CloseEpic({ repo, issue }: { repo: string; issue: number }) {
-  const cmd = useCommand(repo);
-  return (
-    <div className="text-sm">
-      <button
-        type="button"
-        disabled={cmd.busy || cmd.sent}
-        onClick={() => cmd.send({ kind: "close_epic", payload: { issue } })}
-        className="rounded border px-2 disabled:opacity-50"
-      >
-        Close issue #{issue}
-      </button>
-      <CommandState phase={cmd.phase} error={cmd.error} />
-    </div>
-  );
-}
 
 /** A Needs you card for an epic whose requirements are all met: what finished, and the Close button. */
 export function EpicCloseCard({ repo, row }: { repo: string; row: TicketRow }) {

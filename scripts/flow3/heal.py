@@ -15,11 +15,11 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from scripts.flow3 import (budget_raise, check_errors, checks, config, entries, gitops, human_steps, record, runner,
-                           schemas)
+from scripts.flow3 import (account, budget_raise, check_attempts, check_errors, checks, config, entries, gitops, human_steps,
+                           main_red, record, runner, schemas)
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps.common import API_ERROR_MARKER, OUT_OF_TURNS_MARKER
-from scripts.flow3.types import (STOP_FOR, CallResult, CallSpec, CheckRun, Failure,
+from scripts.flow3.types import (MAX_FAILING_TESTS, STOP_FOR, CallResult, CallSpec, CheckRun, Failure,
                                  FlowStop)
 from scripts.workflow import check_queue
 
@@ -39,7 +39,7 @@ _FAILED_TEST_LINES = (
     re.compile(r"^test (\S.*?) \.\.\. FAILED\s*$"),
     re.compile(r"^\s*not ok \d+\s*-?\s*(\S.*?)\s*$"),
 )
-_MAX_NAMES = 10
+_MAX_NAMES = MAX_FAILING_TESTS
 _OUTPUT_READ_CAP = 16 * 1024 * 1024
 _DEP_READ_CAP = 200 * 1024
 _TIMING = re.compile(r"\s*[\[(]\d+(?:\.\d+)?\s*m?s[\])]\s*$")
@@ -100,6 +100,8 @@ def classify_call(result: CallResult, spec: CallSpec) -> Optional[Failure]:
     if _is_limit(result):
         return Failure("limit", "usage or rate limit reached (%s)" % (
             result.api_error_status or (result.rate_limit or {}).get("status") or "limit wording"))
+    if not result.parsed and (result.stderr or "").startswith(account.ERROR_PREFIX):
+        return Failure("transient", result.stderr.strip(), detail={"no-retry": True})
     if not result.parsed and (result.stderr or "").lstrip().startswith("Error: --"):
         return Failure("transient", "the driver passed a bad argument to claude: %s"
                        % result.stderr.strip()[:200], detail={"no-retry": True})
@@ -158,7 +160,25 @@ def _read_tail(run: CheckRun) -> str:
 _SUMMARY_MARKER = "AGGREGATE SUMMARY"
 
 
-def _failing_tests(output: str) -> List[str]:
+# strict (names shown to people): unittest's closing "FAILED (failures=1)" line is not a test, and a line
+# starting ERROR is kept only when it looks like a test (a pytest id, a test file path or a unittest name).
+_UNITTEST_SUMMARY = re.compile(r"\((?:failures|errors|skipped|expected failures|unexpected successes)=\d+.*\)")
+_TEST_FILE = re.compile(r"(?:.*/)?(?:test_[^/]*\.py|[^/]*_test\.[^/]*|[^/]*\.test\.[^/]*|[^/]*\.spec\.[^/]*)")
+_UNITTEST_NAME = re.compile(
+    r"(?:\S.* \([A-Za-z_]\w*(?:\.\w+)+\)"
+    r"|\w+ \([A-Za-z_]\w*(?:\.\w+)+\)(?: \[.*\])?(?: \((?:.*=.*|<subtest>)\))?"
+    r"|(?:setUpModule|tearDownModule) \(\w+(?:\.\w+)*\))")
+
+
+def _looks_like_test(name: str) -> bool:
+    if "::" in name:
+        return True
+    if _TEST_FILE.fullmatch(name.split(None, 1)[0]):
+        return True
+    return bool(_UNITTEST_NAME.fullmatch(name))
+
+
+def _failing_tests(output: str, strict: bool = False) -> List[str]:
     names: List[str] = []
     head, marker, tail = output.rpartition(_SUMMARY_MARKER)
     if marker and "Suites failed:" in tail:
@@ -168,6 +188,9 @@ def _failing_tests(output: str) -> List[str]:
             match = pattern.match(line)
             if match:
                 name = _TIMING.sub("", match.group(1))[:200]
+                if strict and (not name.strip() or _UNITTEST_SUMMARY.fullmatch(name) or (
+                        line.lstrip().startswith("ERROR") and not _looks_like_test(name))):
+                    break
                 if name not in names:
                     names.append(name)
                 break
@@ -192,7 +215,7 @@ def failure_text(run: CheckRun) -> str:
 
 def failing_tests(run: CheckRun) -> List[str]:
     """Names of the failed tests in the whole check log, or [] when the log names none."""
-    return _failing_tests(_read_output(run))
+    return _failing_tests(_read_output(run), strict=True)
 
 
 def classify_check(first: CheckRun, rerun: Optional[CheckRun]) -> Failure:
@@ -469,9 +492,9 @@ def _call(ctx: Ctx, spec: CallSpec, spent: Dict[str, Any]) -> CallResult:
                 tried = ["waited %d s over %d retries" % (waited, limit_retries)] if limit_retries else []
                 stop = _stop(ctx, "limit", "%s; the wait would pass the %d s ceiling"
                              % (failure.reason, _limit_ceiling()), evidence, tried, resumable=True)
-                stop.resets_at = runner.limit_resets_at(result.rate_limit, runner.limit_until(), time.time())
+                stop.resets_at = runner.limit_resets_at(result.rate_limit, runner.limit_until(current.cwd), time.time())
                 raise stop
-            runner.note_limit(time.time() + wait)
+            runner.note_limit(time.time() + wait, current.cwd)
             _heal(ctx, "limit", "waiting then retrying the same call", wait_secs=wait, role=current.role)
             _sleep(wait)
             waited += wait
@@ -1218,9 +1241,14 @@ def _stop_check(ctx: Ctx, cls: str, run: CheckRun, reason: str, tried: List[str]
     text = failure_text(run)
     if cls == "check-work" and not failing_text(run):
         # The output names no failing test, so the command is not evidence of which check failed: it is not named.
-        return _stop(ctx, cls, "%s; the output names no failing test%s" % (reason, ". " + text if text else ""), run.output_path, tried)
-    return _stop(ctx, cls, "%s (%s)%s" % (reason, run.command, ". " + text if text else ""),
+        stop = _stop(ctx, cls, "%s; the output names no failing test%s" % (reason, ". " + text if text else ""), run.output_path, tried)
+        stop.failing_tests = failing_tests(run)
+        return stop
+    stop = _stop(ctx, cls, "%s (%s)%s" % (reason, run.command, ". " + text if text else ""),
                  run.output_path, tried, resumable=cls == "environment")
+    if cls == "check-work":
+        stop.failing_tests = failing_tests(run)
+    return stop
 
 
 def _measure(ctx: Ctx, mode: str, command: str,
@@ -1272,7 +1300,7 @@ def _heal_environment(ctx: Ctx, run: CheckRun, mode: str, command: str, tried: L
 
     kind = failure.detail.get("kind")
     if kind == "timeout":
-        tried.append("re-ran the check once after the timeout")
+        tried.append(check_attempts.RERAN_AFTER_TIMEOUT)
         _heal(ctx, "environment", "re-running the check once after a timeout", mode=mode)
         new_run = _run_check(ctx, mode, command, priority)
         if new_run.ok:
@@ -1291,7 +1319,7 @@ def _heal_environment(ctx: Ctx, run: CheckRun, mode: str, command: str, tried: L
     new_run = _run_check(ctx, mode, command, priority)
     if new_run.ok:
         return new_run, True
-    tried.append("re-ran the check after the install")
+    tried.append(check_attempts.RERAN_AFTER_INSTALL)
     # A red that names failing tests is a test red, even when its output mentions a missing tool: the install worked.
     # A timeout is never a test red, whatever its log holds.
     if classify_check(new_run, None).cls == "environment" and (new_run.timed_out or not _failing_tests(_read_output(new_run))):
@@ -1299,12 +1327,12 @@ def _heal_environment(ctx: Ctx, run: CheckRun, mode: str, command: str, tried: L
     return new_run, True
 
 
-def _install_for_blocked_fixer(ctx: Ctx, blocked: Blocked, tried: List[str],
-                               installed: bool) -> Optional[CheckRun]:
+def _install_for_blocked_fixer(ctx: Ctx, blocked: Blocked, tried: List[str], installed: bool,
+                               mode: str, command: str, priority: int) -> Optional[CheckRun]:
     """
     F6, F19: When a fixer reports environment need, attempt install once if not already done and if
-    dependency manifests have not changed against the base. Returns True if install succeeded and
-    check is now green (the passing run is returned), None to raise Blocked unchanged. F19: check
+    dependency manifests have not changed against the base. After a good install, `command` (the check in `mode`)
+    runs again. Returns the passing run when the check is now green, None to raise Blocked unchanged. F19: check
     manifests/lockfiles against base before installing; if they changed, do not install.
     """
     if blocked.needs != "environment" or not ctx.cfg.install or installed:
@@ -1317,9 +1345,9 @@ def _install_for_blocked_fixer(ctx: Ctx, blocked: Blocked, tried: List[str],
     irun = _heal_install(ctx, tried)
     if not irun.ok:
         return None
-    current = _run_check(ctx, "fast", ctx.cfg.check_fast)
+    current = _run_check(ctx, mode, command, priority)
     if current.ok:
-        _heal(ctx, "environment", "check green after the install a blocked fixer asked for", mode="fast")
+        _heal(ctx, "environment", "check green after the install a blocked fixer asked for", mode=mode)
         return current
     return None
 
@@ -1370,13 +1398,57 @@ def _manifests_changed(ctx: Ctx) -> bool:
     return False
 
 
+def fixer_round(ctx: Ctx, mode: str, command: str, current: CheckRun, fixer: Callable[[CheckRun, int], None],
+                rnd: int, tried: List[str], priority: int, installed: bool, confirmed: bool,
+                verify: Optional[Callable[[], None]] = None) -> Tuple[CheckRun, bool]:
+    """
+    One fixer round on the red `current`. Returns (the newest run, confirmed). The round is appended to `tried`
+    before the fixer runs, so a round that raises still counts. `verify`, when given, runs right after the fixer and
+    before any check. A fixer blocked on the environment gets one install, and then the check runs again in `mode`.
+    """
+    wt = ctx.worktree
+    _heal(ctx, "check-work", "fixer round %d" % rnd, mode=mode, round=rnd)
+    tried.append(check_attempts.fixer_round(rnd))
+    try:
+        fixer(current, rnd)
+    except Blocked as blocked:
+        # F6, F19: the blocked fixer's environment need, installed once; a green check is still verified.
+        healed = _install_for_blocked_fixer(ctx, blocked, tried, installed, mode, command, priority)
+        if healed is None:
+            raise
+        if verify is not None:
+            verify()
+        return healed, confirmed
+    if verify is not None:
+        verify()
+    idle = checks.rerun_after_idle_fixer(current.tree, _tree(wt), _is_clean(wt), confirmed)
+    red, confirmed = current, confirmed or idle
+    run = _run_check(ctx, mode, command, priority) if idle else _measure(ctx, mode, command, priority)
+    if run.ok and idle:
+        _heal(ctx, "check-flaky", "the fixer changed nothing and the re-run passed", mode=mode,
+              tests=_failing_tests(_read_output(red)))
+        return run, confirmed
+    if run.ok:
+        _heal(ctx, "check-work", "check green after fixer round %d" % rnd, mode=mode, round=rnd)
+        return run, confirmed
+    _record_red(ctx, run)
+    return run, confirmed
+
+
+# The line a fast check records when the base is not merged in because main is red (#1509).
+_MAIN_HELD = "did not merge main in, because main is red"
+
+
 def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int], None]] = None,
-          raise_on_fail: bool = True, priority: int = check_queue.PRIORITY_NORMAL) -> CheckRun:
+          raise_on_fail: bool = True, priority: int = check_queue.PRIORITY_NORMAL,
+          tried: Optional[List[str]] = None) -> CheckRun:
     """
     Run the repo's check and heal what the table allows: reuse a recorded result for this tree (pass or fail), install
     a missing dependency once, re-run a timeout once, re-run a failure once (flaky; see `checks.should_confirm_red` for
     when `check.confirm_red` skips it), then two fixer rounds. A round that leaves the tree unchanged gets one fresh run
     per call (`checks.rerun_after_idle_fixer`). A fixer that reports it is blocked ends the rounds: see `Blocked`.
+    When `tried` is given, the caller's list is filled in place, so a caller can read what was tried after a red
+    result that was not raised.
 
     Raises:
         Blocked: When a fixer's worker reports it cannot finish. Recorded reds are cleared if an install was run.
@@ -1387,7 +1459,8 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
     """
     command = ctx.cfg.check_fast if mode == "fast" else ctx.cfg.check_full
     wt = ctx.worktree
-    tried: List[str] = []
+    if tried is None:
+        tried = []
     installed = confirmed = False  # confirmed: a red on the current tree has been re-run fresh in this call
     run = _measure(ctx, mode, command, priority)
     if run.ok:
@@ -1397,8 +1470,11 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
     if run.reused:
         # F12: the red is keyed by tree, and the base can move with the tree unchanged. A stale branch
         # can fail for that reason alone, so sync the base before spending fixer rounds on a reused red.
-        if _is_clean(wt) and _behind_base(ctx) and sync_base(ctx, red_before=True):
-            tried.append("merged the base into the branch")
+        held = mode == "fast" and main_red.hold_sync(ctx)
+        if held:
+            tried.append(_MAIN_HELD)
+        if not held and _is_clean(wt) and _behind_base(ctx) and sync_base(ctx, red_before=True):
+            tried.append(check_attempts.MERGED_BASE)
             rerun = _run_check(ctx, mode, command, priority)
             if rerun.ok:
                 return _passed(ctx, rerun)
@@ -1408,7 +1484,7 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
                 return _passed(ctx, current)
             _record_red(ctx, current)
         else:
-            tried.append("used the failing result already recorded for this tree")
+            tried.append(check_attempts.USED_RECORDED_RED)
     else:
         # F6: Use helper to handle environment failures
         current, install_called = _heal_environment(ctx, run, mode, command, tried, priority)
@@ -1418,9 +1494,12 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
 
         # A branch that fell behind the base can fail for that reason alone (some repos' checks refuse a
         # stale branch outright). Bring the base in once before spending re-runs or fixer calls on it.
-        synced = bool(_is_clean(wt) and _behind_base(ctx) and sync_base(ctx, red_before=True))
+        held = mode == "fast" and main_red.hold_sync(ctx)
+        if held:
+            tried.append(_MAIN_HELD)
+        synced = bool(not held and _is_clean(wt) and _behind_base(ctx) and sync_base(ctx, red_before=True))
         if synced:
-            tried.append("merged the base into the branch")
+            tried.append(check_attempts.MERGED_BASE)
         if synced or checks.confirm_red(ctx.flow, ctx.cfg.check_confirm_red, current, mode):
             rerun = _run_check(ctx, mode, command, priority)
             if rerun.ok:
@@ -1428,7 +1507,7 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
                 _heal(ctx, "check-flaky", "re-ran once and it passed", mode=mode, tests=found.detail.get("tests", []))
                 return _passed(ctx, rerun)
             current, confirmed = rerun, not synced
-            tried.append("re-ran the check once; it failed again")
+            tried.append(check_attempts.RERAN_FAILED)
             if synced and not installed:
                 # The merge can bring in new dependencies, so the red after it gets the environment heal (#939).
                 current, installed = _heal_environment(ctx, rerun, mode, command, tried, priority)
@@ -1436,28 +1515,15 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
                     return _passed(ctx, current)
         _record_red(ctx, current)
 
+    if mode == "fast":
+        # #1509: while main is red, a failure main already has pauses this flow before any fixer runs.
+        main_red.pause_if_affected(ctx, current, tried)
     if fixer is not None:
         for rnd in (1, 2):
-            _heal(ctx, "check-work", "fixer round %d" % rnd, mode=mode, round=rnd)
-            try:
-                fixer(current, rnd)
-            except Blocked as blocked:
-                # F6, F19: Use helper to handle blocked fixer's environment need
-                healed = _install_for_blocked_fixer(ctx, blocked, tried, installed)
-                if healed is not None:
-                    return _passed(ctx, healed)
-                raise
-            tried.append("fixer round %d" % rnd)
-            idle = checks.rerun_after_idle_fixer(current.tree, _tree(wt), _is_clean(wt), confirmed)
-            red, confirmed = current, confirmed or idle
-            current = _run_check(ctx, mode, command, priority) if idle else _measure(ctx, mode, command, priority)
-            if current.ok and idle:
-                _heal(ctx, "check-flaky", "the fixer changed nothing and the re-run passed", mode=mode, tests=_failing_tests(_read_output(red)))
-                return _passed(ctx, current)
+            current, confirmed = fixer_round(ctx, mode, command, current, fixer, rnd, tried, priority, installed,
+                                             confirmed)
             if current.ok:
-                _heal(ctx, "check-work", "check green after fixer round %d" % rnd, mode=mode, round=rnd)
                 return current if current.reused else _passed(ctx, current)
-            _record_red(ctx, current)
     if raise_on_fail:
         raise _stop_check(ctx, "check-work", current, "the %s check still fails" % mode, tried)
     return current
@@ -1480,7 +1546,7 @@ def _heal_install(ctx: Ctx, tried: List[str]) -> CheckRun:
     install = ctx.cfg.install or ""
     _heal(ctx, "environment", "running the install command once", install=install)
     irun = _install(ctx)
-    tried.append("ran `%s` (exit %d)" % (install, irun.exit_code))
+    tried.append(check_attempts.ran_exit(install, irun.exit_code))
     checks.clear_reds(ctx.flow.path)
     return irun
 

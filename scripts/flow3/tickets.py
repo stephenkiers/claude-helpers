@@ -7,9 +7,10 @@ dir's ``state.json`` is the status truth.
 ``state`` is authoritative only for ``source == "tower"`` queue handling, and every other reader takes
 status from the flow dir.
 
-``requires`` lists the issues (same repo) a Tower ticket waits for: it starts only once each is met, meaning
-its flow is ``done`` or its issue is closed (``next_to_launch``'s ``closed``). A met requirement stays in the
-list. ``related`` is a hint for the human and the planner and never affects order; it may form cycles, while
+``requires`` lists the issues (same repo) a Tower ticket waits for: it starts only once each is met. A requirement
+is met when its flow or registry row is ``done``, or its issue is closed with merged work (merge evidence from
+``deps``); with ``deps.strict_closed: false``, any closed issue counts. The verdicts come from ``deps.met``, the
+same function the worktree step and the server use. A met requirement stays in the list. ``related`` is a hint for the human and the planner and never affects order; it may form cycles, while
 ``requires`` may not. ``required_by`` (the reverse of ``requires``) is computed on read and never stored.
 ``requires_source`` (optional) maps an imported requirement to where it came from (``github-link`` or ``body``).
 Rows written before #783 carry ``depends_on``: reads treat it as ``requires`` and the next write converts the
@@ -40,8 +41,24 @@ import logging
 import os
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Literal, NewType, Optional, Sequence, TypedDict, get_args
+from typing import (Any, Callable, Iterable, Iterator, Literal, Mapping, NewType, Optional, Sequence, TypedDict,
+                    get_args)
 
+from scripts.flow3 import deps
+from scripts.flow3.deps import (  # re-exported for Tower, which must not import deps directly (ADR-0027)
+    Conflict,
+    Edge,
+    Verdict,
+    Why,
+    body_requirements,
+    dangling,
+    find_cycle,
+    lines_outside_fences,
+    message_for,
+    read_edges,
+    task_list_refs,
+)
+from scripts.flow3.split_status import finished_split
 from scripts.workflow.fsutil import atomic_write_text
 
 log = logging.getLogger("flow3")
@@ -60,7 +77,36 @@ class RequirementStatus(TypedDict):
 
     issue: int
     met: bool
-    why: Literal["merged", "closed", "stopped", "open", "unknown"]
+    why: deps.Why
+    message: str
+
+
+class Blocked(TypedDict):
+    """A queued ticket held back by an unmet requirement whose verdict blocks it."""
+
+    issue: int
+    blocker: int
+    why: deps.Why
+    message: str
+
+
+class _LaunchPlanBase(TypedDict):
+    launch: list["Ticket"]
+    blocked: list[Blocked]
+
+
+class LaunchPlan(_LaunchPlanBase, total=False):
+    """What next_to_launch() picked, and what it held back. ``resume`` is present only when restarts were given."""
+
+    resume: list[int]
+
+
+class SplitPartInput(TypedDict):
+    """One open part of a split, as convert_split queues it: its issue, title and requirements."""
+
+    issue: int
+    title: str
+    requires: list[int]
 
 
 PRIORITY_MIN = 0
@@ -128,6 +174,7 @@ class FlowInfo:
     status: str
     title: str
     created: Optional[str]
+    finished_split: bool = False
 
 
 def home_dir() -> Path:
@@ -276,6 +323,13 @@ def _load_strict(repo: str) -> list[Ticket]:
     return [_normalize(r) for r in data]
 
 
+def load_strict(repo: str) -> list[Ticket]:
+    """Public strict read of the registry (#1197): a missing file gives [], and RegistryCorrupt (a ValueError)
+    when tickets.json cannot be read, is not a list, or holds a malformed row. Unlike ``load``, it never hides a
+    damaged file, so a gate that needs the stored requirements can stop instead of passing."""
+    return _load_strict(repo)
+
+
 def _mutator_retries() -> int:
     """The retry count that makes a mutator's lock wait about MUTATOR_LOCK_SECS (see _locked)."""
     return int(MUTATOR_LOCK_SECS / CREATE_LOCK_RETRY_SECS)
@@ -362,15 +416,15 @@ def _find(rows: list[Ticket], issue: int) -> Ticket:
     raise KeyError(issue)
 
 
-def _cycle_path(rows: list[Ticket], issue: int, deps: list[int]) -> Optional[list[int]]:
-    """The loop that adding ``issue`` requiring ``deps`` would close, as ``[issue, ..., issue]``, or None.
+def _cycle_path(rows: list[Ticket], issue: int, new_requires: list[int]) -> Optional[list[int]]:
+    """The loop that adding ``issue`` requiring ``new_requires`` would close, as ``[issue, ..., issue]``, or None.
 
     Only a loop through ``issue`` itself counts; an existing loop elsewhere is ignored.
     """
     graph = {r["issue"]: _int_list(r.get("requires")) for r in rows
              if r["issue"] != issue and r.get("state") != "removed"}
     parent: dict[int, int] = {}
-    stack: list[tuple[int, int]] = [(d, issue) for d in deps]
+    stack: list[tuple[int, int]] = [(d, issue) for d in new_requires]
     while stack:
         node, via = stack.pop()
         if node == issue:
@@ -477,7 +531,7 @@ def _ensure_locked(
     tower_add = source == "tower" and state == "queued"
 
     # An epic never runs a flow, so an issue with a live flow cannot become one.
-    if tower_add and kind == "epic" and flow_status is not None and flow_status(issue) not in (None, "done"):
+    if tower_add and kind == "epic" and flow_status is not None and flow_status(issue) not in (None, "done", "split"):
         raise ValueError(f"issue {issue} has a running flow and cannot be an epic")
 
     # Rule 1: no row -> append one.
@@ -497,6 +551,26 @@ def _ensure_locked(
         status = flow_status(issue) if flow_status is not None else "running"
         if status == "done":
             raise ValueError(f"issue {issue} is already done")
+        if kind == "epic" and status == "split":
+            if existing_state == "done":
+                raise ValueError(f"issue {issue} is already done")
+            # A finished split becomes an epic in place: queued as a Tower row, never run as a flow.
+            union = _int_list(existing.get("requires"))
+            union += [n for n in deps if n not in union]
+            loop = _cycle_path(rows, issue, union)
+            if loop:
+                raise ValueError(cycle_message(loop))
+            also = _int_list(existing.get("related"))
+            also += [n for n in links if n not in also]
+            existing.update(kind=kind, source="tower", state="queued", attempts=0, last_error=None,
+                            next_attempt_at=None, launched_at=None, requires=union, related=also)
+            if origins:
+                existing["requires_source"] = {**origins, **(existing.get("requires_source") or {})}
+            if priority is not None:
+                existing["priority"] = priority
+            if not existing.get("title") and title:
+                existing["title"] = title
+            return existing, True
         if status is None:
             if priority is None:
                 priority = read_priority(existing.get("priority"))
@@ -518,7 +592,7 @@ def _ensure_locked(
     if tower_add and existing_state != "removed" and kind == "epic":
         if existing_state == "done":
             raise ValueError(f"issue {issue} is already done")
-        if existing_state == "launched":
+        if existing_state == "launched" and (flow_status is None or flow_status(issue) != "split"):
             raise ValueError(f"issue {issue} is already launched")
         union = _int_list(existing.get("requires"))
         union += [n for n in deps if n not in union]
@@ -553,8 +627,10 @@ def _ensure_locked(
         rows[idx] = row
         return row, True
 
-    # Rule 5: launched on a launched row -> no change.
+    # Rule 5: launched on a launched row -> no change. A live epic is never launched by a resume.
     if state == "launched" and existing_state == "launched":
+        return existing, False
+    if state == "launched" and existing_state != "removed" and existing.get("kind") == "epic":
         return existing, False
 
     # Rule 6: launched on any other row -> reactivate it, keeping its source. A Tower row gets
@@ -603,17 +679,26 @@ def ensure(
     2. Tower add (``tower``/``queued``) on a live ``flow3`` or ``backfill`` row: with a live flow dir,
        the row is adopted (requires and related are written, and priority when given; state, source,
        added, a non-empty title and, with no priority given, the stored priority are kept); with no flow dir, a fresh Tower row replaces it; a done flow is
-       refused.
+       refused. With ``kind="epic"`` and a finished split (the flow stopped as ``split``), the row is
+       converted in place to a queued Tower epic (source ``tower``, attempts and launch fields cleared,
+       requires and related unioned, requires_source merged, priority written when given, an empty
+       title filled).
     3. Tower add on a live Tower row: refused, unless ``kind`` is ``"epic"``: then the row becomes an
-       epic, the new requires and related are added to its own, and it is queued again.
+       epic, the new requires and related are added to its own, and it is queued again. A launched
+       row is refused too, unless its flow is a finished split (then it goes through the same union).
     4. Tower add on a removed row: a fresh row replaces it.
-    5. ``launched`` on a launched row: nothing changes.
+    5. ``launched`` on a launched row: nothing changes. ``launched`` on a live epic row (any state but
+       removed): nothing changes either, and the row is returned unchanged, so a resume cannot turn an
+       epic back into a launched row.
     6. ``launched`` on any other row: it becomes launched with attempts, last_error and
        next_attempt_at cleared, its source kept, and ``launched_at`` set to ``now`` for a Tower row.
     7. Anything else: only ``state`` is written; the source is kept.
 
     Rules 5 to 7 ignore title, priority, kind, requires and related.
-    A ``kind="epic"`` add is refused for an issue with a live flow: an epic never runs one.
+    A ``kind="epic"`` add is refused for an issue with a live flow: an epic never runs one. A finished
+    split is not live, so it may become an epic.
+
+    The flow status used by rules 2 and 3 is ``issue_flow_status``: over every flow dir of the issue.
 
     Raises:
         ValueError: a bad state, source, (state, source) pair or priority; a ``requires`` cycle
@@ -628,8 +713,7 @@ def ensure(
     stamp = now if now is not None else _now_iso()
 
     def flow_status(i: int) -> Optional[str]:
-        found = _flow_status(repo, i)
-        return found[0] if found is not None else None
+        return issue_flow_status(repo, i)
 
     with _locked(repo, _mutator_retries() if lock_retries is None else lock_retries):
         rows = _load_strict(repo)
@@ -665,6 +749,109 @@ def add(
     """
     return ensure(repo, issue, title, state="queued", source="tower", priority=priority,
                   requires=requires, related=related, kind=kind, now=now, requires_source=requires_source)
+
+
+def _index_of(rows: list[Ticket], issue: int) -> Optional[int]:
+    return next((i for i, r in enumerate(rows) if r["issue"] == issue), None)
+
+
+def convert_split(
+    repo: str,
+    parent: int,
+    title: str,
+    parts: Sequence[SplitPartInput],
+    *,
+    children: Iterable[int],
+    now: Optional[str] = None,
+) -> Ticket:
+    """Convert a finished split into an epic and queue its open parts, in one locked write. Returns the parent row.
+
+    ``parts`` are the open parts to queue (each with its requirements). ``children`` are the numbers of
+    every part, closed ones included; all of them go into the parent's requires. A part with no row, a
+    removed row, or a non-Tower row whose flow is gone (stale) gets a fresh queued Tower row (a stale row
+    keeps its priority); a done row is left alone; any other live row has its requires unioned in and keeps
+    its state and source. The parent becomes a Tower epic: a parent already an epic in ``queued`` or
+    ``ready_to_close`` keeps its state, except that a ``ready_to_close`` parent whose unioned requires differ
+    from its old ones goes back to ``queued`` in the same write (as ``set_requires`` does); any other becomes
+    ``queued`` with the launch fields cleared; a missing or removed parent row gets a fresh one. Nothing is
+    written when the parent is done, its ``issue_flow_status`` is not ``split``, or a loop runs through the
+    parent or a touched part (an existing loop elsewhere in the registry does not refuse).
+
+    Raises ValueError for those cases; RegistryCorrupt, RegistryBusy and OSError as ``ensure`` does.
+    """
+    kids = list(dict.fromkeys(int(c) for c in children))
+    stamp = now if now is not None else _now_iso()
+    with _locked(repo, _mutator_retries()):
+        rows = _load_strict(repo)
+        before = json.dumps(rows, sort_keys=True)
+        pidx = _index_of(rows, parent)
+        if pidx is not None and rows[pidx].get("state") == "done":
+            raise ValueError(f"issue {parent} is already done")
+        if issue_flow_status(repo, parent) != "split":
+            raise ValueError(f"issue {parent} was not split")
+
+        touched: list[int] = [parent]
+        for part in parts:
+            num = int(part["issue"])
+            deps = list(dict.fromkeys(_int_list(part["requires"])))
+            idx = _index_of(rows, num)
+            row = rows[idx] if idx is not None else None
+            if row is None or row.get("state") == "removed":
+                fresh = _new_row(num, part["title"], state="queued", source="tower", priority=None,
+                                 requires=deps, related=[], stamp=stamp)
+            elif row.get("state") == "done":
+                continue
+            elif source_of(row) != "tower" and issue_flow_status(repo, num) is None:
+                fresh = _new_row(num, part["title"], state="queued", source="tower",
+                                 priority=read_priority(row.get("priority")),
+                                 requires=deps, related=[], stamp=stamp)
+            else:
+                union = _int_list(row.get("requires"))
+                union += [d for d in deps if d not in union]
+                row["requires"] = union
+                touched.append(num)
+                continue
+            touched.append(num)
+            if idx is None:
+                rows.append(fresh)
+            else:
+                rows[idx] = fresh
+
+        if pidx is None or rows[pidx].get("state") == "removed":
+            parent_row = _new_row(parent, title, state="queued", source="tower", priority=None,
+                                  requires=kids, related=[], stamp=stamp)
+            parent_row["kind"] = "epic"
+            if pidx is None:
+                rows.append(parent_row)
+            else:
+                rows[pidx] = parent_row
+        else:
+            prow = rows[pidx]
+            old = _int_list(prow.get("requires"))
+            union = list(old)
+            union += [c for c in kids if c not in union]
+            keep = prow.get("kind") == "epic" and prow.get("state") in ("queued", "ready_to_close")
+            if prow.get("state") == "ready_to_close" and union != old:
+                keep = False  # the requirements changed: the epic must be recomputed before it can close
+            prow["requires"] = union
+            prow["kind"] = "epic"
+            prow["source"] = "tower"
+            if not keep:
+                prow.update(state="queued", attempts=0, last_error=None, next_attempt_at=None, launched_at=None)
+            if not prow.get("title") and title:
+                prow["title"] = title
+
+        for num in dict.fromkeys(touched):
+            idx = _index_of(rows, num)
+            if idx is None:
+                continue
+            loop = _cycle_path(rows, num, _int_list(rows[idx].get("requires")))
+            if loop is not None:
+                raise ValueError(cycle_message(loop))
+        result = rows[_index_of(rows, parent)]  # type: ignore[index]
+        if json.dumps(rows, sort_keys=True) != before:
+            _save(repo, rows)
+    return result
 
 
 def _update_or_backfill(repo: str, issue: int, field: str, value: Any) -> Ticket:
@@ -757,7 +944,9 @@ def _iter_flows(repo: str, failed: Optional[list[str]] = None) -> Iterator[FlowI
             flow = FlowDir(child)
             doc = flow.load()
             issue = int(doc.get("issue") or 0)
-            status = flow.flow_state().status
+            state = flow.flow_state()
+            status = state.status
+            stop_cls = state.stop.cls if state.stop is not None else None
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             log.warning("flow3: flow dir %s is unreadable, skipped: %s", child, type(exc).__name__)
             if failed is not None:
@@ -770,7 +959,8 @@ def _iter_flows(repo: str, failed: Optional[list[str]] = None) -> Iterator[FlowI
             continue
         created = doc.get("created")
         yield FlowInfo(issue, str(status), str(doc.get("title") or ""),
-                       created if isinstance(created, str) and created else None)
+                       created if isinstance(created, str) and created else None,
+                       finished_split(str(status), stop_cls))
 
 
 def _flow_status(repo: str, issue: int) -> Optional[tuple[str, str]]:
@@ -778,6 +968,29 @@ def _flow_status(repo: str, issue: int) -> Optional[tuple[str, str]]:
     for info in _iter_flows(repo):
         if info.issue == issue:
             return info.status, info.title
+    return None
+
+
+def flow_rows(repo: str) -> list[dict[str, Any]]:
+    """``[{'issue', 'status'}]`` for every readable flow dir of ``repo``; a finished split has the status
+    ``split``. Read-only."""
+    return [{'issue': f.issue, 'status': "split" if f.finished_split else f.status} for f in _iter_flows(repo)]
+
+
+def issue_flow_status(repo: str, issue: int) -> Optional[str]:
+    """The status that decides an issue's flow state across every flow dir of it. Read-only.
+
+    A flow that is neither done nor a finished split wins (its status); else ``done`` when any flow is
+    done; else ``split`` when any is a finished split; else None (no flow dir).
+    """
+    infos = [info for info in _iter_flows(repo) if info.issue == issue]
+    for info in infos:
+        if info.status != "done" and not info.finished_split:
+            return info.status
+    if any(info.status == "done" for info in infos):
+        return "done"
+    if any(info.finished_split for info in infos):
+        return "split"
     return None
 
 
@@ -804,8 +1017,19 @@ def set_state(repo: str, issue: int, state: str, **extra: Any) -> Ticket:
 
 
 def mark_launched(repo: str, issue: int, now: datetime.datetime) -> Ticket:
-    """Record a real (not dry-run) launch: state launched, with ``launched_at``."""
-    return set_state(repo, issue, "launched", launched_at=_iso(now), next_attempt_at=None)
+    """Record a real (not dry-run) launch: state launched, with ``launched_at``.
+
+    A ``removed`` row is left as it is and returned unchanged, because a late launch result must not
+    bring back a ticket that was put away. KeyError for an unknown issue.
+    """
+    with _locked(repo, _mutator_retries()):
+        rows = _load_strict(repo)
+        row = _find(rows, issue)
+        if row.get("state") == "removed":
+            return row
+        row.update(state="launched", launched_at=_iso(now), next_attempt_at=None)
+        _save(repo, rows)
+    return row
 
 
 def launch_failed(repo: str, issue: int, error: str, now: datetime.datetime) -> Ticket:
@@ -814,11 +1038,15 @@ def launch_failed(repo: str, issue: int, error: str, now: datetime.datetime) -> 
     The ticket stays queued with ``next_attempt_at`` pushed out by an exponential backoff
     (30 s, 60 s, 120 s ... capped at 600 s) until ``MAX_LAUNCH_ATTEMPTS`` attempts have failed; then
     it becomes ``launch_failed`` and is not tried again until ``requeue``. ``attempts`` and
-    ``last_error`` are kept either way. KeyError for an unknown issue.
+    ``last_error`` are kept either way. A ``removed`` row is left as it is and returned unchanged,
+    because a late launch result must not bring back a ticket that was put away. KeyError for an
+    unknown issue.
     """
     with _locked(repo, _mutator_retries()):
         rows = _load_strict(repo)
         row = _find(rows, issue)
+        if row.get("state") == "removed":
+            return row
         attempts = int(row.get("attempts") or 0) + 1
         delay = min(BACKOFF_BASE_SECS * 2 ** (attempts - 1), BACKOFF_MAX_SECS)
         row.update(
@@ -861,6 +1089,13 @@ class QueueResult:
     message: str = ""
 
 
+def waits_on(repo: str, issue: int, other: int) -> Optional[str]:
+    """Why ``issue`` cannot also wait on ``other``: the loop message when ``other`` already (through any number of
+    tickets) waits on ``issue``, else None. Reads the registry; writes nothing."""
+    loop = _cycle_path(load(repo), issue, [other])
+    return None if loop is None else cycle_message(loop)
+
+
 def queue_followup(repo: str, issue: int, title: str, blocker: Optional[int] = None) -> QueueResult:
     """
     Put an issue flow3 just filed (or matched) into Tower's queue, in one locked change (#1290).
@@ -889,10 +1124,12 @@ def queue_followup(repo: str, issue: int, title: str, blocker: Optional[int] = N
         if epic and blocker is None:
             return QueueResult("epic", kept, f"#{issue} is an epic; it does not run by itself")
         if not epic:
-            flow = _flow_status(repo, issue)
-            if flow is not None and flow[0] == "done":
+            flow = issue_flow_status(repo, issue)
+            if flow == "done":
                 return refused("done", "is already done")
             own_row = row is not None and source_of(row) == "tower"
+            if flow == "split":
+                return refused("already_running", "was split; press Start on its card in Tower")
             if flow is not None or (own_row and state == "launched"):
                 return refused("already_running", "is already running")
         fresh = row is None or state == "removed"
@@ -1020,20 +1257,28 @@ def next_to_launch(
     exclude: Iterable[int] = frozenset(),
     restarts: Iterable[int] = (),
     launch_new: bool = True,
-) -> dict[str, list[Any]]:
-    """Pick the queued Tower tickets to launch now, and report those blocked by a stopped requirement.
+    *,
+    merged: Iterable[int] = frozenset(),
+    unverified: Optional[Mapping[int, str]] = None,
+    overrides: Iterable[int] = frozenset(),
+    strict: bool = True,
+) -> LaunchPlan:
+    """Pick the queued Tower tickets to launch now, and report those held back by a blocking requirement.
 
-    Pure. A requirement is met when it has a flow row with status ``done`` or its issue number is in
-    ``closed`` (issues known to be closed); ready means every requirement is met. A queued ticket with
-    an unmet requirement whose flow is ``stopped`` is blocked (``{"issue", "blocker"}``, first such
-    requirement in declared order) and never launched; a met requirement never blocks, even when its
-    flow is stopped. A queued ticket that already has a flow which
-    is not done is never launched again (flow3 already owns it). With ``now``, a ticket whose
-    ``next_attempt_at`` is still in the future (launch backoff) is skipped. Launch order is
-    effective priority (``effective_priorities``, highest first), then ``added``, then input position, capped at ``max_running`` minus the flows that
-    occupy a slot (``occupies_slot``). Only Tower-sourced rows (source == "tower") are considered, and never an epic.
-    Issues in ``exclude`` (held ones) are never picked and take no slot; their rows still count for
-    requirements and effective priority.
+    Pure: no git, network or config. Each requirement's verdict comes from ``deps.verdicts`` over the evidence
+    built from ``flows``, the registry rows, ``closed`` (issues known to be closed), ``merged`` (issues with
+    merge evidence), ``unverified`` (issue -> reason a check failed), ``overrides`` and ``strict``. A ticket is
+    ready only when every requirement is met. Otherwise the first unmet verdict in declared order whose why is
+    in ``deps.BLOCKING_WHYS`` (stopped, closed-unmerged, unverified) makes a ``Blocked`` entry and the ticket is
+    never launched; open and unknown requirements wait without one. A queued ticket that already has a flow
+    which is not done is never launched again (flow3 already owns it). With ``now``, a ticket whose
+    ``next_attempt_at`` is still in the future (launch backoff) is skipped. Launch order is effective priority
+    (``effective_priorities``, highest first), then ``added``, then input position, capped at ``max_running``
+    minus the flows that occupy a slot (``occupies_slot``). Only Tower-sourced rows (source == "tower") are
+    considered, and never an epic. Issues in ``exclude`` (held ones) are never picked and take no slot; their
+    rows still count for requirements and effective priority. A flow with a non-empty
+    ``split_into`` (a finished split) reads as ``split``: its dependents wait without a ``Blocked`` entry, and it
+    stays in ``has_flow``.
 
     ``restarts`` are issues whose flow is to be resumed. They share the one order and the free slots
     with the new tickets, using their ticket row's effective priority, ``added`` and position. With no
@@ -1042,15 +1287,16 @@ def next_to_launch(
     non-empty. With ``launch_new`` False no new ticket is picked; restarts and ``blocked`` are
     unaffected.
     """
-    status = {f["issue"]: f.get("status") for f in flows}
-    done = {f["issue"] for f in flows if f.get("status") == "done"} | set(closed)
-    has_flow = {f["issue"] for f in flows if f.get("status") not in ("done", "unreadable")}
+    ev = deps.evidence(flows=flows, rows=tickets, states={n: "closed" for n in closed}, merged=merged,
+                       unverified=unverified, overrides=overrides, strict=strict)
+    has_flow = {f["issue"] for f in flows
+                if f.get("status") not in ("done", "unreadable") or f.get("split_into")}
     running = sum(1 for f in flows if occupies_slot(f))
     slots = max(0, max_running - running)
     effective = effective_priorities(tickets)
     # (-priority, added, position, ticket to launch or None, issue to resume or None)
     ready: list[tuple[int, str, int, Optional[Ticket], Optional[int]]] = []
-    blocked: list[dict[str, int]] = []
+    blocked: list[Blocked] = []
 
     for pos, tk in enumerate(tickets):
         if source_of(tk) != "tower":  # flow3, backfill, or a damaged source (None): never launched here
@@ -1060,12 +1306,15 @@ def next_to_launch(
         retry_at = _parse_iso(tk.get("next_attempt_at"))
         if now is not None and retry_at is not None and retry_at > now:
             continue
-        deps = [d for d in requires_of(tk) if d not in done]
-        stopped = next((d for d in deps if status.get(d) == "stopped"), None)
-        if stopped is not None:
-            blocked.append({"issue": tk["issue"], "blocker": stopped})
-        elif launch_new and not deps and tk["issue"] not in exclude:
-            ready.append((-effective[tk["issue"]], str(tk.get("added", "")), pos, tk, None))
+        verdicts = deps.verdicts(requires_of(tk), ev)
+        if all(v["met"] for v in verdicts):
+            if launch_new and tk["issue"] not in exclude:
+                ready.append((-effective[tk["issue"]], str(tk.get("added", "")), pos, tk, None))
+            continue
+        block = next((v for v in verdicts if not v["met"] and v["why"] in deps.BLOCKING_WHYS), None)
+        if block is not None:
+            blocked.append({"issue": tk["issue"], "blocker": block["issue"], "why": block["why"],
+                            "message": block["message"]})
 
     wanted = list(dict.fromkeys(restarts))
     rows = {tk["issue"]: (pos, tk) for pos, tk in enumerate(tickets)}
@@ -1077,7 +1326,7 @@ def next_to_launch(
 
     ready.sort(key=lambda r: r[:3])
     picked = ready[:slots]
-    result: dict[str, list[Any]] = {"launch": [r[3] for r in picked if r[3] is not None], "blocked": blocked}
+    result: LaunchPlan = {"launch": [r[3] for r in picked if r[3] is not None], "blocked": blocked}
     if wanted:
         result["resume"] = [r[4] for r in picked if r[4] is not None]
     return result
@@ -1094,39 +1343,38 @@ def requirement_status(
     requires: Iterable[int],
     flows: Iterable[dict[str, Any]],
     states: dict[int, str],
+    *,
+    rows: Iterable[Ticket] = (),
+    merged: Iterable[int] = frozenset(),
+    unverified: Optional[Mapping[int, str]] = None,
+    overrides: Iterable[int] = frozenset(),
+    strict: bool = True,
 ) -> list[RequirementStatus]:
-    """Each requirement as ``{"issue", "met", "why"}``, in the given order. Pure.
+    """Each requirement as ``{"issue", "met", "why", "message"}``, in the given order. Pure.
 
-    ``flows`` are flow rows (``issue``, ``status``, and optionally ``steps_only``); ``states`` maps issue numbers
-    to ``"open"`` or ``"closed"`` for what is known. ``why`` is ``merged`` (a flow is done), ``closed`` (the issue
-    is closed, or the done flow row has ``steps_only`` true: a steps-only finish has no pull request, so it is
-    closed, not merged), ``stopped`` (unmet, its flow is stopped), ``open`` (unmet, the issue is open) or
-    ``unknown`` (unmet, its state is not known). A done flow wins over any other flow for the issue. Rows
-    without ``steps_only`` are read as before.
+    ``flows`` are flow rows (``issue``, ``status``, and optionally ``steps_only`` and ``split_into``); ``states`` maps issue numbers
+    to ``"open"`` or ``"closed"`` for what is known; ``rows`` are registry rows (a ``done`` row meets its issue).
+    The verdicts are ``deps.verdicts`` over ``deps.evidence`` built from these and the merge evidence arguments,
+    so a requirement is met exactly when the worktree step says so. The one difference in wording: when the done
+    flow row has ``steps_only`` true, ``why`` is ``closed``, not ``merged`` (a steps-only finish has no pull
+    request).
     """
-    status: dict[int, str] = {}
-    steps_only_done: set[int] = set()
+    flows = list(flows)
+    ev = deps.evidence(flows=flows, rows=rows, states=states, merged=merged, unverified=unverified,
+                       overrides=overrides, strict=strict)
+    # A done flow wins over any other flow for its issue, as in deps.evidence: the first done row decides.
+    first_done: dict[int, bool] = {}
     for f in flows:
-        issue, st = f.get("issue"), f.get("status")
-        if isinstance(issue, int) and isinstance(st, str) and status.get(issue) != "done":
-            status[issue] = st
-            if st == "done" and f.get("steps_only") is True:
-                steps_only_done.add(issue)
-            else:
-                steps_only_done.discard(issue)
+        issue = f.get("issue")
+        if isinstance(issue, int) and f.get("status") == "done" and not f.get("split_into"):
+            first_done.setdefault(issue, f.get("steps_only") is True)
     out: list[RequirementStatus] = []
-    for n in requires:
-        if status.get(n) == "done":
-            met, why = True, "closed" if n in steps_only_done else "merged"
-        elif states.get(n) == "closed":
-            met, why = True, "closed"
-        elif status.get(n) == "stopped":
-            met, why = False, "stopped"
-        elif states.get(n) == "open":
-            met, why = False, "open"
+    for verdict in deps.verdicts(requires, ev):
+        n = verdict["issue"]
+        if first_done.get(n):
+            out.append({"issue": n, "met": True, "why": "closed", "message": f"#{n} is closed (its steps are done)"})
         else:
-            met, why = False, "unknown"
-        out.append({"issue": n, "met": met, "why": why})  # type: ignore[typeddict-item]
+            out.append(verdict)
     return out
 
 
@@ -1144,8 +1392,9 @@ def waiting_text(issue: int, waiting: Sequence[int]) -> str:
     names = ["#%d" % n for n in waiting]
     who = names[0] if len(names) == 1 else "%s and %s" % (", ".join(names[:-1]), names[-1])
     one = len(names) == 1
-    return ("%s %s on #%d. %s blocked until #%d is done or its issue is closed, even if unmerged."
-            % (who, "waits" if one else "wait", issue, "It stays" if one else "They stay", issue))
+    return ("%s %s on #%d. %s blocked %s."
+            % (who, "waits" if one else "wait", issue, "It stays" if one else "They stay",
+               deps.release_phrase(issue)))
 
 
 def required_by(rows: Iterable[Ticket]) -> dict[int, list[int]]:
@@ -1312,9 +1561,27 @@ __all__ = [
     "CREATE_LOCK_RETRY_SECS",
     "MUTATOR_LOCK_SECS",
     "Ticket",
+    "RequirementStatus",
+    "Blocked",
+    "LaunchPlan",
+    "Edge",
+    "Conflict",
+    "Why",
+    "Verdict",
+    "message_for",
+    "find_cycle",
+    "dangling",
+    "lines_outside_fences",
+    "body_requirements",
+    "task_list_refs",
+    "read_edges",
+    "flow_rows",
     "FlowInfo",
     "RegistryBusy",
     "RegistryCorrupt",
+    "load_strict",
+    "SplitPartInput",
+    "convert_split",
     "home_dir",
     "registry_path",
     "load",
@@ -1342,5 +1609,6 @@ __all__ = [
     "waiting_on",
     "waiting_text",
     "backfill",
+    "issue_flow_status",
     "source_of",
 ]

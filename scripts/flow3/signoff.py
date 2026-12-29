@@ -79,10 +79,18 @@ def choices_for(item: Mapping[str, Any], issue: int = 0, split: bool = False) ->
     code is not on the default branch yet. Low-severity lines are kept in one tracker issue or left."""
     if item.get("source") == LOW_TRACKER:
         return [("later", "create the low-severity tracker issue with these lines"), ("leave", "do not file it")]
-    me = "#%d" % issue if issue else "this ticket"
-    until = "%s is closed" % me if split else "%s is done or closed" % me
+    from scripts.flow3 import deps  # lazy: deps is only needed for the wording
+    if split:
+        me = "#%d" % issue if issue else "this ticket"
+        waits = ("until %s is closed with a merged PR linked (closing it without one is not enough unless "
+                 "`deps.strict_closed: false`)" % me)
+    elif issue:
+        waits = deps.release_phrase(issue)
+    else:
+        waits = ("until this ticket's work is merged (closing it unmerged is not enough unless "
+                 "`deps.strict_closed: false`)")
     out: List[Tuple[Choice, str]] = [("now", "file it and queue it to start now"),
-           ("blocked", "file it; it waits until %s" % until),
+           ("blocked", "file it; it waits %s" % waits),
            ("later", "file it and start nothing"),
            ("leave", "do not file it")]
     return out[1:] if item.get("own_change") else out
@@ -92,14 +100,36 @@ def _allowed(item: Mapping[str, Any]) -> List[str]:
     return [c for c, _ in choices_for(item)]
 
 
+def _how(matched: Any) -> str:
+    """How a settled item is alerted: a title match is "likely", an exact match "matched", anything else "filed"."""
+    return "likely" if matched == "likely" else "matched" if matched else "filed"
+
+
+def _tracked_text(issue: Any, matched: Any, duplicates: Any) -> str:
+    """What a listed item's match says. An exact match is "already tracked as #N"; a title match or a duplicate is
+    named as such, and the person is asked to check it first."""
+    if matched != "likely" and not duplicates:
+        return "already tracked as #%s" % issue
+    words = ("likely already tracked as #%s (title match)" if matched == "likely"
+             else "already tracked as #%s") % issue
+    if duplicates:
+        words += " (it duplicates %s)" % duplicates
+    return words + "; check that it is the same problem before choosing now or blocked"
+
+
 def status_text(item: Mapping[str, Any]) -> str:
     """What has happened to an item, in a few words."""
     status = item.get("status")
     if status == "done":
         from scripts.flow3.followups import NOT_QUEUED  # lazy: followups imports this module
-        words = ("already tracked as #%s" if item.get("matched") else "filed as #%s") % item.get("issue")
+        if item.get("matched") == "likely":
+            words = "likely already tracked as #%s (title match)" % item.get("issue")
+        else:
+            words = ("already tracked as #%s" if item.get("matched") else "filed as #%s") % item.get("issue")
         queued = item.get("queue") or {}
-        if queued.get("state") in NOT_QUEUED:
+        if item.get("queue_error"):
+            words += "; but not queued: %s" % item["queue_error"]
+        elif queued.get("state") in NOT_QUEUED:
             words += "; not queued: %s" % queued.get("message")
         return words
     if status == "declined":
@@ -115,11 +145,15 @@ def public_rows(flow: Any) -> List[Doc]:
     rows = []
     for i in open_items(flow):
         match = i.get("match") or {}
+        kind = match.get("matched") or i.get("matched")
+        dups = match.get("duplicates") or i.get("duplicates")
         rows.append({
             "id": i["id"], "title": str(i.get("title") or ""), "why": str(i.get("why") or ""),
             "severity": str(i.get("severity") or ""), "status": i["status"], "recommended": i.get("recommended"),
             "choices": [{"id": c, "text": t} for c, t in choices_for(i, issue, split)],
             "choice": i.get("choice"), "issue": i.get("issue") or match.get("issue"),
+            "matched": ("likely" if kind == "likely" else True) if kind else None,
+            "duplicates": str(dups) if dups else None,
             "look_alikes": [dict(a) for a in i.get("look_alikes") or []],
             "lines": len(i.get("tracker_lines") or []), "error": i.get("error"), "draft": i.get("draft")})
     return rows
@@ -133,16 +167,24 @@ def refresh(flow: Any, text: str) -> str:
     return text
 
 
-def close_as(flow: Any, key: str, issue: Optional[int], records: Optional[Doc] = None) -> None:
+def close_as(flow: Any, key: str, issue: Optional[int], records: Optional[Doc] = None,
+             filed: Optional[Doc] = None) -> None:
     """The person had the same problem filed on a card, so an item waiting for that yes is settled as that issue.
-    `records` is the caller's unsaved copy of its stage data: it gets the outcome too, so saving it later keeps it."""
+    `records` is the caller's unsaved copy of its stage data: it gets the outcome too, so saving it later keeps it.
+    `filed` is the card's own filed record: its match kind (a title match stays "likely"), duplicates and queue carry
+    over, so a queueing Tower refused still says so."""
     if issue is None:
         return
     for item in unanswered(flow):
         if item.get("key") == key and item.get("source") != LOW_TRACKER:
-            item.update(status="done", issue=issue, matched=True)
+            kind: Any = "likely" if filed and filed.get("matched") == "likely" else True
+            item.update(status="done", issue=issue, matched=kind)
+            if filed:
+                for k in ("duplicates", "queue", "queue_error"):  # an error from an earlier failed try is not this one's
+                    item.pop(k, None)
+                item.update({k: filed[k] for k in ("duplicates", "queue", "queue_error") if filed.get(k) is not None})
             _write_back(flow, item, records)
-            _alert(flow, item, "matched")
+            _alert(flow, item, _how(kind))
             _put(flow, item)  # last: until it is saved the item is still unanswered, so a stop here is redone
 
 
@@ -155,7 +197,7 @@ def summary_lines(flow: Any) -> List[str]:
         if r["why"]:
             out.append("    why: %s" % r["why"])
         if r["issue"]:
-            out.append("    already tracked as #%s" % r["issue"])
+            out.append("    " + _tracked_text(r["issue"], r["matched"], r["duplicates"]))
         if r["look_alikes"]:
             out.append("    looks similar, not judged the same: %s" % ", ".join(
                 "#%s (%s)" % (a.get("issue"), a.get("title")) for a in r["look_alikes"]))
@@ -313,10 +355,13 @@ def add(ctx: Any, rec: Doc, finding: Any, save: Callable[[], None], *, source: s
             item["status"] = "pending"  # its earlier finding was fixed, but the problem is back
         _put(ctx.flow, item)
     rec["pending"] = item["id"]
+    rec["key"] = finding.key  # the finding's own key, even when it joined another item: a later search matches it by key
     rec.setdefault("title", finding.title)
     rec.pop("intent", None)
     if item.get("status") == "done":
-        rec.update(issue=item.get("issue"), matched=True)
+        rec.update(issue=item.get("issue"), matched="likely" if item.get("matched") == "likely" else True)
+        if item.get("duplicates"):
+            rec["duplicates"] = item["duplicates"]
     save()
     return _words(item)
 
@@ -409,7 +454,8 @@ def _write_back(flow: Any, item: Mapping[str, Any], records: Optional[Doc] = Non
     """Give the finding records that point at this item its outcome and issue, so later stages find them there."""
     fields: Doc = {"signoff": item.get("status")}
     if item.get("status") == "done":
-        fields.update({k: item[k] for k in ("issue", "matched", "duplicates", "queue") if item.get(k) is not None})
+        fields.update({k: item[k] for k in ("issue", "matched", "duplicates", "queue", "queue_error")
+                       if item.get(k) is not None})
 
     def walk(node: Any) -> None:
         if isinstance(node, dict):
@@ -456,6 +502,10 @@ def _file(ctx: Any, item: Doc) -> Applied:
             pass  # cannot tell: keep the match
         if stale:
             item.pop("match")
+    if item.get("match"):
+        item["shown"] = True  # the person was shown this match, so a title-only or duplicate match may be queued
+    else:
+        item.pop("shown", None)
 
     def find() -> "followups.Match":
         """The match judged when the item was listed, else an open follow-up with this finding's marker, else (when that
@@ -471,11 +521,14 @@ def _file(ctx: Any, item: Doc) -> Applied:
                 hits.append(c.number)
             elif parsed is not None:
                 others.add(c.number)  # tracks another finding, whatever its title says
+        how = "exact"
         if not hits and stale:
             title = normal_title(str(item["title"]))
             hits = [i.number for i in review_route.open_issues(ctx)
                     if normal_title(i.title) == title and i.number not in others]
-        return followups.Match(min(hits) if hits else None, "exact" if hits else "", look_alikes=alikes, unseen=stale and bool(hits))
+            how = "likely"  # matched by title only
+        return followups.Match(min(hits) if hits else None, how if hits else "", look_alikes=alikes,
+                               unseen=stale and bool(hits))
 
     if (item.get("match") or {}).get("seen") is not None:
         item["seen"] = item["match"]["seen"]  # already counted when it was listed
@@ -533,7 +586,7 @@ def apply(ctx: Any, choices: Mapping[str, str]) -> List[Applied]:
                 item["error"] = exc.reason
                 got = Applied(str(item["id"]), False, "it was not filed: %s" % exc.reason)
             item["status"] = "done" if got.ok else "failed"
-            how = "matched" if item.get("matched") else "filed"
+            how = _how(item.get("matched"))
             if got.ok:
                 item.pop("error", None)
         if got.ok:  # before the item is saved as settled: a stop here leaves it "filing", and these are redone

@@ -170,7 +170,7 @@ Every failure is classified by `heal.py` before anything else happens:
 | `check-work` | lint, type, or test failure caused by the change | the flow's own spec tests are settled first, by the judge (section 7.4); a lint, type, or other test failure then goes to a fixer call with the trimmed failure (cheap model), re-check; second round on the stronger model | stop `check` |
 | `unit-shortfall` | an implementer or fixer ran out of turns before finishing its unit | a turn-cap stop that committed new in-bounds work continues on the same model, up to `SHORTFALL_CONTINUATIONS` (3), within `hard_usd`. Escalates to the stronger model at most once, only for a no-progress turn cap or a `partial` status; continuations after an escalation stay on that model. If the continuations run out while each attempt is still making progress, the stage stops with `unit-shortfall` and does not escalate. When every file in the unit is present, the stage verifies (check, or the spec_tests confirm call) instead of continuing. That check is consulted only after a turn-cap stop and after the partial work is committed, and it must not raise. A directory or glob unit never satisfies it, so it always uses its continuations or the escalation. `blocked` is never retried | stop `implement` once the continuations and the escalation are spent, or once the continuations run out with progress (a fixer's unit instead leaves its findings open, decision 29) |
 | `blocked` | a worker says it cannot do this from where it is, and names what it needs | never a stronger-model retry. A file outside the unit: hand on to the unit that owns it; an existing source file no unit owns is added for one attempt and listed at the merge gate (#923). An environment change: the install once. A shell command: no heal, the plan or task is at fault (stop `implement`; `flow3 say` to drop or move the run step, then resume, or abandon and re-plan). A human decision: no heal | stop `environment`, `implement` or `human`, naming the need and quoting the worker. The stop records the structured block (`needs`, `what`, the blocked spec files, the worktree, HEAD and a worktree fingerprint). An `other_file` stop resumes only when the worktree changed, or with `resume --release` (decision of 2026-12-07 below) |
-| `config` | a spec test file that no `check.tests` command covers; a judge verdict that the spec tests could not be run at all | none. The first is found by matching file names before any test is written; the second ends the judge round with no fixer | stop `config`, naming the files and the `flow3 tests-command` line that saves the missing command |
+| `config` | a ticket with test files when `check.tests` is not set; a ticket test file that no `check.tests` command covers; a judge verdict that the spec tests could not be run at all | none. The first two are found from file names, before a test is written and again before a unit, a check or a fixer is paid for; the last ends the judge round with no fixer | stop `config`, naming the files and the `flow3 tests-command` line that saves the missing command |
 | `denied` | a step needed a tool outside its allowlist | no retry | stop `permission`, naming the command |
 | `cleanup` | worktree removal or local update fails after the provider confirms the merge | retry once | finish the flow as merged, with a warning |
 | `protected` | a step changed spec-test files or files outside its unit | revert those paths, retry once with the rule restated | stop `protected` |
@@ -216,7 +216,16 @@ writes `stop.json` and prints one screen: what failed, the evidence file, what w
 and the exact resume command. `flow3 status` shows the same. A stop with no recorded reason is a bug
 and a test asserts it cannot happen (every `Stop` action requires a non-empty class and reason).
 
-Section 12 maps last month's real hard stops onto this table.
+**The repair step and the freeze on main (#1509, ADR-0034).** A full check that fails at merge is not a stop. The
+merge stage hands off to the `merge_repair` step, which holds all the repair code. The step compares the failure
+with the base (names of failing tests, when a test file fails on both sides), stops as `base-red` when main is the
+cause, otherwise repairs in at most two rounds, and returns to the merge gate, where you must choose merge again.
+When a round changed a file that decides how checks run, it asks you (`protected` without a yes); a round's edits to
+spec-test or protected files are dropped as out of bounds with no question; other existing tests it edited are
+judged, and a weakened one is reverted with a `protected` stop. A red default branch
+sweep freezes main: only the marked fix ticket (`main-check --fix-ticket N`) and a `--while-red` merge may merge; other
+flows pause as `base-red` when their fast check fails on main's failure, and keep working otherwise. A green check
+lifts the freeze. `check.sweep_every: 0` turns it off. Section 12 maps last month's real hard stops onto this table.
 
 ## 6. Questions, principles, and learning
 
@@ -551,9 +560,22 @@ tests and records their paths as protected. The tests are first run after the la
 (section 7.4), so the driver knows by exit code whether they are red.
 
 Before the test author is called, the driver matches every planned spec test file against
-`check.tests` (section 9). When `check.tests` is a mapping and a file matches no pattern, the flow
+`check.tests` (section 9). When `check.tests` is not set, or is a mapping and a file matches no pattern, the flow
 stops as `config` with nothing spent, and the stop gives one command per uncovered file kind that
 saves the missing entry. This is a comparison of file names, with no model call. **A catch-all pattern (`*`) matches every file and disables the fit check:** use specific patterns (e.g. `*.ts` / `*.tsx`) to let the fit check stop a spec test of an unmapped kind before any test is written.
+
+**Which files are the ticket's own tests** (#1164, `work.ticket_test_files`): the spec test files, plus every test
+case file the flow's commits added or changed since the base. A helper, a fixture, `conftest.py` or a runner under
+`tests/` is not a test case file. This one set is what `check.tests` runs in implement and in fix.
+
+**One record per tree.** Each run of the whole set on a clean tree is saved in the flow's `ticket_tests` data under
+that git tree id: green or red, the files, and the command. A later stage reads that record to tell "passed on this
+tree" from "never passed", and does not take a result from another tree as its own.
+
+**Uncollected files are reported, never a stop.** The driver compares the ticket's Python test files with pytest's own
+discovery rules (`pytest.ini`, `pyproject.toml`, `tox.ini` or `setup.cfg`, else the defaults) and journals each file
+the full suite would never collect, with the reason. A file of another language, or a config that cannot be read, is
+recorded as not checked.
 
 ### 7.4 Implement
 
@@ -565,7 +587,7 @@ failure).
 
 After the last unit the stage runs in this order:
 
-1. **Run the spec tests alone**, with `check.tests` (section 9). The exit code says whether they are red.
+1. **Run the ticket's own tests alone**, with `check.tests` (section 9). The exit code says whether they are red.
 2. **If red, the judge goes first, before any fixer.** The verdict is *code wrong*, *test wrong*,
    *spec wrong*, or *tests cannot run*. Tests cannot run (no test in the files started: the runner
    does not handle this kind of file, or the command is wrong): a `config` stop at once, with no
@@ -579,10 +601,10 @@ After the last unit the stage runs in this order:
 3. **Only when the spec tests are green does the fast check run.** A red there goes to the fixer as
    before. A blocked fixer there is a plain stop, with no route to the judge.
 
-When `check.tests` is not set, the fast check runs first without a fixer; if it is red and the flow
-has spec tests, the judge goes first in the same way, except that a red naming no spec test file (a lint
-or type problem) goes straight to the code fixer. The driver never decides the route from the
-text of check output.
+When `check.tests` is not set and the ticket has test files, the stage stops as `config` before the first unit
+and prints the `tests-command` line to save. The fast check is never read as a result for the ticket's tests. The
+stage also does not finish until those tests have passed on the tree it hands on. The driver never decides the
+route from the text of check output.
 
 The flow3 judge may apply a non-weakening `test_wrong` edit to a spec test unattended. This diverges
 from ADR-0019, where "spec was wrong" is reserved for a human. Weakening edits and spec-wrong verdicts
@@ -635,7 +657,9 @@ relies on the judge's own `edit_weakens` self-report.
    - A finding beyond the ticket that is high, critical, of unknown severity or security-flagged gets no
      card and goes on the sign-off list (below) after a search: first an exact match against what this flow filed and
      the open follow-up issues, then a likely title match against every open issue, confirmed by a small model call. A
-     match files nothing, is noted on the matched issue and is recorded (`matched: "exact"` or `"likely"`). A high or critical
+     match files nothing, is noted on the matched issue and is recorded (`matched: true` or `"likely"`). With no exact
+     match, an issue found by title only or through a duplicate card is recorded but not queued, because the card did not
+     show it. A high or critical
      finding raises an ALERT (`followup_alert`) at the top of status, the inbox and the merge gate. If filing
      fails, the draft is kept and listed as not filed.
    - A beyond-ticket finding that is medium or low goes on the repo's low tracker, with no alert (creating
@@ -686,14 +710,19 @@ relies on the judge's own `edit_weakens` self-report.
 paths, driver-owned check). Then one verify call confirms each finding is addressed in the new diff.
 Unaddressed findings get one more round, then are listed at the merge gate as open.
 
-The fix stage also runs the flow's spec tests alone beside its fast check (`work.check_spec_tests`,
-section 7.4 step 1). A red spec test gets one fixer round, then a `check` stop (decision 53).
+The fix stage also runs the ticket's own tests alone after its fast check (`work.check_ticket_tests`,
+section 7.4 step 1), once per fix attempt, whatever `check.per_unit` is. A red one gets one fixer round, then a
+`check` stop (decision 53). With test files and no `check.tests` the attempt stops as `config` before any check.
 
 A spec-test file may be edited by a fix unit only when it is released to that unit: a finding that names
 a spec test releases that file for its one fix unit, with no card (#1067). Unless the human answered "fix", the
 release is automatic and an edit that would weaken the test (a test removed or renamed, fewer assertions, a new
 skip) is put back, leaving the finding open at the merge gate. A release never covers a path in
 `protected_paths`, which stays protected (decision 53).
+
+The human's answer to a fixer's question also releases a spec test, for the edit they approved (#624). Only a human
+answer does this. After the unit, a judge call compares the edit with the approval, and an edit that goes beyond it is
+put back in the same way.
 
 Then the review runs again on the fix diff only, because fixes introduce their own problems. On the full path that
 later round is one `fix_review` call (sonnet) on the delta since the last round with 10 lines of context, plus Security
@@ -711,7 +740,7 @@ goes on a list in flow data `signoff` (`scripts/flow3/signoff.py`). It is asked 
 early stop, never by a new stop in the middle. `merge --merge` and `abandon` are refused while an item has no choice. The
 human picks start now, blocked by this ticket, for later, or leave, for each. Every filing goes through one helper
 (`scripts/flow3/followups.py`), which saves its intent first, so a resume neither files twice nor queues twice. "Start
-now" puts the issue in Tower's queue; the driver launches no second flow. `questions.file_signoff: false` (outside file
+now" puts the issue in Tower's queue; the driver launches no second flow. A listed item that showed its match may queue it. `questions.file_signoff: false` (outside file
 only) restores filing without asking.
 
 **The must-do list (#1176).** Some items must not ship unseen. The driver keeps them in flow data `mustdo`
@@ -751,6 +780,14 @@ After approval, `mergegate.py`:
 2. Fetches. If base moved, merges base into the branch (conflicts: section 5, `base-stale`).
 3. Runs the repo's **full** check on that exact tree, plus any `pre_merge` commands the repo declares.
    A tree that already passed the full check is not checked twice (keyed by the git tree id).
+   If the full check fails, the stage hands off to the `merge_repair` step (#1509) and does not merge:
+   - `merge` + `{'repair': True}` → `merge_repair`;
+   - `merge_repair` + `{'again': True}` → `merge_repair` (another round or pass);
+   - `merge_repair` + `{'merged': True}` → `merge` (the PR was merged by hand);
+   - `merge_repair` + `{}` → `merge_gate` (the branch is green; the human chooses merge again).
+   The step never merges, never approves a head and never changes the expected head. Main's own failures stop it as
+   `base-red`. Before any merge, `main_red.merge_block` refuses a merge while main is red, unless the flow is the
+   fix ticket or `merge_override.while_red` is set.
 4. Pushes (a normal push; the branch only moved forward) and merges the way the repo declares: by
    default a squash-merge with the head commit pinned, so what merges is what was tested; or the
    repo's own merge command (section 9), run under the same line. If base moved during the check, repeat from 2, at most
@@ -827,8 +864,9 @@ models: {}                   # overrides for the table in section 7
 - `flow3 init` writes this file for a repo by detecting what it can (justfile targets, package
   scripts, lockfile type, an existing `.claude/project.yaml` or `repo-cache.json`, an existing
   merge script) and asking about the rest once.
-- `check.tests` lets the driver run a flow's own spec tests alone and know by exit code whether they
-  are red. `doctor` warns `WARN tests: check.tests is not set` when the key is missing. It warns a second
+- `check.tests` lets the driver run a ticket's own tests alone and know by exit code whether they
+  are red. A ticket with test files stops as `config` until it is set. `doctor` warns `WARN tests: check.tests is not
+  set`, with the `tests-command` line, when the key is missing; the warning does not fail it. It warns a second
   time, `WARN tests: check.fast ... does not look like it runs tests`, only when `check.tests` is unset and `check.fast` does not look like it runs tests.
   Under `doctor --checks`, it runs the command once with `{files}`
   blank (a missing program shows as exit 127); without `--checks` it prints a skip note, not a warning.

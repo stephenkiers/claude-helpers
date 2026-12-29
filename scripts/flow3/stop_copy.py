@@ -8,13 +8,20 @@ The fields never quote the raw reason, a log line, compiler output, a path or an
 stop's own ``reason``/``evidence``/``worktree`` fields, which the page shows under a collapsed Details. The one
 thing taken from a reason is an issue number (``#123``), which a person can look up. An unknown class gets the
 generic wording, never the raw reason.
+
+The wording for a ``check`` stop depends on what its recorded ``tried`` list says the fixers did (read with
+``check_attempts.classify``); missing or unreadable facts give the neutral wording. The failing test names are not
+part of the four wording fields: they are data in the separate ``failing`` field, bounded and cleaned by
+``failing_view``.
 """
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from .types import STOP_CLASSES
+from .check_attempts import classify
+from .types import MAX_FAILING_TESTS, STOP_CLASSES
 
 DRIVER_DIED = "driver-died"
 # Every class a stop card can show: the driver's stop classes plus the inbox's dead-driver item.
@@ -52,10 +59,11 @@ _COPY: Dict[str, Dict[str, Any]] = {
         "choices": ["Resolve the conflicts by hand, then resume", PUT_AWAY],
     },
     "check": {
-        "headline": "The check still fails",
-        "what_happened": "The project's check kept failing after the automatic fix attempts ran out.",
-        "recommended": "Open Details to see what fails, fix it in the worktree and commit, then resume.",
-        "choices": ["Fix it by hand, then resume", "Resume to let the fixers try again", PUT_AWAY],
+        "headline": "A check failed",
+        "what_happened": "A check failed, so this ticket stopped.",
+        "recommended": "Open Details to see what fails, fix it in the worktree and commit, then resume. A resume runs "
+                       "the check again, so a real failure stops it here again until it is fixed.",
+        "choices": ["Fix it by hand and commit, then resume", "Resume to run the check again", PUT_AWAY],
     },
     "implement": {
         "headline": "The implementer could not finish",
@@ -78,9 +86,9 @@ _COPY: Dict[str, Dict[str, Any]] = {
     },
     "base-red": {
         "headline": "Main is failing its own check",
-        "what_happened": "Before any change was made, the default branch already failed the check, so this "
-                         "ticket's work could not be judged.",
-        "recommended": "Get main green first, then resume this ticket.",
+        "what_happened": "The default branch fails its own check, not this ticket's changes. flow3 has paused this "
+                         "ticket, and it stays paused until main is green.",
+        "recommended": "Get main green first. A resume after that goes on.",
         "choices": ["Fix main, then resume", PUT_AWAY],
     },
     "budget": {
@@ -154,6 +162,24 @@ GENERIC: Dict[str, Any] = {
     "recommended": "Open Details to see why, then resume or put it away.",
     "choices": ["Resume", PUT_AWAY],
 }
+
+FAILING_SHOWN = 5
+FAILING_NAME_MAX = 100
+
+# Wording for a check stop whose recorded `tried` says what the fixers did. Only fixed text is used.
+_CHECK_NONE_WHAT = "A check failed and no automatic fix was tried for this failure."
+_CHECK_NO_FIXER_WHAT = "A check failed and no fixer could be started for this failure."
+_CHECK_JUDGE_WHAT = "The automatic fixes that were tried did not clear the failure."
+_CHECK_STILL_FAILS = "The check still fails"
+_CHECK_FIXERS_AGAIN = "Resume to let the fixers try again"
+_CHECK_JUDGE_AGAIN = "Resume to try again"
+
+
+def _rounds_what(n: int) -> str:
+    if n == 1:
+        return "The check still fails after 1 automatic fix round."
+    return "The check still fails after %d automatic fix rounds." % n
+
 
 _ALREADY_MERGED_RE = re.compile(r"\balready merged\b", re.I)
 
@@ -273,6 +299,93 @@ def describe(cls: Optional[str], reason: Optional[str] = "") -> Dict[str, Any]:
             out["what_happened"] = "This ticket depends on #%s, which is not merged yet." % m.group(1)
             out["recommended"] = "Resume once #%s is merged." % m.group(1)
     return out
+
+
+def _clean_name(raw: str) -> str:
+    """One failing test name, cleaned for display: no control or format characters, one line, bounded."""
+    name = raw
+    if "::" in name:
+        # The pytest message starts at the first " - " outside [...] after "::"; a parametrised id may hold " - ".
+        depth = 0
+        for i in range(name.index("::"), len(name)):
+            ch = name[i]
+            if ch == "[":
+                depth += 1
+            elif ch == "]":
+                depth = max(0, depth - 1)
+            elif depth == 0 and name.startswith(" - ", i):
+                name = name[:i]
+                break
+        else:
+            # No depth-0 " - " was found. A still-open '[' (an unmatched bracket in a parameter) would hide a message,
+            # so cut after the first "] - " instead. A bare " - " here is part of a truncated id, not a message.
+            if depth > 0:
+                j = name.find("] - ", name.index("::"))
+                if j != -1:
+                    name = name[:j + 1]
+    kept = []
+    for ch in name:
+        cat = unicodedata.category(ch)
+        if cat == "Cc":
+            kept.append(" ")
+        elif cat != "Cf":
+            kept.append(ch)
+    name = " ".join("".join(kept).split())
+    if len(name) > FAILING_NAME_MAX:
+        name = name[:FAILING_NAME_MAX - 1] + "…"
+    return name
+
+
+def failing_view(value: Any) -> Optional[Dict[str, Any]]:
+    """The failing test names a check stop named, bounded and cleaned for the card; None when none are usable."""
+    if not isinstance(value, (list, tuple)):
+        return None
+    names: List[str] = []
+    for raw in list(value)[:MAX_FAILING_TESTS]:
+        if not isinstance(raw, str):
+            continue
+        name = _clean_name(raw)
+        if name and name not in names:
+            names.append(name)
+    if not names:
+        return None
+    shown = names[:FAILING_SHOWN]
+    more = len(names) - len(shown)
+    return {"names": shown, "more": more, "at_least": more > 0 and len(value) >= MAX_FAILING_TESTS}
+
+
+def describe_stop(stop: Mapping[str, Any]) -> Dict[str, Any]:
+    """The card wording for a raw stop (``cls``, ``reason``, ``tried``, ``failing_tests``).
+
+    A ``check`` stop's wording follows what its ``tried`` list says the fixers did; its failing test names go in a
+    ``failing`` key, only when there are usable ones. Every other class gets ``describe(cls, reason)``.
+    """
+    cls = str(stop.get("cls") or "")
+    reason = stop.get("reason")
+    if cls != "check":
+        return describe(cls, reason)
+    out = describe(cls, reason)
+    attempts = classify(stop.get("tried"))
+    if attempts.kind == "rounds":
+        out["headline"] = _CHECK_STILL_FAILS
+        out["what_happened"] = _rounds_what(attempts.rounds)
+        out["choices"] = _check_choices(_CHECK_FIXERS_AGAIN)
+    elif attempts.kind == "judge":
+        out["headline"] = _CHECK_STILL_FAILS
+        out["what_happened"] = _CHECK_JUDGE_WHAT
+        out["choices"] = _check_choices(_CHECK_JUDGE_AGAIN)
+    elif attempts.kind == "none":
+        out["what_happened"] = _CHECK_NONE_WHAT
+    elif attempts.kind == "no_fixer":
+        out["what_happened"] = _CHECK_NO_FIXER_WHAT
+    failing = failing_view(stop.get("failing_tests"))
+    if failing is not None:
+        out["failing"] = failing
+    return out
+
+
+def _check_choices(resume: str) -> List[str]:
+    return ["Fix it by hand and commit, then resume", resume, PUT_AWAY]
 
 
 def already_merged(reason: Optional[str]) -> bool:

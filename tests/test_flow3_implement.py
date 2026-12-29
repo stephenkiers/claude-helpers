@@ -175,6 +175,8 @@ except FlowStop as stop:
     h.test_result("the exhausted-rounds stop names the judge's last verdict and reason and what failed",
                   "code_wrong" in stop.reason and "f still returns 1" in stop.reason and "test_one" in stop.reason
                   and stop.cls == "check", stop.reason)
+    h.test_result("the judge-cap stop carries the failing test names",
+                  any("test_one" in n for n in stop.failing_tests), str(stop.failing_tests))
 
 b, kind = scenario("s-paths", "pytest", ["fail", "pass"], [], SCENARIOS["code wrong, spec test right"][2])
 runs = b.spec_runs()
@@ -237,20 +239,13 @@ h.test_result("answering keep leaves the test alone and goes straight to a code 
               and labels(b) == ["fix-judged-u1-r1"],
               "%s %s" % (res, labels(b)))
 
-# -- no check.tests: the fast check is the measurement, still without a fixer first ----------------
-b = mkbox("i-fallback", mkplan(two=False), spec_cmd=False)
-b.results("fail", "fail", "pass")
-b.script([w("unit-u1", "src/a.py"), judge("code_wrong", "f returns 1"),
-          w("fix-judged-u1-r1", "src/a.py", "x = 2\n", role="fixer")])
-res = implement.run(b.ctx)
-h.test_result("without check.tests the judge goes first on a red fast check, then the code is fixed",
-              res.kind == "done" and labels(b) == ["unit-u1", "judge-u1", "fix-judged-u1-r1"] and b.spec_runs() == [],
-              "%s %s" % (res.kind, labels(b)))
-b = mkbox("i-fallback-green", mkplan(two=False), spec_cmd=False)
+# -- no check.tests: a config stop before the first unit; the fast check never stands in -----------
+b = mkbox("i-no-command", mkplan(two=False), spec_cmd=False)
 b.script([w("unit-u1", "src/a.py")])
-res = implement.run(b.ctx)
-h.test_result("without check.tests a green fast check needs no judge and runs once", res.kind == "done"
-              and labels(b) == ["unit-u1"] and b.runs() == 1, "%s %d" % (labels(b), b.runs()))
+stop = expect_stop(lambda: implement.run(b.ctx), "config")
+h.test_result("without check.tests a ticket with test files stops as config, before a unit, a check or a judge",
+              stop is not None and "check.tests" in stop.reason and "tests/test_a.py" in stop.reason
+              and labels(b) == [] and b.runs() == 0 and b.spec_runs() == [], "%s %s" % (stop, labels(b)))
 
 # -- no spec tests at all: the fast check with fixers, as before ---------------------------------
 b = mkbox("i-nospec", mkplan(two=False))

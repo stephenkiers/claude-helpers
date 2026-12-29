@@ -1,4 +1,4 @@
-// One issue can have several flow dirs; only the flow that owns the waiting item is pinned.
+// One issue can have several flow dirs; its one card shows the newest unfinished run.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -49,7 +49,19 @@ function snapshotWith(flows: ReadableFlowRow[]): Snapshot {
     repos: ["alpha"],
     view: { repos: {} },
     flows: { alpha: flows },
-    needs: { top: [], rest: {} },
+    needs: {
+      top: [],
+      rest: {},
+      entries: [
+        {
+          repo: "alpha",
+          issue: 12,
+          flow: "12-new-bbbb",
+          kind: "decision",
+          status: "waiting_human",
+        },
+      ],
+    },
     counts: {},
     tickets: { alpha: [ticket()] },
   } as unknown as Snapshot;
@@ -87,7 +99,7 @@ afterEach(() => {
 });
 
 test.each(["stopped", "running"] as const)(
-  "an older %s flow beside a newer waiting_human flow keeps its stage column",
+  "an older %s flow beside a newer waiting_human flow leaves one card, in the newer one's stage",
   async (oldStatus) => {
     await show(
       snapshotWith([
@@ -99,11 +111,10 @@ test.each(["stopped", "running"] as const)(
         }),
       ]),
     );
-    // Only the waiting flow is pinned; the old flow stays in its stage column.
-    expect(column("needs_action").getAllByTestId("card-alpha-12")).toHaveLength(
-      1,
+    expect(screen.getAllByTestId("card-alpha-12")).toHaveLength(1);
+    const card = column("review").getByTestId("card-alpha-12");
+    expect(within(card).getByTestId("need-alpha-12")).toHaveTextContent(
+      "Decide",
     );
-    expect(column("implement").getAllByTestId("card-alpha-12")).toHaveLength(1);
-    expect(column("review").queryAllByTestId("card-alpha-12")).toHaveLength(0);
   },
 );

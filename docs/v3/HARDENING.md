@@ -91,6 +91,11 @@ spec-test guess in `heal.py`, and the failed-test path parsing used for routing.
 Cost in checks: one run of a handful of test files, which takes seconds. It is not the fast check
 and not the full check.
 
+Since #1164 this is required, not optional: a ticket with test files stops as `config` until `check.tests` is set, and
+the fast check never stands in for it. The set is wider than the spec tests (every test case file the flow added or
+changed counts), it runs after implement and once per fix attempt, and each result is recorded for its git tree. Test
+files pytest would never collect are reported. See PLAN.md sections 7.3 to 7.6.
+
 ### Change 2: diagnose before fixing
 
 After the last unit lands, the driver does this, in order:

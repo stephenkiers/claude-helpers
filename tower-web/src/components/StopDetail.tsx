@@ -224,6 +224,25 @@ export function StopSummary(props: {
           ))}
         </ul>
       ) : null}
+      {copy?.failing && copy.failing.names.length > 0 ? (
+        <div className="text-sm" data-testid="stop-failing">
+          <p className="font-medium text-slate-800">Failing tests</p>
+          <ul className="list-disc pl-5 text-xs text-slate-700">
+            {copy.failing.names.map((name, i) => (
+              <li key={`${i}-${name}`} className="break-all">
+                {name}
+              </li>
+            ))}
+          </ul>
+          {copy.failing.more > 0 ? (
+            <p className="text-xs text-slate-600">
+              {copy.failing.at_least
+                ? `and at least ${copy.failing.more} more`
+                : `and ${copy.failing.more} more`}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
       {blocked ? (
         <BlockedDetail blocked={blocked} repo={repo} flow={flow} />
       ) : null}
@@ -370,7 +389,8 @@ export function CommitResume(props: {
   protectedFiles?: string[] | null;
   /** Spec files released for one attempt when the stop qualifies for release; absent otherwise. */
   releaseFiles?: string[] | null;
-  /** The stop's flow stage; at merge and merge_gate a commit goes back through ship and the merge gate. */
+  /** The stop's flow stage; at merge and merge_gate a commit is pushed and the merge gate asks again. At merge_repair
+   *  the commit stays local: the repair step checks it, then the merge gate asks again. */
   stage?: string | null;
   /** What is unfinished in the worktree (a merge, a conflict, a detached HEAD): Commit is not offered then. */
   gitInProgress?: string | null;
@@ -394,6 +414,7 @@ export function CommitResume(props: {
   const cmd = useCommand(repo, { onSettled: refresh });
   const protectedSet = new Set(protectedFiles ?? []);
   const mergeStage = stage === "merge" || stage === "merge_gate";
+  const repairStage = stage === "merge_repair";
   if (gitInProgress) return <GitInProgressNote what={gitInProgress} />;
   if (commitRefused)
     return (
@@ -435,6 +456,12 @@ export function CommitResume(props: {
       {mergeStage ? (
         <p className="text-xs text-slate-600" data-testid="stop-merge-note">
           This pushes the commit and the merge gate will ask again.
+        </p>
+      ) : null}
+      {repairStage ? (
+        <p className="text-xs text-slate-600" data-testid="stop-merge-note">
+          This commits the changes. The repair step checks them, and then the
+          merge gate asks again.
         </p>
       ) : null}
       {releaseFiles && releaseFiles.length > 0 ? (

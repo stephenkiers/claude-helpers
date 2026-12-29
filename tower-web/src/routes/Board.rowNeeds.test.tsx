@@ -1,9 +1,10 @@
-// Board pinning follows the server's needs_you, not the flow status alone.
+// Who a card asks for follows the server's needs_you and needs entries, not the flow status alone.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Hold, ReadableFlowRow, Snapshot, TicketRow } from "../types";
 import { Board } from "./Board";
+import { TicketPage } from "./ticket/TicketPage";
 
 const ticketHold: Hold = {
   id: "ticket-12",
@@ -66,7 +67,33 @@ const snapshot = {
       flow(14),
     ],
   },
-  needs: { top: [], rest: {} },
+  needs: {
+    top: [],
+    rest: {},
+    entries: [
+      {
+        repo: "alpha",
+        issue: 11,
+        flow: null,
+        kind: "problem",
+        status: "launch_failed",
+        reason: "git push was rejected",
+        priority: 30,
+        cards: [],
+        waiting_secs: 60,
+        title: "Ticket 11",
+        stage: null,
+        since: null,
+      },
+      {
+        repo: "alpha",
+        issue: 12,
+        flow: "12-thing-aaaa",
+        kind: "decision",
+        status: "waiting_human",
+      },
+    ],
+  },
   counts: {},
   tickets: {
     alpha: [
@@ -121,19 +148,42 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("a failed launch with no flow is pinned with a launch failed badge", async () => {
+test("a failed launch with no flow is in Error with a launch failed badge", async () => {
   await show();
-  const card = column("needs_action").getByTestId("card-alpha-11");
-  expect(within(card).getByTestId("need-alpha-11")).toHaveTextContent(
-    "launch failed",
-  );
+  const card = column("error").getByTestId("card-alpha-11");
+  const need = within(card).getByTestId("need-alpha-11");
+  expect(need).toHaveTextContent("Problem");
+  expect(need).toHaveTextContent("launch failed");
 });
 
-test("a held flow whose row needs a human is pinned", async () => {
+test("a failed-launch ticket's page shows why it failed and that it will not relaunch", async () => {
   await show();
+  render(
+    <QueryClientProvider
+      client={
+        new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      }
+    >
+      <TicketPage
+        repo="alpha"
+        issue={11}
+        search={{ tab: "needs" }}
+        onSearchChange={() => {}}
+      />
+    </QueryClientProvider>,
+  );
   expect(
-    column("needs_action").getByTestId("card-alpha-12"),
+    await screen.findAllByText("git push was rejected"),
+  ).not.toHaveLength(0);
+  expect(
+    screen.getByText("Tower will not launch it again until it is requeued."),
   ).toBeInTheDocument();
+});
+
+test("a held flow whose row needs a human stays in its stage and asks for a decision", async () => {
+  await show();
+  const card = column("implement").getByTestId("card-alpha-12");
+  expect(within(card).getByTestId("need-alpha-12")).toHaveTextContent("Decide");
 });
 
 test("a stopped flow whose row needs no human stays in its stage column", async () => {
@@ -142,7 +192,7 @@ test("a stopped flow whose row needs no human stays in its stage column", async 
   expect(screen.queryByTestId("need-alpha-13")).not.toBeInTheDocument();
 });
 
-test("Needs me only keeps exactly the pinned cards", async () => {
+test("Needs me only keeps exactly the cards that need you", async () => {
   await show();
   fireEvent.click(screen.getByLabelText("Needs me only"));
   const cards = () =>
@@ -151,7 +201,4 @@ test("Needs me only keeps exactly the pinned cards", async () => {
       .map((el) => el.dataset.testid)
       .sort();
   expect(cards()).toEqual(["card-alpha-11", "card-alpha-12"]);
-  expect(
-    column("needs_action").getAllByTestId(/^card-alpha-\d+$/),
-  ).toHaveLength(2);
 });

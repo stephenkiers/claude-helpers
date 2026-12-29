@@ -22,9 +22,10 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
-from scripts.flow3 import (agents, budget_raise, dead_driver, hold, human_steps, mainsweep, paths, questions, recheck,
-                           record, reply_state, score, shutdown, signoff, state, stop_actions, stop_card, stop_copy,
-                           tickets)
+from scripts.flow3 import (agents, budget_raise, dead_driver, hold, human_steps, mainsweep, paths, put_away, questions,
+                           recheck, record, reply_state, score, shutdown, signoff, state, stop_actions, stop_card,
+                           stop_copy, tickets)
+from scripts.flow3.split_status import finished_split
 from scripts.flow3.types import HUMAN_ANSWER
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
@@ -136,7 +137,7 @@ def last_refusal(tried: Any) -> Optional[str]:
 
 def split_into(doc: Dict[str, Any], st: Any) -> List[int]:
     """The tickets a flow was split into (its `split` stop), in filing order; [] for any other flow."""
-    if st.status != "stopped" or st.stop is None or st.stop.cls != "split":
+    if not finished_split(st.status, st.stop.cls if st.stop is not None else None):
         return []
     plan = (doc.get("data") or {}).get("plan")
     filed = ((plan or {}).get("split") or {}).get("filed") if isinstance(plan, dict) else None
@@ -200,6 +201,8 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
     A merge gate carries the shipped head (None unless it looks like a commit sha) and its steps view, which is
     None when it has no steps. A stop carries
     its blocked record and the worktree's uncommitted files, read with git.
+    Every kind carries `put_away_info` (the dict from `put_away.summary`). Questions and human steps items also
+    carry `followups` and `waited_on_by`, as merge gates do.
     Read-only: never writes under the flow home.
     """
     base = {"flow": row["name"], "repo": row["repo"], "issue": row["issue"], "title": row["title"],
@@ -213,6 +216,8 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
             return ("human_steps", _steps_item(flow, row, events, base))
         batch = questions.open_batch(flow)
         item: Dict[str, Any] = dict(base)
+        item.update(put_away_info=put_away.summary(flow), followups=signoff.public_rows(flow),
+                    waited_on_by=waited_on_by(row))
         if batch is None:
             # No batch: the arrival is a guess, so no quick-return bonus (last_answer '').
             item.update(since=last_ts(events, "park") or row["last_activity"], cards=[], markdown="",
@@ -240,7 +245,8 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
                     created=row["created"],
                     see="%s gate %d" % (DRIVER, row["issue"]),
                     head=head if isinstance(head, str) and _HEAD_RE.fullmatch(head) else None,
-                    steps=steps_view(flow), followups=signoff.public_rows(flow), waited_on_by=waited_on_by(row))
+                    steps=steps_view(flow), followups=signoff.public_rows(flow), waited_on_by=waited_on_by(row),
+                    put_away_info=put_away.summary(flow))
         return ("merge_gates", item)
     if row["status"] == "stopped":
         stop = record.read_stop(flow) or {}
@@ -272,7 +278,7 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
         if item["cls"] == "not_fit":
             # The check's view: looks-like, reason, suggestion and the copy prompt (built in code, see record.not_fit_view).
             item["suitability"] = record.not_fit_view(flow) or {}
-        item["copy"] = stop_copy.describe(item["cls"], item["reason"])  # plain wording (#1396)
+        item["copy"] = stop_copy.describe_stop(stop)  # plain wording (#1396), the same as Tower's
         headline = stop_actions.headline_for(stop)
         if headline:
             item["copy"]["headline"] = headline
@@ -287,6 +293,7 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
         item["made_at"] = str(stop.get("head") or "")  # the commit the stop, and any action it proposes, was made at
         item["recheck"] = recheck_view(recheck.current(flow, stop_event_at))  # #1398
         item["flow_dir"] = str(flow.path)
+        item["put_away_info"] = put_away.summary(flow)
         item["steps"] = steps_view(flow)  # the steps panel shows on a stopped card too; None when it has no steps
         # The run lock is only probed when a recheck marked itself, so a plain read takes no lock.
         if recheck.running_marked(flow) and is_busy(flow, "stopped"):
@@ -336,7 +343,7 @@ def _steps_item(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]]
                 base: Dict[str, Any]) -> Dict[str, Any]:
     """The inbox item for a flow waiting on the human's steps: the steps view (steps, panel question and the open
     gate) and the time it was parked, and `ready`: nothing is left for the person, so the flow can be resumed.
-    The view never holds a pasted result."""
+    It also carries `put_away_info`, `followups` and `waited_on_by`. The view never holds a pasted result."""
     item: Dict[str, Any] = dict(base)
     try:
         book = human_steps.load(flow)
@@ -344,7 +351,9 @@ def _steps_item(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]]
     except human_steps.StepError:
         gate, ready = "", False  # a corrupt record blocks every gate, so the flow is never ready
     item.update(since=last_ts(events, "park") or row["last_activity"], steps=steps_view(flow) or {},
-                gate=gate, cards=[], markdown="", note="", last_answer="", answered_at="", ready=ready)
+                gate=gate, cards=[], markdown="", note="", last_answer="", answered_at="", ready=ready,
+                put_away_info=put_away.summary(flow), followups=signoff.public_rows(flow),
+                waited_on_by=waited_on_by(row))
     return item
 
 
@@ -376,6 +385,7 @@ def _dead_driver_item(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str,
     item["recheck"] = None
     item["followups"], item["waited_on_by"] = signoff.public_rows(flow), waited_on_by(row)
     item["flow_dir"] = str(flow.path)
+    item["put_away_info"] = put_away.summary(flow)
     return ("stops", item)
 
 
@@ -715,6 +725,15 @@ def render(data: Dict[str, Any]) -> str:
             out += _card_lines(copy.get("headline"), card, s.get("actions") or [])
         elif copy.get("headline"):
             out.append("    %s. %s" % (copy["headline"], copy.get("recommended", "")))
+            if s["cls"] == "check" and copy.get("what_happened"):
+                out.append("    %s" % copy["what_happened"])
+        failing = copy.get("failing")
+        if failing and failing.get("names"):
+            line = "    failing tests: %s" % "; ".join(failing["names"])
+            more = int(failing.get("more") or 0)
+            if more > 0:
+                line += (" and at least %d more" if failing.get("at_least") else " and %d more") % more
+            out.append(line)
         out.append("    class: %s" % s["cls"])
         if s["cls"] == "not_fit":
             # Not a resume: the choices are run anyway, remove, or edit the ticket and run again.

@@ -102,18 +102,30 @@ when the judge reports that the tests could not be run. Known limits: a name fil
 green in cargo, so a Rust spec test file that is not wired into the crate with a `mod` line reads as passing; and the
 saved command is not run by `doctor` until you run `doctor --checks` (`tests-command` itself runs it once, as described above).
 
-`check.tests` lets the driver run the flow's own spec tests alone and know by exit code whether they are
-red; when the key is missing, `doctor` prints `WARN tests: check.tests is not set`. `doctor` also warns when
+`check.tests` lets the driver run the ticket's own tests alone and know by exit code whether they are
+red. **A ticket with test files stops as `config` when `check.tests` is not set**, and the stop prints the
+`tests-command` line to save; `doctor` prints `WARN tests: check.tests is not set` with the same command, without
+failing. The ticket's own tests are the spec test files plus every test case file the flow added or changed since the
+base; helpers, fixtures, `conftest.py` and runners do not count. They run on their own after the last implement unit
+and once per fix attempt, and each result is recorded for the git tree it ran on. The driver also journals any of the
+ticket's Python test files that pytest's discovery rules would never collect, so a test the full suite skips is seen;
+that is a report, not a stop, and test files in other languages are recorded as not checked.
+
+**After upgrading (#1164).** Before, a repo without `check.tests` had the fast check stand in for the ticket's tests.
+Now a flow already running in such a repo stops the next time it reaches implement or fix, if the ticket has test
+files. To continue, save the command the stop prints, for example `python3 -m scripts.flow3 tests-command '*.py'
+'pytest -q {files}' --repo-root <project>`, then `python3 -m scripts.flow3 resume <issue>`. No finished work is lost.
+
+`doctor` also warns when
 check.tests is unset and check.fast does not look like it runs tests (`WARN tests: check.fast ... does not look like it
-runs tests`), since then a ticket's own tests may not run before the merge gate. `doctor --checks` runs each distinct `check.tests` command once, with
+runs tests`), since then no check before the merge gate runs any tests. `doctor --checks` runs each distinct `check.tests` command once, with
 `{files}` and `{names}` blank, in steps named `tests`, `tests-2`, and so on, but only under `doctor --checks`, the same flag as the other check runs; without it `doctor` prints
 a skip note (no warning) and the command is not run. When it runs, a red suite is a doctor failure, and a program
 that does not exist shows up as exit 127. The `{files}` placeholder is already substituted shell-quoted, so do not
 put quotes around it, and do not place it inside any quoted span or next to a quote. Quotes around or inside the
 placeholder (`pytest "{files}"`, `sh -c "pytest {files}"`) are a config error: the file fails to parse and doctor
 reports it. A pipe, `;` or `&&` in the
-template can hide the test command's exit code, so avoid them; `doctor` warns on each. Without it the driver
-falls back to the fast check, which is slower and gives it less to go on. At `questions.trust: low` a
+template can hide the test command's exit code, so avoid them; `doctor` warns on each. At `questions.trust: low` a
 principle or a step's recommendation never answers a judgment question: you get a card, with the principle
 named and shown as the recommendation. Expect more cards than before. Facts are still settled for you, in this
 order: the repo, then the ticket and its comments, then the plan. A fact none of those settle becomes a
@@ -143,8 +155,8 @@ until #648.
 The judge may name which spec test files its verdict is about; only files that are spec test files count, and a
 verdict naming none of them is about all of them. A judge round is spent once its action has committed, and at
 most two are spent between human answers. A human answer resets the count. If the stage stops at that cap, resuming
-the flow also starts a fresh budget instead of re-raising the same stop. Without `check.tests`, a red fast check that
-names no spec test file (lint or types) goes straight to the code fixer rather than to the judge. If an answered
+the flow also starts a fresh budget instead of re-raising the same stop. The fast check runs
+only once the ticket's tests are green, so its red (lint or types) goes straight to the code fixer. If an answered
 "apply" card cannot land its edit, the stage stops, the edit is recorded as not applied and the card is not asked again.
 
 `questions.trust` takes `low` (the default) or `normal`. `doctor` prints `note questions.trust is low (default)`
@@ -158,7 +170,7 @@ in your own words and the plan is revised and shown again. Set it with `init --s
 `plan.split_over_units` takes a whole number, 5 by default; `0` turns it off. When a valid plan has more units than
 this, the synthesis proposes a split into smaller tickets and a card asks `split` or `continue`, before the
 `plan-confirm` card. At `split` the flow files each part as a new ticket, links it as a sub-issue of the original, and
-writes a `Depends on:` line for each part it must follow; then the flow stops, and you run the parts from Tower.
+writes a `Depends on:` line for each part it must follow; then the flow stops, and you start the parts from the parent's card on the Board (Start queues every open part).
 At `continue` the flow goes on as one ticket and does not offer the split again. If the synthesis cannot propose a
 split that passes the check (every unit in one part, no part over the limit, dependencies in order), no card is
 shown: the journal says why and the flow goes on as one ticket.
@@ -195,7 +207,7 @@ exists inherits nothing, and that is not remembered, so it looks again on its ne
 The same rulings also go to the split group's ledger: the parent's own epic group when a live epic owns the parent,
 otherwise `epic-<parent>`. A resumed split does not write them twice. The matcher reads them like any group ruling, so
 they can be suggested on a child's card, or, with `questions.epic_answers: apply`, answer a child question of the same
-kind. Siblings share that group. Tower's sweep does not re-check split siblings until #1145 registers the parent.
+kind. Siblings share that group. Once Start on the parent's card has made the parent an epic, Tower's sweep re-checks split siblings like any other epic group. When another live epic requires the parent, the group is the outermost such epic's, and its members include the parts at any depth (finished ones left out), so its sweep re-checks them too.
 See PROGRESS.md decision 75, which also says how this relates to decisions 57 and 58.
 
 **The edited-section card.** When an inherited answer section is edited by hand before the child plan runs, the card
@@ -304,8 +316,8 @@ and a second failure is reused by any later round on the same tree.
 **Keeping a small ticket cheap.** The costly things in a run are the checks and the review, so the driver
 sizes both to the change:
 
-- Make `check.fast` a lint and type check with no tests in it, when the repo has `check.tests`. The ticket's
-  own spec tests run alone after implement and again after every round of review fixes, by exit code, and the
+- Make `check.fast` a lint and type check with no tests in it, and set `check.tests`. The ticket's
+  own tests run alone after implement and again after every round of review fixes, by exit code, and the
   whole suite runs once, in the full check before the merge gate. A fast check that also runs tests pays for
   the same tests several times. A red in the spec tests after a fix gets one fixer round, then stops the flow.
 - A ticket whose first review reads 300 changed lines or fewer gets the light path (#945): a smaller
@@ -407,6 +419,16 @@ kept) and the finding reaches the merge gate open, with the reason "spec test ed
 and the merge gate name the spec files a fixer did edit this way. A path listed under `protected_paths` in
 `flow.yaml` is never released.
 
+You can also approve an edit to one of the flow's own spec tests by answering a fixer's question (#624). The option
+says in plain words that it lets the fixer edit that protected test, and such a question is always yours: no
+principle, default, panel or earlier answer can settle it. The file is released to the unit that asked, until it
+ends (a park keeps it), and to a second attempt at the same finding. You may answer in your own words: flow3
+reads whether they approve the edit, and if it cannot tell it asks once, "May the fixer edit <file> to <change>?". An
+answer that is still unclear counts as no. After the fixer, the edit is compared with what you approved. A check you
+agreed to drop stays dropped; an edit that drops one you did not mention is put back, the unit's other edits are
+kept, and the finding reaches the merge gate open with the reason. The merge gate lists each such edit with the
+question it came from and what you approved.
+
 `check.max_concurrent: <n>` in `flow.yaml` limits how many checks of this repo run at once on this machine.
 Many sessions in different worktrees can each start a check that is itself parallel, and several at once make
 timing tests fail. Every check waits for a turn: the queue is per repo, shared by all of its worktrees, and waiters are
@@ -503,7 +525,7 @@ Every card that offers to file an issue asks when it should run (#1290):
 |---|---|---|
 | Fix it here | `fix` | It is fixed in this ticket; nothing is filed. |
 | File it and start now | `file_start` | The issue is filed and queued in Tower. |
-| File it, blocked by this ticket | `file_blocked` | The issue is filed and queued in Tower, and waits until this ticket is done or closed. |
+| File it, blocked by this ticket | `file_blocked` | The issue is filed and queued in Tower, and waits until this ticket's work is merged (closing it unmerged does not release it unless `deps.strict_closed: false`). |
 | File it for later | `file_it` | The issue is filed. Nothing is queued. |
 | Leave it | `leave` or `leave_it` | Nothing is filed; the record keeps the finding. |
 
@@ -513,10 +535,31 @@ Every card that offers to file an issue asks when it should run (#1290):
   default branch yet. The must-do card does not offer it either.
 - **An issue that already exists is used, not filed twice.** The choice then applies to that issue. If it is already
   queued, "blocked" adds this ticket to what it already waits for. If that would make a loop, or the issue is already
-  running or done, it is not blocked and the result says "could not be blocked" and why.
+  running or done, it is not blocked and the result says "could not be blocked" and why. An exact match (the finding's
+  own key) is queued as chosen. When there is no exact match and the issue was found by its title only, or only because
+  the card says it duplicates another finding, nothing is filed or queued, and the result names the issue and says
+  "not queued". Check the issue and, if it is the same problem, queue it in Tower. An item on the "Issues waiting for
+  your yes" list that already showed the match is queued as chosen.
 - **Titles that look alike** but were not judged the same problem are named, so you can check.
 - **A crash or a resume never files twice.** The driver saves what it is about to do, looks for the issue by its marker
   when it comes back, and queues it once.
+
+The must-do card, which asks about items still open before a ticket ships, has one more choice:
+**Do this first, then rebase** (`do_first`). Use it when part of the work must merge in its own pull request before this
+ticket does, such as a migration.
+
+- flow3 files one issue for just those items and queues it in Tower to start now. Add a reason that names an issue
+  (`#N`) to use that one instead.
+- This ticket stops with class `dependency` until that issue is closed by a merge. Tower then resumes it. Without
+  Tower, resume it yourself.
+- Before it ships, flow3 merges the updated base into this ticket's branch. It is a merge and not a true rebase; with
+  a squash merge the pull request's diff is the same.
+- If the issue was closed with no merge to show for it, the card comes back. Pick the choice again and name the issue
+  to accept it.
+- flow3 refuses an issue that already waits on this ticket, because neither could ever finish.
+
+The card recommends this choice when an item, or a fixer that got stuck on it, says the work needs its own pull
+request.
 
 ### Issues waiting for your yes
 
@@ -618,7 +661,9 @@ Comments are read when the plan is made, so a later comment does not reach a run
   recorded in stop.json (or after the stop time when that head is unknown; `null` when neither can be read), and
   `stale` is true when that count is above zero (#1395). Each stop also carries `copy`, its plain wording
   (`headline`, `what_happened`, `recommended`, `choices`, from `scripts/flow3/stop_copy.py`, #1396); the text
-  output prints the headline and recommendation above the class and raw reason. Repos hidden in Tower are left out and named at the end; `--repo` or `--repo-root` shows one
+  output prints the headline and recommendation above the class and raw reason. The inbox shows the same wording
+  as Tower for a check stop, and a `failing tests:` line naming up to five failing test names with "and N more" (or
+  "and at least N more") for the rest. Repos hidden in Tower are left out and named at the end; `--repo` or `--repo-root` shows one
   anyway. A flow whose files cannot be read (for example a torn last line in `events.jsonl`, or a
   corrupt `state.json`) is still listed, marked `UNREADABLE` with the exception class and what failed to read
   (`"unreadable"` in `--json`); every other flow is reported normally.
@@ -659,7 +704,7 @@ the UTC date of the finish, not your local date. Each column:
 - **Idle**: time the machine slept during a model call (each `call` event records `slept_ms`, beside `wall_ms`,
   `slot_wait_ms` and `api_retries`; sleep between events, such as during a check, is stamped on the next event as `slept_before_ms`), limit waits (a stop, a retry sleep inside the run, or a wait on the shared back-off before a call starts, counted once where they overlap; if that wait's event cannot be
   written, the call still waits and runs, and the wait goes uncounted), merge-contended
-  stops, and dead-driver gaps. A dead driver is idle even when the flow is later closed with `merged-elsewhere`.
+  stops, and dead-driver gaps. A dead driver is idle even when the flow is later closed with `merged-elsewhere` or as superseded.
   A limit sleep counts as idle only while no other call of the flow was running.
 - **Asleep** minutes (`asleep_min`): how long the machine slept while the flow was running. It is taken out of Active and
   counted in Idle. Runs from before this was recorded show 0, whether or not they slept.
@@ -667,11 +712,14 @@ the UTC date of the finish, not your local date. Each column:
   their own.
 - **Tries**: attempts, including abandoned ones.
 - **Light**: whether the flow took the light path (a small round-0 diff). **r0**: the round-0 review size. The medians line
-  covers all finished tickets; below it, one line each for light and non-light tickets gives median spend, plan spend,
-  active hours and changed lines, skipping unknowns, with `n=` the tickets in that group (`--json` is unchanged).
+  covers finished tickets except superseded ones; below it, one line each for light and non-light tickets gives median
+  spend, plan spend, active hours and changed lines, skipping unknowns, with `n=` the tickets in that group (`--json` is
+  unchanged). A superseded ticket is still listed, its title is marked ` (superseded)`, and it still counts in the
+  finished-ticket total, but it is left out of the overall, light and non-light medians. When any were left out, the
+  overall line ends with `(N superseded left out)`.
 - **flow3**: `code_head`.
 
-`-` means not measured, never zero. A merged-elsewhere wait ends when the close command ran. The figures feed no routing
+`-` means not measured, never zero. A merged-elsewhere or superseded wait ends when the flow was closed. The figures feed no routing
 or budget.
 
 ## Keeping the Mac awake
@@ -748,6 +796,14 @@ repeats one you answered gets the same answer when that option is on its card; a
 kind (not `risk` or `purpose`) is checked against your earlier answers by the same matcher linked tickets use
 (`questions.epic_answers: off` turns that check off). A reused answer is journaled (`answer_reused`) and listed at
 the merge gate as "your earlier answer in this flow (X)"; send back with notes naming the id to change it.
+
+A `risk` or `purpose` question is still never answered for you from an earlier answer. For fix workers, flow3 makes
+sure they know what you said instead (#1553). A fix unit's prompt lists your own answers in this flow about its
+findings or its files, in their latest form (an overruled answer shows only the new one). If a worker still asks
+something you answered, it is reminded once and told to carry your answer out, or to ask again and say what is
+different. If it asks again, you get one card as usual; it names your earlier answer and the worker's reason, or says
+it gave none, and nothing is chosen for you. A new decision about the same finding comes straight to you. The journal
+and the event log (`repeat_question`) show each reminder and how it ended: carried out, asked again, or stopped.
 
 ## Holds
 
@@ -857,7 +913,7 @@ Nothing merges without you. At the gate:
 ```
 gate <issue>                      show the screen: the diff summary, checks, open risks
 merge <issue> --merge             merge it (held while the default branch sweep is red)
-merge <issue> --merge --while-red merge it even though the default branch sweep is red
+merge <issue> --merge --while-red skip that hold for this merge; the full check must still pass
 merge <issue> --send-back NOTES   run fix again with your notes
 merge <issue> --finish sonnet     one more fix round on Sonnet over every open fix item, then ship (not reviewed)
 merge <issue> --finish hand       print the worktree to finish in; then `resume <issue> --commit`
@@ -901,8 +957,10 @@ section never stops the gate or the merge; if the guard fails it prints one `tes
 While the newest default branch sweep is red (see "The default branch sweep" below), `merge --merge` is held: it
 records nothing, changes nothing and exits 1 with the red tip, the merges since the last green sweep, and how to lift
 the hold. The screen shows the same in a `Default branch` section just under the pull request line. A green sweep
-(`main-check --force` once the default branch is fixed) lifts the hold. `merge --merge --while-red` merges this one
-anyway and journals that you merged while the default branch was red. `--send-back` and `--stop` are never held.
+(`main-check --force` once the default branch is fixed) lifts the hold. The ticket marked as fixing main is not held
+(see "The freeze on main"). `merge --merge --while-red` skips only the hold on merges for this one ticket, and
+journals that you merged while the default branch was red; the full check must still pass. It covers only the red it
+was chosen on. `--send-back` and `--stop` are never held.
 
 `merge --merge --expect-head SHA` merges only if the branch is still at that commit (Tower passes the head you
 approved). Without `--expect-head`, the commit is the one the merge gate showed. If the branch moved, nothing is
@@ -914,6 +972,81 @@ resume is refused and the refusal says how to save them on a new branch, or `mer
 it is. After a merge, the worktree and branch are removed only when they hold no commit beyond the one merged;
 otherwise both are kept and the warning names the commits (when the worktree is already gone, only the branch is
 kept).
+
+### When the full check fails at merge: the repair step
+
+When `merge --merge` runs the full check on the exact tree and it fails, the flow does not stop at the gate. It
+hands off to the `merge_repair` step (#1509), which owns all of the repair work. It starts when the full check
+fails at merge and the merge stage has recorded the approved head, what failed, and the output.
+
+What the step does, in order:
+
+1. **Compare with main.** It runs the failing tests on the base commit the branch merges from. A failure that
+   main already has is main's, not the ticket's. When a test file fails on both main and the branch, it also
+   compares the names of the failing tests: a test that fails only on the branch is the ticket's own. If names
+   cannot be read on either side, the file result is used. A red on main counts only when a second run confirms it.
+   A repo without `check.tests` gets no comparison with main, so the failure is treated as the ticket's own unless
+   main is already recorded red with the same failure.
+2. **Stop when main is the cause.** If the failure is main's, the flow stops as `base-red` and names the frozen
+   main (see "The freeze on main" below). Main's own failures are never repaired by this step.
+3. **Repair, at most two rounds.** When the failure is the ticket's, the step runs one fixer round at a time, two
+   rounds at most. Between rounds, holds and shutdowns apply as usual.
+4. **Check-file question.** When a repair round changed a file that decides how checks run, flow3 asks you.
+   Without your yes the flow stops as `protected`. Nothing is merged on that yes. A round's edits to spec-test or
+   protected files are dropped as out of bounds, with no question. Other existing tests it edited are judged, and a
+   weakened one is reverted with a `protected` stop.
+5. **Back to the gate.** When the branch is green, or the rounds run out, the flow returns to the merge gate. You
+   must choose merge again: a repair never merges by itself, and the gate shows what the step changed.
+
+The gate screen shows the repair view: the failing files, the comparison with main, how many rounds are left, and
+what each round changed. `status` and the stop screen show the same.
+
+## The freeze on main
+
+A red default branch sweep freezes main (see "The default branch sweep"). Freezing is a rule for every flow in
+the repo, not only for the ticket whose check failed:
+
+- **Who may merge.** Nothing merges while main is red, except the marked fix ticket and a merge you choose with
+  `--while-red`. The fix ticket builds, repairs and merges as normal. Every other flow's merge is refused until a
+  green check lifts the freeze. A flow is paused only when its own check fails on main's failure.
+- **Marking the fix ticket.** Mark the one ticket you have started to fix main:
+
+  ```
+  python3 -m scripts.flow3 main-check --fix-ticket N     mark ticket N as fixing main's red
+  python3 -m scripts.flow3 main-check --fix-ticket 0     clear the mark
+  ```
+
+  The mark is refused when main is not recorded red. flow3 does not start the fix itself.
+- **`--while-red`.** `merge <issue> --merge --while-red` skips only the hold on merges, for that one ticket; the
+  full check must still pass. It is journaled as your decision, and covers only the red it was chosen on. A merge
+  approved before main turned red is held the same way until you choose it again.
+- **Lifting it.** A green check lifts the freeze: `main-check --force` once main is fixed, or the next sweep that
+  is green. Nothing else lifts it.
+- **Turning it off.** `check.sweep_every: 0` turns the sweep and the freeze off. Nothing is held, even if an old
+  red is still in the state file.
+
+`main-check --status` prints whether main is frozen and which ticket, if any, is marked as fixing it.
+
+### Paused and working worktrees
+
+While main is red, the flows keep their meaning:
+
+- A flow whose fast check fails on a failure main already has is **paused** as `base-red` before any fixer runs.
+  Its steps already running finish; it starts nothing new that would need main's fix.
+- A flow whose work does not hit main's failure keeps **working**, and is not paused.
+- The fix ticket keeps working.
+
+A paused worktree is not fixed or rebased by flow3 while main is red. When main is green, resume each paused flow
+once by hand (`resume <issue>`). Rebasing work that needs main's fix stays with issue #1525.
+
+### A PR merged or closed by hand during a repair
+
+If you merge the PR by hand while the flow is stopped in the repair step, the next resume goes to the merge stage
+and treats the PR as already merged: the worktree and branch are removed only when they hold no commit beyond the
+one merged. Uncommitted repair edits are kept, with a warning. Commits the gate never judged refuse the resume, as
+described under "The merge gate"; `merged-elsewhere` closes the flow as it is.
+
+If you close the PR without merging, the flow does not merge it. Resume shows the stop and its options.
 
 ## Merging alongside the merge queue
 
@@ -947,20 +1080,35 @@ python3 -m scripts.flow3 main-check --status   last green sweep, merges since, d
 python3 -m scripts.flow3 main-check --start-if-due   start a due sweep in the background; one line, exit 0
 ```
 
-The sweep is often free: if a full check already passed on the tip's tree (a flow3 merge gate checks the tree it
-merges), the sweep is green without running anything. Otherwise it checks the tip in a throwaway worktree (the
-install, then the full check), waiting in the check queue's main lane like any full check. Only one sweep of a repo
-runs at a time. Its log is under `~/.claude/flow3/<repo>/main-check/`.
+The check runs in a folder always named `0000-driver-merge-test`. The name looks like a ticket worktree and holds words
+that tests search for, so a test that matches a bare word against a path fails here and not at one unlucky ticket's
+merge. The name is kept short because of the 104-byte macOS socket path limit, but with the usual macOS temp folder
+the path resolved through `/private/var` can already be over that limit, so a check must not bind a socket by absolute
+path under this folder.
+
+A sweep is skipped when it can be. If the same code already has a recorded full-check pass (a flow3 merge gate checks
+the tree it merges) and the sweep is not red, nothing runs and the green does not test the folder name. `--force`
+skips only the merge count: unless the sweep is red, a recorded pass is still reused. To test the folder name on a
+green tree, use the recipe under "Run the check from the sweep's folder name". While red, a sweep that is due or
+forced always runs the check again, and only a passing run clears the red. If the red sweep is not due yet, use
+`main-check --force`. Otherwise it checks the tip in a throwaway
+worktree at that folder name (the install, then the full check), waiting in the check queue's main lane like any full
+check. Only one sweep of a repo runs at a time. Its log is under `~/.claude/flow3/<repo>/main-check/`.
+
+The first sweep after upgrading may go red because of the folder name. That holds merges the same way any red does;
+the existing `--while-red` option lets one merge through.
 
 A red sweep exits 1 and prints the tip, the merges since the last green sweep as suspects, and the log path. The
+report has a `Folder:` line naming the sweep's folder (a red saved by an older version has none). The
 flow3 inbox shows a `DEFAULT BRANCH RED` block with one line, `main is red since the sweep at <tip>: N suspect
-merge(s)`, until a later sweep is green. A red sweep stops no running flow and no check, but it holds flow3's merge
-decision: `merge <issue> --merge` is refused until a sweep is green, unless you pass `--while-red` for that one merge
-(see "The merge gate"). With `check.sweep_every: 0` nothing is held, even if an old red is still in the state file. A
+merge(s)`, until a later sweep is green. A red sweep holds flow3's merge decision: `merge <issue> --merge` is refused
+until a sweep is green, except for the marked fix ticket or when you pass `--while-red` for that one merge (see "The
+merge gate"). A flow is paused only when its own check fails on main's failure, and flows do not merge main in while
+it is red (see "The freeze on main"). With `check.sweep_every: 0` nothing is held, even if an old red is still in the state file. A
 state file that cannot be read never holds a merge (one stderr line). Merges made outside flow3 (`gh pr merge`,
 `/merge-and-cleanup`, `/queued-merge`) are not held. If the last green commit
 is no longer in the history (main was rewritten), the next merge starts a sweep, and the suspects are the merges
-since the commit both histories share. A git or install fault exits 2 with one line and changes nothing.
+since the commit both histories share. A git or install fault exits 2 with one line and changes nothing; an install fault's message names the sweep's folder.
 
 The state is one file per repo, `<config home>/<owner>.<name>.sweep.json`, beside the check queue's per-repo file. It
 holds `last_green`, `checked_at`, and `red` only while red. No merge count is stored; it is always read from git.
@@ -973,6 +1121,20 @@ branch. That starts a due sweep in the background and returns at once with one l
 running`). It always exits 0, prints nothing for a repo with no flow3 config, and prints a fault as one line on
 stderr; `/cleanup` never waits for the sweep and never fails because of it. `--start-if-due` cannot be combined with
 `--force` or `--status`.
+
+### Run the check from the sweep's folder name
+
+Use this to reproduce a red, and before merging a change to the folder name. Pick the commit to check:
+
+```
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/repro-flow3-main-check-XXXXXXXX")
+git worktree add --detach "$tmp/0000-driver-merge-test" <commit>
+(cd "$tmp/0000-driver-merge-test" && <install command> && just check)   # omit the install command if the repo has none
+git worktree remove "$tmp/0000-driver-merge-test" && rmdir "$tmp"
+```
+
+Run the `git worktree` lines from the repo, and `just check` is this repo's full check. If git refuses to remove the
+worktree, the folder has changes: save them first, or pass `--force` to discard them.
 
 ## When a flow stops
 
@@ -1024,7 +1186,8 @@ is not a spec test, or a file that does not exist still stops as before.
 
 A fixer's question can offer to add a file, new or existing, to its list (#1473). The option carries the paths as
 data (`adds_files`), the card shows them, and choosing the option adds them to that unit for the rest of the fix
-step. The driver leaves out an option whose file it cannot add (a protected path, a directory or pattern, a path
+step. The driver leaves out an option whose file it cannot add (a protected path other
+than one of the flow's own spec tests, see above, a directory or pattern, a path
 outside the repository or ignored by git) and the card says so under "Not offered". When fewer than two options
 are left, or the recommended one is gone, the fixer keeps to its list, or restates the question if it is a risk or
 purpose question. A file added by an answer that was not yours is listed at the merge gate, as above.
@@ -1116,14 +1279,34 @@ started as the card's suggestion: when no action fits, those are not saved, and 
 `flow3 inbox` lists each stop with its `actions` (from the closed table in `scripts/flow3/stop_actions.py`) and
 `made_at`, the commit it stopped at.
 
-`abandon <issue>` puts a stopped flow away when you will not resume it. It is refused while issues wait for your yes
-(answer them with `signoff <issue>`), and it says which queued tickets wait on this one. Its record is moved, whole, to
-`_abandoned/` under the flow home, so it leaves `status` and the inbox. Nothing is deleted. The ticket's worktree
-and branch are left in place (the ticket's registry row is marked removed, so Tower does not start it again), and a new `run` for the issue reuses them, so it starts on the abandoned work.
-For a fresh start from the base, first remove them: `git worktree remove <path>` and `git branch -D <branch>`
-(`abandon` prints each of these commands that still applies, with the real path: `git worktree remove` only if the
-worktree still exists, and `git branch -D` only if the branch exists in the flow's repo). Only a stopped flow can be abandoned.
-Tower's Needs you offers it as **Put away** on a finished stop, after confirmation (#1394).
+`abandon <issue> [--yes] [--expect TOKEN] [--drop-steps] [--close-issue] [--repo REPO]` puts a flow away when you
+will not resume it.
+Accepted states: any flow with no live driver, whatever its status (stopped, waiting for a question, at the merge gate,
+or a dead driver). Its record is moved, whole, to `_abandoned/` under the flow home, so it leaves `status` and the
+inbox. Nothing is deleted. The refusals are:
+- a live driver, or a driver that is still starting (`hold <issue> --repo REPO` pauses it; it stops after its current
+  step, then run `abandon` again);
+- unsigned follow-ups (answer them with `signoff <issue>` first);
+- open human steps; `--drop-steps` drops them, and only the person can run it;
+- a ticket that changed since you looked: the refusal reads "This ticket changed since you looked; review it again.";
+- a running merge command, or an agent that cannot be verified or stopped;
+- an agent record that cannot be read;
+- a `FLOW3_ROLE` session: a flow3 role may not abandon a flow.
+
+The flags:
+- `--yes` confirms the summary. A flow that was not stopped needs it when not at a terminal.
+- `--expect TOKEN` takes the 12-character token from the summary, so a change since the summary is refused.
+- `--drop-steps` drops the open human steps as well. Only the person can run it.
+
+Leftover agents are stopped. The pull request, the worktree and the branch stay: `abandon` prints the
+`git worktree remove` and `git branch -D` commands that still apply, with the real path, and a new `run` for the issue
+reuses the worktree and branch, so it starts on the abandoned work. The ticket's registry row is marked removed, so
+Tower does not start it again. Exit 0 means put away; exit 1 means refused or declined, and nothing moved.
+On a terminal, `abandon` also asks whether to close the issue; only a yes closes it. The question names the tickets
+that closing would let start, although the work was not finished. `--close-issue` closes it without asking. Without a
+terminal and without the flag, it does not ask and the issue stays open. A close that fails is reported and the flow
+stays put away. Tower has an unticked **Also close issue** box in its confirmation.
+Tower's Needs you offers it as **Put away** on every card, after a confirmation (#1394).
 
 `merged-elsewhere <issue> [--repo R | --repo-root PATH] [--branch B] [--pr N] [--quiet]` records a PR that was merged
 outside flow3 (by hand, or by another tool) and marks the flow done. It checks the PR itself through the provider and

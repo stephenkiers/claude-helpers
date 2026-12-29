@@ -24,7 +24,9 @@ apply only to Tower-sourced rows (``source == "tower"``). The tickets live in fl
 ``$FLOW3_HOME/<repo>/tickets.json`` (``scripts.flow3.tickets``).
 
 Requirements: a queued ticket starts only when every issue it ``requires`` is met, meaning its flow is
-``done`` or its issue is closed. Issue states come from one batched lookup per tick (``issue_states``, by
+``done`` or its issue's work is merged into the base branch (a closed issue without merged work stays blocked
+unless ``deps.strict_closed`` is false). Merge checks for closed-unmerged or unverified requirements run at most
+every few minutes, not on every pass. Issue states come from one batched lookup per tick (``issue_states``, by
 default the repo's flow3 provider), asked only for requirements of live tickets that no done flow already
 meets, epic issues, and the issues of flows waiting on the human (``WAITING_STATUSES``, so Needs you can set
 a closed issue's card aside, #1394), and not at all when there are none. A failed lookup is logged and leaves those requirements unmet
@@ -32,7 +34,7 @@ a closed issue's card aside, #1394), and not at all when there are none. A faile
 calls GitHub itself (``saved_issue_states``).
 
 Epics: a row with ``kind: "epic"`` is never launched. Each tick it goes ``queued`` -> ``ready_to_close``
-once it has requirements and all are met (back again if one is unmet), and ``done`` once its own issue is
+once it has requirements and each is met or its issue is closed, merged or not (back again if one is neither), and ``done`` once its own issue is
 seen closed. Only the ``close_epic`` command closes the issue (``close_issue``, by default the repo's
 provider); Tower never closes one on its own.
 
@@ -69,14 +71,14 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Optional, Union
+from typing import Any, Callable, Optional, TypedDict, Union
 
 from scripts.flow3 import agents, hold, questions, shutdown, stop_actions
 from scripts.flow3.state import FlowDir
 from scripts.flow3.tickets import occupies_slot
 from scripts.workflow import check_queue
 
-from . import commands, heals, precedents, reader, tickets, timeline, timings
+from . import addplan, commands, heals, precedents, reader, splitstart, tickets, timeline, timings
 from .paths import repo_dir
 from .store import LockBusy, UnreadableJson, atomic_write_json, locked, read_json, read_json_strict
 from .util import exc_line, one_line, parse_iso
@@ -88,8 +90,13 @@ LAUNCH_GRACE_SECS = 300
 BACKFILL_EVERY_TICKS = 12
 GATEWAY_KINDS = ("resume", "release_resume", "commit_resume", "commit_release_resume", "reply", "answer_option", "merge",
                  "abandon", "signoff", "recheck", "resume_note", "raise_budget", "read_note", "say_note")
+# Refused for a split parent: each of these resumes the flow.
+RESUME_KINDS = ("resume", "release_resume", "commit_resume", "commit_release_resume", "resume_note")
 # Flow statuses that may wait on the human; their issues' states are looked up each tick (#1394).
 WAITING_STATUSES = ("stopped", "waiting_human", "merge_gate")
+# How long a closed-unmerged or unverified requirement waits before its merge check runs again (#1197). A merged
+# one is not checked again at all.
+MERGE_RECHECK_MINUTES = 5
 log = logging.getLogger("tower")
 
 
@@ -142,6 +149,17 @@ def _gateway_error(res: Any) -> Optional[str]:
                 "before sending this again")
     msg = "flow3 exited %s" % (code,)
     return "%s: %s" % (msg, detail[:2000]) if detail else msg
+
+
+def _close_outcome(out: dict[str, Any]) -> dict[str, Any]:
+    """``flow3 abandon --close-issue`` exits 0 when only the close failed; Tower must not show that as plain
+    success."""
+    raw = out.get("gateway")
+    text = str(raw.get("stdout") or "") if isinstance(raw, dict) else ""
+    for line in text.splitlines():
+        if line.startswith("Issue #") and "could not be closed" in line:
+            return dict(out, ok=False, error="The flow was put away, but %s" % line)
+    return out
 
 
 def _answer_text(answer: Any) -> str:
@@ -243,6 +261,50 @@ def _default_issue_states(repo_root: str) -> Callable[[list[int]], dict[int, str
     return lookup
 
 
+def saved_merge_evidence(repo: str) -> tuple[frozenset[int], dict[int, str], bool]:
+    """The merge evidence the last lookup saved: (merged issues, {issue: reason a check failed}, strict).
+
+    Defaults to (empty, {}, True) for a missing or damaged file. Never raises for a bad file.
+    """
+    default: tuple[frozenset[int], dict[int, str], bool] = (frozenset(), {}, True)
+    try:
+        doc = read_json(_issue_states_path(repo), {})
+    except (OSError, ValueError):
+        return default
+    if not isinstance(doc, dict):
+        return default
+    raw_merged = doc.get("merged")
+    merged = frozenset(n for n in (raw_merged if isinstance(raw_merged, list) else [])
+                       if isinstance(n, int) and not isinstance(n, bool))
+    raw_unverified = doc.get("unverified")
+    unverified = {int(k): str(v) for k, v in (raw_unverified.items() if isinstance(raw_unverified, dict) else ())
+                  if str(k).isdigit()}
+    raw_strict = doc.get("strict")
+    strict = raw_strict if isinstance(raw_strict, bool) else True
+    return merged, unverified, strict
+
+
+def _default_merge_evidence(repo_root: str) -> Callable[[list[int]], dict[str, Any]]:
+    """Merge evidence for issues through the repo's flow3 provider and base branch (lazy imports)."""
+
+    def check(numbers: list[int]) -> dict[str, Any]:
+        from scripts.flow3 import merge_evidence, provider, repoconfig  # lazy: only a tick with closed requirements
+
+        root = Path(repo_root)
+        cfg = repoconfig.load(root)
+        found = merge_evidence.merge_evidence(provider.for_repo(root, cfg), root, cfg.base, numbers)
+        return {"merged": found["merged"], "unverified": found["unverified"]}
+
+    return check
+
+
+class _Lookup(TypedDict):
+    states: dict[int, str]
+    merged: frozenset[int]
+    unverified: dict[int, str]
+    strict: bool
+
+
 def _default_close_issue(repo_root: str) -> Callable[[int], None]:
     """Close an issue through the repo's flow3 provider."""
 
@@ -303,7 +365,9 @@ class Orchestrator:
     def __init__(self, repo: str, repo_root: Union[str, Path], gateway: Any,
                  cfg: Optional[dict[str, Any]] = None,
                  issue_states: Optional[Callable[[list[int]], dict[int, str]]] = None,
-                 close_issue: Optional[Callable[[int], None]] = None) -> None:
+                 close_issue: Optional[Callable[[int], None]] = None,
+                 merge_evidence: Optional[Callable[[list[int]], dict[str, Any]]] = None,
+                 strict_closed: Optional[bool] = None) -> None:
         self.dir = repo_dir(repo)  # validates the name; no I/O
         self.repo = repo
         self.repo_root = str(repo_root)
@@ -311,6 +375,12 @@ class Orchestrator:
         self.cfg: dict[str, Any] = dict(cfg or {})
         self.issue_states = issue_states if issue_states is not None else _default_issue_states(self.repo_root)
         self.close_issue = close_issue if close_issue is not None else _default_close_issue(self.repo_root)
+        self.merge_evidence = merge_evidence if merge_evidence is not None else _default_merge_evidence(self.repo_root)
+        self._strict_override = strict_closed  # for tests; None reads flow.yaml
+        # Closed-unmerged and unverified merge checks: when each was last run, and its last unverified reason.
+        # Not saved: a restart re-checks once (#1197).
+        self._merge_checked: dict[int, datetime] = {}
+        self._merge_reason: dict[int, str] = {}
         self._lock: Optional[contextlib.ExitStack] = None
         self._flows: list[dict[str, Any]] = []
         self.last_read_ms: Optional[float] = None
@@ -607,10 +677,13 @@ class Orchestrator:
         return {"ok": True, "error": None}
 
     def _update_epics(self, rows: list[dict[str, Any]], flows: list[dict[str, Any]],
-                      states: dict[int, str]) -> list[int]:
+                      states: dict[int, str], *, merged: frozenset[int] = frozenset(),
+                      unverified: Optional[dict[int, str]] = None, strict: bool = True) -> list[int]:
         """Move epic rows between queued, ready_to_close and done. Returns the epics now done.
 
-        A requirement whose state could not be looked up counts as unmet.
+        An epic is ready when each requirement is met or its issue is closed, merged or not: a sub-issue closed as
+        won't-do is finished work for the epic, though a ticket that requires it still waits (the launch step's
+        rule, tickets.requirement_status). A requirement whose state could not be looked up counts as unmet.
         """
         done: list[int] = []
         for tk in rows:
@@ -622,8 +695,9 @@ class Orchestrator:
                 tickets.set_state(self.repo, issue, "done")
                 done.append(issue)
                 continue
-            links = tickets.requirement_status(tk.get("requires") or [], flows, states)
-            ready = bool(links) and all(link["met"] for link in links)
+            links = tickets.requirement_status(tk.get("requires") or [], flows, states, rows=rows,
+                                               merged=merged, unverified=unverified, strict=strict)
+            ready = bool(links) and all(link["met"] or states.get(link["issue"]) == "closed" for link in links)
             if state == "queued" and ready:
                 tickets.set_state(self.repo, issue, "ready_to_close")
             elif state == "ready_to_close" and not ready:
@@ -680,6 +754,30 @@ class Orchestrator:
         except Exception as exc:  # the receipt is still written, so the human sees what happened
             out = {"ok": False, "error": _one_line(exc)}
         self._receipt(cid, "make_rule", issue, out)
+        return out
+
+    def _start_split(self, cid: str, issue: int) -> dict[str, Any]:
+        """Turn a finished split parent into an epic over its parts, queueing the open ones. Writes a receipt.
+
+        ``queued`` lists only the parts whose row is now a queued Tower row. A part already running, done or
+        failed to launch keeps its state and is not queued again, so it is left out of ``queued``. Closed parts
+        are not queued either; they are in ``skipped``.
+        """
+        try:
+            plan = splitstart.plan(self.repo, issue, addplan.provider_for(self.repo))
+            if plan["error"]:
+                out: dict[str, Any] = {"ok": False, "error": plan["error"]}
+            else:
+                tickets.convert_split(self.repo, plan["parent"], plan["title"], plan["parts"],
+                                      children=plan["children"])
+                now_rows = {r.get("issue"): r for r in tickets.load(self.repo)}
+                queued = [p["issue"] for p in plan["parts"]
+                          if (now_rows.get(p["issue"]) or {}).get("state") == "queued"
+                          and (now_rows.get(p["issue"]) or {}).get("source") == "tower"]
+                out = {"ok": True, "error": None, "queued": queued, "skipped": plan["skipped"]}
+        except Exception as exc:  # the receipt is still written, so the human sees what happened
+            out = {"ok": False, "error": _one_line(exc)}
+        self._receipt(cid, "start_split", issue, out)
         return out
 
     def _hold_command(self, cid: str, kind: str, p: dict[str, Any]) -> dict[str, Any]:
@@ -757,6 +855,8 @@ class Orchestrator:
             tickets.set_requires(repo, p["issue"], p["requires"])
         elif kind == "close_epic":
             return self._close_epic(p["issue"])
+        elif kind == "start_split":
+            return self._start_split(cid, p["issue"])
         elif kind == "requeue":
             tickets.requeue(repo, p["issue"])
         elif kind == "pause":
@@ -777,6 +877,10 @@ class Orchestrator:
             return self._step_command(cid, kind, p)
         elif kind in GATEWAY_KINDS:
             issue = p["issue"]
+            if kind in RESUME_KINDS and tickets.issue_flow_status(repo, issue) == "split":
+                out = {"ok": False, "error": "#%d was split; press Start on its card in Tower" % issue}
+                self._receipt(cid, str(kind), issue, out)
+                return out
             prio = tickets.priority_of(repo, issue)
             if kind == "reply":
                 return self._reply(cid, issue, p["text"], prio)
@@ -785,8 +889,13 @@ class Orchestrator:
                     return self._read_note(cid, issue, p["text"], p.get("from_suggestion") is True)
                 if kind == "resume":
                     out = self._gw(self.gateway.resume, repo, issue, priority=prio)
-                elif kind == "abandon":  # Put away (#1394): flow3 refuses any flow that is not stopped
-                    out = self._gw(self.gateway.abandon, repo, issue)
+                elif kind == "abandon":
+                    # Put away (#1394): flow3 refuses a live driver, a changed flow and an unconfirmed one
+                    close = {"close_issue": True} if p.get("close_issue") is True else {}
+                    out = self._gw(self.gateway.abandon, repo, issue, yes=p.get("yes") is True,
+                                   expect=p.get("expect") or "", drop_steps=p.get("drop_steps") is True, **close)
+                    if close and out.get("ok"):
+                        out = _close_outcome(out)
                 elif kind == "signoff":  # #1290: answers the issues flow3 wants to file; the flow is not resumed
                     out = self._gw(self.gateway.signoff, repo, issue, p["followups"])
                 elif kind == "recheck":  # #1398: flow3 refuses a held or unstopped flow, as resume does
@@ -852,26 +961,73 @@ class Orchestrator:
         except (TypeError, ValueError):
             return DEFAULT_MAX_RUNNING
 
-    def _lookup_states(self, rows: list[dict[str, Any]], flows: list[dict[str, Any]],
-                       now: datetime) -> dict[int, str]:
-        """One batched issue-state lookup for the requirements of live tickets no done flow meets, the epics,
-        and the issue of every flow that waits on the human (stopped, waiting or at the merge gate), so Needs
-        you can set finished work aside without a GitHub call of its own (#1394).
+    def _strict_closed(self) -> bool:
+        """``deps.strict_closed`` from flow.yaml (default True). The constructor's override wins; any error reads
+        as True, so a closed issue must still prove its work is merged (fail closed)."""
+        if self._strict_override is not None:
+            return bool(self._strict_override)
+        try:
+            from scripts.flow3 import repoconfig  # lazy, as _default_issue_states
 
-        No call when there are none. A raised lookup is logged and returns cached result briefly (back off,
-        do not demote). The result, or the error, is saved for the server when it differs from what is saved.
+            return bool(repoconfig.load(Path(self.repo_root)).deps_strict_closed)
+        except Exception:
+            return True
+
+    def _lookup_states(self, rows: list[dict[str, Any]], flows: list[dict[str, Any]],
+                       now: datetime) -> _Lookup:
+        """One batched issue-state lookup for the requirements of live tickets no done flow meets, the epics,
+        the issue each dependency stop waits on (heals.py resumes it once that is closed), the issue of every flow
+        that waits on the human (stopped, waiting or at the merge gate), and the issue of every ticket in
+        launch_failed, so Needs you can set finished work aside without a GitHub call of its own (#1394). A failed
+        launch whose issue is closed is finished work, not a launch to requeue. Then (when strict) merge evidence
+        for the requirements found closed.
+
+        Also asks for each unfinished split parent (a flow with a non-empty ``split_into``, whose registry
+        row is not done): its own issue and its parts. A parent whose saved state is ``closed`` is asked
+        about alone, its parts left out; it stays asked about, so a reopened parent is seen, and its parts are
+        asked about again on the next tick. Parts wanted for another reason (a live row's requires) are asked
+        about as before. A missing or unreadable saved file counts as nothing known.
+
+        No call when there are none. A raised state lookup is logged and returns cached result briefly (back
+        off, do not demote). A raised merge lookup marks the closed requirements unverified, except those the
+        saved doc already lists as merged and that have not been reopened. The result, or the error, is saved for
+        the server when it differs from what is saved.
         """
-        merged = {f.get("issue") for f in flows if f.get("status") == "done"}
+        done_flow = {f.get("issue") for f in flows if f.get("status") == "done"}
+        done_rows = {r.get("issue") for r in rows if r.get("state") == "done"}
+        epics = {r.get("issue") for r in rows if r.get("kind") == "epic"}
+        try:
+            saved_doc = read_json(_issue_states_path(self.repo), {})
+            saved = saved_doc.get("states") if isinstance(saved_doc, dict) else None
+            saved = saved if isinstance(saved, dict) else {}
+        except (OSError, ValueError):
+            saved = {}
+        closed_saved = {int(k) for k, v in saved.items() if str(k).isdigit() and v == "closed"}
         wanted: set[int] = set()
+        requirements: set[int] = set()
         for tk in rows:
             if tk.get("state") in ("done", "removed"):
                 continue
-            wanted.update(n for n in tk.get("requires") or []
-                          if isinstance(n, int) and not isinstance(n, bool) and n not in merged)
-            if tk.get("kind") == "epic":
-                wanted.add(tk["issue"])  # an epic closed elsewhere is done
+            reqs = [n for n in tk.get("requires") or [] if isinstance(n, int) and not isinstance(n, bool)]
+            wanted.update(n for n in reqs if n not in done_flow)
+            requirements.update(reqs)
+            if tk.get("kind") == "epic" or tk.get("state") == "launch_failed":
+                wanted.add(tk["issue"])  # an epic closed elsewhere is done; a failed launch closed elsewhere is too
+        for f in flows:
+            kids = f.get("split_into")
+            parent = f.get("issue")
+            if not isinstance(kids, list) or not kids or not isinstance(parent, int) or parent in done_rows:
+                continue
+            targets = [parent] if parent in closed_saved else [parent, *kids]
+            for n in targets:
+                if isinstance(n, int) and not isinstance(n, bool) and n not in done_flow:
+                    wanted.add(n)
+        # A split parent's flow stays stopped for good, so once its row is done it is not asked about again.
         wanted.update(f["issue"] for f in flows if f.get("status") in WAITING_STATUSES
-                      and isinstance(f.get("issue"), int) and not isinstance(f.get("issue"), bool))
+                      and isinstance(f.get("issue"), int) and not isinstance(f.get("issue"), bool)
+                      and not (f.get("split_into") and f["issue"] in done_rows))
+        wanted.update(f["waiting_on"] for f in flows if f.get("status") == "stopped"
+                      and isinstance(f.get("waiting_on"), int))
         states: dict[int, str] = {}
         error: Optional[str] = None
         if wanted:
@@ -891,18 +1047,67 @@ class Orchestrator:
                                   if int(k) in wanted and v in ("open", "closed")}
                 except (OSError, ValueError):
                     pass  # no cached result; states stays empty (fail closed)
-        doc = {"states": {str(k): v for k, v in sorted(states.items())}, "error": error}
         try:
             current = read_json(_issue_states_path(self.repo), {})
         except (OSError, ValueError):
             current = {}
+        previous_merged, _, _ = saved_merge_evidence(self.repo)
+        # The setting only matters for a closed requirement, and reading it starts git, so it is read only then.
+        strict = self._strict_closed() if any(states.get(n) == "closed" for n in requirements) \
+            else self._strict_override is not False
+        # A saved merge is carried forward only while the issue is not looked up as open: a reopened requirement
+        # (incomplete fix or revert) is no longer met, in Tower or in the worktree step (#1197).
+        merged: set[int] = {n for n in previous_merged if states.get(n) != "open"}
+        unverified: dict[int, str] = {}
+        # Forget checks for issues that are no longer closed or no longer required.
+        for n in list(self._merge_checked):
+            if states.get(n) != "closed" or n not in requirements or n in merged:
+                self._merge_checked.pop(n, None)
+                self._merge_reason.pop(n, None)
+        if strict:
+            need = {n for n in requirements
+                    if states.get(n) == "closed" and n not in done_flow and n not in done_rows
+                    and n not in epics and n not in merged}
+            # A closed-unmerged or unverified issue is checked again only after a cool-off of a few minutes (#1197).
+            cool = timedelta(minutes=MERGE_RECHECK_MINUTES)
+            need = {n for n in need if n not in self._merge_checked or now - self._merge_checked[n] >= cool}
+            # Carry the last unverified reason forward for the issues not checked on this pass.
+            for n in requirements:
+                if n in need or n in merged or states.get(n) != "closed":
+                    continue
+                if n in self._merge_reason:
+                    unverified.setdefault(n, self._merge_reason[n])
+            if need:
+                try:
+                    got_ev = self.merge_evidence(sorted(need)) or {}
+                    merged.update(int(n) for n in got_ev.get("merged") or []
+                                  if isinstance(n, int) and not isinstance(n, bool))
+                    unverified.update({int(k): str(v) for k, v in (got_ev.get("unverified") or {}).items()
+                                       if int(k) in need and int(k) not in merged})
+                except Exception as exc:  # a failed check is unverified, never merged or closed-unmerged
+                    reason = _one_line(exc)
+                    log.warning("tower: %s: merge evidence lookup failed: %s", self.repo, reason)
+                    unverified.update({n: reason for n in need if n not in merged})
+                for n in need:
+                    self._merge_checked[n] = now
+                    if n in unverified:
+                        self._merge_reason[n] = unverified[n]
+                    else:
+                        self._merge_reason.pop(n, None)
+                for n in list(unverified):
+                    if n in merged:
+                        unverified.pop(n)
+        merged_sorted = sorted(merged)
+        doc = {"states": {str(k): v for k, v in sorted(states.items())}, "error": error,
+               "merged": merged_sorted, "unverified": {str(k): v for k, v in sorted(unverified.items())},
+               "strict": strict}
         if not isinstance(current, dict) or {k: current.get(k) for k in doc} != doc:
             try:
                 atomic_write_json(_issue_states_path(self.repo),
                                   dict(doc, checked=now.astimezone(timezone.utc).isoformat()))
             except OSError as exc:
                 log.warning("tower: %s: could not save issue states: %s", self.repo, _one_line(exc))
-        return states
+        return {"states": states, "merged": frozenset(merged), "unverified": unverified, "strict": strict}
 
     # ---- restarts after a shutdown ------------------------------------------------------------------
     def _with_driver(self, row: dict[str, Any]) -> dict[str, Any]:
@@ -1082,11 +1287,14 @@ class Orchestrator:
         launched: list[int] = []
         dry: list[int] = []
         rows = tickets.load(self.repo)
-        states = self._lookup_states(rows, flows, now)
+        look = self._lookup_states(rows, flows, now)
+        states = look["states"]
+        merged, unverified, strict = look["merged"], look["unverified"], look["strict"]
         # Re-read after the lookup (it may take up to its timeout): another writer may have launched or
         # removed a ticket, or added a requirement the lookup was not asked about (unknown, so unmet).
         rows = tickets.load(self.repo)
-        done += self._update_epics(rows, flows, states)  # not a launch, so a pause does not hold it
+        done += self._update_epics(rows, flows, states, merged=merged, unverified=unverified,
+                                   strict=strict)  # not a launch, so a pause does not hold it
         try:
             paused = bool(self._control().get("paused", False))
         except UnreadableJson:
@@ -1117,22 +1325,23 @@ class Orchestrator:
                      if isinstance(f, dict) and f.get("status") != "unreadable"]
         flows = [self._with_driver(f) for f in flows]
         healed = 0
+        closed = frozenset(n for n, st in states.items() if st == "closed")
         try:  # runs while paused too: it then sends nothing but still writes heals.json
             running = sum(1 for f in flows if occupies_slot(f))
             healed = heals.run(self.repo, fresh, rows, self.gateway, now, paused or stopping,
-                               self._max_running() - running - unseen - waiting)
+                               self._max_running() - running - unseen - waiting, closed)
         except Exception as exc:  # a heal failure never fails the tick
             log.warning("tower: %s: heal pass failed: %s", self.repo, _one_line(exc))
         # A pause holds new tickets back, not the flows a shutdown parked.
         if not stopping and (not paused or restarts):
-            closed = frozenset(n for n, st in states.items() if st == "closed")
             # Held tickets are left out before the slot cap, so they cannot starve the ones behind them.
             held = frozenset(tk["issue"] for tk in rows
                              if tk.get("state") == "queued" and _launch_held(self.repo, tk["issue"]))
             pick = tickets.next_to_launch(rows, flows,
                                           max(0, self._max_running() - unseen - healed - waiting), now=now,
                                           closed=closed, exclude=held, restarts=restarts,
-                                          launch_new=not paused)
+                                          launch_new=not paused, merged=merged, unverified=unverified,
+                                          strict=strict)
             effective = tickets.effective_priorities(rows)
             for issue in pick.get("resume", []):  # only ever non-empty with a starting record
                 assert record is not None
@@ -1224,4 +1433,4 @@ def _jsonable(res: Any) -> Any:
 
 
 __all__ = ["Orchestrator", "DEFAULT_MAX_RUNNING", "LAUNCH_GRACE_SECS", "control_problem", "liveness",
-           "saved_issue_states"]
+           "saved_issue_states", "saved_merge_evidence"]

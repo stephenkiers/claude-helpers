@@ -14,12 +14,14 @@
 //     FlowRow may carry `created` (ISO string) and `cost` (number) through its index signature.
 //
 //   Columns, in document order, each data-testid="column-<id>":
-//     needs_action (pinned first), queued, worktree, plan, spec_tests, implement, review, fix, ship,
+//     queued (labelled "Not started"), error, worktree, plan, spec_tests, implement, review, fix, ship,
 //     merge_gate, merge, done.
 //   - A flow row with status "unreadable" is not a card; it is listed in data-testid="unreadable-flows" with
 //     its name and error.
-//   - A flow with status "stopped", "waiting_human" or "merge_gate" goes ONLY in column-needs_action (whatever its stage). Any other flow goes in the
-//     column of its stage.
+//   - One card per ticket. A ticket with a run is in the column of that run's stage, stopped or not.
+//     column-error holds only failed launches and tickets that are not for flow3.
+//   - Whether a card waits on a human follows the ticket row's needs_you, else the snapshot.needs entries,
+//     not the flow status alone.
 //   - A ticket (snapshot.tickets) with state "queued" and no flow row of the same repo and issue goes in
 //     column-queued.
 //   - A flow with stage "done" and in_state_secs > 86400 is not rendered as a card; instead one element
@@ -36,22 +38,29 @@
 //   Live seconds = row.in_state_secs plus whole seconds elapsed (client clock, Date.now) since the snapshot
 //   carrying that row arrived. No extra request is made to tick; a newer snapshot replaces the base value.
 //
-//   Clicking a card opens data-testid="ticket-detail" (one at a time) with:
-//     - the timeline: GET /api/timeline?repo=<repo>&flow=<flow name>, rows {ts, flow, issue, from, to};
+//   A card is a link to the ticket's page (routes/ticket/TicketPage.tsx), which shows:
+//     - on its Journal tab, the timeline: GET /api/timeline?repo=<repo>&flow=<flow name>, rows {ts, flow, issue, from, to};
 //       each row's `to` is shown as text.
 //     - a <select> labelled "Priority" (presets urgent (100), high (65), normal (30), low (10)). Choosing a value POSTs
 //       /api/command {repo, kind: "set_priority", payload: {issue, priority}} via api.postCommand.
 //
-//   Filters live in data-testid="filters": "Epic" (value "" = all, else the epic), "Priority" (value "" = all, else a band: urgent 100, high 65-99, normal 30-64, low 0-29), a checkbox labelled
-//     "Needs me only" (keeps status "waiting_human", "merge_gate" or "stopped"), and a <select> labelled "Order" with values
-//     "priority" (default: higher number first, ties by arrival) and "arrival" (oldest first by the
-//     flow's `created`, a ticket's `added`).
+//   Filters live in data-testid="filters": "Epic" (value "" = all, else the epic), a "Minimum priority" slider, and the
+//     checkboxes "Needs me only", "Blocking" and "Blocked". Cards are ordered by priority (higher number
+//     first), ties oldest first by the flow's `created`, a ticket's `added`.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { TOKEN_KEY } from "../api";
 import type { FlowRow, ReadableFlowRow, Snapshot } from "../types";
 import { Board } from "./Board";
+import { TicketPage } from "./ticket/TicketPage";
 
 function flow(over: Partial<ReadableFlowRow> = {}): ReadableFlowRow {
   const issue = over.issue ?? 12;
@@ -72,19 +81,41 @@ function flow(over: Partial<ReadableFlowRow> = {}): ReadableFlowRow {
   };
 }
 
+function need(repo: string, issue: number, flow: string | null) {
+  return { repo, issue, flow, kind: "problem", status: "stopped" };
+}
+
 function snap(
   flows: Record<string, FlowRow[]>,
   tickets: Record<string, unknown[]> = {},
+  entries: unknown[] = [],
 ): Snapshot {
   return {
     repos: ["alpha", "beta"],
     view: { repos: {} },
     flows,
-    needs: { top: [], rest: {} },
+    needs: { top: [], rest: {}, entries },
     counts: {},
     tickets,
   } as unknown as Snapshot;
 }
+
+/** #12's ticket row; the priority control needs one. The flow's priority is the one the card shows. */
+const ROW_12 = {
+  alpha: [
+    {
+      issue: 12,
+      title: "Ticket 12",
+      priority: 30,
+      requires: [],
+      required_by: [],
+      related: [],
+      epic: null,
+      added: "2026-12-01T10:00:00+00:00",
+      state: "launched",
+    },
+  ],
+};
 
 function reply(body: unknown) {
   return { ok: true, status: 200, statusText: "OK", json: async () => body };
@@ -115,7 +146,11 @@ async function flush(ms = 0) {
   });
 }
 
-async function show(s: Snapshot) {
+/** `page`: also show this ticket's page, which shares the query client as in the app. */
+async function show(
+  s: Snapshot,
+  page?: { issue: number; tab?: "overview" | "journal" },
+) {
   current = s;
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -123,6 +158,14 @@ async function show(s: Snapshot) {
   render(
     <QueryClientProvider client={client}>
       <Board />
+      {page ? (
+        <TicketPage
+          repo="alpha"
+          issue={page.issue}
+          search={{ tab: page.tab ?? "overview" }}
+          onSearchChange={() => {}}
+        />
+      ) : null}
     </QueryClientProvider>,
   );
   await flush(10);
@@ -192,12 +235,13 @@ test("the snapshot is polled every five seconds", async () => {
 
 // Acceptance: Setting priority sends a set_priority command and the card shows pending until the snapshot agrees
 test("setting priority sends set_priority and shows pending until the snapshot agrees", async () => {
-  await show(snap({ alpha: [flow({ issue: 12, priority: 30 })] }));
+  await show(snap({ alpha: [flow({ issue: 12, priority: 30 })] }, ROW_12), {
+    issue: 12,
+  });
   expect(screen.queryByTestId("priority-pending-alpha-12")).toBeNull();
   expect(screen.getByTestId("priority-alpha-12")).toHaveTextContent("30");
 
-  fireEvent.click(screen.getByTestId("card-alpha-12"));
-  const detail = within(screen.getByTestId("ticket-detail"));
+  const detail = within(screen.getByTestId("ticket-head"));
   fireEvent.change(detail.getByLabelText("Priority"), {
     target: { value: "100" },
   });
@@ -249,14 +293,14 @@ test("a card shows repo, issue, title, epic, priority and a stale mark", async (
   expect(screen.queryByTestId("stale-alpha-13")).toBeNull();
 });
 
-test("columns appear in flow order with the stopped lane last", async () => {
+test("columns appear in flow order after Not started and Error", async () => {
   await show(snap({}));
   const ids = Array.from(
     document.querySelectorAll('[data-testid^="column-"]'),
   ).map((e) => e.getAttribute("data-testid"));
   expect(ids).toEqual([
-    "column-needs_action",
     "column-queued",
+    "column-error",
     "column-worktree",
     "column-plan",
     "column-spec_tests",
@@ -270,21 +314,25 @@ test("columns appear in flow order with the stopped lane last", async () => {
   ]);
 });
 
-test("flows land in the column of their stage and stopped flows in the pinned Needs action column", async () => {
+test("flows land in the column of their stage, a stopped flow included", async () => {
   await show(
-    snap({
-      alpha: [
-        flow({ issue: 1, stage: "plan" }),
-        flow({ issue: 2, stage: "review" }),
-        flow({ issue: 3, stage: "implement", status: "stopped" }),
-        flow({ issue: 4, stage: "done", status: "done", in_state_secs: 60 }),
-      ],
-    }),
+    snap(
+      {
+        alpha: [
+          flow({ issue: 1, stage: "plan" }),
+          flow({ issue: 2, stage: "review" }),
+          flow({ issue: 3, stage: "implement", status: "stopped" }),
+          flow({ issue: 4, stage: "done", status: "done", in_state_secs: 60 }),
+        ],
+      },
+      {},
+      [need("alpha", 3, "3-thing-aaaa")],
+    ),
   );
   expect(cardsIn("plan")).toEqual(["card-alpha-1"]);
   expect(cardsIn("review")).toEqual(["card-alpha-2"]);
-  expect(cardsIn("implement")).toEqual([]);
-  expect(cardsIn("needs_action")).toEqual(["card-alpha-3"]);
+  expect(cardsIn("implement")).toEqual(["card-alpha-3"]);
+  expect(cardsIn("error")).toEqual([]);
   expect(cardsIn("done")).toEqual(["card-alpha-4"]);
 });
 
@@ -302,7 +350,8 @@ test("a flow that was split into sub-tickets is no card: it is finished, not wai
       ],
     }),
   );
-  expect(cardsIn("needs_action")).toEqual([]);
+  expect(screen.queryByTestId("card-alpha-5")).toBeNull();
+  expect(cardsIn("error")).toEqual([]);
   expect(cardsIn("plan")).toEqual(["card-alpha-6"]);
 });
 
@@ -431,34 +480,42 @@ test("a repo hidden in the repo bar is left off the board", async () => {
 
 test("filters narrow the board by epic, priority and needs-me", async () => {
   await show(
-    snap({
-      alpha: [
-        flow({ issue: 1, epic: "e1", priority: 100 }),
-        flow({
-          issue: 2,
-          epic: "e2",
-          priority: 10,
-          status: "waiting_human",
-        }),
+    snap(
+      {
+        alpha: [
+          flow({ issue: 1, epic: "e1", priority: 100 }),
+          flow({
+            issue: 2,
+            epic: "e2",
+            priority: 10,
+            status: "waiting_human",
+          }),
+        ],
+        beta: [
+          flow({
+            repo: "beta",
+            issue: 3,
+            epic: "e1",
+            priority: 10,
+            status: "stopped",
+          }),
+          flow({
+            repo: "beta",
+            issue: 4,
+            epic: "e2",
+            priority: 10,
+            stage: "merge_gate",
+            status: "merge_gate",
+          }),
+        ],
+      },
+      {},
+      [
+        need("alpha", 2, "2-thing-aaaa"),
+        need("beta", 3, "3-thing-aaaa"),
+        need("beta", 4, "4-thing-aaaa"),
       ],
-      beta: [
-        flow({
-          repo: "beta",
-          issue: 3,
-          epic: "e1",
-          priority: 10,
-          status: "stopped",
-        }),
-        flow({
-          repo: "beta",
-          issue: 4,
-          epic: "e2",
-          priority: 10,
-          stage: "merge_gate",
-          status: "merge_gate",
-        }),
-      ],
-    }),
+    ),
   );
   const all = () => screen.queryAllByTestId(/^card-/).length;
   expect(all()).toBe(4);
@@ -475,13 +532,15 @@ test("filters narrow the board by epic, priority and needs-me", async () => {
   ).toEqual(["card-alpha-1", "card-beta-3"]);
   fireEvent.change(f.getByLabelText("Epic"), { target: { value: "" } });
 
-  fireEvent.change(f.getByLabelText("Priority"), {
-    target: { value: "urgent" },
+  fireEvent.change(f.getByLabelText("Minimum priority"), {
+    target: { value: "100" },
   });
   expect(
     screen.queryAllByTestId(/^card-/).map((e) => e.dataset.testid),
   ).toEqual(["card-alpha-1"]);
-  fireEvent.change(f.getByLabelText("Priority"), { target: { value: "" } });
+  fireEvent.change(f.getByLabelText("Minimum priority"), {
+    target: { value: "0" },
+  });
 
   fireEvent.click(f.getByLabelText("Needs me only"));
   expect(
@@ -492,7 +551,7 @@ test("filters narrow the board by epic, priority and needs-me", async () => {
   ).toEqual(["card-alpha-2", "card-beta-3", "card-beta-4"]);
 });
 
-test("cards order by priority by default and by arrival on request", async () => {
+test("cards order by priority, ties oldest first", async () => {
   await show(
     snap({
       alpha: [
@@ -516,26 +575,24 @@ test("cards order by priority by default and by arrival on request", async () =>
           priority: 65,
           created: "2026-12-01T04:00:00+00:00",
         }),
+        flow({
+          issue: 5,
+          priority: 65,
+          created: "2026-12-01T00:30:00+00:00",
+        }),
       ],
     }),
   );
   expect(cardsIn("implement")).toEqual([
     "card-alpha-2",
+    "card-alpha-5",
     "card-alpha-4",
     "card-alpha-3",
     "card-alpha-1",
-  ]);
-  const f = within(screen.getByTestId("filters"));
-  fireEvent.change(f.getByLabelText("Order"), { target: { value: "arrival" } });
-  expect(cardsIn("implement")).toEqual([
-    "card-alpha-1",
-    "card-alpha-3",
-    "card-alpha-2",
-    "card-alpha-4",
   ]);
 });
 
-test("clicking a card opens its timeline from /api/timeline", async () => {
+test("a card links to its ticket page, whose journal shows the timeline from /api/timeline", async () => {
   timelineRows = [
     {
       ts: "2026-12-04T10:00:00+00:00",
@@ -553,9 +610,17 @@ test("clicking a card opens its timeline from /api/timeline", async () => {
     },
   ];
   await show(snap({ alpha: [flow({ issue: 12 })] }));
-  expect(screen.queryByTestId("ticket-detail")).toBeNull();
-  fireEvent.click(screen.getByTestId("card-alpha-12"));
-  await flush(10);
+  expect(
+    within(screen.getByTestId("card-alpha-12")).getByRole("link"),
+  ).toHaveAttribute("href", "/ticket/alpha/12");
+  expect(
+    fetchMock.mock.calls.some((c) => String(c[0]).startsWith("/api/timeline")),
+  ).toBe(false);
+  cleanup();
+  await show(snap({ alpha: [flow({ issue: 12 })] }), {
+    issue: 12,
+    tab: "journal",
+  });
 
   const url = new URL(
     String(
@@ -567,7 +632,7 @@ test("clicking a card opens its timeline from /api/timeline", async () => {
   );
   expect(url.searchParams.get("repo")).toBe("alpha");
   expect(url.searchParams.get("flow")).toBe("12-thing-aaaa");
-  const detail = within(screen.getByTestId("ticket-detail"));
+  const detail = within(screen.getByRole("tabpanel"));
   expect(detail.getByText(/plan\/running/)).toBeInTheDocument();
   expect(detail.getByText(/implement\/waiting_human/)).toBeInTheDocument();
 });
@@ -586,17 +651,22 @@ test("a flow in the merge stage lands in the merge column", async () => {
   expect(cardsIn("merge")).toEqual(["card-alpha-8"]);
 });
 
-test("two flow dirs for one issue render as two cards without a key clash", async () => {
+test("two flow dirs for one issue render as one card, for the newest run", async () => {
   const errors = vi.spyOn(console, "error").mockImplementation(() => {});
   await show(
     snap({
       alpha: [
         flow({ issue: 9, name: "9-thing-aaaa", stage: "plan" }),
-        flow({ issue: 9, name: "9-thing-bbbb", stage: "review" }),
+        flow({
+          issue: 9,
+          name: "9-thing-bbbb",
+          stage: "review",
+          created: "2026-12-02T10:00:00+00:00",
+        }),
       ],
     }),
   );
-  expect(cardsIn("plan")).toEqual(["card-alpha-9"]);
+  expect(cardsIn("plan")).toEqual([]);
   expect(cardsIn("review")).toEqual(["card-alpha-9"]);
   expect(errors.mock.calls.some((c) => String(c[0]).includes("same key"))).toBe(
     false,
@@ -643,9 +713,10 @@ test("a failed priority command clears pending and shows the error", async () =>
     }
     return reply({});
   });
-  await show(snap({ alpha: [flow({ issue: 12, priority: 30 })] }));
-  fireEvent.click(screen.getByTestId("card-alpha-12"));
-  const detail = within(screen.getByTestId("ticket-detail"));
+  await show(snap({ alpha: [flow({ issue: 12, priority: 30 })] }, ROW_12), {
+    issue: 12,
+  });
+  const detail = within(screen.getByTestId("ticket-head"));
   fireEvent.change(detail.getByLabelText("Priority"), {
     target: { value: "100" },
   });
@@ -655,12 +726,14 @@ test("a failed priority command clears pending and shows the error", async () =>
   expect(detail.getByLabelText("Priority")).toHaveValue("30");
 });
 
-test("opening a card moves focus to its detail", async () => {
+test("a card's link takes focus and says which ticket it opens", async () => {
   await show(snap({ alpha: [flow({ issue: 12 })] }));
-  fireEvent.click(screen.getByTestId("card-alpha-12"));
-  await flush(10);
-  const detail = screen.getByTestId("ticket-detail");
-  expect(detail.contains(document.activeElement)).toBe(true);
+  const link = within(screen.getByTestId("card-alpha-12")).getByRole("link", {
+    name: "#12 Ticket 12",
+  });
+  link.focus();
+  expect(document.activeElement).toBe(link);
+  expect(screen.queryByTestId("ticket-detail")).toBeNull();
 });
 
 // Search box tests
@@ -784,7 +857,7 @@ test("with an empty query, no role=status search line is rendered", async () => 
   expect(screen.queryByRole("status")).toBeNull();
 });
 
-test("search ANDs with the existing epic and priority selects", async () => {
+test("search ANDs with the epic and minimum priority filters", async () => {
   await show(
     snap({
       alpha: [
@@ -811,8 +884,8 @@ test("search ANDs with the existing epic and priority selects", async () => {
   );
   const f = within(screen.getByTestId("filters"));
   fireEvent.change(f.getByLabelText("Epic"), { target: { value: "e1" } });
-  fireEvent.change(f.getByLabelText("Priority"), {
-    target: { value: "urgent" },
+  fireEvent.change(f.getByLabelText("Minimum priority"), {
+    target: { value: "100" },
   });
   expect(cardsIn("implement")).toEqual(["card-alpha-1"]);
 
@@ -858,10 +931,18 @@ function epicRow(issue: number, state: string) {
 }
 
 test("a ready epic says so and its Close button sends close_epic", async () => {
-  await show(snap({}, { alpha: [epicRow(30, "ready_to_close")] }));
-  expect(cardsIn("needs_action")).toEqual(["card-alpha-30"]);
+  await show(
+    snap({}, { alpha: [epicRow(30, "ready_to_close")] }, [
+      {
+        ...need("alpha", 30, null),
+        kind: "information",
+        status: "ready_to_close",
+      },
+    ]),
+  );
+  expect(cardsIn("merge_gate")).toEqual(["card-alpha-30"]);
   const card = within(screen.getByTestId("card-alpha-30"));
-  expect(card.getByText("ready to close")).toBeInTheDocument();
+  expect(card.getByTestId("need-alpha-30")).toHaveTextContent("Close epic");
   fireEvent.click(card.getByRole("button", { name: "Close issue #30" }));
   await flush(10);
   expect(postedCommands()).toEqual([
@@ -869,14 +950,15 @@ test("a ready epic says so and its Close button sends close_epic", async () => {
   ]);
 });
 
-test("a queued epic has no Close button", async () => {
+test("a queued epic is not on the board, so it has no Close button", async () => {
   await show(snap({}, { alpha: [epicRow(31, "queued")] }));
-  expect(cardsIn("queued")).toEqual(["card-alpha-31"]);
-  expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
-  expect(screen.queryByText("ready to close")).toBeNull();
+  expect(cardsIn("queued")).toEqual([]);
+  expect(screen.queryByTestId("card-alpha-31")).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Close/ })).toBeNull();
+  expect(screen.queryByText("Close epic")).toBeNull();
 });
 
-// Spec 18 (#1129): priority is not searched; the Priority filter works by band.
+// Spec 18 (#1129): priority is not searched; the Minimum priority filter does that.
 test("searching urgent or priority:urgent does not match a ticket by its priority alone", async () => {
   await show(
     snap({ alpha: [flow({ issue: 1, priority: 100, title: "Fix parser" })] }),
@@ -893,7 +975,7 @@ test("searching urgent or priority:urgent does not match a ticket by its priorit
   expect(screen.queryAllByTestId(/^card-/)).toHaveLength(1);
 });
 
-test("the high band filter shows tickets at 65 and 80 and hides one at 30", async () => {
+test("a minimum priority of 65 shows tickets at 65 and 80 and hides one at 30", async () => {
   await show(
     snap({
       alpha: [
@@ -904,8 +986,8 @@ test("the high band filter shows tickets at 65 and 80 and hides one at 30", asyn
     }),
   );
   fireEvent.change(
-    within(screen.getByTestId("filters")).getByLabelText("Priority"),
-    { target: { value: "high" } },
+    within(screen.getByTestId("filters")).getByLabelText("Minimum priority"),
+    { target: { value: "65" } },
   );
   expect(cardsIn("implement").sort()).toEqual(["card-alpha-1", "card-alpha-2"]);
 });

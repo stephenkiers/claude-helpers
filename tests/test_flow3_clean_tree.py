@@ -59,7 +59,7 @@ def box(name: str) -> Tuple[Path, FlowDir]:
     sh(["git", "clone", "-q", str(origin), str(clone)], TMP)
     sh(["git", "config", "user.name", "t"], clone)
     sh(["git", "config", "user.email", "t@example.invalid"], clone)
-    yml = ("provider: local\ncheck:\n  fast: 'true'\n  full: 'true'\n  timeout_secs: 60\n"
+    yml = ("provider: local\ncheck:\n  fast: 'true'\n  tests: 'true {files}'\n  full: 'true'\n  timeout_secs: 60\n"
            "budget:\n  soft_usd: 15.0\n  hard_usd: 40.0\n")
     for rel, text in {".claude/flow.yaml": yml, SPEC: "def test_one():\n    assert True\n",
                       "src/keep.py": "k = 1\n"}.items():

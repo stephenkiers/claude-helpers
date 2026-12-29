@@ -828,6 +828,29 @@ def drop(flow: FlowDir, step_id: str, reason: str, *, now: str, outcome: Optiona
     return _update(flow, change)
 
 
+def drop_all(flow: FlowDir, reason: str, *, now: str, via: Via = "person") -> Tuple[str, ...]:
+    """Drop every open step in one write, clear any panel waiting, and return the ids dropped. Only for a flow that
+    has been put away: unlike drop, it does not refuse while a panel waits or past the gate, and it never resumes
+    anything. parked and build are left unchanged. On a steps-only ticket with no done step, the outcome becomes
+    not_happening. StepError (nothing written) when there is an open step and no reason."""
+    dropped: List[str] = []
+
+    def change(book: Book) -> Book:
+        dropped.clear()
+        steps = book.steps
+        for s in book.steps:
+            if s.status == "open":
+                steps = mark_dropped(steps, s.id, reason, now=now, via=via)
+                dropped.append(s.id)
+        new = replace(book, steps=steps, proposal=None)
+        if book.steps_only and not any(s.status == "done" for s in steps):
+            new = replace(new, outcome="not_happening")
+        return new
+
+    _update(flow, change)
+    return tuple(dropped)
+
+
 def reopen(flow: FlowDir, step_id: str) -> Book:
     """Reopen a step; clears its result and reason. StepError (nothing written): unknown id or past the gate."""
     def change(book: Book) -> Book:

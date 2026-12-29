@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import {
   composeReply,
   draftKey,
@@ -7,12 +7,15 @@ import {
   saveSendId,
   useDrafts,
   useRejected,
+  useReplyText,
 } from "../drafts";
 import { sanitizeId, ticketDomId, useJump } from "../focus";
 import { flowUrl } from "../links";
 import { useInvalidateSnapshot, useReceipt } from "../queries";
 import {
+  type FlowNeedsEntry,
   type Hold,
+  hasFlow,
   isNotFit,
   isPlacedHold,
   type NeedsEntry,
@@ -22,15 +25,18 @@ import {
   type Suitability,
 } from "../types";
 import { isTerminal, useCommand } from "../useCommand";
+import { AppLink } from "./AppLink";
 import { Card } from "./Card";
 import { CardFeedback, StaleNote } from "./CardFeedback";
 import { CardNote } from "./CardNote";
+import { CloseEpic } from "./CloseEpic";
 import { CommandState } from "./CommandState";
 import { CopyFlowCommand } from "./CopyFlowCommand";
 import { HoldControl } from "./HoldControl";
 import { HumanSteps } from "./HumanSteps";
 import { MergeGate } from "./MergeGate";
 import { MergeRecapPanel } from "./MergeRecapPanel";
+import { PutAway } from "./PutAway";
 import { Receipt } from "./Receipt";
 import { RefRepo } from "./RefLink";
 import { StopSummary } from "./StopDetail";
@@ -118,13 +124,13 @@ function ReplyBox(props: {
   onSubmit: (text: string) => void;
 }) {
   const { entry, busy, done, disabled, picked, total, onSubmit } = props;
-  const [text, setText] = useState("");
+  const [text, setText] = useReplyText(entry.repo, entry.issue);
   const fieldId = `reply-${sanitizeId(entry.repo)}-${entry.issue}`;
 
   useEffect(() => {
     // A refused send keeps what was dictated.
     if (done) setText("");
-  }, [done]);
+  }, [done, setText]);
 
   const isDisabled = disabled || busy;
 
@@ -161,8 +167,13 @@ function ReplyBox(props: {
   );
 }
 
-function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
-  const { entry, disabled } = props;
+function StopBox(props: {
+  entry: FlowNeedsEntry;
+  disabled?: boolean;
+  /** The page around the row already links to the flow. */
+  hideFlowLink?: boolean;
+}) {
+  const { entry, disabled, hideFlowLink } = props;
   return (
     <div className="space-y-2">
       <StaleNote stale={entry.stale} commitsSince={entry.commits_since} />
@@ -180,13 +191,13 @@ function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
         card={entry.card ?? null}
         actions={entry.actions ?? null}
       />
-      {entry.flow ? (
-        <a
+      {entry.flow && !hideFlowLink ? (
+        <AppLink
           className="text-sm text-blue-700 underline"
           href={flowUrl(entry.repo, entry.flow)}
         >
           Open flow
-        </a>
+        </AppLink>
       ) : null}
       <StopWays entry={entry} disabled={disabled} />
     </div>
@@ -316,11 +327,15 @@ export function TicketRow(props: {
   keptReceipt?: ReceiptData;
   /** Keep this ticket's receipt for a later mount; undefined forgets it. */
   onReceipt?: (receipt: ReceiptData | undefined) => void;
+  /**
+   * The row sits on a page whose header has the title, priority, hold and flow link, so it leaves them
+   * out. With no toggle it is always open, whatever `expanded` says.
+   */
+  embedded?: boolean;
 }) {
   const {
     entry,
     worktree,
-    expanded,
     onToggle,
     color,
     issueUrlBase,
@@ -329,7 +344,9 @@ export function TicketRow(props: {
     held,
     keptReceipt,
     onReceipt,
+    embedded,
   } = props;
+  const expanded = props.expanded || embedded === true;
   const reply = useReplyFlow(entry);
   const { drafts, setDraft, discardFor, markSent, keepOnly } = useDrafts(
     entry.repo,
@@ -476,13 +493,19 @@ export function TicketRow(props: {
         readOnly={readOnly}
         unsent={inFlight ? 0 : picked}
         setAside={setAside}
+        embedded={embedded}
       />
-      <HoldControl
-        repo={entry.repo}
-        scope={covering?.scope ?? "ticket"}
-        target={covering ? covering.target : entry.issue}
-        held={covering}
-      />
+      {embedded ? null : (
+        <HoldControl
+          repo={entry.repo}
+          scope={
+            covering?.scope ??
+            (entry.status === "ready_to_close" ? "epic" : "ticket")
+          }
+          target={covering ? covering.target : entry.issue}
+          held={covering}
+        />
+      )}
       {stopping ? (
         <p className="text-sm text-slate-600">{stopping.reason}</p>
       ) : null}
@@ -496,7 +519,8 @@ export function TicketRow(props: {
       ) : null}
       <section
         id={bodyId}
-        aria-labelledby={titleId}
+        aria-labelledby={embedded ? undefined : titleId}
+        aria-label={embedded ? "Needs you" : undefined}
         hidden={!expanded}
         className="space-y-3"
       >
@@ -505,7 +529,21 @@ export function TicketRow(props: {
             No longer waiting here. Re-sort to remove.
           </p>
         )}
-        {entry.kind === "question" && (
+        {entry.status === "launch_failed" && (
+          <>
+            <p className="text-sm">{entry.reason}</p>
+            <p className="text-sm text-slate-600">
+              Tower will not launch it again until it is requeued.
+            </p>
+          </>
+        )}
+        {entry.status === "ready_to_close" && (
+          <>
+            <p className="text-sm">{entry.reason}</p>
+            {!readOnly && <CloseEpic repo={entry.repo} issue={entry.issue} />}
+          </>
+        )}
+        {entry.kind === "decision" && (
           <RefRepo.Provider value={entry.repo}>
             {cards.map((c) => {
               // The retained list stands in only while the entry is unenriched.
@@ -521,7 +559,7 @@ export function TicketRow(props: {
                   key={draftKey(c)}
                   id={cardDomId(c.id)}
                   tabIndex={-1}
-                  className="scroll-mt-4"
+                  className="scroll-mt-4 break-inside-avoid"
                 >
                   <Card
                     card={{
@@ -574,9 +612,18 @@ export function TicketRow(props: {
                 Stop waiting
               </button>
             )}
+            <PutAway
+              repo={entry.repo}
+              issue={entry.issue}
+              info={entry.put_away}
+              flow={entry.flow}
+              followups={entry.followups}
+              waitedOnBy={entry.waited_on_by}
+              disabled={readOnly}
+            />
           </RefRepo.Provider>
         )}
-        {entry.kind === "human_steps" &&
+        {entry.kind === "your_steps" &&
           expanded &&
           !readOnly &&
           entry.steps && (
@@ -586,14 +633,34 @@ export function TicketRow(props: {
               view={entry.steps}
             />
           )}
-        {entry.kind === "merge_gate" && (
+        {entry.kind === "your_steps" && (
+          <PutAway
+            repo={entry.repo}
+            issue={entry.issue}
+            info={entry.put_away}
+            flow={entry.flow}
+            followups={entry.followups}
+            waitedOnBy={entry.waited_on_by}
+            disabled={readOnly}
+          />
+        )}
+        {entry.kind === "merge" && hasFlow(entry) && (
           <>
             {expanded && <MergeRecapPanel entry={entry} />}
             <MergeGate entry={entry} expanded={expanded} disabled={readOnly} />
             <CardNote entry={entry} disabled={readOnly} />
+            <PutAway
+              repo={entry.repo}
+              issue={entry.issue}
+              info={entry.put_away}
+              flow={entry.flow}
+              followups={entry.followups}
+              waitedOnBy={entry.waited_on_by}
+              disabled={readOnly}
+            />
           </>
         )}
-        {entry.kind === "stop" &&
+        {entry.status === "stopped" &&
           expanded &&
           !readOnly &&
           !isNotFit(entry) &&
@@ -604,7 +671,8 @@ export function TicketRow(props: {
               view={entry.steps}
             />
           )}
-        {entry.kind === "stop" &&
+        {entry.status === "stopped" &&
+          hasFlow(entry) &&
           (isNotFit(entry) ? (
             <NotFitBlock
               repo={entry.repo}
@@ -613,7 +681,11 @@ export function TicketRow(props: {
               disabled={readOnly}
             />
           ) : (
-            <StopBox entry={entry} disabled={readOnly} />
+            <StopBox
+              entry={entry}
+              disabled={readOnly}
+              hideFlowLink={embedded}
+            />
           ))}
         {expanded && !readOnly ? <CardFeedback entry={entry} /> : null}
       </section>

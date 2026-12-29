@@ -5,7 +5,8 @@ For every registry ticket:
 - Stop heal: a flow stopped with class ``limit`` is resumed once its stop is 15 minutes old, or, when the stop
   records a later reset time (``resets_at``), ``RESET_SLACK_SECS`` after that (``resume_due_at``); one stopped
   with ``merge-contended`` once it is 2 minutes old. A stop waiting for its time is ``pending``. Each stop is resumed at most once, and each ticket at
-  most ``MAX_PER_CLASS`` times per class. A resume made by hand is not counted and does not reset the
+  most ``MAX_PER_CLASS`` times per class. One stopped with ``dependency`` is resumed once the issue its reason names
+  is closed; until then it is shown as waiting and nothing is counted. A resume made by hand is not counted and does not reset the
   count. A send is recorded only when the gateway reports success (exit 0, not a dry run).
 - Answered heal: a flow parked on questions whose batch has cards and none open, with no driver running,
   is sent on (``gateway.drive_answered``) once the later of the batch's ``answered_at`` (else the
@@ -37,7 +38,7 @@ Tower never writes flow state here.
 Public API:
   group_of(repo, issue) -> the issue's epic group doc, or None
   resume_due_at(cls, stop_mtime, resets_at) -> when a stop's first resume is due (epoch seconds)
-  run(repo, snap, rows, gateway, now, paused, room) -> number of heals sent (each takes a slot)
+  run(repo, snap, rows, gateway, now, paused, room, closed) -> number of heals sent (each takes a slot)
   overlay(repo, snap, now) -> the snapshot as Needs you should see it (never raises)
 """
 from __future__ import annotations
@@ -49,7 +50,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from scripts.flow3 import epic_matcher, epic_rulings, hold, inbox, record, score
+from scripts.flow3 import epic_matcher, epic_rulings, hold, inbox, record, score, stop_copy
 from scripts.flow3.state import FlowDir
 from scripts.flow3.types import epoch_or_none
 
@@ -58,7 +59,7 @@ from .paths import repo_dir
 from .store import UnreadableJson, atomic_write_json, read_json, read_json_strict
 from .util import exc_line, parse_iso
 
-COOLOFF_SECS = {"limit": 900, "merge-contended": 120}
+COOLOFF_SECS = {"limit": 900, "merge-contended": 120, "dependency": 60}
 # Stop classes Tower never resumes on its own. COOLOFF_SECS must never contain `held`: a held flow waits for
 # `flow3 release`, and only a human's command may start it.
 NEVER_HEALED = ("held", "human", "not_fit")
@@ -260,7 +261,8 @@ def _stamp(item: dict[str, Any]) -> str:
 # ---- the pass -----------------------------------------------------------------------------------------
 
 def _heal_stops(repo: str, doc: dict[str, Any], stops: list[dict[str, Any]], ok: Callable[[dict[str, Any]], bool],
-                gateway: Any, prio: Callable[[int], int], now: datetime, paused: bool, room: int) -> int:
+                gateway: Any, prio: Callable[[int], int], now: datetime, paused: bool, room: int,
+                closed: frozenset[int]) -> int:
     sent = 0
     resumes = doc.setdefault("resumes", {})
     failed: dict[str, dict[str, Any]] = doc.setdefault("failed", {})
@@ -275,6 +277,8 @@ def _heal_stops(repo: str, doc: dict[str, Any], stops: list[dict[str, Any]], ok:
         assert isinstance(issue, int)
         if _held(repo, issue):
             continue
+        if cls == "dependency" and stop_copy.waiting_on(item.get("reason")) not in closed:
+            continue  # still waiting on the other ticket
         done = resumes.get(str(issue), {}).get(cls) or []
         stamp = _stamp(item)
         if stamp in done:
@@ -570,8 +574,9 @@ def _sweep_epics(repo: str, doc: dict[str, Any], gateway: Any, now: datetime) ->
 
 
 def run(repo: str, snap: dict[str, Any], rows: list[dict[str, Any]], gateway: Any, now: datetime,
-        paused: bool, room: int) -> int:
+        paused: bool, room: int, closed: frozenset[int] = frozenset()) -> int:
     """One heal pass over a fresh reader snapshot. Returns how many heals were sent (each takes a slot).
+    ``closed``: the issues known to be closed, which lets the dependency stops waiting on them go on.
 
     Writes heals.json every call. The caller catches and logs whatever this raises.
     """
@@ -594,7 +599,7 @@ def run(repo: str, snap: dict[str, Any], rows: list[dict[str, Any]], gateway: An
             for f in flows if isinstance(f.get("issue"), int)}
     refreshed = _refresh_steps(repo, doc, steps_items + merge_cands, ok, gateway, now, paused, sigs)  # no slot
     stalled: list[int] = []  # the one list of stalled flows: both send-on heals add to it, and it is stored once
-    sent = _heal_stops(repo, doc, stops, ok, gateway, prio, now, paused, room)
+    sent = _heal_stops(repo, doc, stops, ok, gateway, prio, now, paused, room, closed)
     sent += _heal_answered(repo, doc, waiting, ok, gateway, prio, now, paused, room - sent, stalled)
     sent += _resume_steps(repo, doc, steps_items, ok, gateway, prio, now, paused, room - sent, refreshed, stalled)
     doc["stalled"] = stalled

@@ -56,13 +56,17 @@ def run(s):
     return needs.queue({"alpha": s}, {}, {}, NOW, top=3, with_entries=True)
 
 
+# A put-away summary as flow3 reports it (put_away.summary): what putting the flow away drops.
+INFO = {"status": "waiting_human", "questions": [], "pr": None, "steps": [], "panel_waiting": False,
+        "agents": [], "unknown": [], "merged_hint": False, "token": "0a1b2c3d4e5f"}
+
 closed_stop = item(1, cls="check", reason="the check failed")
 open_stop = item(2, cls="check", reason="the check failed")
 merged_stop = item(3, cls="merge", reason="the pull request #9 for 3-x is already merged")
 unknown_stop = item(4, cls="check", reason="the check failed")
-question = item(5, cards=[{"id": "q1", "status": "open"}])
-gate = item(6)
-dead = item(7, cls="driver-died", reason="the driver died")
+question = item(5, cards=[{"id": "q1", "status": "open"}], put_away_info=INFO)
+gate = item(6, put_away_info=INFO)
+dead = item(7, cls="driver-died", reason="the driver died", put_away_info=INFO)
 
 s = snap(stops=[closed_stop, open_stop, merged_stop, unknown_stop, dead], questions=[question], gates=[gate],
          states={1: "closed", 2: "open", 5: "closed", 6: "closed", 7: "closed"})
@@ -76,7 +80,7 @@ h.test_result("they land in the finished group", sorted(finished) == [1, 3, 5, 6
 h.test_result("finished entries are not counted in top or rest",
               len(res["top"]) == 2 and res["rest"] == {}, str(res["top"]) + str(res["rest"]))
 h.test_result("waiting_issues (the ticket read model's rule) leaves finished work out",
-              needs.waiting_issues(s) == {2: "stop", 4: "stop"}, str(needs.waiting_issues(s)))
+              needs.waiting_issues(s) == {2: "problem", 4: "problem"}, str(needs.waiting_issues(s)))
 h.test_result("a closed issue says why",
               finished[1]["group"] == "finished" and finished[1]["group_why"] == "Its issue is closed.",
               str(finished[1]))
@@ -85,13 +89,14 @@ h.test_result("an already-merged merge stop says why",
 h.test_result("a waiting entry carries group needs", all(e["group"] == "needs" for e in res["entries"]))
 h.test_result("a finished stop can be put away with flow3 abandon",
               finished[1]["put_away"] == {"can": True, "why": "",
-                                          "command": "python3 -m scripts.flow3 abandon 1 --repo alpha"},
+                                          "command": "python3 -m scripts.flow3 abandon 1 --repo alpha",
+                                          "drops": None, "merged_command": ""},
               str(finished[1]["put_away"]))
 for issue, word in ((5, "question"), (6, "merge gate"), (7, "driver died")):
     pa = finished[issue]["put_away"]
-    h.test_result("a finished %s cannot be put away; it says why and gives a command" % word,
-                  pa["can"] is False and word in pa["why"]
-                  and pa["command"] == "python3 -m scripts.flow3 merged-elsewhere %d --repo alpha" % issue, str(pa))
+    h.test_result("a finished %s can be put away with flow3 abandon, and says what it drops" % word,
+                  pa["can"] is True and pa["command"] == "python3 -m scripts.flow3 abandon %d --repo alpha" % issue
+                  and pa["drops"] is not None and pa["drops"]["token"] == INFO["token"], str(pa))
 h.test_result("a merge stop that is not about an already-merged PR stays listed",
               [e["issue"] for e in run(snap(stops=[item(8, cls="merge", reason="the merge was refused")]))
                ["entries"]] == [8])
@@ -113,7 +118,7 @@ class FakeGateway:
     def __init__(self):
         self.calls = []
 
-    def abandon(self, repo, issue):
+    def abandon(self, repo, issue, *, yes=False, expect="", drop_steps=False):
         self.calls.append(("abandon", repo, issue))
         return {"argv": ["abandon", str(issue), "--repo", repo], "exit": 0, "stdout": "Abandoned.", "stderr": "",
                 "dry_run": False, "timed_out": False}
@@ -134,6 +139,10 @@ h.test_result("the states are saved for the server",
 asked.clear()
 o._lookup_states([], [{"issue": 13, "status": "running"}], NOW)
 h.test_result("no waiting flow and no ticket: no lookup", asked == [], str(asked))
+asked.clear()
+o._lookup_states([{"issue": 30, "state": "launch_failed", "kind": None, "requires": []}], [], NOW)
+h.test_result("the lookup asks for a failed launch's own issue, so a closed one can be set aside",
+              asked == [[30]], str(asked))
 
 # ---- Put away: the abandon command -------------------------------------------------------------------------
 commands.validate("abandon", {"issue": 10})
@@ -150,5 +159,20 @@ h.test_result("abandon writes a receipt", (o.dir / "receipts" / "ab01.json").is_
 dry = Gateway(dry_run=True).abandon("alpha", 10)
 h.test_result("Gateway.abandon builds flow3 abandon ISSUE --repo REPO and runs nothing in dry-run",
               dry["argv"][-4:] == ["abandon", "10", "--repo", "alpha"] and dry["dry_run"] is True, str(dry))
+
+# --- a failed launch whose issue is closed is finished work, not a launch to requeue --------------------
+failed_row = {"issue": 30, "title": "T30", "state": "launch_failed", "kind": None, "priority": 50,
+              "requires": [], "held_by": [], "last_error": "boom", "next_attempt_at": "2026-12-01T11:00:00+00:00"}
+open_failed = needs.waiting_items(snap(), [failed_row])
+h.test_result("an open failed launch is a waiting item with a launch_failed entry",
+              [s for s, _i, _r in open_failed] == ["launch_failed"])
+closed_failed = needs.waiting_items(snap(states={30: "closed"}), [failed_row])
+closed_entries = needs.queue({"alpha": snap(states={30: "closed"})}, {"alpha": [failed_row]}, {}, NOW,
+                                        top=3, with_entries=True)
+h.test_result("a closed failed launch gives no waiting item", closed_failed == [])
+h.test_result("a closed failed launch gives no needs entry, count or top row",
+              closed_entries["entries"] == [] and closed_entries["top"] == [] and closed_entries["rest"] == {})
+h.test_result("a closed failed launch is not a needs_you ticket row",
+              needs.waiting_issues(snap(states={30: "closed"}), [failed_row]) == {})
 
 h.summarize_and_exit()

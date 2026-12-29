@@ -15,8 +15,8 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from scripts.flow3 import (
-    checks, config, finding_dedupe, finding_summary, gate_checks, gitops, heal, human_steps, mainsweep, mustdo,
-    north_star, panel_decided, record, repoconfig, signoff, ticket_metrics,
+    check_attempts, checks, config, finding_dedupe, finding_summary, gate_checks, gitops, heal, human_steps, main_red,
+    mainsweep, mustdo, north_star, panel_decided, record, repair_record, repoconfig, signoff, ticket_metrics,
 )
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import BaseMoved, ProviderError
@@ -115,6 +115,16 @@ def _named(ids: List[Any], titles: Dict[str, str], also: Optional[Dict[str, str]
                       + (also or {}).get(str(i), "")) for i in ids)
 
 
+def approved_spec_edits(rounds: List[Any]) -> List[str]:
+    """One line per spec test edit the human approved, kept or put back, with the question and what was approved."""
+    lines = []
+    for e in [e for r in rounds if isinstance(r, dict) for e in r.get("spec_approved_edited") or []]:
+        lines.append("Spec test %s %s you approved at question %s (%s)%s" % (
+            e.get("file"), "edited as" if e.get("kept") else "put back: the edit went beyond what", e.get("question"),
+            e.get("approved"), "" if e.get("kept") else ": %s" % e.get("why")))
+    return list(dict.fromkeys(lines))
+
+
 def _findings(ctx: Ctx) -> List[str]:
     """
     Fixed and open findings. Open is every *doing it* finding no fix round fixed, from every review round, plus
@@ -134,6 +144,7 @@ def _findings(ctx: Ctx) -> List[str]:
     auto = sorted({str(p) for r in rounds for p in r.get("spec_auto_edited") or []})
     if auto:
         lines.append("  Spec test files a fixer edited under an automatic release: " + ", ".join(auto))
+    lines += ["  " + ln for ln in approved_spec_edits(rounds)]
     if not rounds and not review:
         return lines
     items = finding_summary.still_open(ctx.flow)
@@ -330,13 +341,26 @@ def screen(ctx: Ctx) -> str:
     ship = ctx.flow.data("ship")
     out = ["MERGE GATE  #%s  %s" % (ctx.flow.get("issue"), ctx.flow.get("title")),
            "Pull request: %s" % (ship.get("url") or "(none recorded)")]
+    repair = repair_record.view(ctx.flow, ctx.worktree, ctx.cfg) if ctx.flow.get("worktree") else None
+    if repair is not None:
+        out += [""] + repair_record.lines(repair)
     alerts = record.followup_alerts(ctx.flow.events())
     if alerts:
         out += _section("ALERTS: high/critical findings filed as follow-up issues",
                         [record.alert_line(ctx.flow.get("issue"), ctx.flow.name, ev) for ev in alerts])
     hold = _sweep_hold(ctx)
     if hold:
-        out += _section("Default branch", ["  " + hold, "  Merges are held until a sweep is green, or use --while-red."])
+        fix_ticket = main_red.is_fix_ticket(ctx)
+        branch_lines = ["  " + hold]
+        if not fix_ticket:
+            branch_lines.append("  Merges are held until a sweep is green, or use --while-red.")
+            branch_lines.append("  --while-red skips only the hold on merges: the full check must still pass.")
+        fix = main_red.frozen_line(ctx)
+        if fix:
+            branch_lines.append("  " + fix)
+        if fix_ticket:
+            branch_lines.append("  This ticket is marked as the fix, so it may merge.")
+        out += _section("Default branch", branch_lines)
     waiting = signoff.open_items(ctx.flow)
     if waiting:  # #1290: nothing on this list is filed until the merge decision says what happens to it
         lines = ["  " + ln for ln in signoff.summary_lines(ctx.flow)]
@@ -553,6 +577,23 @@ class _StepsOpen(Exception):
     """Raised inside the merge line when a before-merge human step is open. run turns it into a stage result."""
 
 
+class _RepairNeeded(Exception):
+    """Raised inside the merge line when the full check is red at merge. run turns it into the repair stage."""
+
+    def __init__(self, run: Any, tried: List[str]) -> None:
+        super().__init__("the full check failed before merge")
+        self.run = run
+        self.tried = tried
+
+
+def _frozen_stop(ctx: Ctx) -> None:
+    """Stop the merge with the base-red stop while main is red and this flow may not merge. Nothing is merged."""
+    text = main_red.merge_block(ctx)
+    if text:
+        raise FlowStop("base-red", "%s Nothing was merged; a resume tries the merge again once main is green."
+                       % text, tried=["refused the merge while main is red"])
+
+
 def _steps_gate(ctx: Ctx, *, final: bool = True) -> None:
     """
     Read the issue again, sync its checklist, and park on the before-merge gate. Raises _StepsOpen when any step is
@@ -608,12 +649,16 @@ def _merge_locked(ctx: Ctx) -> Optional[Dict[str, Any]]:
     for attempts in range(1, config.MAX_MERGE_ATTEMPTS + 1):
         if attempts > 1:
             _clear_merge_passed(ctx)  # the last attempt's pass does not cover this attempt's check
+        _frozen_stop(ctx)
         if _head_moved(ctx):  # before sync_base, which moves HEAD itself
             return None
         if heal.sync_base(ctx):
             _approve_head(ctx)
             record.journal(ctx.flow, "Merge attempt %d: base had moved and was merged into the branch." % attempts)
-        heal.check(ctx, "full", priority=check_queue.PRIORITY_GATE)
+        tried: List[str] = []
+        full = heal.check(ctx, "full", raise_on_fail=False, priority=check_queue.PRIORITY_GATE, tried=tried)
+        if not full.ok:
+            raise _RepairNeeded(full, tried)
         for command in ctx.cfg.pre_merge:
             clean = heal._was_clean(wt)
             run = _run_command(ctx, command, wt, "pre_merge")
@@ -621,7 +666,8 @@ def _merge_locked(ctx: Ctx) -> Optional[Dict[str, Any]]:
                 heal._settle_driver_changes(ctx, "pre_merge", keep=False)
             if not run.ok:
                 raise FlowStop("check", "the pre-merge command failed (exit %d): %s" % (run.exit_code, command),
-                               evidence=run.output_path, tried=["ran it on the exact tree that would merge"])
+                               evidence=run.output_path, tried=[check_attempts.RAN_ON_MERGE_TREE],
+                               failing_tests=heal.failing_tests(run))
         if _head_moved(ctx):  # a commit made while the check ran is not approved either
             return None
         # The commit the full check and the pre-merge commands judged is the one pushed and merged. Recorded in the
@@ -633,7 +679,9 @@ def _merge_locked(ctx: Ctx) -> Optional[Dict[str, Any]]:
         if _base_moved(ctx):  # moved during the check
             record.journal(ctx.flow, "Merge attempt %d: base moved during the check; going round again." % attempts)
             continue
+        _frozen_stop(ctx)  # main may have turned red during the check
         _steps_gate(ctx)  # a step added or ticked since the start of this attempt still holds the merge
+        _frozen_stop(ctx)
         if _merge_once(ctx, pr, branch, head, title):
             return {"attempts": attempts, "head": head}
         record.journal(ctx.flow, "Merge attempt %d: the provider reported base moved; going round again." % attempts)
@@ -694,14 +742,44 @@ def _post_merge(ctx: Ctx, wt: Path, branch: str, judged_head: str) -> List[str]:
         warnings.append("kept %s commits the merge gate never judged (%s); move them to a new branch, or remove "
                         "them by hand" % (kept, "; ".join(unjudged[:5])))
         return warnings
+    if Path(wt).is_dir():
+        try:
+            dirty = not heal._is_clean(Path(wt))
+        except (gitops.GitError, OSError):
+            dirty = True  # an unreadable tree is kept, not removed unseen
+        if dirty:
+            warnings.append("kept the worktree %s and the branch %s: they hold uncommitted edits the merge gate never "
+                            "judged; commit or remove them by hand" % (wt, branch))
+            return warnings
     add("removing the worktree", lambda: gitops.remove_worktree(ctx.repo_root, wt))
     if _branch_exists(ctx, branch):
         add("deleting the local branch", lambda: gitops.git(["branch", "-D", branch], ctx.repo_root))
     return warnings
 
 
+def _start_repair(ctx: Ctx, exc: _RepairNeeded) -> StageResult:
+    """The full check was red at merge: the merge is not made, the line is already free, and the repair stage runs."""
+    _clear_merge_passed(ctx)  # the before-merge steps are asked again after a repair
+    md = dict(ctx.flow.data("merge_run") or {})
+    md.pop("judged", None)  # nothing was judged for this merge, so the repaired head is not judged either
+    ctx.flow.set_data("merge_run", md)
+    approved = str(ctx.flow.data("merge_expect").get("head") or "") or gitops.head_sha(ctx.worktree)
+    what = "the full check (`%s`) failed before the merge (exit %d)" % (ctx.cfg.check_full, exc.run.exit_code)
+    repair_record.start(ctx.flow, approved, what, list(exc.tried), str(exc.run.output_path or ""))
+    record.journal(ctx.flow, "Not merged: the full check failed at merge; a repair runs, then the merge gate asks again.")
+    return StageResult("done", {"repair": True})
+
+
 def run(ctx: Ctx) -> StageResult:
     """The merge stage: runs only after the human chose merge."""
+    try:
+        return _run_in_line(ctx)
+    except _RepairNeeded as exc:
+        # Raised out of the merge line, so the line is free before the repair stage starts.
+        return _start_repair(ctx, exc)
+
+
+def _run_in_line(ctx: Ctx) -> StageResult:
     with _line(ctx) as (state_dir, _turn):
         wt = ctx.worktree
         branch = str(ctx.flow.get("branch"))

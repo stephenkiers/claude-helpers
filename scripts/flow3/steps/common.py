@@ -5,7 +5,7 @@ from typing import Any, Callable, Dict, List, Literal, Optional
 
 import yaml  # type: ignore[import-untyped]
 
-from scripts.flow3 import codepin, gitops, human_steps, record
+from scripts.flow3 import codepin, deps, gitops, human_steps, record
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import ProviderError
 from scripts.flow3.sanitize import sanitize_body  # noqa: F401  (re-exported: the steps call common.sanitize_body)
@@ -28,6 +28,9 @@ FILE_BLOCKED_OPTION = "file_blocked"
 LEAVE_OPTION = "leave"
 # The review deferral card's own id for leaving a finding (its triage value is LEAVE_OPTION).
 LEAVE_IT_OPTION = "leave_it"
+# The must-do gate only: the items land in their own pull request first, and this ticket waits for it. Not a filing
+# option: it files the work this ticket waits on, not work left for later.
+DO_FIRST_OPTION = "do_first"
 # Every option id that files an issue (#1290).
 FILING_OPTIONS = (FILE_START_OPTION, FILE_BLOCKED_OPTION, FILE_OPTION)
 
@@ -76,10 +79,9 @@ def filing_options(issue: int, own_change: bool = False, count: int = 1, allow_n
                     "consequence": "Files %s and puts %s in Tower's queue to run beside this ticket.%s%s" % (
                         them, "them" if count > 1 else "it", note, " " + overlap if overlap else "")})
     out.append({"id": FILE_BLOCKED_OPTION, "label": "File it, blocked by this ticket" + many,
-                "consequence": "Files %s and queues %s behind this ticket: %s %s once #%d is done or its issue is "
-                               "closed, even if unmerged.%s" % (
-                                   them, "them" if count > 1 else "it", it, "start" if count > 1 else "starts",
-                                   issue, note)})
+                "consequence": "Files %s and queues %s behind this ticket: %s %s blocked %s.%s" % (
+                                   them, "them" if count > 1 else "it", it, "stay" if count > 1 else "stays",
+                                   deps.release_phrase(issue), note)})
     out.append({"id": FILE_OPTION, "label": "File it for later" + many,
                 "consequence": "Files %s and queues nothing: %s %s until someone starts %s." % (
                     them, it, runs, "them" if count > 1 else "it")})

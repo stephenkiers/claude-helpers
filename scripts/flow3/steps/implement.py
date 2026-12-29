@@ -5,8 +5,11 @@ The implement stage (PLAN.md section 7.4 and the section 12 test-edit rule).
    weakens a test is reverted and put to the human as a `risk` question; one that keeps or tightens is
    applied and recorded.
 2. Units run one by one in dependency order, each through work.run_unit_checked.
-3. After the last unit, the spec tests are measured on their own (`check.tests`), and a red goes to the
-   judge before any fixer. Only green spec tests lead to the fast check, whose red is the code's fault.
+3. After the last unit, the ticket's own tests (work.ticket_test_files: the spec tests and every test file
+   the flow added or changed) are measured on their own with `check.tests`, and a red goes to the judge before
+   any fixer. Only green ticket tests lead to the fast check, whose red is the code's fault. The fast check never
+   stands in for them: with test files and no `check.tests` the stage stops (class `config`). The stage is not
+   done until they are green on the final tree.
 
 The stage keeps its progress in data.implement and is safe to re-enter. It parks (needs_human) when a
 card is open and picks up from the saved phase when the answers arrive.
@@ -16,8 +19,8 @@ import re
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
-from scripts.flow3 import (config, entries, gitops, heal, human_steps, plan_interfaces, prompts, questions, record,
-                           repoconfig, schemas, spec_weaken, voice)
+from scripts.flow3 import (check_attempts, config, entries, gitops, heal, human_steps, plan_interfaces, prompts,
+                           questions, record, repoconfig, schemas, spec_weaken, voice)
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import work
 from scripts.flow3.types import Answer, CallResult, CallSpec, CheckRun, FlowStop, StageResult
@@ -361,7 +364,8 @@ class _Stage:
         except FlowStop as stop:
             # split_edit_entries has no issue number, so its recovery command is completed here.
             ev = stop.evidence.replace("(flow3 abandon)", "(flow3 abandon %d)" % ctx.issue) if stop.evidence else None
-            raise FlowStop(stop.cls, stop.reason, evidence=ev, tried=stop.tried) from stop
+            raise FlowStop(stop.cls, stop.reason, evidence=ev, tried=stop.tried,
+                           failing_tests=stop.failing_tests) from stop
         for e in split:
             name = str(e.get("file"))
             if repoconfig.is_always_protected(name, ctx.cfg) or gitops.match_protected(name, guarded):
@@ -566,6 +570,9 @@ class _Stage:
         order = ordered_units(self.plan)
         if not order:
             raise FlowStop("implement", "the plan has no units to implement")
+        # A flow that already has test files must be able to run them: stop before a unit is paid for, and on
+        # the first resume of a flow started before this rule.
+        work.require_tests_command(self.ctx, work.ticket_test_files(self.ctx))
         # The final unit is the last one still to run: a unit already done (or satisfied by spec tests) must not
         # take the final check away from the unit that actually lands last.
         pending = [str(u["id"]) for u in order if str(u["id"]) not in self.d["done_units"]]
@@ -579,15 +586,16 @@ class _Stage:
                 self._hand_stop(unit, self.hand_units[uid])
             if self.one_unit(unit, final=(uid == last)):
                 return True
-        if not pending and self.spec_files:
+        if not pending and (work.ticket_test_files(self.ctx) or self.d["pending"].get("kind") == "judge"):
             return self._measure_last(order)
         return False
 
     def _measure_last(self, order: List[Dict[str, Any]]) -> bool:
         """
         No unit is left to run (each is done, satisfied by the spec tests, or handled by the human), so no unit
-        will reach _diagnose. The spec tests are measured here and a red goes to the judge as usual. A fixer may
-        edit the files of all units; when there are none, _fix_code stops instead. True when the stage parked.
+        will reach _diagnose. The ticket's own tests are measured here and a red goes to the judge as usual. A
+        fixer may edit the files of all units; when there are none, _fix_code stops instead. True when the stage
+        parked.
         """
         self._none_left = True
         pend = self.d["pending"]
@@ -791,7 +799,7 @@ class _Stage:
 
     def _diagnose(self, unit: Dict[str, Any]) -> bool:
         """
-        Measure, then fix. With spec tests, they are measured first and a red goes to the judge before any
+        Measure, then fix. The ticket's own tests are measured first and a red goes to the judge before any
         fixer touches the code; the fast check runs (with fixers) only once they are green. True when the
         stage parked for the human.
         """
@@ -801,49 +809,38 @@ class _Stage:
         return self._fast(unit, final=True)
 
     def _measure_specs(self) -> Optional[CheckRun]:
-        """The spec tests' own run (`check.tests`), else the fast check without a fixer; None with no spec tests."""
-        if not self.spec_files:
+        """
+        The run of the ticket's own tests with `check.tests` (a `config` stop when it is not set); None when
+        there are none. The fast check never stands in for it.
+        """
+        files = work.ticket_test_files(self.ctx)
+        if not files:
             return None
-        if repoconfig.has_tests(self.ctx.cfg):
-            run, files = work.run_spec_tests_grouped(self.ctx, self.spec_files)
-            self._red_spec_files = files
-            return run
-        # Without `check.tests` the fast check stands in, and it runs the spec tests too. Its red goes to the
-        # judge as a spec-test red, lint included: a lint-only red is a code problem, which the judge sends
-        # to a fixer (code_wrong), so no lint-specific route is needed and no config key is added.
-        return heal.check(self.ctx, "fast", fixer=None, raise_on_fail=False)
+        run, self._red_spec_files = work.run_ticket_tests(self.ctx, files)
+        return run
 
     def _failing_specs(self, run: CheckRun) -> List[str]:
         """
-        The spec test files that were actually run. If _red_spec_files is set (from run_spec_tests_grouped),
-        return those; otherwise return all spec files. A runner may name a failing file by path, basename,
+        The ticket's test files that were actually run. If _red_spec_files is set (from run_ticket_tests), return
+        those; otherwise return every ticket test file. A runner may name a failing file by path, basename,
         module stem or dotted module name, or name only some of them, so the output is not trusted to narrow
         the scope: narrowing could leave the file that really failed out of the judge's and the test fixer's reach.
         """
         if self._red_spec_files is not None:
             return list(self._red_spec_files)
-        return list(self.spec_files)
-
-    def _names_spec(self, run: CheckRun) -> bool:
-        """True when the run's output mentions a spec test file by path, basename or stem."""
-        text = "%s\n%s" % (run.trimmed or "", work.read_text(run.output_path) if run.output_path else "")
-        for f in self.spec_files:
-            base = f.rsplit("/", 1)[-1]
-            stem = base.rsplit(".", 1)[0]
-            if f in text or base in text or stem in text:
-                return True
-        return False
+        return work.ticket_test_files(self.ctx)
 
     def _fast(self, unit: Dict[str, Any], final: bool) -> bool:
         """
         The fast check with fixer rounds. A red here is the code's, and a blocked fixer is a plain stop.
-        `check.tests` is its own command, not part of the fast check, so when the fixers committed, the spec
-        tests are measured again before the unit is green. A red there goes to the judge, which spends a round
-        (bounded by MAX_JUDGE_ROUNDS).
+        `check.tests` is its own command, not part of the fast check, so when the fixers of the final check
+        committed, the ticket's own tests are measured again before the unit is green. A red there goes to the
+        judge, which spends a round (bounded by MAX_JUDGE_ROUNDS). A check that is not final measures nothing:
+        the tests of later units are not due yet.
         """
         before = gitops.head_sha(self.wt)
         self._check_with_fixer(self._fix_files(unit, final))
-        if self.spec_files and gitops.head_sha(self.wt) != before:
+        if final and gitops.head_sha(self.wt) != before:
             run = self._measure_specs()
             if run is not None and not run.ok:
                 return self._judge(unit, run)
@@ -928,7 +925,7 @@ class _Stage:
 
     def _judge(self, unit: Dict[str, Any], run: CheckRun) -> bool:
         """
-        One judge round on a red measurement of the spec tests. The verdict decides who edits: the code
+        One judge round on a red measurement of the ticket's own tests. The verdict decides who edits: the code
         (one fixer call), the test (the judge's edit, unless it weakens), or a person. Then the stage
         measures again. Two rounds at most.
         """
@@ -940,23 +937,18 @@ class _Stage:
             d["cap_reached"] = True
             self.save()
             raise FlowStop("check", "after %d judge rounds, each fix the judge called for was applied and re-measured, "
-                           "and the checks (%s) are still red: the spec tests still fail. The judge's last verdict: "
+                           "and the checks (%s) are still red: the ticket's own tests still fail. The judge's last verdict: "
                            "%s, because %s%s" % (d["rounds"], run.command, last["verdict"], last["reason"],
                                                  ". " + named if named else ""),
                            evidence=run.output_path or None,
-                           tried=["%d judge rounds" % d["rounds"], "the fixes the judge called for"])
+                           tried=[check_attempts.judge_rounds(d["rounds"]), check_attempts.JUDGE_FIXES],
+                           failing_tests=heal.failing_tests(run))
         failure = work.cap(run.trimmed or work.read_text(run.output_path), 8000)
-        if not repoconfig.has_tests(ctx.cfg) and not self._names_spec(run):
-            # The fast check stands in for the spec run and its red names no spec test file: it is a lint or
-            # type problem in the code, so a fixer takes it directly and no judge call is spent on it.
-            record.journal(ctx.flow, "Unit %s: the fast check is red and names no spec test file; "
-                                     "the code fixer takes it without a judge" % uid)
-            self._fix_code(unit, failure, "The fast check is red and its output names no spec test file, so the "
-                                          "code is what to fix.")
-            return self._diagnose(unit)
+        # The names come from the whole log, not from the capped prompt text above.
+        names = heal.failing_tests(run)
         diff = work.cap(gitops.git(["diff", d["start_head"], "HEAD"], wt))
         spec_rows = [str(t.get("behaviour")) for t in self.plan.get("test_spec") or [] if isinstance(t, dict)]
-        measured = ("the spec tests on their own" if repoconfig.has_tests(ctx.cfg) else "the fast check, which runs them")
+        measured = "the ticket's own tests, on their own"
         files = self._failing_specs(run)
         prompt = prompts.render("judge", spec=work.list_text(spec_rows), test_files=work.list_text(files),
                                 measured=measured, failure=failure, diff=diff, directions=voice.directions_text(ctx.flow))
@@ -973,7 +965,8 @@ class _Stage:
         # verdict that names none of them (or none at all) is about all of them.
         named_files = [str(f) for f in out.get("test_files") or [] if str(f) in files]
         row = {"unit": uid, "verdict": verdict, "reason": str(out.get("reason") or ""), "files": named_files or list(files),
-               "edit_weakens": weakens, "test_edit": str(out.get("test_edit") or ""), "round": d["rounds"]}
+               "edit_weakens": weakens, "test_edit": str(out.get("test_edit") or ""), "round": d["rounds"],
+               "failing_tests": names}
         last_row = d["judgements"][-1] if d["judgements"] else None
         if (last_row and last_row.get("unit") == uid and last_row.get("round") == d["rounds"]
                 and not d["pending"]):
@@ -1004,7 +997,7 @@ class _Stage:
                 evidence=run.output_path or None, tried=["one judge call; no fixer"])
         if verdict == "code_wrong":
             self._fix_code(unit, failure, "The spec tests are red. A judge found the tests are right and the code is "
-                                          "wrong: %s" % row["reason"])
+                                          "wrong: %s" % row["reason"], names)
             return self._diagnose(unit)
         if verdict == "test_wrong" and not weakens:
             self._edit_tests(row)
@@ -1066,13 +1059,13 @@ class _Stage:
             else:
                 lead = ("The spec tests are red. The human ruled the test right, so the code must satisfy it as "
                         "written: %s" % row["reason"])
-            self._fix_code(unit, str(pend.get("failure") or "(none)"), lead)
+            self._fix_code(unit, str(pend.get("failure") or "(none)"), lead, row.get("failing_tests") or [])
         d["pending"] = {}
         d["phase"] = "units"
         self.save()
         return self._diagnose(unit)
 
-    def _fix_code(self, unit: Dict[str, Any], failure: str, lead: str) -> None:
+    def _fix_code(self, unit: Dict[str, Any], failure: str, lead: str, failing: Optional[List[str]] = None) -> None:
         """
         One fixer call on the code, scoped to the stage's fix files and run on the stronger model. The round is
         spent once the fixer has committed. Shared by the judge's code_wrong verdict and a human's "keep the test".
@@ -1091,7 +1084,8 @@ class _Stage:
             raise FlowStop("check", "%s\n\nNo file is left that an agent may change, so no fixer is started. Fix it by "
                            "hand in the worktree %s, commit it there, then run `%s resume %d`."
                            % (lead, self.wt, repoconfig.DRIVER, ctx.issue),
-                           evidence=failure or None, tried=["measured the spec tests; no fixer"])
+                           evidence=failure or None, tried=[check_attempts.SPEC_TESTS_NO_FIXER],
+                           failing_tests=list(failing or []))
         fspec =work.worker_spec(ctx, "fixer", work.fixer_prompt(ctx, task, allowed, protected),
                                  "fix-judged-%s-r%d" % (uid, self.d["rounds"] + 1), model=config.stronger(base))
         _, blocked = work.guard_blocked(heal.write_call, ctx, fspec, allowed, protected,
@@ -1134,7 +1128,8 @@ class _Stage:
         changed = self._changed(before, "HEAD", files)
         if not changed:
             raise FlowStop("check", "the judge directed an edit to %s, but the fixer made no change to it. The "
-                           "judge said: %s" % (", ".join(files), row["reason"]), tried=["the judge's test edit"])
+                           "judge said: %s" % (", ".join(files), row["reason"]), tried=[check_attempts.JUDGE_TEST_EDIT],
+                           failing_tests=list(row.get("failing_tests") or []))
         verdict = "keeps_or_tightens" if (not row["edit_weakens"] and row["verdict"] == "test_wrong") else "weakens"
         for f in changed:
             self.d["test_edits"].append({"file": f, "verdict": verdict, "reason": row["reason"], "applied": True})
@@ -1196,7 +1191,8 @@ class _Stage:
             raise FlowStop("check", "no file is left that an agent may change, and the fast check is red, so no "
                            "fixer is started. Fix it by hand in the worktree %s, commit it there, then run `%s "
                            "resume %d`." % (self.wt, repoconfig.DRIVER, self.ctx.issue),
-                           tried=["the fast check, with no fixer"], evidence=output or run.output_path or None)
+                           tried=[check_attempts.FAST_CHECK_NO_FIXER], evidence=output or run.output_path or None,
+                           failing_tests=heal.failing_tests(run))
 
     # -- step 5: wrap up --------------------------------------------------------------------
 
@@ -1207,6 +1203,13 @@ class _Stage:
             allowed += [str(f) for f in u["files"] if str(f) not in allowed]
         # A recorded pass for an unchanged tree is reused, so this only runs when something changed.
         self._check_with_fixer(allowed)
+        # Every path through units() ends here, so this is the one place that holds the stage to green ticket
+        # tests, whatever committed last (a unit, a judge's edit, or the fast check's fixer just above). Already
+        # green on this tree: nothing runs again. On a stop the phase is still "units" with no unit pending, so a
+        # resume reaches _measure_last and a red goes to the judge.
+        if work.never_passed(ctx):
+            self._measure_specs()
+        work.require_ticket_tests_green(ctx)
         d["phase"] = "done"
         self.save()
         sections: List[Tuple[str, str]] = []

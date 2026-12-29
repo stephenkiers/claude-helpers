@@ -10,7 +10,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
-from typing import List, Optional, Sequence, Set, Tuple
+from typing import List, Literal, Optional, Sequence, Set, Tuple
 
 
 class GitError(Exception):
@@ -55,6 +55,20 @@ def _git_rc(args: List[str], cwd: Path) -> Tuple[int, str, str]:
 
 def head_sha(cwd: Path) -> str:
     return git(["rev-parse", "HEAD"], cwd)
+
+
+def is_ancestor(cwd: Path, commit: str, ref: str) -> Literal["yes", "no", "error"]:
+    """Whether `commit` is an ancestor of `ref`, by `git merge-base --is-ancestor`. Exit 0 is 'yes', exit 1
+    is 'no'; any other exit, or a git that cannot run, is 'error' (unknown, never read as 'no'). Never fetches."""
+    try:
+        rc = _git_rc(["merge-base", "--is-ancestor", commit, ref], cwd)[0]
+    except (GitError, OSError):
+        return "error"
+    if rc == 0:
+        return "yes"
+    if rc == 1:
+        return "no"
+    return "error"
 
 
 def tree_id(cwd: Path, ref: str = "HEAD") -> str:
@@ -288,8 +302,10 @@ def diff(cwd: Path, base_ref: str, head: str = "HEAD", context: Optional[int] = 
     return proc.stdout.decode("utf-8", "replace")
 
 
-def diff_names(cwd: Path, base_ref: str, head: str = "HEAD") -> List[str]:
-    out = git(["diff", "--name-only", "%s...%s" % (base_ref, head)], cwd)
+def diff_names(cwd: Path, base_ref: str, head: str = "HEAD", renames: bool = True) -> List[str]:
+    """The paths changed between base_ref and head. With renames False a rename lists both its old and new path."""
+    args = ["diff", "--name-only"] + ([] if renames else ["--no-renames"])
+    out = git(args + ["%s...%s" % (base_ref, head)], cwd)
     return [line for line in out.splitlines() if line]
 
 

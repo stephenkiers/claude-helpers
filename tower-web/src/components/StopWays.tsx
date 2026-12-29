@@ -13,7 +13,7 @@ export function StopWays(props: { entry: NeedsEntry; disabled?: boolean }) {
       <SaveFollowups
         repo={entry.repo}
         issue={entry.issue}
-        flow={entry.flow}
+        flow={entry.flow ?? ""}
         rows={entry.followups}
         disabled={disabled}
       />

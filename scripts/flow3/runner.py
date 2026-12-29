@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from typing import IO, Any, Dict, List, Mapping, Optional, Protocol, Tuple
 
-from scripts.flow3 import awake, agents, config, queue_score, schemas, score, tickets
+from scripts.flow3 import account, awake, agents, config, queue_score, schemas, score, tickets
 from scripts.flow3.paths import flow_home
 from scripts.flow3.types import CallResult, CallSpec, epoch_or_none
 
@@ -85,20 +85,22 @@ def rate_limit_info(stdout: str) -> Optional[Dict[str, Any]]:
 # Shared back-off
 # ---------------------------------------------------------------------------------------------
 
-def _limit_path() -> Path:
-    return flow_home() / "limit.json"
+def _limit_path(cwd: Optional[Path] = None) -> Path:
+    """One back-off file per login (#1537): a limit on one account must not pause another."""
+    return flow_home() / ("limit%s.json" % account.limit_key(cwd))
 
 
-def note_limit(until_epoch: float) -> None:
-    """Record that no call should start before `until_epoch`. Keeps the later of old and new."""
-    path = _limit_path()
+def note_limit(until_epoch: float, cwd: Optional[Path] = None) -> None:
+    """Record that no call should start before `until_epoch`. Keeps the later of old and new.
+    `cwd`, here and below, is where the call runs; it picks the login. None means the default one."""
+    path = _limit_path(cwd)
     lock_path = path.with_name("limit.lock")
     with open(lock_path, "a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             current = _read_limit(path)
             until = max(current, float(until_epoch))
-            tmp = path.with_name("limit.json.%d.tmp" % os.getpid())
+            tmp = path.with_name("%s.%d.tmp" % (path.name, os.getpid()))
             tmp.write_text(json.dumps({"until": until}))
             os.replace(str(tmp), str(path))
         finally:
@@ -113,14 +115,14 @@ def _read_limit(path: Path) -> float:
         return 0.0
 
 
-def limit_until() -> float:
+def limit_until(cwd: Optional[Path] = None) -> float:
     """When the shared back-off ends (epoch seconds); 0.0 when none was ever recorded."""
-    return _read_limit(_limit_path())
+    return _read_limit(_limit_path(cwd))
 
 
-def limit_wait_remaining() -> float:
+def limit_wait_remaining(cwd: Optional[Path] = None) -> float:
     """Seconds until the shared back-off ends; 0.0 when there is none."""
-    return max(0.0, limit_until() - time.time())
+    return max(0.0, limit_until(cwd) - time.time())
 
 
 def limit_resets_at(rate_limit: Optional[Mapping[str, Any]], shared_until: Any, now: float) -> Optional[float]:
@@ -582,7 +584,11 @@ def _kill_group(proc: "subprocess.Popen[str]") -> None:
 
 def _launch(argv: List[str], spec: CallSpec, timeout: int,
             agents_dir: Optional[Path] = None) -> Dict[str, Any]:
-    env = dict(os.environ)
+    try:
+        env = account.child_env(os.environ, spec.cwd)
+    except account.AccountError as exc:
+        return {"stdout": "", "stderr": str(exc), "code": 127, "timed_out": False, "wall_ms": 0, "slept_ms": 0,
+                "config_dir": ""}
     env["FLOW3_ROLE"] = spec.role
     env["FLOW3_LABEL"] = spec.label
     started = time.time()
@@ -593,7 +599,7 @@ def _launch(argv: List[str], spec: CallSpec, timeout: int,
             cwd=str(spec.cwd), env=env, text=True, start_new_session=True)
     except OSError as exc:
         return {"stdout": "", "stderr": "could not launch %s: %s" % (argv[0], exc), "code": 127,
-                "timed_out": False, "wall_ms": 0, "slept_ms": 0}
+                "timed_out": False, "wall_ms": 0, "slept_ms": 0, "config_dir": env.get(account.ENV_VAR, "")}
     timed_out = False
     try:
         if agents_dir is not None:
@@ -621,7 +627,7 @@ def _launch(argv: List[str], spec: CallSpec, timeout: int,
     slept_ms = awake.slept_ms(wall, time.monotonic() - started_awake)
     return {"stdout": out or "", "stderr": err or "", "code": proc.returncode,
             "timed_out": timed_out, "wall_ms": int(wall * 1000),
-            "slept_ms": slept_ms}
+            "slept_ms": slept_ms, "config_dir": env.get(account.ENV_VAR, "")}
 
 
 def _to_int(value: Any, default: int = 0) -> int:
@@ -653,7 +659,7 @@ def run(spec: CallSpec, flow: Optional[CallSink] = None,
     argv = build_argv(spec, model)
 
     not_launched = CallResult(ok=False, role=spec.role, model=model, subtype="no_slot")
-    wait = limit_wait_remaining()
+    wait = limit_wait_remaining(spec.cwd)
     if wait > 0 and max_wait_secs is not None:
         return not_launched
     if wait > 0:
@@ -683,7 +689,7 @@ def run(spec: CallSpec, flow: Optional[CallSink] = None,
     if info is not None:
         resets = info.get("resetsAt")
         if info.get("status") not in _OK_LIMIT_STATUSES and isinstance(resets, (int, float)):
-            note_limit(float(resets))
+            note_limit(float(resets), spec.cwd)
 
     errors: List[str] = []
     output: Optional[Dict[str, Any]] = None
@@ -723,12 +729,12 @@ def run(spec: CallSpec, flow: Optional[CallSink] = None,
                         if e.get("type") == "system" and e.get("subtype") == "api_retry"))
 
     if flow is not None:
-        result = _record(flow, spec, argv, stdout, structured, result)
+        result = _record(flow, spec, argv, stdout, structured, result, launched["config_dir"])
     return result
 
 
 def _record(flow: CallSink, spec: CallSpec, argv: List[str], stdout: str, structured: Any,
-            result: CallResult) -> CallResult:
+            result: CallResult, config_dir: str) -> CallResult:
     call_dir = flow.next_call_dir(spec.role)
     shown = list(argv)
     shown[-1] = "<prompt.md>"
@@ -740,7 +746,7 @@ def _record(flow: CallSink, spec: CallSpec, argv: List[str], stdout: str, struct
         (call_dir / "raw.txt").write_text(stdout)
     (call_dir / "output.json").write_text(json.dumps(structured if isinstance(structured, dict) else None, indent=2))
     (call_dir / "stderr.txt").write_text(result.stderr)
-    meta: Dict[str, Any] = {"label": spec.label}
+    meta: Dict[str, Any] = {"label": spec.label, "config_dir": config_dir}
     for name in ("ok", "role", "model", "session_id", "exit_code", "subtype", "is_error",
                  "terminal_reason", "api_error_status", "num_turns", "cost_usd", "duration_ms",
                  "timed_out", "parsed", "wall_ms", "slept_ms", "slot_wait_ms", "api_retries"):

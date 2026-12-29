@@ -120,7 +120,8 @@ runs next. `needs.entries` and `flow3 inbox` order by score, not priority alone 
 quick return, kind and broken-merge bonuses, defined in `scripts/flow3/score.py`. Both queues order by the same score
 (#1131): the ticket's effective priority, re-read every 5 s while it waits, plus the boosts its last answered card
 carried, plus 35 points for every 120 s waited. The check queue keeps its classes (merge-gate checks first, low
-background checks last) and manual moves above the score. A hidden repo is never shown, counted or notified.
+background checks last) and manual moves above the score. A hidden repo is never shown, counted or notified; only its
+chip in the repo picker shows how many of its tickets need you.
 
 ## Timers
 
@@ -132,15 +133,18 @@ any row exists it is the flow's `last_activity`. A ticket is stale when it has w
 ## Ticket row seam
 
 `TicketRow` (with `TicketHeader`) in `tower-web/src/components/` is the one ticket surface. The needs-you view
-renders it today. #673's shared ticket page should extend it rather than build a third ticket surface beside it
-and the Board card.
+and the ticket page's Needs you tab both render it; the Board card is the only other ticket surface.
 `TicketRow` is split into `useTicketRow.ts` (its state, queries, commands and effects), `MergeGate.tsx` and `StopBox.tsx` (their markup), all in the same folder, with `TicketRow.tsx` keeping the export and props.
 
 ## Snapshot structure
 
 `GET /api/snapshot` returns repo_meta, needs entries, and view with colours. Repo_meta includes the colour
 assigned to each repo and the issue_url_base (the GitHub issues URL prefix, derived from flow.yaml in the config home).
-Needs has a top list (capped at 3), a rest count per repo, and entries (every waiting ticket, sorted). Card and option
+Needs has a top list (capped at 3), a rest count per repo, and entries (every waiting ticket, sorted). Every entry
+comes from one definition in `scripts/tower/needs.py`, which the tickets' `needs_you` flags, the Board, the Needs you
+page, the tab count and the macOS alert all use. Each entry has a `kind` (`decision`, `merge`, `problem`,
+`information` or `your_steps`) and a `status` (`waiting_human`, `merge_gate`, `stopped`, `launch_failed`,
+`ready_to_close` or `human_steps`). Card and option
 shapes the app reads are assumed, all optional and rendered defensively: `Expert.criticisms` (`[{option, problem}]`,
 the opposers of an option) and `Expert.stance`, from lane A's `questions.py`; card-level `impact` (#676); option
 `impact` (#639); option `affects` (`[{issue, how}]`, #679). Re-check these when #676, #639 and #679 merge.
@@ -159,7 +163,7 @@ the opposers of an option) and `Expert.stance`, from lane A's `questions.py`; ca
   only when the ship stage runs; the way forward is Send back, which re-ships and records a new head. Rows without
   a head merge unchecked, with a visible note. The check proves the branch had not moved before the decision was
   handled, not that the merged commit equals it, since the merge stage may still merge base into the branch before
-  merging. Send back and Stop are not blocked by a moved branch. The `/api/flow` drawer still reads the live head
+  merging. Send back and Stop are not blocked by a moved branch. The ticket page's `/api/flow` read still uses the live head
   and logs a warning when it cannot. Each row shows a tag row (repo pill, stage, epic, tags, summary like "2 questions · waiting 5m"),
   then option mini-cards (described in USING.md, "Needs you": a vote tally that opens the reasons, Select this option),
   then similar decisions. Card order: context, "Why it matters" impact line (impact,
@@ -167,15 +171,32 @@ the opposers of an option) and `Expert.stance`, from lane A's `questions.py`; ca
   One dictation box per ticket sends free text for that ticket only. After a reply the receipt shows how each card was taken.
   Merge gates and stops get their own actions inside their rows. There is no per-repo count block any more. A search box
   finds tickets by number, text or state.
-- **Board.** Columns are stages. A card shows the issue, title, priority, time in state and a stale mark.
-  Click to set priority (presets 100/65/30/10, other numbers shown as is). Filter by repo, epic, priority band
-  and search (search does not match priority). Order by priority or by arrival.
+- **Board.** One card per ticket. Columns are Not started, Error, then the stages through done. A card shows the
+  issue, title, effective priority, time in state, one marker for what it waits on (Blocked wins) and neutral
+  tags. Filter by repo, epic, minimum priority, needs me, blocking, blocked and search (search does not match
+  priority). Cards are in launch order: effective priority, then oldest first. USING.md has the details.
+- **Ticket page.** `/ticket/<repo>/<issue>`, opened from a Board card or a notification: a header, then the
+  tabs Needs you, Overview and Journal. Priority is set here (presets 100/65/30/10, other numbers shown as is).
+  An old `/flow/<repo>/<flow>` address leads here.
 - **Precedents.** One repo at a time: every decision with its question, answer, kind, themes and date. A
   decision can be retired from suggestion.
 - **Repos.** A chip per repo: show or hide (view only) and pause (the orchestrator starts nothing new).
 - **Disk.** Worktree sizes beside ticket state, with a suggested action. Nothing is deleted.
 - **Copy command.** Each ticket has the shell line that opens Claude in its worktree.
-- **Notifications.** A browser notification when a shown repo gains an item. Items come from the ticket row's `needs_you` (the same rule as the Board, the tab count and Needs you); hidden repos never notify, whatever the priority.
+- **Notifications.** Two notifiers; routing between them is a follow-up, so one new item can raise both.
+  - A macOS alert, sent by a Tower started with `up` on the Mac that runs it. It reads `needs.entries` for shown
+    repos (every needs-you kind, human steps included; one summary at start, each new item once, or one summary
+    when more than 3 arrive in one poll; a `not_fit` stop never alerts).
+  - A browser notification, once you allow it with "Enable notifications", when a shown repo gains an item. Items
+    come from the ticket row's `needs_you`, else its needs entry. Clicking it opens the ticket page.
+
+  Hidden repos never notify, whatever the priority; only their chip in the repo picker shows a count. The tab title
+  counts the `needs.entries` of shown repos. The browser keeps polling every 5 s; no WebSocket or SSE.
+
+  Exception: a finished split parent waiting for Start is marked as needing you by the Board itself, from
+  `split.can_start` (its card sits in Not started and passes "Needs me only"); it is not yet in Needs you, the
+  Board's "need you" count, the tab count or notifications. This is a temporary gap, to be closed by moving the
+  rule to the server.
 
 ## Building it safely
 

@@ -1,8 +1,9 @@
 import { flowUrl } from "../links";
-import type { NeedsEntry } from "../types";
+import type { FlowNeedsEntry } from "../types";
+import { AppLink } from "./AppLink";
 import { StopActions, StopSummary } from "./StopDetail";
 
-export function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
+export function StopBox(props: { entry: FlowNeedsEntry; disabled?: boolean }) {
   const { entry, disabled } = props;
   return (
     <div className="space-y-2">
@@ -18,12 +19,12 @@ export function StopBox(props: { entry: NeedsEntry; disabled?: boolean }) {
         lastRefusal={entry.last_refusal ?? null}
       />
       {entry.flow ? (
-        <a
+        <AppLink
           className="text-sm text-blue-700 underline"
           href={flowUrl(entry.repo, entry.flow)}
         >
           Open flow
-        </a>
+        </AppLink>
       ) : null}
       <StopActions
         repo={entry.repo}

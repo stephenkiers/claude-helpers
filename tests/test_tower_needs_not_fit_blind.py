@@ -113,7 +113,7 @@ def test_judged_and_declined():
             "copy_prompt": "/expert-spike %s#%d" % (REPO, judged), "text_sha": sha}
     stops, rows, entries, inboxed = seen(judged)
     h.test_result("T16 one Needs You entry for the investigation ticket, a not_fit stop",
-                  len(entries) == 1 and entries[0]["kind"] == "stop" and entries[0]["cls"] == "not_fit"
+                  len(entries) == 1 and entries[0]["kind"] == "problem" and entries[0]["cls"] == "not_fit"
                   and len(inboxed) == 1, "%r %r" % (entries, inboxed))
     h.test_result("T16 the Needs You entry carries the whole judged suitability",
                   bool(sha) and suit(entries) == want, "got %r, want %r" % (suit(entries), want))

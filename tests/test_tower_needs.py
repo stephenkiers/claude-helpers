@@ -20,10 +20,10 @@ Assumed interface for scripts/tower/needs.py (the implementer must conform; this
   now        a timezone-aware datetime. waiting_secs of an entry = now - the entry's "since", in seconds.
   top        how many entries are returned in full.
 
-  One entry per (repo, issue), kind in "question" | "merge_gate" | "stop":
+  One entry per (repo, issue), kind in "decision" | "merge" | "problem" (plus "information"):
       {"repo": str, "issue": int, "kind": str, "priority": str, "cards": list, "waiting_secs": float, ...}
-  "cards" holds all of the ticket's open cards for a question (the card dicts, in snapshot order) and is []
-  for a merge_gate or a stop. Extra keys (title, flow, stage, since, reason, ...) are allowed and untested.
+  "cards" holds all of the ticket's open cards for a decision (the card dicts, in snapshot order) and is []
+  for a merge or a problem. Extra keys (title, flow, stage, since, reason, ...) are allowed and untested.
 
   Order of "top" (then "rest" is whatever does not fit): score, highest first (#1130, scripts/flow3/score.py:
   priority + age 5*(2^days-1) + quick return + merge gate 10 + broken merge 100), then merge gates before
@@ -115,7 +115,7 @@ h.test_result("the hidden urgent ticket is in no entry either",
 
 res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 1, hours=20)], gates=[gate("alpha", 2, hours=0.1)])})
 h.test_result("a merge gate outranks a question at the same priority waiting under a day longer (kind +10)",
-              order(res) == [("alpha", 2), ("alpha", 1)] and res["top"][0]["kind"] == "merge_gate", str(res))
+              order(res) == [("alpha", 2), ("alpha", 1)] and res["top"][0]["kind"] == "merge", str(res))
 
 res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 4, hours=3), question("alpha", 2, 1, hours=1)])})
 h.test_result("a ticket with one open card outranks one with four at the same priority and kind",
@@ -171,13 +171,13 @@ h.test_result("a ticket the tower never recorded is priority 30", res["top"][0][
 res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 3)])})
 e = res["top"][0]
 h.test_result("one entry per ticket holds all of its open cards",
-              len(res["top"]) == 1 and e["kind"] == "question" and e["issue"] == 1 and e["repo"] == "alpha"
+              len(res["top"]) == 1 and e["kind"] == "decision" and e["issue"] == 1 and e["repo"] == "alpha"
               and [c["id"] for c in e["cards"]] == ["q0", "q1", "q2"], str(res))
 
 res = run({"alpha": snap("alpha", gates=[gate("alpha", 1)], stops=[stop("alpha", 2)])})
 kinds = {e["issue"]: e["kind"] for e in res["top"]}
-h.test_result("merge gates and stops are entries of kind merge_gate and stop with no cards",
-              kinds == {1: "merge_gate", 2: "stop"} and all(e["cards"] == [] for e in res["top"]), str(res))
+h.test_result("merge gates and stops are entries of kind merge and problem with no cards",
+              kinds == {1: "merge", 2: "problem"} and all(e["cards"] == [] for e in res["top"]), str(res))
 
 # top N and rest counts
 snaps = {
@@ -194,7 +194,7 @@ h.test_result("the rest is counted per repo and kind and adds up to the remainin
               total == 5 and set(rest) <= {"alpha", "beta"}, str(rest))
 h.test_result("rest counts name only kinds with a nonzero count",
               all(n > 0 for kinds_ in rest.values() for n in kinds_.values())
-              and set(k for v in rest.values() for k in v) <= {"question", "merge_gate", "stop"}, str(rest))
+              and set(k for v in rest.values() for k in v) <= {"decision", "merge", "problem"}, str(rest))
 h.test_result("beta's stop and question are counted under beta when they fall outside the top",
               sum(rest.get("beta", {}).values()) == 2, str(rest))
 
@@ -204,7 +204,7 @@ h.test_result("when everything fits, rest is empty and every ticket is returned"
 h.test_result("the default top is 3", len(needs.queue(snaps, {}, {}, NOW)["top"]) == 3)
 
 res = run({"alpha": snap("alpha", questions=[question("alpha", 1, 1)])}, top=0)
-h.test_result("top=0 puts everything in rest", res["top"] == [] and res["rest"] == {"alpha": {"question": 1}}, str(res))
+h.test_result("top=0 puts everything in rest", res["top"] == [] and res["rest"] == {"alpha": {"decision": 1}}, str(res))
 
 h.test_result("nothing to do gives an empty result",
               run({"alpha": snap("alpha")}) == {"top": [], "rest": {}} and run({}) == {"top": [], "rest": {}})
@@ -245,9 +245,9 @@ h.test_result("without with_entries the result keeps only top and rest", set(run
 stop_item = dict(stop("alpha", 9), cls="check", reason="check failed twice", evidence="tail of the log")
 res = run_entries({"alpha": snap("alpha", questions=[question("alpha", i, 1) for i in range(1, 6)],
                                  stops=[stop_item, stop("alpha", 10), stop("alpha", 11)])})
-stops_out = [e for e in res["entries"] if e["kind"] == "stop"]
+stops_out = [e for e in res["entries"] if e["kind"] == "problem"]
 h.test_result("every stop is in entries although top is capped at 3",
-              len(res["top"]) == 3 and all(e["kind"] == "question" for e in res["top"])
+              len(res["top"]) == 3 and all(e["kind"] == "decision" for e in res["top"])
               and sorted(e["issue"] for e in stops_out) == [9, 10, 11], str(res))
 h.test_result("a stop entry past the cut keeps its flow, class, reason and evidence",
               any(e["issue"] == 9 and e["flow"] == "9-x-abc" and e["cls"] == "check"

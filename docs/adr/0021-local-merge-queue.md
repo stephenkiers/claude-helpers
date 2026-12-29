@@ -909,8 +909,8 @@ turns it off; set in `flow.yaml`). The human decisions:
   starts `python3 -m scripts.flow3 main-check` as a detached process and journals one line. It never waits and never
   fails the merge stage. With no sweep recorded, the merged tip is recorded as the starting point (main is assumed green).
 - **Runner.** `main-check` takes a non-blocking per-repo lock (a second sweep exits 0), fetches the base, and counts.
-  If a full-check pass is already on record for the tip's tree, the sweep is green and nothing runs. Otherwise it
-  checks the tip in a throwaway detached worktree: the install, then the full check in mode `sweep` through the
+  A recorded pass for the tip's tree is reused only while the sweep is not red; while red, a due or forced sweep always runs the check. Otherwise it
+  checks the tip in a throwaway detached worktree at the fixed folder name `0000-driver-merge-test`: the install, then the full check in mode `sweep` through the
   check queue's main lane at normal priority. A green sweep records the pass and moves `last_green`. A red sweep
   (or a timeout) records `red` with the tip, the suspects and the log, prints the report to stderr and exits 1.
 - **Lost anchor.** If `last_green` is no longer in the base's history (history was rewritten), the sweep is due at once,
@@ -930,3 +930,15 @@ turns it off; set in `flow.yaml`). The human decisions:
 `main-check --force` runs a sweep by hand. Tower does not yet show the red line; it would need to read
 `mainsweep.red_lines()` (or the inbox's `main_red`). Tower's Merge button passes no `--while-red`, so while red it
 shows flow3's refusal as the command's error; the override is the flow3 command line only.
+
+## Amendment (#1509): repair step, freeze and fix ticket on a red main
+
+**Status:** Proposed (#1509, see ADR-0034). A red sweep now also freezes main for flow3: only the marked fix ticket
+(`main-check --fix-ticket N`) and a `--while-red` merge may merge, and other flows pause as `base-red` when they fail on
+main's failure. A full check that fails at merge is handed to a separate `merge_repair` step instead of stopping the
+flow. The substance is in ADR-0034.
+
+This supersedes three statements of the #792 amendment above: that a red sweep "stops no running flow" (a flow is now
+paused when its own check fails on main's failure), that `--while-red` is the only way past the hold (the marked fix
+ticket may also merge), and that Tower does not show the red line (the merge card now shows it). The rest of the #792
+decisions stand.

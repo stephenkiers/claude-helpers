@@ -19,6 +19,8 @@ os.environ["HOME"] = str(TMP / "userhome")
 
 from _test_harness import Harness  # noqa: E402
 from scripts.flow3 import detach, followups, tickets  # noqa: E402
+from scripts.flow3.state import FlowDir  # noqa: E402
+from scripts.flow3.types import FlowState, StopInfo  # noqa: E402
 from scripts.flow3.followup_match import Candidate, Marker, render_marker  # noqa: E402
 from scripts.flow3.provider import ProviderError  # noqa: E402
 from scripts.flow3.steps import common, review, review_merge, review_route  # noqa: E402
@@ -65,6 +67,19 @@ h.test_result("an issue whose launches failed is queued again",
               failed_state == "launch_failed" and rows("a")[16]["state"] == "queued", repr(rows("a")[16]))
 tickets.add("a", 17, "E", kind="epic")
 h.test_result("an epic is not queued to run", q("a", 17, "E").state == "epic", "")
+
+# A finished split parent is stopped for good: it is refused with the Start words, not as running.
+FlowDir.create("f-split", 20, "T", TMP).set_flow_state(
+    FlowState(stage="plan", status="stopped",
+              stop=StopInfo(cls="split", reason="r", stage="plan", evidence=None, tried=(), resume_command="resume")))
+got = q("f-split", 20, "T")
+h.test_result("queue_followup refuses a finished split with the Start words",
+              got.state == "already_running" and got.message == "#20 was split; press Start on its card in Tower",
+              repr(got))
+got = q("f-split", 20, "T", 7)
+h.test_result("queue_followup refuses a blocker on a finished split with the Start words",
+              got.state == "cannot_block" and got.message == "#20 was split; press Start on its card in Tower, "
+              "so it could not be blocked by #7", repr(got))
 
 # --- file_and_queue
 launched = []

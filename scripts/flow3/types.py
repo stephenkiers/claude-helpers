@@ -12,7 +12,8 @@ from typing import Any, Dict, FrozenSet, List, Literal, Mapping, Optional, Tuple
 
 # The stages a flow moves through, in order. "merge_gate" is the human gate; "done" is terminal.
 STAGES: Tuple[str, ...] = (
-    "worktree", "plan", "spec_tests", "implement", "review", "fix", "ship", "merge_gate", "merge", "done",
+    "worktree", "plan", "spec_tests", "implement", "review", "fix", "ship", "merge_gate", "merge", "merge_repair",
+    "done",
 )
 
 # Failure classes: the rows of the table in PLAN.md section 5.
@@ -27,6 +28,9 @@ STOP_CLASSES: Tuple[str, ...] = (
     "base-red", "budget", "merge-contended", "merge", "dependency", "config", "human", "held", "split",
     "not_fit",
 )
+
+# The most failing test names a stop stores (the names shown on the card and in the inbox are cut from these).
+MAX_FAILING_TESTS = 10
 
 # What a failure class becomes once its heal budget is spent. "check-flaky" and "cleanup" never stop.
 STOP_FOR: Dict[str, str] = {
@@ -96,7 +100,8 @@ class FlowStop(Exception):
     """
 
     def __init__(self, cls: str, reason: str, evidence: Optional[str] = None,
-                 tried: Optional[List[str]] = None, resumable: bool = False) -> None:
+                 tried: Optional[List[str]] = None, resumable: bool = False,
+                 failing_tests: Optional[List[str]] = None) -> None:
         if cls not in STOP_CLASSES:
             raise ValueError(f"unknown stop class: {cls!r}")
         if not isinstance(reason, str) or not reason.strip():
@@ -107,6 +112,8 @@ class FlowStop(Exception):
         self.evidence = evidence
         self.tried: List[str] = list(tried or [])
         self.resumable = bool(resumable)
+        # The failing test names (as the check output printed them; not necessarily file paths), at most MAX_FAILING_TESTS.
+        self.failing_tests: List[str] = list(failing_tests or [])[:MAX_FAILING_TESTS]
         # Set by heal.call: what the stopped call used before it stopped.
         self.turns = 0
         self.cost_usd = 0.0
@@ -217,13 +224,13 @@ class CheckRun:
 
     ok: bool
     command: str
-    mode: str  # "fast" | "full" | "pre_merge" | "post_merge" | "install"
     exit_code: int
     timed_out: bool
-    duration_secs: float
-    tree: str  # git tree id the run was made against ("" when it could not be read)
     output_path: str  # full output on disk
     trimmed: str  # the part worth showing a fixer or a human
+    mode: str = ""  # "fast" | "full" | "pre_merge" | "post_merge" | "install"
+    duration_secs: float = 0.0
+    tree: str = ""  # git tree id the run was made against ("" when it could not be read)
     reused: bool = False  # True when a recorded result for this tree was reused (which may be a failure); readers wanting a passed result should check `reused and ok`
     queue_wait_secs: float = 0.0  # time spent waiting in the check queue before the command started; not in duration_secs
     lane: str = "main"  # the check-queue lane it waited in: "main" or "short" (check_shape.lane_for)
@@ -265,6 +272,8 @@ class StopInfo:
     released: Tuple[str, ...] = ()
     # A `limit` stop: when the limit resets (epoch seconds), None when unknown. Tower resumes it after this.
     resets_at: Optional[float] = None
+    # The failing test names (as the check output printed them; not necessarily file paths), at most MAX_FAILING_TESTS (empty when none were named).
+    failing_tests: Tuple[str, ...] = ()
 
 
 def epoch_or_none(value: Any) -> Optional[float]:
@@ -278,7 +287,7 @@ def make_stop(cls: str, reason: str, stage: str, resume_command: str,
               evidence: Optional[str] = None, tried: Optional[List[str]] = None,
               blocked: Optional[Dict[str, Any]] = None, worktree: str = "", head: str = "",
               tree: str = "", released: Optional[List[str]] = None,
-              resets_at: Optional[float] = None) -> StopInfo:
+              resets_at: Optional[float] = None, failing_tests: Optional[List[str]] = None) -> StopInfo:
     """Build a StopInfo. Raises ValueError for an unknown class or an empty reason or resume command."""
     if cls not in STOP_CLASSES:
         raise ValueError(f"unknown stop class: {cls!r}")
@@ -289,7 +298,8 @@ def make_stop(cls: str, reason: str, stage: str, resume_command: str,
     return StopInfo(cls=cls, reason=reason.strip(), stage=stage, evidence=evidence,
                     tried=tuple(tried or ()), resume_command=resume_command,
                     blocked=blocked, worktree=worktree, head=head, tree=tree,
-                    released=tuple(released or ()), resets_at=resets_at)
+                    released=tuple(released or ()), resets_at=resets_at,
+                    failing_tests=tuple(failing_tests or ())[:MAX_FAILING_TESTS])
 
 
 @dataclass(frozen=True)
@@ -329,6 +339,14 @@ class FlowState:
     stop: Optional[StopInfo] = None
 
 
+# Event kinds that close a flow from any status, because something outside flow3 ended it. The driver finishes
+# the flow on them.
+CLOSING_EVENT_KINDS: FrozenSet[str] = frozenset({"merged_elsewhere", "superseded"})
+# Event kinds in events.jsonl that end a flow's timeline. "finish" is written by engine.py when the driver
+# returns Action('finish'). If you add a kind, check driver.step and ticket_metrics.flow_times.
+TERMINAL_EVENT_KINDS: FrozenSet[str] = CLOSING_EVENT_KINDS | frozenset({"finish"})
+
+
 @dataclass(frozen=True)
 class Event:
     """
@@ -338,11 +356,16 @@ class Event:
       "stage_needs_human" stage                 a stage wrote a question batch
       "stage_failed"   stage, stop_cls, reason, evidence, tried
       "answered"                                the open batch has been answered
-      "merge_decision" decision ("merge" | "send_back" | "finish" | "update" | "stop"), notes, expect_head
+      "merge_decision" decision ("merge" | "send_back" | "finish" | "update" | "stop"), notes, expect_head,
+                       while_red
       "resume"                                  the human (or Tower) re-entered the flow; release and
                                                 release_paths ask for the one-attempt spec-file release
       "merged_elsewhere"                        the flow's PR was merged outside flow3, and the caller has
                                                 checked it
+      "superseded"                              the flow's issue was closed by something other than this
+                                                flow's own work, and the caller has checked it; it is not a
+                                                merge. The writer records previous_status and previous_stage,
+                                                as merged_elsewhere does. The supersede command (#1175) writes it.
     """
 
     kind: str
@@ -356,6 +379,8 @@ class Event:
     notes: str = ""
     # merge_decision "merge": the commit the human approved (full or short sha); "" when none was named.
     expect_head: str = ""
+    # merge_decision: the human chose --while-red, so this merge is not held for the red main has now.
+    while_red: bool = False
     # stage_failed: the blocked record the stage raised with (None when there is none).
     blocked: Optional[Dict[str, Any]] = None
     # stage_failed: a `limit` stop's reset time (epoch seconds), None when unknown.
@@ -364,6 +389,8 @@ class Event:
     commit: bool = False  # resume: commit what is uncommitted in the worktree first
     release: bool = False
     release_paths: Tuple[str, ...] = ()
+    # stage_failed: the failing test names (as the check output printed them; not necessarily file paths), at most MAX_FAILING_TESTS (empty when none were named).
+    failing_tests: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -374,7 +401,7 @@ class Action:
       "park"                     wait for the human to answer the open batch; the process exits
       "merge_gate"               show the merge gate; the process exits
       "stop"       stop          write stop.json; the process exits
-      "finish"                   the flow is merged and done
+      "finish"                   the flow is done: merged, merged elsewhere, or superseded
     """
 
     kind: str

@@ -237,7 +237,8 @@ before = flow_files(fl)
 rc, out, err = call(["merge", "1", "--repo", REPO, "--merge"])
 h.test_result("--merge while the newest sweep is red is refused with the hold and how to lift it",
               rc == 1 and "The default branch is red: the full check failed on cccccccccccc (1 merges since the last "
-              "green sweep). Merges are held." in err and "main-check --force" in err
+              "green sweep). Main is frozen: no merges until it is green." in err and "Merges are held." in err
+              and "main-check --force" in err
               and "--merge --while-red" in err, err)
 h.test_result("a held --merge records nothing: no merge_decision event, flow files and status unchanged",
               flow_files(fl) == before and status_of(REPO, 1) == "merge_gate"
@@ -460,7 +461,8 @@ h.test_result("tests-command '*' over a one-command check.tests is a replace, wi
 
 # ---- abandon ------------------------------------------------------------------------------------------
 rc, out, err = call(["abandon", "6", "--repo", REPO])
-h.test_result("abandon refuses a flow that is not stopped", rc == 1 and "only a stopped flow" in err
+h.test_result("abandon refuses a flow that is not stopped without a yes", rc == 1
+              and "Nothing was moved. Putting this flow away needs a yes" in err
               and flow_of(REPO, 6) is not None, out + err)
 call(["merge", "6", "--repo", REPO, "--stop", "wrong ticket", "--wait"])
 old_path = flow_of(REPO, 6).path
@@ -484,27 +486,40 @@ finally:
     FlowDir.flow_state = _real_fs
 h.test_result("abandon whose flow vanished before the first status read is one 'no flow for issue' line",
               rc == 1 and err.strip() == "no flow for issue 6" and old_path.exists(), out + err)
-# The status is checked before the lock and again under it. A flow that is no longer stopped by then
-# (here: a resume got in between) must not be moved.
+# The flow is read before the locks and again under them. A flow that changed by then (here: a resume got in
+# between) must not be moved.
 from types import SimpleNamespace  # noqa: E402
-real_flow_state = FlowDir.flow_state
-seen_calls = {"n": 0}
 
 
-def stopped_then_waiting(self):
-    seen_calls["n"] += 1
-    if seen_calls["n"] == 1:
-        return real_flow_state(self)
-    return SimpleNamespace(status="waiting")
+def abandon_with_status_changed_under_the_locks(status):
+    """Run abandon on flow 6, whose status reads as `status` from the moment the put-away locks are held.
+    Returns (rc, out, err, number of status reads made under the locks)."""
+    real_locks, real_state = cli._put_away_locks, FlowDir.flow_state
+    reads = {"n": 0}
+
+    def changed(self):
+        reads["n"] += 1
+        return SimpleNamespace(status=status)
+
+    @contextlib.contextmanager
+    def locks(flow):
+        with real_locks(flow):
+            FlowDir.flow_state = changed
+            try:
+                yield
+            finally:
+                FlowDir.flow_state = real_state
+
+    cli._put_away_locks = locks
+    try:
+        return call(["abandon", "6", "--repo", REPO]) + (reads["n"],)
+    finally:
+        cli._put_away_locks = real_locks
 
 
-FlowDir.flow_state = stopped_then_waiting
-try:
-    rc, out, err = call(["abandon", "6", "--repo", REPO])
-finally:
-    FlowDir.flow_state = real_flow_state
-h.test_result("abandon re-checks 'stopped' under the run lock and refuses a flow that changed since the check",
-              rc == 1 and "only a stopped flow" in err and old_path.exists() and seen_calls["n"] >= 2, out + err)
+rc, out, err, under_lock = abandon_with_status_changed_under_the_locks("waiting_human")
+h.test_result("abandon reads the flow again under the locks and refuses one that changed since it was shown",
+              rc == 1 and cli.put_away.CHANGED_TEXT in err and old_path.exists() and under_lock >= 1, out + err)
 rc, out, err = call(["abandon", "6", "--repo", REPO])
 moved = list((old_path.parent.parent / cli.ABANDONED_DIR / old_path.parent.name).glob(old_path.name + "-*"))
 h.test_result("abandon moves a stopped flow's record away, whole",
@@ -531,7 +546,6 @@ h.test_result("the issue can be run again from the start after an abandon",
               rc == 0 and status_of(REPO, 6) == "merge_gate", out + err)
 
 # ---- abandon: the run lock and the re-check under it -----------------------------------------
-import types  # noqa: E402
 from scripts.workflow.fsutil import nonblocking_flock  # noqa: E402
 
 call(["merge", "6", "--repo", REPO, "--stop", "again", "--wait"])
@@ -543,23 +557,10 @@ with nonblocking_flock(flow6.path / ".run.lock"):
 h.test_result("abandon refuses, and moves nothing, while the run lock is held",
               rc == 1 and "already running" in err and flow6.path.exists(), out + err)
 
-orig_find = cli._find
-def _find_then_resumed(args, issue):
-    f = orig_find(args, issue)
-    seen = {"n": 0}
-    real_state = f.flow_state
-    def flow_state():
-        seen["n"] += 1
-        return real_state() if seen["n"] == 1 else types.SimpleNamespace(status="running")
-    f.flow_state = flow_state
-    return f
-cli._find = _find_then_resumed
-try:
-    rc, out, err = call(["abandon", "6", "--repo", REPO])
-finally:
-    cli._find = orig_find
+rc, out, err, under_lock = abandon_with_status_changed_under_the_locks("running")
 h.test_result("abandon re-checks under the lock: a flow resumed after the first check is not moved",
-              rc == 1 and "only a stopped flow" in err and flow6.path.exists(), out + err)
+              rc == 1 and "Its driver may still be working" in err and flow6.path.exists() and under_lock >= 1,
+              out + err)
 
 # -- #716: resume guard, release and engine-captured stop state (spec-blind round 2) ----------------
 import dataclasses as _dc716  # noqa: E402
@@ -675,6 +676,7 @@ _fl11 = _start716("f716-11", 11, _c11, _blocked716("cannot edit tests/test_a.py"
 
 
 def _spy716(*a, **k):
+    # Matched below on the launch's own module argument: a worktree path can contain "drive".
     _popen716.append(a)
     return _real_popen716(*a, **k)
 
@@ -685,7 +687,7 @@ try:
 finally:
     subprocess.Popen = _real_popen716
 h.test_result("716-11 the same refusal with --detach launches no detached driver",
-              _rc11 == 1 and NOTHING716 in _err11 and not any("drive" in str(a) for a in _popen716)
+              _rc11 == 1 and NOTHING716 in _err11 and not any("scripts.flow3" in a[0] for a in _popen716)
               and _unchanged716(_fl11), "rc=%s err=%r popen=%r" % (_rc11, _err11, _popen716))
 
 # 12. a tracked edit after the stop lets the resume through
@@ -1455,6 +1457,28 @@ try:
                       rc == 0 and [x[3] for x in seen] == [expected], str((rc, seen, out, err)))
 finally:
     detach.launch_detached = real_launch
+
+
+# drive --detach keeps --while-red and --expect-head for a merge decision; without them neither is passed on.
+drv_repo = dd_repo("drv-r13")
+dd_flow("drv-r13", 47, drv_repo, "stopped", stage="merge_gate")
+drv_launched = []
+drv_real_launch = detach.launch_detached
+detach.launch_detached = lambda argv, log: drv_launched.append(list(argv)) or 12346
+try:
+    drv_rc, drv_err = dd_call(["drive", "drv-r13", "47", "merge_decision", "--decision", "merge",
+                               "--while-red", "--expect-head", "abc", "--detach"], [])
+    drv_with = drv_launched[-1] if drv_launched else []
+    drv_rc2, drv_err2 = dd_call(["drive", "drv-r13", "47", "merge_decision", "--decision", "merge", "--detach"], [])
+    drv_without = drv_launched[-1] if len(drv_launched) > 1 else []
+finally:
+    detach.launch_detached = drv_real_launch
+h.test_result("drive merge_decision --detach passes --while-red and --expect-head to the child driver",
+              drv_rc == 0 and "--while-red" in drv_with and drv_with[drv_with.index("--expect-head") + 1] == "abc",
+              "rc=%s argv=%r err=%r" % (drv_rc, drv_with, drv_err))
+h.test_result("drive merge_decision --detach without the flags passes neither to the child driver",
+              drv_rc2 == 0 and "--while-red" not in drv_without and "--expect-head" not in drv_without,
+              "rc=%s argv=%r err=%r" % (drv_rc2, drv_without, drv_err2))
 
 
 # main-check --start-if-due (/cleanup's trigger): one line, exit 0 in every case; nothing without a flow3 config.

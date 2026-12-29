@@ -62,7 +62,7 @@ def _build_parser() -> argparse.ArgumentParser:
     add.add_argument("--priority", default=None,
                      help="a whole number 0-100 (or urgent/high/normal/low); default 30 for a new ticket")
     add.add_argument("--requires", default=None,
-                     help="comma-separated issue numbers this one waits for (each merged or closed)")
+                     help="comma-separated issue numbers this one waits for (each one's work must be merged)")
     add.add_argument("--related", default=None,
                      help="comma-separated related issue numbers (a hint only; never affects order)")
     add.add_argument("--epic", action="store_true",
@@ -221,7 +221,7 @@ _ALERT_SUSTAINED_FAILURES = 3
 
 
 def _alert_loop(app: Any, poll_secs: float) -> None:
-    """Announce each new stop through a macOS notification; never raises.
+    """Announce each new needs-you item through a macOS notification; never raises.
 
     A failing pass is logged once per distinct message (so a repeating failure does not spam the log),
     and once more when it has failed several passes in a row, so a dead alerter is visible.
@@ -423,7 +423,7 @@ def _show_epic(plan: dict[str, Any], repo: str, out: IO[str]) -> None:
     def describe(link: dict[str, Any]) -> str:
         text = "#%d %s (%s)" % (link["issue"], _strip_control_chars(one_line(link["title"])), link["source"])
         if link["state"] == "closed":
-            return text + " - closed, met"
+            return text + " - closed (met only if its work is merged)"
         if link.get("flow"):
             return text + " - flow running at %s, adopted" % link["flow"]
         return text + (" - already queued" if link["queued"] else "")

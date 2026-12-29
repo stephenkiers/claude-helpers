@@ -10,6 +10,8 @@ it), flow3/issues/<n>.closed when closed, flow3/prs/<n>.json, and flow3/issues/<
 owner; read oldest first by created).
 flow3/issues/<n>.blockedby.json (optional: a JSON list of issue numbers, the native blocked-by links).
 flow3/issues/<n>.subissues.json (optional: a JSON list of issue numbers, the issue's sub-issues).
+flow3/issues/<n>.closer.json (optional: the IssueClosure of a closed issue, written once; a stale record is moved
+aside to flow3/issues/<n>.closer.<stamp>.stale.json).
 """
 
 import argparse
@@ -21,10 +23,11 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple, get_args
 
-from scripts.flow3 import gitops, low_tracker, scratch
+from scripts.flow3 import deps, gitops, low_tracker, scratch
 from scripts.flow3.followup_match import Candidate, parse_marker
 from scripts.flow3.repoconfig import RepoConfig, repo_name
 from scripts.workflow.fsutil import atomic_write_text, read_json_object
@@ -32,6 +35,10 @@ from scripts.workflow.fsutil import atomic_write_text, read_json_object
 
 class ProviderError(Exception):
     """A provider operation failed."""
+
+
+class IssueNotFound(ProviderError):
+    """The provider confirmed that the issue does not exist. Any other ProviderError is a failed read."""
 
 
 class BaseMoved(ProviderError):
@@ -81,6 +88,72 @@ class PullRequest:
     state: str  # "open" | "merged" | "closed"
 
 
+# The result of close_pr.
+CloseOutcome = Literal["closed", "already_closed", "merged"]
+# What closed an issue: a pull request ('pr'), a commit ('commit'), or nothing that can be identified ('unknown').
+ClosureKind = Literal["pr", "commit", "unknown"]
+_CLOSURE_KINDS = get_args(ClosureKind)
+_HEX_SHA = re.compile(r"[0-9a-f]{7,64}")
+
+
+def _is_int(value: Any) -> bool:
+    return type(value) is int
+
+
+@dataclass(frozen=True)
+class IssueClosure:
+    """The closer of one closed issue. `pr` is set for kind 'pr'; `sha` for kind 'commit' (with `via_pr`
+    when the commit came in through a pull request); all three are None for kind 'unknown'."""
+    issue: int
+    kind: ClosureKind
+    pr: Optional[int] = None
+    sha: Optional[str] = None
+    via_pr: Optional[int] = None
+
+    def __post_init__(self) -> None:
+        if not _is_int(self.issue) or self.issue < 1:
+            raise ValueError("issue closure: issue must be a positive int, got %r" % (self.issue,))
+        if self.kind not in _CLOSURE_KINDS:
+            raise ValueError("issue closure: kind must be one of %s, got %r" % (_CLOSURE_KINDS, self.kind))
+        if self.via_pr is not None and (not _is_int(self.via_pr) or self.via_pr < 1):
+            raise ValueError("issue closure: via_pr must be a positive int, got %r" % (self.via_pr,))
+        if self.kind == "pr":
+            if self.pr is None or not _is_int(self.pr) or self.pr < 1:
+                raise ValueError("issue closure: a 'pr' closure needs a positive pr")
+            if self.sha is not None or self.via_pr is not None:
+                raise ValueError("issue closure: a 'pr' closure takes no sha or via_pr")
+        elif self.kind == "commit":
+            if not isinstance(self.sha, str) or not _HEX_SHA.fullmatch(self.sha):
+                raise ValueError("issue closure: a 'commit' closure needs a hex sha of 7 to 64 digits")
+            if self.pr is not None:
+                raise ValueError("issue closure: a 'commit' closure takes no pr")
+        else:
+            if self.pr is not None or self.sha is not None or self.via_pr is not None:
+                raise ValueError("issue closure: an 'unknown' closure has no pr, sha or via_pr")
+
+    def to_json(self) -> Dict[str, Any]:
+        return {"version": 1, "issue": self.issue, "kind": self.kind, "pr": self.pr, "sha": self.sha,
+                "via_pr": self.via_pr}
+
+    @classmethod
+    def from_json(cls, obj: Any) -> "IssueClosure":
+        """Read a closure written by to_json. ValueError on anything malformed."""
+        if not isinstance(obj, dict) or obj.get("version") != 1 or type(obj.get("version")) is not int:
+            raise ValueError("issue closure: expected an object with version 1")
+        issue, kind, pr, sha, via_pr = (obj.get(k) for k in ("issue", "kind", "pr", "sha", "via_pr"))
+        if not _is_int(issue):
+            raise ValueError("issue closure: issue must be an int")
+        if not isinstance(kind, str):
+            raise ValueError("issue closure: kind must be a string")
+        if pr is not None and not _is_int(pr):
+            raise ValueError("issue closure: pr must be null or an int")
+        if via_pr is not None and not _is_int(via_pr):
+            raise ValueError("issue closure: via_pr must be null or an int")
+        if sha is not None and not isinstance(sha, str):
+            raise ValueError("issue closure: sha must be null or a string")
+        return cls(issue=issue, kind=kind, pr=pr, sha=sha, via_pr=via_pr)  # type: ignore[arg-type]
+
+
 @dataclass(frozen=True)
 class OpenItem:
     number: int
@@ -96,35 +169,16 @@ _DEPENDS = _DEPENDS_LINE = DEPENDS  # kept as aliases
 # A line that starts with the keyword; group 1 is what follows the optional colon. Used to warn about near misses
 # to DEPENDS. Looser about whitespace than DEPENDS (\s, so a non-breaking space is still noticed).
 _KEYWORD_LINE = re.compile(r"^\s*(?:depends\s+on|blocked\s+by)\b\s*:?\s*(.*)$", re.IGNORECASE)
-_FENCE_OPEN = re.compile(r"[ \t]*(`{3,}|~{3,})")
-_FENCE_CLOSE = re.compile(r"[ \t]*(`{3,}|~{3,})[ \t]*")
-
-
-def _lines_outside_fences(body: str) -> List[str]:
-    """The lines of `body` that are not inside a ``` or ~~~ fence. A fence closes only on a line made of the
-    opening fence's character, at least as many times as it was opened, and nothing else."""
-    out: List[str] = []
-    fence: Optional[str] = None  # the run of ` or ~ that opened the current fence
-    for line in body.splitlines():
-        if fence is not None:
-            close = _FENCE_CLOSE.fullmatch(line)
-            if close and close.group(1)[0] == fence[0] and len(close.group(1)) >= len(fence):
-                fence = None
-            continue
-        opened = _FENCE_OPEN.match(line)
-        if opened:
-            fence = opened.group(1)
-            continue
-        out.append(line)
-    return out
 
 
 def dependency_numbers(body: str) -> Tuple[int, ...]:
-    """The issue numbers named by dependency lines in an issue body, in order, without repeats. Lines inside
-    ``` or ~~~ fences are skipped. Only a whole dependency line (DEPENDS) counts; a line with trailing text is
-    not a dependency and is reported by dependency_near_misses instead."""
+    """The issue numbers named by whole dependency lines (DEPENDS) in an issue body, in order, without repeats.
+    Lines inside code fences are skipped.
+
+    This does not gate anything: deps.body_requirements is the one reader that does. This is only the strict
+    whole-line check behind the near-miss warning and its tests."""
     found: List[int] = []
-    for line in _lines_outside_fences(body):
+    for line in deps.lines_outside_fences(body):
         match = DEPENDS.fullmatch(line)
         if match:
             found += [int(n) for n in re.findall(r"#(\d+)", match.group(1))]
@@ -133,11 +187,11 @@ def dependency_numbers(body: str) -> Tuple[int, ...]:
 
 def dependency_near_misses(body: str) -> Tuple[str, ...]:
     """Lines outside fences that start with 'Depends on' or 'Blocked by' and name an issue, but are not a whole
-    dependency line. They are NOT read as dependencies (see dependency_numbers); they are returned, stripped and
-    in order, so the caller can warn that the line should be tidied. A keyword with nothing after it, whose
-    references start the next non-blank line, is returned joined with that line."""
+    dependency line (see dependency_numbers). They are returned, stripped and in order, so the caller can warn that
+    the line should be tidied; whether a line gates is decided by deps.body_requirements. A keyword with nothing
+    after it, whose references start the next non-blank line, is returned joined with that line."""
     out: List[str] = []
-    lines = _lines_outside_fences(body)
+    lines = deps.lines_outside_fences(body)
     for index, line in enumerate(lines):
         keyword = _KEYWORD_LINE.match(line)
         if not keyword or DEPENDS.fullmatch(line):
@@ -149,6 +203,12 @@ def dependency_near_misses(body: str) -> Tuple[str, ...]:
             if re.match(r"#\d+", following):
                 out.append("%s %s" % (line.strip(), following))
     return tuple(out)
+
+
+def _unread_near_misses(body: str) -> Tuple[str, ...]:
+    """The near misses that `deps.body_requirements` (the one reader behind Issue.depends_on) does not read
+    either, so a warning that a line was not read is true."""
+    return tuple(line for line in dependency_near_misses(body) if not deps.body_requirements(line))
 
 
 class Provider:
@@ -173,6 +233,11 @@ class Provider:
         raise NotImplementedError
 
     def merge_pr(self, number: int, head_sha: str, title: str) -> None:
+        raise NotImplementedError
+
+    def merged_pr(self, number: int) -> Optional[str]:
+        """The merge commit sha of the highest-numbered merged PR that closes the issue, or None when there is
+        authoritatively none. Raises ProviderError when the lookup fails."""
         raise NotImplementedError
 
     def list_open(self, limit: int) -> List[OpenItem]:
@@ -220,6 +285,24 @@ class Provider:
         """The issue's native blocked-by links (same repo only). Raises ProviderError when the lookup fails."""
         raise NotImplementedError
 
+    def issue_closures(self, numbers: Sequence[int]) -> Dict[int, Optional[IssueClosure]]:
+        """One lookup for the given issues. A value of None means the issue is open; a closed issue always maps
+        to an IssueClosure (kind 'unknown' when the closer cannot be identified). A number it cannot find is
+        left out. Raises ProviderError when the lookup fails; a failure is never an empty result."""
+        raise NotImplementedError
+
+    def record_closure(self, closure: IssueClosure) -> bool:
+        """Record the closer of a closed issue. A closer is written once and never overwritten.
+        Returns True when this call wrote it, False when one was already there. Meant for an issue that is
+        already closed: a record written while the issue is open is moved aside by a later close_issue on Local."""
+        raise NotImplementedError
+
+    def close_pr(self, number: int) -> CloseOutcome:
+        """Close the pull request. It never closes a merged PR: 'merged' is returned for one. 'closed' means the
+        PR is closed now; GitHub may return 'closed' for a PR that was already closed. 'already_closed' is
+        returned when the PR was closed before this call and the provider can tell."""
+        raise NotImplementedError
+
 
 _CLOSES = re.compile(r"\bCloses\s+#(\d+)", re.IGNORECASE)
 
@@ -256,14 +339,16 @@ class LocalProvider(Provider):
         path = self._issue_file(number)
         try:
             text = path.read_text(encoding="utf-8")
-        except OSError:
-            raise ProviderError("issue #%d not found" % number)
+        except FileNotFoundError:
+            raise IssueNotFound("issue #%d not found" % number)
+        except OSError as exc:
+            raise ProviderError("issue #%d could not be read: %s" % (number, exc))
         first, _, rest = text.partition("\n")
         title = first[1:].strip() if first.startswith("#") else first.strip()
         closed = (self.data / "issues" / ("%d.closed" % number)).exists()
         return Issue(number=number, title=title, body=rest.strip("\n"),
-                     state="closed" if closed else "open", depends_on=dependency_numbers(rest),
-                     comments=self._comments(number), near_misses=dependency_near_misses(rest))
+                     state="closed" if closed else "open", depends_on=tuple(deps.body_requirements(rest)),
+                     comments=self._comments(number), near_misses=_unread_near_misses(rest))
 
     def _comments(self, number: int) -> Tuple[IssueComment, ...]:
         """Comments from the optional `<number>.comments.json`: a list of author/association/created/body."""
@@ -354,10 +439,109 @@ class LocalProvider(Provider):
                 atomic_write_text(path, json.dumps(rows + [int(child)]) + "\n")
 
     def close_issue(self, number: int) -> None:
-        """Write `<number>.closed`."""
+        """Write `<number>.closed`. A closer left from an earlier close is moved aside first, so this close reads
+        as an unknown closer and not as the earlier close's pull request."""
         if not (self.data / "issues" / ("%d.md" % number)).is_file():
             raise ProviderError("issue #%d not found" % number)
-        (self.data / "issues" / ("%d.closed" % number)).write_text("", encoding="utf-8")
+        with self._lock("closers"):
+            if not self._closed_file(number).exists():
+                try:
+                    self._archive_closer(number)
+                except OSError as exc:
+                    raise ProviderError("issue #%d: could not move its closer file aside: %s" % (number, exc)) from exc
+            try:
+                self._closed_file(number).write_text("", encoding="utf-8")
+            except OSError as exc:
+                raise ProviderError("issue #%d: could not write its closed marker: %s" % (number, exc)) from exc
+
+    # -- closers -----------------------------------------------------------------------------
+    def _closer_file(self, number: int) -> Path:
+        return self.data / "issues" / ("%d.closer.json" % number)
+
+    def _closed_file(self, number: int) -> Path:
+        return self.data / "issues" / ("%d.closed" % number)
+
+    def _read_closer(self, number: int) -> Optional[IssueClosure]:
+        path = self._closer_file(number)
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ProviderError("issue #%d: its closer file %s is not readable: %s" % (number, path, exc)) from exc
+        try:
+            closure = IssueClosure.from_json(json.loads(text))
+        except ValueError as exc:
+            raise ProviderError("issue #%d: its closer file %s is not a valid closure: %s" % (number, path, exc)) from exc
+        if closure.issue != number:
+            raise ProviderError("issue #%d: its closer file %s records issue #%d" % (number, path, closure.issue))
+        return closure
+
+    def issue_closures(self, numbers: Sequence[int]) -> Dict[int, Optional[IssueClosure]]:
+        """None for an open issue; the recorded closure (or 'unknown') for a closed one; numbers with no issue file
+        are left out. A corrupt closer file on a closed issue raises ProviderError."""
+        out: Dict[int, Optional[IssueClosure]] = {}
+        for n in dict.fromkeys(int(x) for x in numbers):
+            if n <= 0 or not self._issue_file(n).is_file():
+                continue
+            if not self._closed_file(n).exists():
+                out[n] = None
+                continue
+            closure = self._read_closer(n)
+            out[n] = closure if closure is not None else IssueClosure(issue=n, kind="unknown")
+        return out
+
+    def _archive_closer(self, number: int) -> None:
+        """Move the closer file aside to `<n>.closer.<stamp>.stale.json`. The caller holds the 'closers' lock."""
+        path = self._closer_file(number)
+        if not path.exists():
+            return
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        os.rename(str(path), str(path.parent / ("%d.closer.%s.stale.json" % (number, stamp))))
+
+    def _write_closer(self, closure: IssueClosure) -> bool:
+        """Write the closer atomically (temp file, then os.link, which never overwrites). The caller holds the
+        'closers' lock; this method does not take it, because _Lock is not reentrant."""
+        number = closure.issue
+        path = self._closer_file(number)
+        try:
+            if path.exists():
+                if self._closed_file(number).exists():
+                    return False
+                try:
+                    existing: Optional[IssueClosure] = self._read_closer(number)
+                except ProviderError:
+                    existing = None  # a stale or corrupt record is moved aside below
+                if existing == closure:
+                    return False
+                self._archive_closer(number)
+            fd, tmp = tempfile.mkstemp(prefix=".closer-", suffix=".tmp", dir=str(path.parent))
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(json.dumps(closure.to_json(), indent=1) + "\n")
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                try:
+                    os.link(tmp, str(path))
+                except FileExistsError:
+                    return False
+            finally:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+        except OSError as exc:
+            raise ProviderError("issue #%d: could not write its closer file: %s" % (number, exc)) from exc
+        return True
+
+    def record_closure(self, closure: IssueClosure) -> bool:
+        """Record the closer of a closed issue; True when this call wrote it. Never overwrites a record.
+        Meant for an issue that is already closed: on Local, a record written while the issue is open is
+        moved aside by a later close_issue, so record the closer after the close."""
+        if not self._issue_file(closure.issue).is_file():
+            raise ProviderError("issue #%d not found" % closure.issue)
+        with self._lock("closers"):
+            return self._write_closer(closure)
 
     def list_followups(self, limit: int) -> List[Candidate]:
         """Open issue files whose body carries a follow-up marker, newest first, at most `limit`. An issue file
@@ -491,11 +675,33 @@ class LocalProvider(Provider):
                 found = rec
         return self._as_pr(found) if found else None
 
+    def _save_pr(self, rec: Dict[str, Any]) -> None:
+        """Write a PR record. The caller holds the 'prs' lock (or is the only writer)."""
+        try:
+            atomic_write_text(self._pr_file(int(rec["number"])), json.dumps(rec, indent=1) + "\n")
+        except OSError as exc:
+            raise ProviderError("PR #%s: could not write its record: %s" % (rec.get("number"), exc)) from exc
+
     def pr_state(self, number: int) -> str:
+        """The PR's state. A landed branch (or a merge commit recorded before the push that is now on base)
+        is marked merged. On a merged PR whose issue closing is still pending, the first attempt raises
+        ProviderError, while a retry prints one line to stderr and still returns 'merged'.
+
+        This does not take the per-PR lock, because close_pr calls it while holding that lock."""
         rec = self._read_pr(number)
-        if rec["state"] == "open" and self._landed(str(rec["branch"]), str(rec["base"])):
-            # the repo's own merge command pushed the branch's commits to base: that is a merge
+        if rec["state"] == "open" and (self._landed(str(rec["branch"]), str(rec["base"]))
+                                       or self._merge_commit_landed(rec)):
+            # the repo's own merge command pushed the branch's commits to base, or merge_pr pushed and then
+            # stopped before recording it: that is a merge
             self._mark_merged(rec)
+        elif rec["state"] == "merged" and rec.get("closes_pending"):
+            # an earlier merge recorded the PR as merged but failed before closing every issue; this retries it.
+            # The PR is merged either way, so a failure here is reported and the state is still 'merged'.
+            try:
+                self._finish_closes(rec)
+            except (ProviderError, OSError) as exc:
+                print("flow3: PR #%d is merged; closing its issues is still pending: %s" % (number, exc),
+                      file=sys.stderr)
         return str(rec["state"])
 
     def _landed(self, branch: str, base: str) -> bool:
@@ -506,42 +712,178 @@ class LocalProvider(Provider):
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return done.returncode == 0
 
+    def _merge_commit_landed(self, rec: Dict[str, Any]) -> bool:
+        """True when the record's temporary `merge_commit` is a commit on base: merge_pr pushed it and died
+        before recording the merge. A commit that was never pushed is not on base, so the PR stays open."""
+        sha = rec.get("merge_commit")
+        if not isinstance(sha, str) or not sha:
+            return False
+        base_tip = self._branch_tip(str(rec["base"]))
+        if not base_tip:
+            return False
+        done = subprocess.run(["git", "merge-base", "--is-ancestor", sha, base_tip], cwd=str(self.origin),
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return done.returncode == 0
+
+    def close_pr(self, number: int) -> CloseOutcome:
+        """Close a PR unless it is already merged or closed. It never closes a merged PR.
+
+        Holds the per-PR lock ('merge-<n>') for its whole body, so a merge_pr of the same PR is either finished
+        first (this returns 'merged') or waits until this call has closed the PR (the merge then refuses).
+        pr_state runs first so a landed branch counts as merged (and is marked so). The re-read under the
+        'prs' lock keeps a record already written as merged from being overwritten.
+        """
+        with self._lock("merge-%d" % number):
+            state = self.pr_state(number)
+            if state == "merged":
+                return "merged"
+            if state == "closed":
+                return "already_closed"
+            with self._lock("prs"):
+                rec = self._read_pr(number)
+                if rec["state"] == "merged":
+                    return "merged"
+                if rec["state"] == "closed":
+                    return "already_closed"
+                rec["state"] = "closed"
+                self._save_pr(rec)
+                return "closed"
+
     def _mark_merged(self, rec: Dict[str, Any]) -> None:
-        rec["state"] = "merged"
-        atomic_write_text(self._pr_file(int(rec["number"])), json.dumps(rec, indent=1) + "\n")
-        for num in _CLOSES.findall(str(rec.get("body", ""))):
-            if self._issue_file(int(num)).exists():
-                atomic_write_text(self.data / "issues" / ("%s.closed" % int(num)), "")
+        """Record the PR as merged and close its issues. The record is re-read under 'prs' rather than written
+        from the caller's copy, so a state written meanwhile is kept; the caller's dict is refreshed in place.
+        Raises ProviderError when the merge is recorded but closing the issues failed (see _finish_closes)."""
+        num = int(rec["number"])
+        try:
+            with self._lock("prs"):
+                cur = self._read_pr(num)
+                if cur["state"] == "open":
+                    cur["state"] = "merged"
+                    # kept for merged_pr: merge_commit is temporary, and a branch the repo's own command landed has none
+                    cur["merge_sha"] = (str(cur["merge_commit"]) if self._merge_commit_landed(cur)
+                                        else self._branch_tip(str(cur["branch"])))
+                    cur["closes_pending"] = True
+                    self._save_pr(cur)
+                rec.clear()
+                rec.update(cur)
+        except (ProviderError, OSError) as exc:
+            raise ProviderError("PR #%d: its commits are already on %s, but recording the merge failed: %s. "
+                                "Do not merge again; fix the cause and re-run, and the merge is recorded."
+                                % (num, rec.get("base"), exc)) from exc
+        if rec["state"] == "merged" and rec.get("closes_pending"):
+            self._finish_closes(rec)
+
+    def _finish_closes(self, rec: Dict[str, Any]) -> None:
+        """Record a 'pr' closer and the .closed marker for each existing issue the PR's body closes.
+
+        Progress is kept per issue in the temporary `closes_done` key, and every step re-reads the PR record
+        under 'closers' (taken before 'prs', always). Stops when `closes_pending` is gone. An issue that is
+        already closed (a `.closed` file exists) is skipped: it was closed before this PR, so this PR is not
+        its closer. A reopened issue is not closed again by a retry. Any failed write raises ProviderError;
+        `closes_pending` stays set, so the next pr_state call retries. The message says the PR is merged."""
+        num = int(rec["number"])
+        nums = list(dict.fromkeys(int(n) for n in _CLOSES.findall(str(rec.get("body", "")))))
+        try:
+            for n in nums:
+                if not self._issue_file(n).exists():
+                    continue
+                with self._lock("closers"):
+                    cur = self._read_pr(num)
+                    if not cur.get("closes_pending"):
+                        rec.clear()
+                        rec.update(cur)
+                        return
+                    if n in (cur.get("closes_done") or []):
+                        continue
+                    if self._closed_file(n).exists():
+                        # Closed before this merge: not this PR's closer, but recorded as done so a later
+                        # retry does not close it again after a reopen.
+                        with self._lock("prs"):
+                            cur = self._read_pr(num)
+                            cur["closes_done"] = list(dict.fromkeys(list(cur.get("closes_done") or []) + [n]))
+                            self._save_pr(cur)
+                        continue
+                    self._write_closer(IssueClosure(issue=n, kind="pr", pr=num))
+                    try:
+                        atomic_write_text(self._closed_file(n), "")
+                    except OSError as exc:
+                        raise ProviderError("issue #%d: could not write its closed marker: %s" % (n, exc)) from exc
+                    with self._lock("prs"):
+                        cur = self._read_pr(num)
+                        cur["closes_done"] = list(dict.fromkeys(list(cur.get("closes_done") or []) + [n]))
+                        self._save_pr(cur)
+            with self._lock("prs"):
+                cur = self._read_pr(num)
+                for key in ("closes_pending", "closes_done", "merge_commit"):
+                    cur.pop(key, None)
+                self._save_pr(cur)
+                rec.clear()
+                rec.update(cur)
+        except (ProviderError, OSError) as exc:
+            raise ProviderError("PR #%d is merged, but closing its issues failed: %s. Do not merge again; fix "
+                                "the cause and re-run, and the closing is retried." % (num, exc)) from exc
+
+    def merged_pr(self, number: int) -> Optional[str]:
+        """Scan the PR records for merged ones whose body closes the issue; the highest-numbered wins."""
+        best: Optional[Dict[str, Any]] = None
+        for path in sorted((self.data / "prs").glob("*.json"), key=lambda p: int(p.stem) if p.stem.isdigit() else 0):
+            if not path.stem.isdigit():
+                continue
+            rec = read_json_object(path)
+            if not rec or rec.get("state") != "merged":
+                continue
+            if number in [int(n) for n in _CLOSES.findall(str(rec.get("body") or ""))]:
+                best = rec
+        if best is None:
+            return None
+        sha = best.get("merge_sha")
+        if not sha:
+            raise ProviderError("PR #%d was merged before merge shas were recorded" % int(best["number"]))
+        return str(sha)
 
     def merge_pr(self, number: int, head_sha: str, title: str) -> None:
-        rec = self._read_pr(number)
-        if rec["state"] != "open":
-            raise ProviderError("PR #%d is %s, not open" % (number, rec["state"]))
-        branch, base = str(rec["branch"]), str(rec["base"])
-        tip = self._branch_tip(branch)
-        if tip != head_sha:
-            raise ProviderError("head moved: remote %s is at %s, expected %s"
-                                % (branch, tip[:10] or "(missing)", head_sha[:10]))
-        with scratch.scratch_dir("flow3-merge-", sweep_first=False) as tmp:
-            clone = tmp / "clone"
-            gitops.git(["clone", "--quiet", str(self.origin), str(clone)], tmp)
-            gitops.git(["config", "user.name", "flow3"], clone)
-            gitops.git(["config", "user.email", "flow3@example.invalid"], clone)
-            gitops.git(["checkout", "--quiet", "-B", base, "origin/" + base], clone)
-            try:
-                gitops.git(["merge", "--squash", "origin/" + branch], clone)
-            except gitops.GitError as exc:
-                raise BaseMoved("the branch no longer applies cleanly to %s: %s" % (base, exc))
-            try:
-                gitops.git(["commit", "-q", "-m", title], clone)
-            except gitops.GitError as exc:
-                raise ProviderError("nothing to merge from %s: %s" % (branch, exc))
-            try:
-                gitops.git(["push", "--quiet", "origin", "%s:%s" % (base, base)], clone)
-            except gitops.GitError as exc:
-                raise BaseMoved("push to %s was rejected, base moved: %s" % (base, exc))
-            gitops.git(["push", "--quiet", "origin", "--delete", branch], clone, check=False)
-        self._mark_merged(rec)
+        """Squash-merge the PR into its base and record it. Holds the per-PR lock ('merge-<n>') from the state
+        read through _mark_merged, so close_pr cannot interleave. The 'prs' lock is not held during the clone or
+        push. The squash commit is saved as `merge_commit` before the push, so a merge that stops after the push
+        is still seen as merged by pr_state. Raises ProviderError when the merge landed but closing its issues
+        failed; the message says the PR is merged."""
+        with self._lock("merge-%d" % number):
+            rec = self._read_pr(number)
+            if rec["state"] != "open":
+                raise ProviderError("PR #%d is %s, not open" % (number, rec["state"]))
+            branch, base = str(rec["branch"]), str(rec["base"])
+            tip = self._branch_tip(branch)
+            if tip != head_sha:
+                raise ProviderError("head moved: remote %s is at %s, expected %s"
+                                    % (branch, tip[:10] or "(missing)", head_sha[:10]))
+            with scratch.scratch_dir("flow3-merge-", sweep_first=False) as tmp:
+                clone = tmp / "clone"
+                gitops.git(["clone", "--quiet", str(self.origin), str(clone)], tmp)
+                gitops.git(["config", "user.name", "flow3"], clone)
+                gitops.git(["config", "user.email", "flow3@example.invalid"], clone)
+                gitops.git(["checkout", "--quiet", "-B", base, "origin/" + base], clone)
+                try:
+                    gitops.git(["merge", "--squash", "origin/" + branch], clone)
+                except gitops.GitError as exc:
+                    raise BaseMoved("the branch no longer applies cleanly to %s: %s" % (base, exc))
+                try:
+                    gitops.git(["commit", "-q", "-m", title], clone)
+                except gitops.GitError as exc:
+                    raise ProviderError("nothing to merge from %s: %s" % (branch, exc))
+                sha = gitops.git(["rev-parse", "HEAD"], clone).strip()
+                try:
+                    with self._lock("prs"):
+                        cur = self._read_pr(number)
+                        cur["merge_commit"] = sha
+                        self._save_pr(cur)
+                except OSError as exc:
+                    raise ProviderError("PR #%d: could not record its merge commit: %s" % (number, exc)) from exc
+                try:
+                    gitops.git(["push", "--quiet", "origin", "%s:%s" % (base, base)], clone)
+                except gitops.GitError as exc:
+                    raise BaseMoved("push to %s was rejected, base moved: %s" % (base, exc))
+                gitops.git(["push", "--quiet", "origin", "--delete", branch], clone, check=False)
+            self._mark_merged(rec)
 
 
 # -- GitHub ----------------------------------------------------------------------------------
@@ -568,15 +910,18 @@ class GithubProvider(Provider):
 
     name = "github"
 
-    def __init__(self, slug: str, gh_bin: Optional[str] = None) -> None:
+    def __init__(self, slug: str, gh_bin: Optional[str] = None, base: Optional[str] = None) -> None:
         self.slug = slug
+        self.base = base or None
         self.gh_bin = gh_bin or os.environ.get("FLOW3_GH_BIN") or "gh"
+        # The timeout of get_issue. Start lowers it for its own reads; every other caller keeps _GH_TIMEOUT_SECS.
+        self.read_timeout_secs: float = _GH_TIMEOUT_SECS
 
-    def _gh(self, args: List[str]) -> str:
+    def _gh(self, args: List[str], timeout: Optional[float] = None) -> str:
         argv = [self.gh_bin] + args + ["-R", self.slug]
         try:
             proc = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                  stderr=subprocess.PIPE, timeout=_GH_TIMEOUT_SECS)
+                                  stderr=subprocess.PIPE, timeout=_GH_TIMEOUT_SECS if timeout is None else timeout)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise ProviderError("gh %s could not run: %s" % (" ".join(args[:2]), exc))
         if proc.returncode != 0:
@@ -584,8 +929,8 @@ class GithubProvider(Provider):
                 " ".join(args[:2]), proc.returncode, proc.stderr.decode("utf-8", "replace").strip()))
         return proc.stdout.decode("utf-8", "replace")
 
-    def _json(self, args: List[str]) -> Any:
-        text = self._gh(args)
+    def _json(self, args: List[str], timeout: Optional[float] = None) -> Any:
+        text = self._gh(args, timeout)
         try:
             return json.loads(text)
         except ValueError:
@@ -607,14 +952,22 @@ class GithubProvider(Provider):
                            state=str(rec.get("state") or "").lower())
 
     def get_issue(self, number: int) -> Issue:
-        rec = self._json(["issue", "view", str(number), "--json", "number,title,body,state,comments"])
+        try:
+            rec = self._json(["issue", "view", str(number), "--json", "number,title,body,state,comments"],
+                             timeout=self.read_timeout_secs)
+        except ProviderError as exc:
+            # Only GitHub saying this number does not exist; any other failure is a failed read.
+            missing = r"could not resolve to an (?:issue or pull request|issue) with the number of %d\b" % number
+            if re.search(missing, str(exc), re.IGNORECASE):
+                raise IssueNotFound("issue #%d not found" % number) from exc
+            raise
         if not isinstance(rec, dict):
             raise ProviderError("issue #%d: unexpected gh output" % number)
         body = str(rec.get("body") or "")
         return Issue(number=int(rec.get("number") or number), title=str(rec.get("title") or ""), body=body,
-                     state=str(rec.get("state") or "").lower(), depends_on=dependency_numbers(body),
+                     state=str(rec.get("state") or "").lower(), depends_on=tuple(deps.body_requirements(body)),
                      comments=self._as_comments(rec.get("comments")),
-                     near_misses=dependency_near_misses(body))
+                     near_misses=_unread_near_misses(body))
 
     def blocked_by(self, number: int) -> List[int]:
         """GitHub's issue dependencies. A blocker in another repository is left out."""
@@ -722,6 +1075,179 @@ class GithubProvider(Provider):
             elif state in ("closed", "merged"):
                 out[n] = "closed"
         return out
+
+    def merged_pr(self, number: int) -> Optional[str]:
+        """One `gh api graphql` call. For a pull request number: its own merge commit sha when it is merged, else None.
+        For an issue: the merge commit sha of the highest-numbered merged pull request of this repository that
+        closes it, or None (pull requests from another repository are ignored). When the configured base is
+        known, the pull requests merged into that base are preferred; only when none of them landed there is
+        the highest-numbered merged one of this repository used. ProviderError when gh cannot run,
+        exits without usable data, or the number is missing from the reply (#1197)."""
+        owner, _, name = self.slug.partition("/")
+        query = ("query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { "
+                 "issueOrPullRequest(number: %d) { __typename "
+                 "... on PullRequest { merged mergeCommit { oid } } "
+                 "... on Issue { closedByPullRequestsReferences(first: 20, includeClosedPrs: true) { nodes { number "
+                 "merged baseRefName mergeCommit { oid } repository { nameWithOwner } } } } } } }" % number)
+        proc = self._gh_raw(["api", "graphql", "-f", "query=" + query, "-f", "owner=" + owner,
+                             "-f", "name=" + name], _GH_STATES_TIMEOUT_SECS)  # -f: raw strings
+        try:
+            doc = json.loads(proc.stdout.decode("utf-8", "replace"))
+        except ValueError:
+            doc = None
+        repo = (doc.get("data") or {}).get("repository") if isinstance(doc, dict) else None
+        node = repo.get("issueOrPullRequest") if isinstance(repo, dict) else None
+        if not isinstance(node, dict):
+            raise ProviderError("gh api graphql for #%d failed (exit %d): %s" % (
+                number, proc.returncode, proc.stderr.decode("utf-8", "replace").strip()[:300]))
+        if node.get("__typename") == "PullRequest":
+            if node.get("merged") is not True:
+                return None
+            commit = node.get("mergeCommit")
+            oid = commit.get("oid") if isinstance(commit, dict) else None
+            if not oid:
+                raise ProviderError("PR #%d is merged but GitHub gave no merge commit" % number)
+            return str(oid)
+        refs = node.get("closedByPullRequestsReferences")
+        nodes = refs.get("nodes") if isinstance(refs, dict) else None
+        if not isinstance(nodes, list):
+            raise ProviderError("gh api graphql for issue #%d: unexpected reply" % number)
+        same_repo = self.slug.lower()
+        merged = [n for n in nodes if isinstance(n, dict) and n.get("merged") is True
+                  and type(n.get("number")) is int
+                  and isinstance(n.get("repository"), dict)
+                  and str(n["repository"].get("nameWithOwner") or "").lower() == same_repo]
+        if self.base:
+            on_base = [n for n in merged if str(n.get("baseRefName") or "") == self.base]
+            if on_base:
+                merged = on_base
+        if not merged:
+            return None
+        best = max(merged, key=lambda n: n["number"])
+        commit = best.get("mergeCommit")
+        oid = commit.get("oid") if isinstance(commit, dict) else None
+        if not oid:
+            raise ProviderError("PR #%d is merged but GitHub gave no merge commit" % best["number"])
+        return str(oid)
+
+    def issue_closures(self, numbers: Sequence[int]) -> Dict[int, Optional[IssueClosure]]:
+        """One `gh api graphql` call for all numbers: the closer of each closed issue, from its last ClosedEvent.
+        None for an open issue; a number GitHub does not know as an issue is omitted; no call for no numbers.
+
+        A closer that is not a pull request or a commit, or a missing one, gives kind 'unknown'. Owner and name
+        go in as query variables. ProviderError when gh cannot run, the JSON is invalid, the repository is
+        missing, or a graphql error other than NOT_FOUND is reported.
+        """
+        nums = [n for n in dict.fromkeys(int(x) for x in numbers) if 1 <= n <= 2147483647]
+        if not nums:
+            return {}
+        owner, _, name = self.slug.partition("/")
+        fields = " ".join(
+            "i%d: issue(number: %d) { state timelineItems(itemTypes: [CLOSED_EVENT], last: 1) { nodes { "
+            "... on ClosedEvent { closer { __typename ... on PullRequest { number repository { nameWithOwner } } "
+            "... on Commit { oid repository { nameWithOwner } associatedPullRequests(first: 1) { nodes { number "
+            "repository { nameWithOwner } } } } } } } } }" % (n, n) for n in nums)
+        query = ("query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { nameWithOwner %s } }"
+                 % fields)
+        proc = self._gh_raw(["api", "graphql", "-f", "query=" + query, "-f", "owner=" + owner,
+                             "-f", "name=" + name], _GH_STATES_TIMEOUT_SECS)  # -f: raw strings
+        stderr = proc.stderr.decode("utf-8", "replace").strip()[:300]
+        try:
+            doc = json.loads(proc.stdout.decode("utf-8", "replace"))
+        except ValueError:
+            raise ProviderError("gh api graphql returned something that is not JSON: %s" % stderr)
+        if not isinstance(doc, dict):
+            raise ProviderError("gh api graphql returned something that is not a JSON object: %s" % stderr)
+        repo = (doc.get("data") or {}).get("repository") if isinstance(doc.get("data"), dict) else None
+        if not isinstance(repo, dict):
+            raise ProviderError("gh api graphql failed (exit %d): %s" % (proc.returncode, stderr))
+        errors = doc.get("errors")
+        if isinstance(errors, list) and any(
+                not (isinstance(e, dict) and e.get("type") == "NOT_FOUND") for e in errors):
+            raise ProviderError("gh api graphql reported an error: %s" % stderr)
+        # The repository's current name: GitHub reports the new one after a rename or transfer, while the slug
+        # comes from the origin url and may still be the old one.
+        current = repo.get("nameWithOwner")
+        here = current if isinstance(current, str) and current else self.slug
+        out: Dict[int, Optional[IssueClosure]] = {}
+        for n in nums:
+            node = repo.get("i%d" % n)
+            if not isinstance(node, dict):
+                continue
+            state = node.get("state")
+            if state == "OPEN":
+                out[n] = None
+            elif state == "CLOSED":
+                out[n] = self._closure_from_node(n, node, here)
+            else:
+                raise ProviderError("issue #%d: GitHub reported state %r, not OPEN or CLOSED" % (n, state))
+        return out
+
+    @staticmethod
+    def _foreign(obj: Dict[str, Any], here: str) -> bool:
+        """True when a PR, commit or associated PR names another repository than `here` (the queried repository's
+        current nameWithOwner, compared case-insensitively). Only a present, different nameWithOwner counts; a
+        node without one is treated as this repository."""
+        repo = obj.get("repository")
+        name = repo.get("nameWithOwner") if isinstance(repo, dict) else None
+        return isinstance(name, str) and name.lower() != here.lower()
+
+    def _closure_from_node(self, n: int, node: Dict[str, Any], here: str) -> IssueClosure:
+        """The closer of the last ClosedEvent in a graphql issue node; kind 'unknown' when it cannot be read,
+        or when the closer is a pull request or commit in another repository than `here` (its number would name
+        an unrelated item here)."""
+        unknown = IssueClosure(issue=n, kind="unknown")
+        timeline = node.get("timelineItems")
+        nodes = timeline.get("nodes") if isinstance(timeline, dict) else None
+        if not isinstance(nodes, list) or not nodes:
+            return unknown
+        last = nodes[-1]
+        closer = last.get("closer") if isinstance(last, dict) else None
+        if not isinstance(closer, dict):
+            return unknown
+        kind = closer.get("__typename")
+        try:
+            if kind == "PullRequest" and type(closer.get("number")) is int:
+                if self._foreign(closer, here):
+                    return unknown
+                return IssueClosure(issue=n, kind="pr", pr=closer["number"])
+            if kind == "Commit" and isinstance(closer.get("oid"), str):
+                if self._foreign(closer, here):
+                    return unknown
+                assoc = closer.get("associatedPullRequests")
+                pr_nodes = assoc.get("nodes") if isinstance(assoc, dict) else None
+                via: Optional[int] = None
+                if isinstance(pr_nodes, list) and pr_nodes and isinstance(pr_nodes[0], dict) \
+                        and type(pr_nodes[0].get("number")) is int and not self._foreign(pr_nodes[0], here):
+                    via = pr_nodes[0]["number"]
+                return IssueClosure(issue=n, kind="commit", sha=closer["oid"].lower(), via_pr=via)
+        except ValueError:
+            pass
+        return unknown
+
+    def record_closure(self, closure: IssueClosure) -> bool:
+        """GitHub's timeline is the record of who closed an issue, so nothing is written here. Always False,
+        and no gh call is made."""
+        return False
+
+    def close_pr(self, number: int) -> CloseOutcome:
+        """Close a pull request with `gh pr close`. gh is believed to exit 0 for a pull request that is already
+        closed, so 'closed' means closed now, not necessarily closed by this call. When gh fails, the state is
+        re-read: 'closed' gives 'already_closed', 'merged' gives 'merged', and anything else, including a failed
+        re-check, re-raises the original error. The warning text gh prints is not parsed."""
+        try:
+            self._gh(["pr", "close", str(number)])
+            return "closed"
+        except ProviderError as exc:
+            try:
+                state = self.pr_state(number)
+            except ProviderError as recheck:
+                raise exc from recheck
+            if state == "closed":
+                return "already_closed"
+            if state == "merged":
+                return "merged"
+            raise exc
 
     def create_issue(self, title: str, body: str, depends_on: Sequence[int] = ()) -> int:
         text = body
@@ -885,7 +1411,10 @@ class _Lock:
         self.fh: Any = None
 
     def __enter__(self) -> "_Lock":
-        self.fh = open(str(self.path), "a")
+        try:
+            self.fh = open(str(self.path), "a")
+        except OSError as exc:
+            raise ProviderError("could not open lock file %s: %s" % (self.path, exc)) from exc
         fcntl.flock(self.fh, fcntl.LOCK_EX)
         return self
 
@@ -904,7 +1433,7 @@ def for_repo(repo_root: Path, cfg: RepoConfig) -> Provider:
         url = gitops.git(["remote", "get-url", "origin"], repo_root, check=False)
         if not url:
             raise ProviderError("the repo has no origin remote")
-        return GithubProvider(parse_remote_url(url))
+        return GithubProvider(parse_remote_url(url), base=cfg.base)
     raise ProviderError("unknown provider %r" % cfg.provider)
 
 

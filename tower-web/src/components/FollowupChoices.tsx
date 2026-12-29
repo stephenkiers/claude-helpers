@@ -10,6 +10,22 @@ function needsChoice(row: Followup): boolean {
 }
 
 /**
+ * What an item's existing issue says (scripts/flow3/signoff.py `_tracked_text`). An exact match is plain; a title
+ * match or a duplicate is named, and the person is asked to check it before choosing now or blocked.
+ */
+export function trackedText(row: Followup): string {
+  const issue = row.issue;
+  const dup = row.duplicates ? ` (it duplicates ${row.duplicates})` : "";
+  if (row.matched !== "likely" && !row.duplicates)
+    return `Already tracked as #${issue}. A yes uses that issue, not a new one.`;
+  const head =
+    row.matched === "likely"
+      ? `Likely already tracked as #${issue} (title match)`
+      : `Already tracked as #${issue}`;
+  return `${head}${dup}. Check that it is the same problem before choosing now or blocked. A yes uses that issue, not a new one.`;
+}
+
+/**
  * The choices picked for one flow's sign-off list (#1290). They are kept by item while the card is open, so a refused
  * command loses none; another flow (`scope`) starts empty. Nothing is ever preselected.
  */
@@ -72,11 +88,7 @@ function Row(props: {
       {row.why ? (
         <p className="text-sm whitespace-pre-wrap text-slate-700">{row.why}</p>
       ) : null}
-      {row.issue ? (
-        <p className="text-sm">
-          Already tracked as #{row.issue}. A yes uses that issue, not a new one.
-        </p>
-      ) : null}
+      {row.issue ? <p className="text-sm">{trackedText(row)}</p> : null}
       {row.look_alikes.length > 0 ? (
         <p className="text-sm text-slate-600">
           Similar open issues:{" "}
@@ -215,7 +227,8 @@ export function dependentsText(
     ? names[0]
     : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
   return (
-    `${who} ${one ? "waits" : "wait"} on #${issue}. ${one ? "It stays" : "They stay"} blocked until ` +
-    `#${issue} is done or its issue is closed, even if unmerged.`
+    `${who} ${one ? "waits" : "wait"} on #${issue}. ${one ? "It stays" : "They stay"} blocked ` +
+    `until #${issue}'s work is merged (closing it unmerged does not release them unless ` +
+    "`deps.strict_closed: false`)."
   );
 }

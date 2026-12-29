@@ -411,6 +411,7 @@ If this session restarts: read this file first, then continue from the first uni
     removing those is the human's call. A new `run` for the issue reuses that worktree and branch, so
     the output gives the `git worktree remove` and `git branch -D` commands for a fresh start.
     Abandon re-checks "stopped" under the run lock, so a resume cannot change the flow between the check and the move.
+    *Amended by 76 (#1513): abandon takes any flow with no live driver.*
 56. **Stored grants and merge-gate priority (2026-12-03, amends 50 and 55).** *Amends decisions 50 and 55 in
     the queue's ordering; their limits and fall-through rules stand.* A granted ticket is recorded as `granted`
     and is never revoked, so a running check is never demoted. Waiters are granted in the order (priority desc,
@@ -817,11 +818,26 @@ If this session restarts: read this file first, then continue from the first uni
     of the same kind, but never a `risk` or `purpose` question. Split siblings share one rulings group, so an answer
     given in one child can be offered in another. Decisions 57 and 58 are otherwise unchanged; the overrule warning
     names the sibling tickets (decision 58).
-    Split groups are not swept by Tower until #1145 registers the parent: heal's epic sweep reads only registry
-    epics, so open cards in split siblings are not re-checked against new rulings until then.
+    Once Start on the parent's card has made the parent an epic (#1145), Tower's sweep re-checks split siblings
+    against new rulings like any other epic group. Nested parts (a part split again) keep the outer epic's rulings
+    group, found by following split parents up to the outermost live epic that owns them. That group's member list
+    (`epic_rulings.group_doc`) holds every unfinished split part at any depth, so the sweep, the sibling list and the
+    overrule warning see them.
     Dependency lines: both providers now read `Depends on` and `Blocked by` through `provider.dependency_numbers`,
     which skips fenced code and accepts only issue references after the keyword. A line that mixes in other text
     is not a dependency.
+
+76. **Only two ways forward: pause or abandon (#1513, from the human; amends decision 54).** Decision 54 let
+    `abandon` take only a stopped flow. Now "putting away" is the same thing as running `abandon`, and it takes any
+    flow with no live driver: a stopped flow, a question, a merge gate or a dead driver. `abandon` shows what is
+    dropped before it moves anything. A flow that was not stopped needs `--yes` when not at a terminal, and
+    `--drop-steps` can only be run by the person. Leftover agents are stopped. Pausing stops a flow so it does no
+    further work and keeps it to come back to later. Abandon is the other way: the flow's record is moved, not
+    deleted, and the ticket is not relaunched. The worktree, branch and pull request are left in place (see
+    "Abandon" in the front door and USING.md): the human chose to keep them when asked (U10-Q1), so a new run
+    starts on the abandoned work. `abandon` closes the issue only when asked to: a yes at its terminal prompt, the
+    `--close-issue` flag, or the unticked "Also close issue" box in Tower (the human chose "Ask in Tower too"). Both
+    name the tickets that closing would let start. A failed close leaves the flow put away and is reported.
 
 ## Spend (notional USD, real model calls)
 

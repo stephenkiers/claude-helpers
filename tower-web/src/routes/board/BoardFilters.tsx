@@ -1,109 +1,105 @@
 import { SearchBox } from "../../components/SearchBox";
-import { BANDS } from "../../priority";
-import { ORDERS } from "./boardSearch";
+import { activeFilters, BOARD_DEFAULTS, type BoardSearch } from "./boardSearch";
+import { PriorityFilter } from "./PriorityFilter";
 
-function Select({
+function Toggle({
   label,
-  value,
+  checked,
   onChange,
-  options,
-  all,
 }: {
   label: string;
-  value: string;
-  onChange: (v: string) => void;
-  options: string[];
-  all?: string;
+  checked: boolean;
+  onChange: (v: boolean) => void;
 }) {
   return (
     <label className="flex items-center gap-1 text-sm">
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+      />
       {label}
-      <select
-        className="rounded border border-slate-300 px-1"
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-      >
-        {all !== undefined ? <option value="">{all}</option> : null}
-        {options.map((o) => (
-          <option key={o} value={o}>
-            {o}
-          </option>
-        ))}
-      </select>
     </label>
   );
 }
 
-/** The Board's filter row. Controlled: the Board holds the values. */
+/** The Board's filter row. Controlled: the Board holds the values. A card must pass every filter set. */
 export function BoardFilters({
-  query,
-  onQueryChange,
-  epic,
-  onEpicChange,
+  search,
+  onTextChange,
+  onMinPrioritySlide,
+  onChange,
   epics,
-  priority,
-  onPriorityChange,
-  needsMe,
-  onNeedsMeChange,
-  order,
-  onOrderChange,
   shown,
   total,
 }: {
-  query: string;
-  onQueryChange: (v: string) => void;
-  epic: string;
-  onEpicChange: (v: string) => void;
+  search: BoardSearch;
+  /** Typing and sliding report every step; the caller decides when to store it. */
+  onTextChange: (v: string) => void;
+  onMinPrioritySlide: (v: number) => void;
+  onChange: (part: Partial<BoardSearch>) => void;
   /** The epic labels on the board. */
   epics: string[];
-  /** A band label from BANDS, or "" for all. */
-  priority: string;
-  onPriorityChange: (v: string) => void;
-  needsMe: boolean;
-  onNeedsMeChange: (v: boolean) => void;
-  order: string;
-  onOrderChange: (v: string) => void;
   /** Cards shown, and cards before the search. */
   shown: number;
   total: number;
 }) {
+  const { epic } = search;
+  // An epic from the URL may have left the board: list it, so the select shows what is filtering.
+  const options =
+    epic === "" || epics.includes(epic) ? epics : [...epics, epic];
   return (
     <div data-testid="filters" className="flex flex-wrap items-center gap-3">
       <SearchBox
-        query={query}
-        onChange={onQueryChange}
+        query={search.q}
+        onChange={onTextChange}
         shown={shown}
         total={total}
       />
-      <Select
-        label="Epic"
-        value={epic}
-        onChange={onEpicChange}
-        // An epic from the URL may have left the board: list it, so the select shows what is filtering.
-        options={epic === "" || epics.includes(epic) ? epics : [...epics, epic]}
-        all="All"
-      />
-      <Select
-        label="Priority"
-        value={priority}
-        onChange={onPriorityChange}
-        options={[...BANDS]}
-        all="All"
-      />
       <label className="flex items-center gap-1 text-sm">
-        <input
-          type="checkbox"
-          checked={needsMe}
-          onChange={(e) => onNeedsMeChange(e.target.checked)}
-        />
-        Needs me only
+        Epic
+        <select
+          className="rounded border border-slate-300 px-1"
+          value={epic}
+          onChange={(e) => onChange({ epic: e.target.value })}
+        >
+          <option value="">All</option>
+          {options.map((o) => (
+            <option key={o} value={o}>
+              {o}
+            </option>
+          ))}
+        </select>
       </label>
-      <Select
-        label="Order"
-        value={order}
-        onChange={onOrderChange}
-        options={[...ORDERS]}
+      <PriorityFilter
+        value={search.minPriority}
+        onSlide={onMinPrioritySlide}
+        onCommit={(minPriority) => onChange({ minPriority })}
       />
+      <Toggle
+        label="Needs me only"
+        checked={search.needsMe}
+        onChange={(needsMe) => onChange({ needsMe })}
+      />
+      <Toggle
+        label="Blocking"
+        checked={search.blocking}
+        onChange={(blocking) => onChange({ blocking })}
+      />
+      <Toggle
+        label="Blocked"
+        checked={search.blocked}
+        onChange={(blocked) => onChange({ blocked })}
+      />
+      {activeFilters(search).length > 0 ? (
+        <button
+          type="button"
+          className="rounded border border-slate-300 px-2 text-sm hover:bg-slate-100"
+          onClick={() => onChange(BOARD_DEFAULTS)}
+        >
+          Clear filters
+        </button>
+      ) : null}
     </div>
   );
 }

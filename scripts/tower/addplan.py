@@ -10,11 +10,13 @@ import re
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
-from scripts.flow3.plan_split import DEPENDENCY_LINE, TASK_LINE
+from scripts.flow3.provider import IssueNotFound
+from scripts.flow3.tickets import lines_outside_fences  # the one fence walker
 
 from . import commands, reader, tickets
 from .paths import repo_dir
 from .store import read_json
+from .tickets import body_requirements, dangling, find_cycle, read_edges, task_list_refs  # noqa: F401 (re-export)
 from .util import exc_line
 
 log = logging.getLogger("tower")
@@ -24,7 +26,6 @@ MIN_ISSUE = 1
 MAX_ISSUE = 2147483647
 
 _REF = re.compile(r"(?<![\w/])#(\d{1,10})")  # not owner/repo#5: requirements are same-repo only
-_FENCE = re.compile(r"^\s*(?:```|~~~)")
 # Deliberately separate from DEPENDENCY_LINE: this only drives a warning about links that were not read,
 # and defuse must not use it.
 HINT_LINE = re.compile(r'^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:\[[ xX]\]\s+)?[*_]*(?:needs|after|wait)\b', re.IGNORECASE)
@@ -48,25 +49,6 @@ def provider_for(repo: str) -> Optional[Any]:
         return None
 
 
-def body_requirements(body: str) -> list[int]:
-    """Issue numbers on ``Requires:``, ``Blocked by``, ``Depends on`` and ``Needs`` lines, in order, without repeats.
-
-    The phrase must start the line (a list bullet or emphasis may precede it) and be followed by ``#N``.
-    Lines inside fenced code blocks are ignored.
-    """
-    found: dict[int, None] = {}
-    fenced = False
-    for line in (body or "").splitlines():
-        if _FENCE.match(line):
-            fenced = not fenced
-            continue
-        match = None if fenced else DEPENDENCY_LINE.match(line)
-        if match:
-            found.update((int(n), None) for n in _REF.findall(match.group(1))
-                        if MIN_ISSUE <= int(n) <= MAX_ISSUE)
-    return list(found)
-
-
 def missed_links(body: str, members: Iterable[int], found: Iterable[int]) -> list[tuple[int, str]]:
     """(mentioned number, stripped line) for lines starting Needs, After or Wait that name one of ``members``
     not in ``found``. Each number appears once across the body; code blocks are ignored."""
@@ -74,12 +56,8 @@ def missed_links(body: str, members: Iterable[int], found: Iterable[int]) -> lis
     found = set(found)
     seen: set[int] = set()
     out: list[tuple[int, str]] = []
-    fenced = False
-    for line in (body or "").splitlines():
-        if _FENCE.match(line):
-            fenced = not fenced
-            continue
-        if fenced or not HINT_LINE.match(line):
+    for line in lines_outside_fences(body or ""):
+        if not HINT_LINE.match(line):
             continue
         for n in (int(x) for x in _REF.findall(line)):
             if n in members and n not in found and n not in seen:
@@ -88,26 +66,11 @@ def missed_links(body: str, members: Iterable[int], found: Iterable[int]) -> lis
     return out
 
 
-def task_list_refs(body: str) -> list[int]:
-    """Issue numbers on ``- [ ] #N`` and ``- [x] #N`` lines, in order, without repeats; code blocks are ignored."""
-    found: dict[int, None] = {}
-    fenced = False
-    for line in (body or "").splitlines():
-        if _FENCE.match(line):
-            fenced = not fenced
-            continue
-        match = None if fenced else TASK_LINE.match(line)
-        if match:
-            n = int(match.group(1))
-            if MIN_ISSUE <= n <= MAX_ISSUE:
-                found[n] = None
-    return list(found)
-
-
 def _running_flows(repo: str) -> dict[int, str]:
-    """issue -> stage of its flow that is not done."""
+    """issue -> stage of its flow that is not done. A finished split (non-empty ``split_into``) is not running."""
     return {f["issue"]: str(f.get("stage") or "unknown") for f in reader.snapshot(repo).get("flows") or []
-            if isinstance(f, dict) and isinstance(f.get("issue"), int) and f.get("status") not in ("done", "unreadable")}
+            if isinstance(f, dict) and isinstance(f.get("issue"), int) and f.get("status") not in ("done", "unreadable")
+            and not (isinstance(f.get("split_into"), list) and f.get("split_into"))}
 
 
 def _known(repo: str) -> dict[int, dict[str, Any]]:
@@ -142,22 +105,11 @@ def _known(repo: str) -> dict[int, dict[str, Any]]:
 
 
 def _check_cycle(graph: dict[int, list[int]], root: int) -> None:
-    """ValueError naming the first ``requires`` cycle reachable from ``root``."""
+    """ValueError naming the first ``requires`` cycle reachable from ``root`` (deps.find_cycle)."""
     from scripts.flow3.tickets import cycle_message  # one wording for every dependency cycle
-    path: list[int] = [root]
-    done: set[int] = set()
-    stack = [iter(graph.get(root, []))]
-    while stack:
-        node = next(stack[-1], None)
-        if node is None:
-            stack.pop()
-            done.add(path.pop())
-        elif node in path:
-            loop = path[path.index(node):] + [node]
-            raise ValueError(cycle_message(loop))
-        elif node not in done:
-            path.append(node)
-            stack.append(iter(graph.get(node, [])))
+    loop = find_cycle(graph, root)
+    if loop is not None:
+        raise ValueError(cycle_message(loop))
 
 
 def build(repo: str, issue: int, provider: Any, *, title: Optional[str] = None, priority: Optional[Any] = None,
@@ -179,6 +131,7 @@ def build(repo: str, issue: int, provider: Any, *, title: Optional[str] = None, 
     never offered), a held ticket is searched again, a running flow flow3 started is offered so that
     accepting adopts it, each link carries ``title``, the ticket's payload carries ``kind: "epic"`` and
     ``decline`` is empty. ValueError when the epic itself has a running flow.
+    A finished split does not count as the epic's running flow, so its parent can become an epic.
     """
     prio = None if priority is None else tickets.parse_priority(priority)
     given = list(dict.fromkeys(int(n) for n in requires))
@@ -189,6 +142,7 @@ def build(repo: str, issue: int, provider: Any, *, title: Optional[str] = None, 
         raise ValueError("#%d has a running flow (%s) and cannot be an epic" % (issue, running[issue]))
     warnings: list[str] = []
     cache: dict[int, Any] = {}
+    confirmed_missing: set[int] = set()  # the provider said the issue does not exist (not a failed read)
 
     def lookup(number: int) -> Any:
         if number not in cache:
@@ -196,6 +150,8 @@ def build(repo: str, issue: int, provider: Any, *, title: Optional[str] = None, 
                 cache[number] = provider.get_issue(number)
             except Exception as exc:
                 cache[number] = None
+                if isinstance(exc, IssueNotFound):
+                    confirmed_missing.add(number)
                 warnings.append("could not read #%d: %s" % (number, exc_line(exc)))
         return cache[number]
 
@@ -206,27 +162,40 @@ def build(repo: str, issue: int, provider: Any, *, title: Optional[str] = None, 
     recorded = not epic and issue in known and tickets.source_of(known[issue]) == "tower"
 
     def imported(number: int) -> dict[int, str]:
-        out: dict[int, str] = {}
         if recorded:
-            return out
+            return {}
+        links: Optional[list[int]] = None
         try:
-            out.update((int(n), "github-link") for n in provider.blocked_by(number))
+            links = [int(n) for n in provider.blocked_by(number)]
         except Exception as exc:
             warnings.append("could not read the blocked-by links of #%d: %s" % (number, exc_line(exc)))
         found = lookup(number)
-        for n in body_requirements(found.body if found is not None else ""):
+        body = found.body if found is not None else ""
+        edges = read_edges(number, links=links)["edges"]
+        out: dict[int, str] = {e["issue"]: e["provenance"] for e in edges}
+        # read_edges drops self-edges; an add keeps them so the cycle check refuses them.
+        if number in (links or []):
+            out[number] = "github-link"
+        # The body is read here, not by read_edges.
+        for n in body_requirements(body):
             out.setdefault(n, "body")
         return out
 
     def children() -> dict[int, str]:
-        out: dict[int, str] = {}
+        subs: Optional[list[int]] = None
         try:
-            out.update((int(n), "sub-issue") for n in provider.sub_issues(issue))
+            subs = [int(n) for n in provider.sub_issues(issue)]
         except Exception as exc:
             warnings.append("could not read the sub-issues of #%d: %s" % (issue, exc_line(exc)))
+        # The epic's own structure. A sub-issue also named on a body line stays 'sub-issue'; body lines are
+        # read by imported() with their own source.
+        out: dict[int, str] = {}
+        for n in subs or []:
+            if n != issue:
+                out.setdefault(n, "sub-issue")
         for n in task_list_refs(root.body if root is not None else ""):
-            out.setdefault(n, "task-list")
-        out.pop(issue, None)
+            if n != issue:
+                out.setdefault(n, "task-list")
         return out
 
     links: list[dict[str, Any]] = []
@@ -291,6 +260,38 @@ def build(repo: str, issue: int, provider: Any, *, title: Optional[str] = None, 
     graph = {n: [d for d in row.get("requires") or [] if isinstance(d, int)] for n, row in known.items()}
     graph.update((n, list(dict.fromkeys([*graph.get(n, []), *found]))) for n, found in sources.items())
     _check_cycle(graph, issue)
+
+    if provider is not None:
+        # A requirement the provider cannot find, and the registry does not hold, is refused. get_issue cannot
+        # tell "not found" from a failed read; issue_states omits the former and raises on the latter.
+        readable = {n for n, target in cache.items() if target is not None}
+        needed = list(dict.fromkeys(n for found in sources.values() for n in found))
+        suspects = dangling(needed, known, readable)
+        if suspects:
+            try:
+                states = provider.issue_states(suspects)
+            except Exception as exc:
+                warnings.append("could not check that %s exists: %s"
+                                % (", ".join("#%d" % n for n in suspects), exc_line(exc)))
+            else:
+                for n in suspects:
+                    if n in states:
+                        continue
+                    named = [(ticket, found[n]) for ticket, found in sources.items() if n in found]
+                    # Refused only when the provider confirmed the issue is missing. A failed read is kept
+                    # as unknown, with a warning, whatever issue_states omitted.
+                    if n in confirmed_missing and any(source == "given" for _, source in named):
+                        raise ValueError("dangling requirement #%d: not in the registry and the issue does not "
+                                         "exist; check the number" % n)
+                    # Imported, not typed: the edge is kept, so the plan can still be declined.
+                    for ticket, source in named:
+                        fix = "fix that line" if source in ("body", "task-list") else "remove that link"
+                        if n in confirmed_missing:
+                            what = "the issue does not exist"
+                        else:
+                            what = "could not confirm the issue exists"
+                        warnings.append("dangling requirement #%d (%s of #%d): %s; %s"
+                                        % (n, source, ticket, what, fix))
 
     titles = {o["issue"]: o["title"] for o in offers}
 

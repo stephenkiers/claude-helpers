@@ -38,8 +38,8 @@ from scripts.flow3.paths import flow_home
 from scripts.flow3.state import FlowDir
 from scripts.workflow import check_queue
 
-from . import (addplan, colors, commands, disk, feedback, heals, issue_links, lineup, needs, orchestrator, precedents, readmodel,
-               reader, refs, tickets, timeline, timings)
+from . import (addplan, colors, commands, disk, feedback, heals, issue_links, lineup, needs, orchestrator, precedents,
+               readmodel, reader, refs, splitstart, tickets, timeline, timings)
 from . import flow3cli
 from .paths import repo_dir, tower_home
 from .store import LockBusy, UnreadableJson, atomic_write_json, locked, read_json, read_json_strict
@@ -72,6 +72,8 @@ LIVE_STATUSES = frozenset({"running", "waiting_human", "merge_gate", "unreadable
 OPEN_STATUSES = frozenset({"pending", "running"})
 ENRICH_LIMIT = 3  # Enrichment (similar decisions) is capped at the first 3 entries; also needs.queue's top.
 # Card.tsx's muted line repeats this number; tests/test_tower_server_extra.py checks they agree.
+# Entries with these statuses have no cards to enrich, so they do not use an enrichment slot.
+_NO_ENRICH_STATUSES = frozenset({"launch_failed", "ready_to_close"})
 
 
 def _link_infos(rows: List[Dict[str, Any]], flows: List[Dict[str, Any]]) -> Callable[[int], Dict[str, Any]]:
@@ -105,6 +107,7 @@ def _with_links(repo: str, rows: List[Dict[str, Any]], flows: List[Dict[str, Any
     Issue states come from the orchestrator's saved lookup; the server never asks GitHub (#783).
     """
     states = orchestrator.saved_issue_states(repo)
+    merged, unverified, strict = orchestrator.saved_merge_evidence(repo)
     reverse = tickets.required_by(rows)
     epics = tickets.epic_labels(rows)
     queued = {t.get("issue") for t in rows if t.get("state") != "removed"}
@@ -113,14 +116,16 @@ def _with_links(repo: str, rows: List[Dict[str, Any]], flows: List[Dict[str, Any
     for t in rows:
         row = dict(t)
         reqs = [n for n in (t.get("requires") or []) if isinstance(n, int)]
-        row["requires"] = tickets.requirement_status(reqs, flows, states)
+        row["requires"] = tickets.requirement_status(reqs, flows, states, rows=rows, merged=merged,
+                                                    unverified=unverified, strict=strict)
         origins = t.get("requires_source")
         for link in row["requires"]:
             n = link["issue"]
             link.update(info(n))
             link["queued"] = n in queued
             link["source"] = origins.get(str(n)) if isinstance(origins, dict) else None
-            link["label"] = None if link["met"] or n in queued else "requires #%d, not queued" % n
+            unqueued_open = link["why"] in ("open", "unknown") and n not in queued
+            link["label"] = "requires #%d, not queued" % n if unqueued_open else None
         issue = t.get("issue")
         row["required_by"] = reverse.get(issue, []) if isinstance(issue, int) else []
         row["related"] = [n for n in (t.get("related") or []) if isinstance(n, int)]
@@ -150,6 +155,40 @@ def _mark_held_tickets(repo: str, rows: List[Dict[str, Any]], flows: List[Dict[s
         if row.get("kind") == "epic":
             held += [h for h in holds if h.get("scope") == "epic" and h.get("target") == issue and h not in held]
         row["held_by"] = held
+
+
+def _attach_split_cards(repo: str, raw_rows: List[Dict[str, Any]], flows: List[Dict[str, Any]],
+                        out_rows: List[Dict[str, Any]]) -> None:
+    """Set ``split`` on each flow row whose ``split_into`` is non-empty: its split card, or None.
+
+    The card is built from the raw ticket rows and the flows; the saved issue states are read once per repo, and
+    the flow dirs are scanned once per repo (the parent to finished-split flow map is built on the first split row).
+    A failure on one row logs one warning and leaves that row's card None.
+    """
+    states: Optional[Dict[int, str]] = None
+    evidence: Dict[str, Any] = {}
+    flow_map: Optional[Dict[int, FlowDir]] = None
+    for row in out_rows:
+        if not row.get("split_into"):
+            continue
+        issue = row.get("issue")
+        if not isinstance(issue, int):
+            row["split"] = None
+            continue
+        try:
+            if states is None:
+                merged, unverified, strict = orchestrator.saved_merge_evidence(repo)
+                evidence = {"rows": raw_rows, "merged": merged, "unverified": unverified, "strict": strict}
+                states = orchestrator.saved_issue_states(repo)
+            if flow_map is None:
+                flow_map = splitstart.split_flow_map(repo)
+            fd = flow_map.get(issue)
+            card = None if fd is None else splitstart.card_for_flow(repo, issue, fd, raw_rows, flows,
+                                                                       states, evidence)
+            row["split"] = card if card is not None and card.get("flow") == row.get("name") else None
+        except Exception as exc:
+            log.warning("tower: split card for #%s in %s failed: %s", issue, repo, exc_line(exc))
+            row["split"] = None
 
 
 def _flow_running(repo: str, row: Mapping[str, Any]) -> bool:
@@ -451,8 +490,8 @@ class TowerApp:
                 snap = reader.snapshot(repo)
                 # The saved issue states (never a GitHub call here): Needs you leaves finished work out (#1394).
                 snap["issue_states"] = orchestrator.saved_issue_states(repo)
-                rows = _with_links(repo, [t for t in tickets.load(repo) if isinstance(t, dict)],
-                                   snap.get("flows") or [])
+                raw_rows = [t for t in tickets.load(repo) if isinstance(t, dict)]
+                rows = _with_links(repo, raw_rows, snap.get("flows") or [])
                 by_issue = {t.get("issue"): t for t in rows}
                 epics = tickets.epic_labels(rows)
                 out_rows = []
@@ -466,6 +505,7 @@ class TowerApp:
                     row["in_state_secs"] = round(timeline.in_state_secs(repo, row, now), 1)
                     row["stale"] = bool(timeline.is_stale(row, now, None))
                     out_rows.append(row)
+                _attach_split_cards(repo, raw_rows, snap.get("flows") or [], out_rows)
                 _mark_held_tickets(repo, rows, out_rows, snap.get("holds") or [])
             except Exception as exc:
                 log.warning("tower: snapshot of %s failed: %s", repo, exc_line(exc))
@@ -482,13 +522,16 @@ class TowerApp:
         healed = {repo: heals.overlay(repo, snap, now) for repo, snap in snaps.items()}  # never raises
         # Ticket read model (readmodel.ticket_read_model): the fields each ticket row carries for the board and the
         # Needs you page (registry_state, ticket_state, needs_you, held, blocked, blocking, priority_reason, ...).
-        # Each repo's model is computed whole from the same healed snapshot needs.queue reads (one rule, one input),
-        # and only then copied onto its rows; a failing repo keeps today's keys. Hidden repos (`view`) still get values.
+        # needs.waiting_items is the one definition of what waits on the human (statuses waiting_human, merge_gate,
+        # stopped, launch_failed, ready_to_close, human_steps; kinds decision, merge, problem, information, your_steps).
+        # Each repo's model is
+        # computed whole from the same healed snapshot needs.queue reads (one rule, one input), and only then copied
+        # onto its rows; a failing repo keeps today's keys. Hidden repos (`view`) still get values.
         for repo in repos:
             if repo in repo_errors:
                 continue
             try:
-                waiting = needs.waiting_issues(healed[repo])
+                waiting = needs.waiting_issues(healed[repo], ticket_rows[repo])
                 model = readmodel.ticket_read_model(ticket_rows[repo], flows[repo], waiting)
             except Exception as exc:
                 log.warning("tower: ticket read model of %s failed: %s", repo, exc_line(exc))
@@ -499,9 +542,12 @@ class TowerApp:
                 if entry is not None:
                     row.update(entry)
         queue = needs.queue(healed, ticket_rows, view, now, top=ENRICH_LIMIT, with_entries=True)
-        for index, entry in enumerate(queue.get("entries") or []):
+        enriched_slots = 0  # counts only entries that take an enrichment slot (not failed launches or ready epics)
+        for entry in queue.get("entries") or []:
             repo = entry.get("repo")
-            if index < ENRICH_LIMIT:
+            takes_slot = entry.get("status") not in _NO_ENRICH_STATUSES
+            if takes_slot and enriched_slots < ENRICH_LIMIT:
+                enriched_slots += 1
                 entry["cards"] = [dict(card, similar=precedents.similar(repo, card, now=now))
                                   for card in entry.get("cards") or [] if isinstance(card, dict)]
                 entry["enriched"] = True
@@ -884,8 +930,10 @@ class TowerApp:
         issue, kind = data.get("issue"), data.get("kind")
         if type(issue) is not int or issue <= 0:
             raise ApiError(400, "issue must be a positive integer")
-        if kind not in ("question", "merge_gate", "stop"):
-            raise ApiError(400, "kind must be question, merge_gate or stop")
+        # question, merge_gate and stop are the older names, kept so saved notes read the same. The other three are the
+        # card's real type (the client sends it as its entry status), so they are never filed as a stop.
+        if kind not in ("question", "merge_gate", "stop", "human_steps", "launch_failed", "ready_to_close"):
+            raise ApiError(400, "kind must be question, merge_gate, stop, human_steps, launch_failed or ready_to_close")
         try:
             feedback.append(repo, issue, kind, data.get("text"), data.get("entry"), home=self.home)
         except ValueError as exc:

@@ -24,7 +24,7 @@ Assumed interface for scripts/tower/tickets.py (the implementer must conform; th
   priority_of(repo, issue) -> int                 the ticket's priority, 30 for an issue the
                                                   tower never added
 
-  next_to_launch(tickets, flows, max_running) -> {"launch": [ticket, ...], "blocked": [{"issue", "blocker"}, ...]}
+  next_to_launch(tickets, flows, max_running) -> {"launch": [ticket, ...], "blocked": [{"issue", "blocker", "why", "message"}, ...]}
       Pure function. `tickets` is a list of ticket dicts as load() returns; `flows` is a list of flow rows
       shaped like scripts/flow3/inbox.py flow_row(): dicts with at least "issue" (int), "stage" (str) and
       "status" (str). Status values: "running" (counts against max_running), "waiting_human" (parked on a
@@ -34,8 +34,8 @@ Assumed interface for scripts/tower/tickets.py (the implementer must conform; th
       Ready means every dependency issue has a flow row with status "done". A queued ticket whose
       dependency has no flow row, or whose flow is running / waiting / at a merge gate, is simply not
       ready: it appears in neither list. A queued ticket with a dependency whose flow is "stopped" is
-      reported in "blocked" as {"issue": <ticket issue>, "blocker": <the stopped dependency's issue>} and is
-      never launched. "launch" holds ready tickets ordered by priority (urgent, high, normal, low), then by
+      reported in "blocked" as {"issue": <ticket issue>, "blocker": <the stopped dependency's issue>,
+      "why": "stopped", "message": <one line saying what to do>} and is never launched. "launch" holds ready tickets ordered by priority (urgent, high, normal, low), then by
       `added` (earliest first), then by position in `tickets`; its length is at most
       max(0, max_running - number of flow rows with status "running"). Inputs are not mutated.
 """
@@ -180,17 +180,24 @@ for status in ("running", "waiting_human", "merge_gate"):
 res = tickets.next_to_launch([q(2, requires=[1])], [], 3)
 h.test_result("a dependency with no flow yet is not ready and not blocked",
               res == {"launch": [], "blocked": []}, str(res))
+
+
+def stopped_by(issue, blocker):
+    return {"issue": issue, "blocker": blocker, "why": "stopped",
+            "message": "#%d's flow stopped; resume or fix it" % blocker}
+
+
 res = tickets.next_to_launch([q(2, requires=[1])], [flow(1, "stopped")], 3)
 h.test_result("a ticket whose dependency is stopped is reported blocked, with the blocker named",
-              res["launch"] == [] and res["blocked"] == [{"issue": 2, "blocker": 1}], str(res))
+              res["launch"] == [] and res["blocked"] == [stopped_by(2, 1)], str(res))
 res = tickets.next_to_launch([q(3, requires=[1, 2])], [flow(1, "done", "done"), flow(2, "stopped")], 3)
 h.test_result("blocker is the stopped dependency, not the done one",
-              res["blocked"] == [{"issue": 3, "blocker": 2}] and res["launch"] == [], str(res))
+              res["blocked"] == [stopped_by(3, 2)] and res["launch"] == [], str(res))
 res = tickets.next_to_launch([q(3, requires=[1, 2])], [flow(1, "done", "done"), flow(2, "running")], 3)
 h.test_result("every dependency must be done", res == {"launch": [], "blocked": []}, str(res))
 res = tickets.next_to_launch([q(2, requires=[1]), q(4)], [flow(1, "stopped")], 3)
 h.test_result("a blocked ticket does not stop an independent one", ids(res["launch"]) == [4]
-              and res["blocked"] == [{"issue": 2, "blocker": 1}], str(res))
+              and res["blocked"] == [stopped_by(2, 1)], str(res))
 
 # max_running
 running = [flow(10, "running"), flow(11, "running")]
