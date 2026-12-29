@@ -487,6 +487,10 @@ def _prove_and_check(ctx: Ctx, same: bool) -> Dict[str, Any]:
         fixer = None if (not changed or used["fixer"] or stuck) else _ship_fixer(ctx, changed, used)
         # The fixer's own record (_ship_fixer) says whether its one try was spent, so a failed call is not.
         tests = work.prove_ticket_tests(ctx, fixer=fixer)
+        if tests is not None and tests.get("fixed"):
+            # The fixer's try made the ticket's tests green, so it did not leave the code stuck: a later red ship
+            # on this code may call the fixer again. A red after the try raises above and keeps `stopped`.
+            _mark(ctx, stopped=False)
         noted = gitops.tree_id(wt)
         fast: Optional[CheckRun] = None
         if not same:
