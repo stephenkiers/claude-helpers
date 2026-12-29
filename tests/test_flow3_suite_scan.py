@@ -123,13 +123,13 @@ def _reused() -> None:
     ]
 
     got = suite_scan.output_of(reused, [event(old), event(new)] + noise)
-    assert "NEW" in got and "OLD" not in got and "BAD" not in got, got
-    assert "BAD" not in suite_scan.output_of(reused, noise)
+    assert got == new, got
+    assert suite_scan.output_of(reused, noise) == ""
 
     legacy = event(old, mode="full")
     del legacy["command"]
-    assert "OLD" not in suite_scan.output_of(reused, [legacy])
-    assert "OLD" in suite_scan.output_of(run("", mode="full", reused=True), [legacy])
+    assert suite_scan.output_of(reused, [legacy]) == ""
+    assert suite_scan.output_of(run("", mode="full", reused=True), [legacy]) == old
 
 
 h.summarize_and_exit()
