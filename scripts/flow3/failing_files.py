@@ -125,7 +125,7 @@ def name_files(output: str, truncated: bool, worktree: Path, cfg: Any) -> Named:
     return Named(files=files, names=names, reason=reason)
 
 
-def _key(name: str) -> str:
+def test_key(name: str) -> str:
     """A test's identity: the name before any ' - message', so a changed failure message is the same test."""
     return name.split(" - ", 1)[0].strip()
 
@@ -257,8 +257,8 @@ def compare(ctx: Ctx, files: List[str], base_sha: str) -> Comparison:
             continue
         main_names = base_names.get(f, [])
         if own_names and main_names:
-            main_keys = set(_key(n) for n in main_names)
-            extra = [n for n in own_names if _key(n) not in main_keys]
+            main_keys = set(test_key(n) for n in main_names)
+            extra = [n for n in own_names if test_key(n) not in main_keys]
             if extra:
                 branch_only[f] = extra
 

@@ -85,14 +85,9 @@ def _green_end(ctx: Ctx) -> StageResult:
     """
     rec = repair_record.load(ctx.flow)
     wt = ctx.worktree
-    approved = rec["approved_head"]
     head = gitops.head_sha(wt)
-    files: List[str] = []
-    if approved and approved != head:
-        files = gitops.diff_names(wt, approved, head)
-        base_ref = "origin/" + ctx.cfg.base
-        branch = set(gitops.diff_names(wt, base_ref, head)) | set(gitops.diff_names(wt, base_ref, approved))
-        files = [f for f in files if f in branch]
+    # Only what a fixer round changed (both sides of a rename): a merged-in main change is never the repair's.
+    files = repair_record.all_round_files(ctx)
     touched = check_files.changed(files, ctx.cfg)
     answered = rec["check_files"]
     if touched and not (answered["state"] == "allowed" and answered["head"] == head):
@@ -259,7 +254,7 @@ def _own_failures(found: Any) -> List[str]:
     for f in found.branch_files:
         names = found.branch_only_names.get(f) or []
         if names:
-            out.extend(failing_files._key(n) if "::" in n else "%s: %s" % (f, failing_files._key(n)) for n in names)
+            out.extend(failing_files.test_key(n) if "::" in n else "%s: %s" % (f, failing_files.test_key(n)) for n in names)
         elif f not in found.base_files:
             out.append(f)
     return out

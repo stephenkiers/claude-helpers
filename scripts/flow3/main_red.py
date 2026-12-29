@@ -84,8 +84,9 @@ def _sort(named: Any, red: Dict[str, Any]) -> Tuple[List[str], List[str]]:
     The run's failures split into (on main, other). A test name is on main when main's red holds that name. Where a
     file's names are missing on either side, the file itself decides: on main when main's red names that file.
     """
+    from scripts.flow3.failing_files import test_key
     red_names: Dict[str, Any] = red.get("names") or {}
-    main_tests = {str(t) for values in red_names.values() if isinstance(values, list) for t in values}
+    main_tests = {test_key(str(t)) for values in red_names.values() if isinstance(values, list) for t in values}
     red_files = {str(f) for f in red.get("files") or []}
     on_main: List[str] = []
     other: List[str] = []
@@ -93,8 +94,8 @@ def _sort(named: Any, red: Dict[str, Any]) -> Tuple[List[str], List[str]]:
         run_tests = [str(t) for t in named.names.get(f) or []]
         main_side = red_names.get(f) or []
         if run_tests and main_side:
-            on_main += [t for t in run_tests if t in main_tests]
-            other += [t for t in run_tests if t not in main_tests]
+            on_main += [t for t in run_tests if test_key(t) in main_tests]
+            other += [t for t in run_tests if test_key(t) not in main_tests]
         elif f in red_files:
             on_main.append(f)
         else:

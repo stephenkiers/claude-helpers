@@ -123,8 +123,18 @@ def round_files(ctx: Any, n: int) -> List[str]:
         if row["n"] == n:
             if not row["pre"] or not row["post"]:
                 return []
-            return gitops.diff_names(ctx.worktree, row["pre"], row["post"])
+            return gitops.diff_names(ctx.worktree, row["pre"], row["post"], renames=False)
     raise KeyError("no repair round %d" % n)
+
+
+def all_round_files(ctx: Any) -> List[str]:
+    """Every file any repair round changed (both sides of a rename), in round order, without repeats."""
+    out: List[str] = []
+    for row in load(ctx.flow)["rounds"]:
+        for path in round_files(ctx, row["n"]):
+            if path not in out:
+                out.append(path)
+    return out
 
 
 def _clean(text: str) -> str:

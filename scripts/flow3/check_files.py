@@ -5,6 +5,8 @@ the file a configured check command names). A merge repair that changes one of t
 `ask` puts one must_ask card to the person, with the change to those files. `settle` reads the answer when the
 stage is entered again. An approval counts for the head it was asked about only; anything other than a clear
 approval undoes the repair's change to the check files, commits the undo, and stops the flow as `protected`.
+Undo touches only the check files that a repair round changed (and the copy a round renamed one to). The rest
+of the repair, and anything merged in from main or hand-committed, stays on the branch.
 
 The state lives in the merge repair record (`check_files`): "waiting" while the card is open, "allowed" or
 "undone" once it is settled.
@@ -12,9 +14,9 @@ The state lives in the merge repair record (`check_files`): "waiting" while the 
 
 import fnmatch
 import shlex
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from scripts.flow3 import gitops, heal, questions, record, repair_record
+from scripts.flow3 import gitops, questions, record, repair_record
 from scripts.flow3.context import Ctx
 from scripts.flow3.types import FlowStop, StageResult
 
@@ -98,9 +100,10 @@ def ask(ctx: Ctx, files: List[str]) -> StageResult:
         "context": "The full check failed at merge and a fixer repaired it. The repair edited a check file. "
                    "Here is that change:\n\n" + _diff_text(ctx, base, head, files),
         "options": [
-            {"id": UNDO, "label": "Undo the repair",
-             "consequence": "The check files go back to how they were before the repair. The undo is committed and "
-                            "the flow stops as protected. Nothing merges."},
+            {"id": UNDO, "label": "Undo the change to the check files",
+             "consequence": "Only the named check files go back to how they were before the repair. The repair's "
+                            "other changes stay on the branch. The undo is committed, the flow stops as protected, "
+                            "and nothing merges."},
             {"id": ALLOW, "label": "Allow the change",
              "consequence": "The repair stays and its change to the check files is trusted for this head only. A later "
                             "repair that changes a check file asks again."},
@@ -117,23 +120,66 @@ def ask(ctx: Ctx, files: List[str]) -> StageResult:
     return StageResult("needs_human", {})
 
 
-def _first_check_round(ctx: Ctx, files: List[str]) -> str:
-    """The `pre` commit of the first repair round that changed a check file; the approved head when none did."""
+def _content(ctx: Ctx, rev: str, path: str) -> Optional[str]:
+    """The blob id of `path` at `rev`, or None when the path is absent there."""
+    rc, out, _ = gitops._git_rc(["rev-parse", "-q", "--verify", "%s:%s" % (rev, path)], ctx.worktree)
+    return out.strip() if rc == 0 else None
+
+
+def _rename_partners(ctx: Ctx, pre: str, post: str, flagged: set) -> List[str]:
+    """The new names a round gave to flagged files (a rename), so the undo can remove the renamed copy too."""
+    rc, out, _ = gitops._git_rc(["diff", "--name-status", "-M", pre, post], ctx.worktree)
+    if rc != 0:
+        return []
+    partners: List[str] = []
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 3 and parts[0].startswith("R") and parts[1] in flagged:
+            partners.append(parts[2])
+    return partners
+
+
+def _undo_plan(ctx: Ctx, files: List[str]) -> Dict[str, Dict[str, str]]:
+    """Each path to undo -> {'pre': the commit before the first round that changed it, 'post': the last such round's end}."""
+    plan: Dict[str, Dict[str, str]] = {}
     for row in repair_record.load(ctx.flow)["rounds"]:
-        if set(repair_record.round_files(ctx, row["n"])) & set(files):
-            return row["pre"]
-    return repair_record.load(ctx.flow)["approved_head"]
+        if not row["pre"] or not row["post"]:
+            continue
+        names = set(repair_record.round_files(ctx, row["n"]))
+        hit = [f for f in files if f in names]
+        if not hit:
+            continue
+        for path in hit + _rename_partners(ctx, row["pre"], row["post"], set(hit)):
+            entry = plan.setdefault(path, {"pre": row["pre"], "post": row["post"]})
+            entry["post"] = row["post"]
+    return plan
 
 
-def _undo(ctx: Ctx, files: List[str], pre: str) -> None:
-    """Put the tree back to `pre` and commit that. Files the repair added are removed."""
-    for path in gitops.diff_names(ctx.worktree, pre, "HEAD"):
-        if heal.in_head(ctx.worktree, path, rev=pre):
-            gitops.git(["checkout", pre, "--", path], ctx.worktree)
-        else:
+def _undo(ctx: Ctx, files: List[str]) -> Tuple[List[str], List[str]]:
+    """
+    Put back the check files the rounds changed, and commit only those paths. A path that HEAD changed after the
+    last round (a hand commit, a merge of main) is left alone. Returns (undone, protected). Safe to run again: a
+    path already at its `pre` content is skipped, and nothing is committed when nothing changed.
+    """
+    undone: List[str] = []
+    protected: List[str] = []
+    for path, entry in _undo_plan(ctx, files).items():
+        head_content = _content(ctx, "HEAD", path)
+        if head_content != _content(ctx, entry["post"], path):
+            protected.append(path)
+            continue
+        pre_content = _content(ctx, entry["pre"], path)
+        if head_content == pre_content:
+            continue
+        if pre_content is None:
             gitops.git(["rm", "-q", "-f", "--", path], ctx.worktree)
-    gitops.commit_all(ctx.worktree, "flow3 #%d: undo the repair's change to check files (%s)"
-                      % (ctx.issue, ", ".join(files)))
+        else:
+            gitops.git(["checkout", entry["pre"], "--", path], ctx.worktree)
+        undone.append(path)
+    if undone:
+        gitops.commit_all(ctx.worktree, "flow3 #%d: undo the repair's change to check files (%s)"
+                          % (ctx.issue, ", ".join(undone)), paths=undone, hooks=ctx.cfg.commit_hooks)
+    return undone, protected
 
 
 def settle(ctx: Ctx) -> None:
@@ -148,16 +194,20 @@ def settle(ctx: Ctx) -> None:
     answer = questions.peek_answers(ctx, STAGE).get(CARD)
     if answer is None:
         return
-    questions.take_answers(ctx, STAGE)
     files = state["files"]
     if answer.option_id == ALLOW:
         _save_state(ctx, "allowed", files, state["head"])
+        questions.take_answers(ctx, STAGE)
         record.journal(ctx.flow, "Allowed the repair's change to check files (%s) for this head." % ", ".join(files))
         return
-    pre = _first_check_round(ctx, files)
-    _undo(ctx, files, pre)
+    undone, protected = _undo(ctx, files)
     _save_state(ctx, "undone", files, state["head"])
+    questions.take_answers(ctx, STAGE)
     said = answer.text or answer.option_id or "(no answer)"
-    record.journal(ctx.flow, "Undid the repair's change to check files (%s)." % ", ".join(files))
+    record.journal(ctx.flow, "Undid the repair's change to check files (%s)." % (", ".join(undone) or "none"))
+    left = ""
+    if protected:
+        left = " Left alone because the branch changed them after the repair, so undo them by hand: %s." % (
+            ", ".join(protected))
     raise FlowStop("protected", "the merge repair changed check files (%s) and they were not approved; the person said: "
-                                "\"%s\"" % (", ".join(files), said))
+                                "\"%s\".%s" % (", ".join(files), said, left))
