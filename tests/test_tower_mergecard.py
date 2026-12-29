@@ -79,6 +79,34 @@ def test_conflict_and_base_commit_naming_the_issue_are_danger() -> None:
     assert "already has a commit naming #7" in joined and "Conflicts with main in: a.txt" in joined, joined
 
 
+def test_check_section_is_for_the_shown_tree_and_says_not_tested_until_the_full_suite_passed() -> None:
+    name = make_flow(12, "b.txt", "unrelated")
+    flow = FlowDir.find("demo", 12)
+    assert flow is not None
+    tree = git(TMP / "work-12", "rev-parse", "HEAD^{tree}")
+
+    def check() -> tuple:
+        recap = reader.merge_recap("demo", name)
+        return [s["lines"] for s in recap["sections"] if s["title"] == "Check"][0], recap
+
+    flow.event("check", mode="full", ok=False, tree="e" * 40)
+    lines, recap = check()
+    assert lines[0].startswith("NOT TESTED:") and "has not passed on this tree" in lines[0], lines
+    assert "full check not run on this tree; on an earlier tree, eeeeeeeeeeee, it failed" in lines, lines
+    assert recap["level"] == "ok" and recap["warnings"] == [], recap
+
+    flow.event("check", mode="full", ok=False, tree=tree)
+    lines, recap = check()
+    red = "full check FAILED on tree %s" % tree[:12]
+    assert lines[0].startswith("NOT TESTED:") and "FAILED on this tree" in lines[0] and red in lines, lines
+    assert recap["level"] == "warn" and recap["warnings"] == [red], recap
+
+    flow.event("check", mode="full", ok=True, tree=tree)
+    lines, recap = check()
+    assert not any("NOT TESTED" in ln for ln in lines), lines
+    assert "full check passed on tree %s" % tree[:12] in lines and recap["warnings"] == [], recap
+
+
 def test_unknown_flow_is_404() -> None:
     try:
         reader.merge_recap("demo", "no-such-flow")
@@ -108,6 +136,7 @@ def test_must_do_list_shows_each_item_and_warns_while_one_is_open() -> None:
 
 if __name__ == "__main__":
     for test in (test_clean_branch_behind_base_is_ok, test_conflict_and_base_commit_naming_the_issue_are_danger,
+                 test_check_section_is_for_the_shown_tree_and_says_not_tested_until_the_full_suite_passed,
                  test_unknown_flow_is_404, test_must_do_list_shows_each_item_and_warns_while_one_is_open):
         try:
             test()

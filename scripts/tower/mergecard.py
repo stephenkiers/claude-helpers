@@ -89,8 +89,7 @@ def _record_sections(flow: FlowDir, repo: str) -> Tuple[List[Dict[str, Any]], Li
             has_tests, full_command = repoconfig.has_tests(cfg), cfg.check_full
         except repoconfig.ConfigError:
             has_tests, full_command = True, "the full check"
-        return gate_checks.check_lines(flow.events(), has_spec_files=bool(flow.data("spec_tests").get("files")),
-                                       has_tests_command=has_tests, full_command=full_command)
+        return mergegate.check_section(flow, has_tests_command=has_tests, full_command=full_command)
 
     parts = (("What changed", lambda: mergegate._plan_units(ctx)),
              ("Check", check),
@@ -157,7 +156,8 @@ def _verdict(facts: Dict[str, Any], base: str, issue: int, sections: List[Dict[s
                     "ask again." % (shipped[:7], head[:7]))
     for section in sections:
         if section["title"] == "Check":
-            warn += [ln for ln in section["lines"] if "FAILED" in ln]
+            # The banner repeats the full check's own line, so only that line becomes a warning.
+            warn += [ln for ln in section["lines"] if "FAILED" in ln and not ln.startswith(gate_checks.BANNER)]
         if section["title"] == "Must-do list":
             still = [ln for ln in section["lines"] if ln.startswith("- OPEN:")]
             if still:

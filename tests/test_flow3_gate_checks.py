@@ -21,11 +21,22 @@ h = Harness("flow3 gate checks")
 A = "aaaaaaaaaaaaaaaaaaaa"
 B = "bbbbbbbbbbbbbbbbbbbb"
 FULL = "just check"
-NOT_RUN = ("  The full check (`just check`) has not run on this tree. It runs when you choose merge, and a red "
-           "stops the merge; a failure leads to a repair and back to the gate.")
+NOT_TESTED = ("  NOT TESTED: the full suite (`just check`) has not passed on this tree. It runs when you choose merge, "
+              "and a failure means no merge; it leads to a repair and back to the gate.")
+RED = ("  NOT TESTED: the full suite (`just check`) FAILED on this tree. Its result decides when you choose merge, "
+       "and a failure means no merge; it leads to a repair and back to the gate.")
 NO_SPECS = "  This ticket has no spec tests of its own."
 NO_TESTS_CMD = "  The ticket's own tests were not run on their own, because check.tests is not set."
-EARLIER = " (an earlier tree, not the one shown)"
+
+
+def ran(kind: str, verdict: str, tree: str, reused: bool = False) -> str:
+    return "  %s check %s%s on tree %s" % (kind, verdict, " (recorded result reused)" if reused else "", tree[:12])
+
+
+def missing(kind: str, tree: str = "", verdict: str = "") -> str:
+    """The line of a kind with no result on the shown tree, with the newest result on another tree if any."""
+    return "  %s check not run on this tree%s" % (
+        kind, "; on an earlier tree, %s, it %s" % (tree[:12], verdict) if tree else "")
 
 
 def ev(kind: str, mode: str, tree: str, ok: Any = True) -> Dict[str, Any]:
@@ -35,60 +46,105 @@ def ev(kind: str, mode: str, tree: str, ok: Any = True) -> Dict[str, Any]:
     return out
 
 
-# (name, events, has_spec_files, has_tests_command, expected lines)
+def evidence(tree: str, **checks: Any) -> Dict[str, Any]:
+    """Ship's record: each named check with its verdict on `tree`."""
+    return {"tree": tree, "head": "h", "uncollected": [],
+            "checks": {k: {"ok": ok, "tree": tree, "reused": False, "command": k} for k, ok in checks.items()}}
+
+
+# (name, events, has_spec_files, has_tests_command, expected lines), all with A as the shown tree
 CASES: List[Tuple[str, List[Dict[str, Any]], bool, bool, List[str]]] = [
     ("a reused red reads FAILED",
      [ev("check", "full", A, False), ev("check_reused", "full", A, False)], False, False,
-     ["  full check FAILED (recorded result reused) on tree aaaaaaaaaaaa", NO_SPECS]),
+     [RED, missing("fast"), ran("full", "FAILED", A, True), NO_SPECS]),
     ("a reused pass reads passed and says it was reused",
      [ev("check_reused", "full", A, True)], False, False,
-     ["  full check passed (recorded result reused) on tree aaaaaaaaaaaa", NO_SPECS]),
-    ("a reused event with no ok (old record) counts as passed",
-     [ev("check_reused", "fast", A, None)], False, False,
-     ["  fast check passed (recorded result reused) on tree aaaaaaaaaaaa", NOT_RUN, NO_SPECS]),
-    ("a fast pass on the shown tree with no full result says the full check has not run",
+     [missing("fast"), ran("full", "passed", A, True), NO_SPECS]),
+    ("a reused event with no ok (old record) proves nothing, so the check was not run on this tree",
+     [ev("check_reused", "fast", A, None), ev("check_reused", "full", A, None)], False, False,
+     [NOT_TESTED, missing("fast"), missing("full"), NO_SPECS]),
+    ("a reused event with no ok does not hide the red before it",
+     [ev("check", "fast", A, False), ev("check_reused", "fast", A, None)], False, False,
+     [NOT_TESTED, ran("fast", "FAILED", A), missing("full"), NO_SPECS]),
+    ("a fast pass on the shown tree with no full result is NOT TESTED",
      [ev("check", "fast", A)], False, False,
-     ["  fast check passed on tree aaaaaaaaaaaa", NOT_RUN, NO_SPECS]),
-    ("a full pass on the shown tree adds no `has not run` line",
+     [NOT_TESTED, ran("fast", "passed", A), missing("full"), NO_SPECS]),
+    ("a full pass on the shown tree has no NOT TESTED line",
      [ev("check", "fast", A), ev("check", "full", A)], False, False,
-     ["  fast check passed on tree aaaaaaaaaaaa", "  full check passed on tree aaaaaaaaaaaa", NO_SPECS]),
-    ("a full pass on an earlier tree only is marked earlier, plus the `has not run` line",
-     [ev("check", "full", A), ev("check", "fast", B)], False, False,
-     ["  fast check passed on tree bbbbbbbbbbbb", "  full check passed on tree aaaaaaaaaaaa" + EARLIER, NOT_RUN,
-      NO_SPECS]),
+     [ran("fast", "passed", A), ran("full", "passed", A), NO_SPECS]),
+    ("a full pass on another tree is only extra information, also when it is the newest event",
+     [ev("check", "fast", A), ev("check", "full", B)], False, False,
+     [NOT_TESTED, ran("fast", "passed", A), missing("full", B, "passed"), NO_SPECS]),
+    ("a newer result on another tree does not hide the result on the shown tree",
+     [ev("check", "full", A), ev("check", "full", B, False)], False, False,
+     [missing("fast"), ran("full", "passed", A), NO_SPECS]),
+    ("a red on another tree never reads FAILED for the shown one",
+     [ev("check", "full", B, False)], False, False,
+     [NOT_TESTED, missing("fast"), missing("full", B, "failed"), NO_SPECS]),
     ("tests-1 passing and tests-2 failing on one tree reads tests FAILED",
      [ev("check", "tests", A, True), ev("check", "tests-2", A, False), ev("check", "full", A)], True, True,
-     ["  tests check FAILED on tree aaaaaaaaaaaa", "  full check passed on tree aaaaaaaaaaaa"]),
-    ("a later green run of every group on a newer tree reads tests passed",
-     [ev("check", "tests-2", A, False), ev("check", "tests", B), ev("check", "tests-2", B), ev("check", "full", B)],
+     [ran("tests", "FAILED", A), missing("fast"), ran("full", "passed", A)]),
+    ("a later green run of every group on the shown tree reads tests passed",
+     [ev("check", "tests-2", B, False), ev("check", "tests", A), ev("check", "tests-2", A), ev("check", "full", A)],
      True, True,
-     ["  tests check passed on tree bbbbbbbbbbbb", "  full check passed on tree bbbbbbbbbbbb"]),
-    ("tests on an earlier tree are marked earlier",
-     [ev("check", "tests", A), ev("check", "fast", B)], True, True,
-     ["  tests check passed on tree aaaaaaaaaaaa" + EARLIER, "  fast check passed on tree bbbbbbbbbbbb", NOT_RUN]),
+     [ran("tests", "passed", A), missing("fast"), ran("full", "passed", A)]),
+    ("tests on an earlier tree are not run on this tree, and the earlier verdict covers every group",
+     [ev("check", "tests-2", B, False), ev("check", "tests", B), ev("check", "fast", A)], True, True,
+     [NOT_TESTED, missing("tests", B, "failed"), ran("fast", "passed", A), missing("full")]),
     ("no spec files says the ticket has none",
      [ev("check", "fast", A)], False, True,
-     ["  fast check passed on tree aaaaaaaaaaaa", NOT_RUN, NO_SPECS]),
-    ("spec files without check.tests says they ran only inside the fast check, if at all",
+     [NOT_TESTED, ran("fast", "passed", A), missing("full"), NO_SPECS]),
+    ("spec files without check.tests says why they did not run",
      [ev("check", "fast", A)], True, False,
-     ["  fast check passed on tree aaaaaaaaaaaa", NOT_RUN, NO_TESTS_CMD]),
-    ("spec files with check.tests but no tests result adds no tests note",
+     [NOT_TESTED, missing("tests"), ran("fast", "passed", A), missing("full"), NO_TESTS_CMD]),
+    ("spec files with check.tests but no tests result says they were not run",
      [ev("check", "fast", A)], True, True,
-     ["  fast check passed on tree aaaaaaaaaaaa", NOT_RUN]),
-    ("pre_merge, post_merge, merge, install and sweep events are ignored, and do not set the shown tree",
-     [ev("check", "fast", A), ev("check", "pre_merge", B, False), ev("check", "post_merge", B, False),
-      ev("check", "merge", B), ev("check", "install", B), ev("check", "sweep", B, False),
-      ev("check", "tests-x", B, False), {"kind": "heal", "mode": "full", "tree": B, "ok": True}], False, False,
-     ["  fast check passed on tree aaaaaaaaaaaa", NOT_RUN, NO_SPECS]),
-    ("no events gives no lines",
-     [], True, False, []),
-    ("only ignored events gives no lines",
-     [ev("check", "pre_merge", A), ev("check", "sweep", A)], True, False, []),
+     [NOT_TESTED, missing("tests"), ran("fast", "passed", A), missing("full")]),
+    ("pre_merge, post_merge, merge, install and sweep events are ignored",
+     [ev("check", "fast", A), ev("check", "pre_merge", A, False), ev("check", "post_merge", A, False),
+      ev("check", "merge", A), ev("check", "install", A), ev("check", "sweep", A, False),
+      ev("check", "tests-x", A, False), {"kind": "heal", "mode": "full", "tree": A, "ok": True}], False, False,
+     [NOT_TESTED, ran("fast", "passed", A), missing("full"), NO_SPECS]),
+    ("no events still says NOT TESTED",
+     [], True, False, [NOT_TESTED, missing("tests"), missing("fast"), missing("full"), NO_TESTS_CMD]),
+    ("an event with no tree proves nothing about the shown one",
+     [ev("check", "full", "")], False, False, [NOT_TESTED, missing("fast"), missing("full"), NO_SPECS]),
 ]
 
 for name, events, specs, tests_cmd, want in CASES:
-    got = check_lines(events, has_spec_files=specs, has_tests_command=tests_cmd, full_command=FULL)
+    got = check_lines(events, shown_tree=A, has_spec_files=specs, has_tests_command=tests_cmd, full_command=FULL)
     h.test_result(name, got == want, "\n got: %r\nwant: %r" % (got, want))
+
+# #1166: ship's evidence record is read first; it counts only for the tree it names
+RECORDS: List[Tuple[str, List[Dict[str, Any]], Dict[str, Any], str, List[str]]] = [
+    ("the record's verdicts are used when it is for the shown tree",
+     [], evidence(A, fast=True, tests=True), A,
+     [NOT_TESTED, ran("tests", "passed", A), ran("fast", "passed", A), missing("full")]),
+    ("a red in the record reads FAILED",
+     [ev("check", "tests", A)], evidence(A, fast=True, tests=False), A,
+     [NOT_TESTED, ran("tests", "FAILED", A), ran("fast", "passed", A), missing("full")]),
+    ("a record for another tree counts for nothing, and the events decide",
+     [ev("check", "fast", A, False)], evidence(B, fast=True, tests=True), A,
+     [NOT_TESTED, missing("tests"), ran("fast", "FAILED", A), missing("full")]),
+    ("an unreadable shown tree matches no result",
+     [ev("check", "full", A)], evidence(A, fast=True, tests=True), "",
+     [NOT_TESTED, "  The tree of the pull request's head could not be read, so no recorded result is matched to it.",
+      missing("tests"), missing("fast"), missing("full", A, "passed")]),
+    ("a malformed record is ignored",
+     [ev("check", "fast", A)], {"checks": {"fast": None, "tests": 3}, "tree": A}, A,
+     [NOT_TESTED, ran("fast", "passed", A), missing("full"), NO_SPECS]),
+]
+for name, events, rec, tree, want in RECORDS:
+    got = check_lines(events, shown_tree=tree, evidence=rec, has_spec_files=False, has_tests_command=True,
+                      full_command=FULL)
+    h.test_result("#1166: " + name, got == want, "\n got: %r\nwant: %r" % (got, want))
+
+for ok, shown in ((False, True), (None, True), (True, False)):
+    rec = evidence(A, fast=True)
+    rec["checks"]["collect"] = {"ok": ok, "tree": A, "reused": False, "command": "c", "summary": "the\nsummary"}
+    got = check_lines([], shown_tree=A, evidence=rec, has_spec_files=False, has_tests_command=True, full_command=FULL)
+    h.test_result("#1166: a collect answer of %s is %s" % (ok, "shown on one line" if shown else "not shown"),
+                  ("  Does the full suite run the ticket's test files: the summary" in got) == shown, repr(got))
 
 # #1077: the `Tests added (inform only)` section
 got = test_guard_lines(None, "git failed:\n  bad revision")

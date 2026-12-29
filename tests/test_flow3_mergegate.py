@@ -140,7 +140,7 @@ b.flow.set_data("review", {"rounds": [{"findings": [{"id": "F1", "title": "Null 
 b.flow.set_data("fix", {"rounds": [{"fixed": ["F1"], "open": []}]})
 b.flow.set_data("implement", {"test_edits": [{"file": "tests/a.py", "verdict": "tightened",
                                               "reason": "stricter assert", "applied": True}]})
-b.flow.event("check", mode="full", ok=True, tree="abcdef0123456789")
+b.flow.event("check", mode="full", ok=True, tree=gitops.tree_id(b.wt))
 (b.flow.path / "decisions").mkdir(parents=True, exist_ok=True)
 (b.flow.path / "decisions" / "q1.json").write_text(json.dumps({
     "question_id": "q1", "card": {"decision": "Use retries?"},
@@ -834,23 +834,98 @@ h.test_result("#915: with the worktree gone but the branch past the judged commi
               and "kept the worktree" not in warns[0] and "after the gate" in warns[0], str(warns))
 
 # -- #648: the Check section says which checks ran on the tree the gate shows
+def check_part(box: Any) -> str:
+    return mergegate.screen(box.ctx).split("\nCheck\n", 1)[1].split("\n\n", 1)[0]
+
+
 b = Box("g648-fast")
-b.flow.event("check", mode="fast", ok=True, tree="1234567890abcdef")
-check_text = mergegate.screen(b.ctx).split("\nCheck\n", 1)[1].split("\n\n", 1)[0]
+tree = gitops.tree_id(b.wt)
+b.flow.event("check", mode="fast", ok=True, tree=tree)
+check_text = check_part(b)
 h.test_result("#648: a gate whose only check was the fast check says the full check has not run on this tree "
               "and that it runs when you choose merge",
-              "fast check passed on tree 1234567890ab" in check_text
-              and "The full check (`python3 %s/check.py %s full`) has not run on this tree" % (b.ctl, b.ctl) in check_text
-              and "It runs when you choose merge" in check_text
+              "fast check passed on tree %s" % tree[:12] in check_text
+              and check_text.startswith("  NOT TESTED: the full suite (`python3 %s/check.py %s full`) has not passed on "
+                                        "this tree" % (b.ctl, b.ctl))
+              and "full check not run on this tree" in check_text
+              and "It runs when you choose merge" in check_text and "means no merge" in check_text
               and "This ticket has no spec tests of its own." in check_text, check_text)
 
 b = Box("g648-reused-red")
-b.flow.event("check", mode="full", ok=False, tree="fedcba9876543210")
-b.flow.event("check_reused", mode="full", ok=False, tree="fedcba9876543210")
-check_text = mergegate.screen(b.ctx).split("\nCheck\n", 1)[1].split("\n\n", 1)[0]
+tree = gitops.tree_id(b.wt)
+b.flow.event("check", mode="full", ok=False, tree=tree)
+b.flow.event("check_reused", mode="full", ok=False, tree=tree)
+check_text = check_part(b)
 h.test_result("#648: a reused failing full check reads FAILED on the gate, never passed",
-              "full check FAILED (recorded result reused) on tree fedcba987654" in check_text
-              and "passed" not in check_text, check_text)
+              "full check FAILED (recorded result reused) on tree %s" % tree[:12] in check_text
+              and "passed" not in check_text and check_text.startswith("  NOT TESTED:")
+              and "FAILED on this tree" in check_text.splitlines()[0], check_text)
+
+# -- #1166: the shown tree is the tree of the pull request's head, whatever ran last
+b = Box("g1166-tree")
+shipped_tree, shipped_head = gitops.tree_id(b.wt), gitops.head_sha(b.wt)
+b.flow.set_data("gate_checks", {"tree": shipped_tree, "head": shipped_head, "uncollected": [], "checks": {
+    "fast": {"ok": True, "tree": shipped_tree, "reused": False, "command": "x"},
+    "tests": {"ok": True, "tree": shipped_tree, "reused": True, "command": "y"}}})
+b.flow.event("check", mode="full", ok=True, tree="c" * 40)  # the newest event is for another tree
+other = check_part(b)
+h.test_result("#1166: a full pass on another tree does not read as a pass for the pull request's tree",
+              other.startswith("  NOT TESTED:") and "full check passed" not in other
+              and "full check not run on this tree; on an earlier tree, cccccccccccc, it passed" in other
+              and "tests check passed (recorded result reused) on tree %s" % shipped_tree[:12] in other
+              and "fast check passed on tree %s" % shipped_tree[:12] in other, other)
+b.flow.event("check", mode="full", ok=True, tree=shipped_tree)
+h.test_result("#1166: no NOT TESTED line once the full suite passed on the shown tree",
+              "NOT TESTED" not in check_part(b), check_part(b))
+(b.wt / "x.txt").write_text("changed\n")
+gitops.commit_all(b.wt, "Later commit")
+b.flow.set_data("ship", {**b.flow.data("ship"), "head": gitops.head_sha(b.wt)})
+moved = check_part(b)
+h.test_result("#1166: after the pull request moved, the record of the old head counts for no check",
+              moved.startswith("  NOT TESTED:") and "check passed" not in moved
+              and all("%s check not run on this tree" % k in moved for k in ("tests", "fast", "full")), moved)
+
+b = Box("g1166-old")  # a flow that shipped before the evidence record existed: events only, no `ok` on a reuse
+b.flow.event("check_reused", mode="fast", tree=gitops.tree_id(b.wt))
+old = check_part(b)
+h.test_result("#1166: a flow with no evidence record still draws its gate, and an unproven reuse is not a pass",
+              "fast check not run on this tree" in old and "passed on tree" not in old
+              and old.startswith("  NOT TESTED:"), old)
+
+# -- #1166: the gate names what a send-back takes, from the fix step's own selection, and writes nothing
+from scripts.flow3.steps import fix  # noqa: E402
+b = Box("g1166-back")
+
+
+def back_round(n: int, items: List[Any]) -> Dict[str, Any]:
+    found = [{"id": i, "title": "Title " + i, "detail": "d", "file": f, "bucket": "doing_it", "severity": "high"}
+             for i, f in items]
+    return {"round": n, "findings": found, "answers": {}, "triage": {
+        "doing_it": [{"finding_id": i, "fix": "do it", "files": [f]} for i, f in items]}}
+
+
+b.flow.set_data("review", {"rounds": [back_round(0, [("r0-1", "x.txt")]),
+                                      back_round(1, [("r1-1", "x.txt"), ("r1-2", "README.md")])]})
+b.flow.set_data("fix", {"rounds": [{"review_round": 1, "fixed": [], "open": ["r1-1", "r1-2"]}]})
+b.flow.set_data("sendback", {"notes": "- Rename the helper", "handled": False})  # _fresh would split and save this
+mergegate.screen(b.ctx)  # the first drawing records the test guard's event, never flow data
+stored = b.flow.load()
+back = mergegate.screen(b.ctx).split("\nFindings\n", 1)[1].split("\n\n", 1)[0].splitlines()
+h.test_result("#1166: drawing the card leaves the flow's data unchanged", b.flow.load() == stored)
+taken = [i for i, item in fix._fresh(b.ctx)["items"].items() if not item.get("sendback")]
+h.test_result("#1166: the gate names the findings a send-back takes, the same as the fix step then takes",
+              taken == ["r1-1", "r1-2"] and "  A send-back takes, besides what your notes say: "
+              + ", ".join("%s (Title %s)" % (i, i) for i in taken) in back, "%s\n%s" % (taken, back))
+h.test_result("#1166: an open finding a send-back leaves is named as not taken",
+              "  A send-back does not take, unless your notes ask for it: r0-1 (Title r0-1)" in back, str(back))
+h.test_result("#1166: the exact send-back command is printed",
+              back[-1] == "  Send back with: python3 -m scripts.flow3 merge 1 --repo g1166-back --send-back \"NOTES\"",
+              str(back[-1:]))
+b.flow.set_data("fix", {"rounds": [{"review_round": 1, "fixed": ["r1-1", "r1-2"], "open": []}]})
+b.flow.set_data("mustdo", {})
+only = mergegate.screen(b.ctx)
+h.test_result("#1166: with nothing a send-back would take, the gate says that it needs notes",
+              "A send-back takes no finding by itself: it needs notes" in only and "does not take" in only, only)
 
 # -- #1077: the inform-only test guard at the gate
 b = Box("g1077")

@@ -78,7 +78,10 @@ def test_card_carries_repair_red_main_and_added_files_only_when_there_are_any() 
     flow.set_data("ship", {"head": approved})
 
     before = reader.merge_recap("demo", flow.path.name)
-    text = "\n".join(shown(before)).lower()
+    # The NOT TESTED line always says that a red full check leads to a repair, so it is not a sign of one.
+    banner = [ln for ln in shown(before) if ln.startswith("NOT TESTED:")]
+    assert len(banner) == 1, before["sections"]
+    text = "\n".join(ln for ln in shown(before) if ln not in banner).lower()
     assert WIDENED_TITLE not in [s["title"] for s in before["sections"]], before["sections"]
     assert "repair" not in text and "is frozen" not in text, text
 
