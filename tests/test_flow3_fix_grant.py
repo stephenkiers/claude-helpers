@@ -587,6 +587,7 @@ h.test_result("#1553: a behaviour question asked again goes to the human without
 # Another id: the matcher says whether it is the same decision. A new decision, or a failed call, goes straight on.
 for name, verdict, reminded in (("same", MATCH, True), ("new", {"role": "epic_matcher", "output": {
         "ruling_id": "", "option_id": "", "confidence": "none", "reason": "Another decision."}}, False),
+                                ("unsure", {**MATCH, "output": {**MATCH["output"], "confidence": "low"}}, False),
                                 ("failed", {"role": "epic_matcher", "mode": "crash"}, False)):
     fresh = other("q9", "Should the old name stay?")
     b, res = attempt_two("rep-match-" + name, asks("unit-a2-1", fresh), *([verdict] * (3 if name == "failed" else 1)),
@@ -596,6 +597,12 @@ for name, verdict, reminded in (("same", MATCH, True), ("new", {"role": "epic_ma
                   (AGAIN in prompts_sent) is reminded and [c["id"] for c in open_cards(b)] == ([] if reminded else ["q9"])
                   and "epic_matcher" in b.roles() and (reminded or "asked_again" not in open_cards(b)[0]),
                   "%s %s" % (b.roles(), open_cards(b)))
+
+fresh = other("q9", "Should the old name stay?")
+b, res = attempt_two("rep-match-again", asks("unit-a2-1", fresh), MATCH, asks("unit-a2-1-answers", fresh))
+h.test_result("#1553: a matched question asked again is a card naming the earlier answer, without a second matcher call",
+              [(c["id"], c.get("asked_again", {}).get("id")) for c in open_cards(b)] == [("q9", "q1")]
+              and b.roles().count("epic_matcher") == 1, "%s %s" % (b.roles(), open_cards(b)))
 
 # A new question beside a repeat is asked as normal; the reminder goes out with its answer, once.
 b, res = attempt_two("rep-mixed", asks("unit-a2-1", other("q-q1", "Rename q1?"), other("q9", "Drop the log?")))
