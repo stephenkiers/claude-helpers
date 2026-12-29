@@ -48,7 +48,8 @@ class Box:
     def __init__(self, name: str, findings: List[Dict[str, Any]]) -> None:
         self.ctl = TMP / (name + "-ctl")
         self.ctl.mkdir()
-        yml = ["provider: local", "protected_paths: ['golden/']", "check:", "  fast: 'true'", "  full: 'true'", "  timeout_secs: 60",
+        yml = ["provider: local", "protected_paths: ['golden/']", "check:", "  fast: 'true'",
+               "  tests: 'true {files}'", "  full: 'true'", "  timeout_secs: 60",
                "budget:", "  soft_usd: 15.0", "  hard_usd: 40.0"]
         origin = TMP / (name + "-origin.git")
         self.clone = TMP / name

@@ -10,8 +10,8 @@ the note (mustdo.split_sendback) is a must-do item the verifier rules on like a 
 
 Each unit is one `fixer` write call through work.run_unit_checked. The fast check runs once per attempt,
 after that attempt's last unit (healed by the fixer rounds in work.check_fixer), or after every unit when
-the repo sets `check.per_unit`. The once-per-attempt check is followed by the flow's spec tests run alone
-(work.check_spec_tests), so `check.fast` may be a cheap lint and type check.
+the repo sets `check.per_unit`. Either way the ticket's own tests run alone once per attempt, after its last
+unit (work.check_ticket_tests, with `check.tests`), so `check.fast` may be a cheap lint and type check.
 
 A finding that names some of the flow's own spec tests releases those files to its unit's fixer (#1067),
 whether or not it also names source files; a path the repo's flow.yaml protects is never released. Unless
@@ -562,19 +562,26 @@ class _Stage:
         return result
 
     def check_attempt(self, units: List[Doc]) -> None:
-        """The one fast check for an attempt's units. A fixer for it may edit any of their files."""
+        """
+        The checks after an attempt's last unit: the fast check, unless `check.per_unit` ran it after each unit,
+        then the ticket's own tests. A fixer for either may edit any of the units' files. The attempt counts as
+        checked only when both returned, so a resume after a stop runs them again.
+        """
         p = self.p
         attempt = str(p["attempt"])
-        if self.ctx.cfg.check_per_unit or not units or attempt in p.setdefault("checked", []):
+        if not units or attempt in p.setdefault("checked", []):
             return
+        # A missing check.tests stops here, before a check or a check fixer is paid for.
+        work.require_tests_command(self.ctx, work.ticket_test_files(self.ctx))
         allowed: List[str] = []
         for unit in units:
             if not unit["files"]:  # a unit with no file limit: the fixer has none either
                 allowed = []
                 break
             allowed += [str(f) for f in unit["files"] if str(f) not in allowed]
-        work.check_unit_or_blocked(self.ctx, allowed)  # a blocked fixer leaves the red for the merge gate
-        work.check_spec_tests(self.ctx, allowed)  # the ticket's own tests, so check.fast need not run them
+        if not self.ctx.cfg.check_per_unit:
+            work.check_unit_or_blocked(self.ctx, allowed)  # a blocked fixer leaves the red for the merge gate
+        work.check_ticket_tests(self.ctx, allowed)  # the ticket's own tests, so check.fast need not run them
         p["checked"].append(attempt)
         self.save()
 
@@ -1068,22 +1075,41 @@ def _note_items(flow: Any) -> List[Doc]:
             for i in wanted if i in rows]
 
 
+def _finish_model(ctx: Ctx, retry: bool) -> str:
+    """The model of a "Finish with <model>" the human chose and that has not run yet; "" for none or a retry."""
+    fin = ctx.flow.data("finish")
+    return str(fin.get("model") or "") if fin and not fin.get("done") and not retry else ""
+
+
+def _selection(ctx: Ctx, retry: bool, finish: str) -> FixScan:
+    """What a new run takes on, send-back notes aside: a scan, cut to the open must-do items on a `retry`. Read-only."""
+    sc = scan(ctx, all_rounds=bool(finish) or retry)
+    if not retry:
+        return sc
+    wanted = {str(r["id"]) for r in mustdo.open_items(ctx.flow)}
+    return sc._replace(items=[i for i in sc.items if i["id"] in wanted],
+                       blocked=[b for b in sc.blocked if b in wanted],
+                       unresolved=[u for u in sc.unresolved if u["id"] in wanted])
+
+
+def sendback_candidates(ctx: Ctx) -> List[str]:
+    """
+    The finding ids a fix run started by a send-back would take, in fix order, without the send-back's own
+    points. Read-only: the merge gate may call it while it draws a card, so it saves and syncs nothing.
+    """
+    return [str(i["id"]) for i in _selection(ctx, retry=False, finish=_finish_model(ctx, retry=False)).items]
+
+
 def _fresh(ctx: Ctx, retry: bool = False) -> Doc:
     """
     The working state for a new run; it carries its own result when there is nothing to fix. `retry` (the
     pre-ship gate's "try again") takes only the open must-do findings, from every review round.
     """
     flow = ctx.flow
-    fin = flow.data("finish")
-    finish = str(fin.get("model") or "") if fin and not fin.get("done") and not retry else ""
+    finish = _finish_model(ctx, retry)
     mustdo.sync_answers(flow)
-    sc = scan(ctx, all_rounds=bool(finish) or retry)
+    sc = _selection(ctx, retry, finish)
     rnd, items, blocked, unresolved = sc.round, sc.items, sc.blocked, sc.unresolved
-    if retry:
-        wanted = {str(r["id"]) for r in mustdo.open_items(flow)}
-        items = [i for i in items if i["id"] in wanted]
-        blocked = [b for b in blocked if b in wanted]
-        unresolved = [u for u in unresolved if u["id"] in wanted]
     notes = _note_items(flow)
     sendback = "\n".join("- %s: %s" % (n["id"], n["fix"]) for n in notes) if notes else ""
     every = items + notes

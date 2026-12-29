@@ -102,18 +102,30 @@ when the judge reports that the tests could not be run. Known limits: a name fil
 green in cargo, so a Rust spec test file that is not wired into the crate with a `mod` line reads as passing; and the
 saved command is not run by `doctor` until you run `doctor --checks` (`tests-command` itself runs it once, as described above).
 
-`check.tests` lets the driver run the flow's own spec tests alone and know by exit code whether they are
-red; when the key is missing, `doctor` prints `WARN tests: check.tests is not set`. `doctor` also warns when
+`check.tests` lets the driver run the ticket's own tests alone and know by exit code whether they are
+red. **A ticket with test files stops as `config` when `check.tests` is not set**, and the stop prints the
+`tests-command` line to save; `doctor` prints `WARN tests: check.tests is not set` with the same command, without
+failing. The ticket's own tests are the spec test files plus every test case file the flow added or changed since the
+base; helpers, fixtures, `conftest.py` and runners do not count. They run on their own after the last implement unit
+and once per fix attempt, and each result is recorded for the git tree it ran on. The driver also journals any of the
+ticket's Python test files that pytest's discovery rules would never collect, so a test the full suite skips is seen;
+that is a report, not a stop, and test files in other languages are recorded as not checked.
+
+**After upgrading (#1164).** Before, a repo without `check.tests` had the fast check stand in for the ticket's tests.
+Now a flow already running in such a repo stops the next time it reaches implement or fix, if the ticket has test
+files. To continue, save the command the stop prints, for example `python3 -m scripts.flow3 tests-command '*.py'
+'pytest -q {files}' --repo-root <project>`, then `python3 -m scripts.flow3 resume <issue>`. No finished work is lost.
+
+`doctor` also warns when
 check.tests is unset and check.fast does not look like it runs tests (`WARN tests: check.fast ... does not look like it
-runs tests`), since then a ticket's own tests may not run before the merge gate. `doctor --checks` runs each distinct `check.tests` command once, with
+runs tests`), since then no check before the merge gate runs any tests. `doctor --checks` runs each distinct `check.tests` command once, with
 `{files}` and `{names}` blank, in steps named `tests`, `tests-2`, and so on, but only under `doctor --checks`, the same flag as the other check runs; without it `doctor` prints
 a skip note (no warning) and the command is not run. When it runs, a red suite is a doctor failure, and a program
 that does not exist shows up as exit 127. The `{files}` placeholder is already substituted shell-quoted, so do not
 put quotes around it, and do not place it inside any quoted span or next to a quote. Quotes around or inside the
 placeholder (`pytest "{files}"`, `sh -c "pytest {files}"`) are a config error: the file fails to parse and doctor
 reports it. A pipe, `;` or `&&` in the
-template can hide the test command's exit code, so avoid them; `doctor` warns on each. Without it the driver
-falls back to the fast check, which is slower and gives it less to go on. At `questions.trust: low` a
+template can hide the test command's exit code, so avoid them; `doctor` warns on each. At `questions.trust: low` a
 principle or a step's recommendation never answers a judgment question: you get a card, with the principle
 named and shown as the recommendation. Expect more cards than before. Facts are still settled for you, in this
 order: the repo, then the ticket and its comments, then the plan. A fact none of those settle becomes a
@@ -143,8 +155,8 @@ until #648.
 The judge may name which spec test files its verdict is about; only files that are spec test files count, and a
 verdict naming none of them is about all of them. A judge round is spent once its action has committed, and at
 most two are spent between human answers. A human answer resets the count. If the stage stops at that cap, resuming
-the flow also starts a fresh budget instead of re-raising the same stop. Without `check.tests`, a red fast check that
-names no spec test file (lint or types) goes straight to the code fixer rather than to the judge. If an answered
+the flow also starts a fresh budget instead of re-raising the same stop. The fast check runs
+only once the ticket's tests are green, so its red (lint or types) goes straight to the code fixer. If an answered
 "apply" card cannot land its edit, the stage stops, the edit is recorded as not applied and the card is not asked again.
 
 `questions.trust` takes `low` (the default) or `normal`. `doctor` prints `note questions.trust is low (default)`
@@ -304,8 +316,8 @@ and a second failure is reused by any later round on the same tree.
 **Keeping a small ticket cheap.** The costly things in a run are the checks and the review, so the driver
 sizes both to the change:
 
-- Make `check.fast` a lint and type check with no tests in it, when the repo has `check.tests`. The ticket's
-  own spec tests run alone after implement and again after every round of review fixes, by exit code, and the
+- Make `check.fast` a lint and type check with no tests in it, and set `check.tests`. The ticket's
+  own tests run alone after implement and again after every round of review fixes, by exit code, and the
   whole suite runs once, in the full check before the merge gate. A fast check that also runs tests pays for
   the same tests several times. A red in the spec tests after a fix gets one fixer round, then stops the flow.
 - A ticket whose first review reads 300 changed lines or fewer gets the light path (#945): a smaller

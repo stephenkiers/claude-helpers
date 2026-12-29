@@ -47,7 +47,7 @@ class Box:
             "cur = q.pop(0) if q else 'pass'\nopen(p, 'w').write(' '.join(q))\nsys.exit(cur != 'pass')\n")
         check = "python3 %s/check.py %s/results" % (self.ctl, self.ctl)
         files = {".claude/flow.yaml": "provider: local\ncheck:\n  fast: \"%s\"\n  full: \"%s\"\n"
-                                      "  confirm_red: true\nprotected_paths: [secrets/]\n" % (check, check),
+                                      "  tests: 'true {files}'\n  confirm_red: true\nprotected_paths: [secrets/]\n" % (check, check),
                  "docs/adr/0001-a.md": "one\n", "secrets/key.txt": "k\n", "src/a.py": "x = 0\n",
                  "tests/test_b.py": "def test_b():\n    assert True\n",
                  "tests/test_c.py": "def test_c():\n    assert True\n"}
