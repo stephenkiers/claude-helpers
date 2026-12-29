@@ -730,8 +730,8 @@ cards = gate_cards(b)
 h.test_result("an open must-do item blocks ship with one card that lists it",
               b.parked.kind == "needs_human" and len(cards) == 1 and cards[0]["id"].startswith("mustdo-")  # type: ignore
               and "r0-1" in json.dumps(cards[0]), "%s %s" % (b.parked, cards))  # type: ignore[attr-defined]
-h.test_result("the card offers try again, file blocked, file for later, leave as-is and take over by hand",
-              [o["id"] for o in cards[0]["options"]] == ["retry", "file_blocked", "file_it", "leave", "hand"],
+h.test_result("the card offers try again, do first, file blocked, file for later, leave as-is and take over by hand",
+              [o["id"] for o in cards[0]["options"]] == ["retry", "do_first", "file_blocked", "file_it", "leave", "hand"],
               str(cards[0]["options"]))
 
 b = parked("gate-file")
@@ -826,6 +826,91 @@ res = fix.run(b.ctx)
 h.test_result("a resume uses the issue the crashed run created, and asks nothing again",
               res.kind == "done" and status(b)["r0-1"]["issue"] == made[0] and len(made) == 1, "%s %s" % (res, made))
 
+# "Do this first, then rebase": the items land in their own pull request, and this ticket waits for it
+from scripts.flow3 import stop_copy  # noqa: E402
+from scripts.flow3.provider import IssueClosure, dependency_near_misses  # noqa: E402
+from scripts.flow3.types import FlowStop  # noqa: E402
+
+
+def run_stop(box: Box) -> Any:
+    """The FlowStop the fix stage raises, or its result when it raises none."""
+    try:
+        return fix.run(box.ctx)
+    except FlowStop as exc:
+        return exc
+
+
+def pick_first(box: Box, reason: str = "", source: str = "human") -> Dict[str, Any]:
+    """Apply the do_first answer on its own; returns the gate state."""
+    p = box.flow.data(fix.PROGRESS)
+    fix._apply_gate(box.ctx, p, Answer("x", "do_first", "", source, reason=reason), ["r0-1"])
+    return p["gate"]
+
+
+b = parked("first")
+b.ctx.provider.create_issue("The ticket", "")  # takes #1, this ticket's own number
+questions.apply_reply(b.ctx, "%s: do_first" % gate_cards(b)[0]["id"])
+got = run_stop(b)
+n = b.flow.data(fix.PROGRESS)["gate"]["prereq"]["issue"]
+made_issue = b.ctx.provider.get_issue(n)
+h.test_result("do this first files an issue, queues it to start now, and stops this ticket waiting on it",
+              isinstance(got, FlowStop) and got.cls == "dependency" and stop_copy.waiting_on(got.reason) == n != b.ctx.issue
+              and queued(b, n) == [] and status(b)["r0-1"]["status"] == "open", "%s" % got)
+h.test_result("the issue names the work and the commit it may be taken from, and reads as no dependency of its own",
+              "Title r0-1" in made_issue.title and "Do r0-1" in made_issue.body
+              and gitops.head_sha(b.clone) in made_issue.body and not made_issue.depends_on
+              and dependency_near_misses(made_issue.body) == (), "%s\n%s" % (made_issue.title, made_issue.body))
+again = run_stop(b)
+h.test_result("resuming before it is merged stops the same way, files nothing more and asks nothing",
+              isinstance(again, FlowStop) and again.reason == got.reason and gate_cards(b) == []
+              and b.flow.data(fix.PROGRESS)["gate"]["prereq"]["issue"] == n, str(again))
+b.ctx.provider.close_issue(n)
+b.ctx.provider.record_closure(IssueClosure(issue=n, kind="pr", pr=77))
+res = run_stop(b)
+row = status(b)["r0-1"]
+h.test_result("once a pull request closed it, the items are recorded as landed there and the ticket goes on to ship",
+              getattr(res, "kind", "") == "done" and row["disposition"] == "first" and row["issue"] == n
+              and mustdo.state_text(row) == "landed first in #%d" % n, "%s %s" % (res, row))
+
+b = parked("first-unproven")
+b.ctx.provider.create_issue("The ticket", "")  # takes #1, this ticket's own number
+questions.apply_reply(b.ctx, "%s: do_first" % gate_cards(b)[0]["id"])
+run_stop(b)
+n = b.flow.data(fix.PROGRESS)["gate"]["prereq"]["issue"]
+b.ctx.provider.close_issue(n)
+res = run_stop(b)
+cards = gate_cards(b)
+h.test_result("an issue closed without a merge does not let the ticket through: it asks again and says why",
+              getattr(res, "kind", "") == "needs_human" and status(b)["r0-1"]["status"] == "open" and len(cards) == 1
+              and "nothing shows a merge closed it" in json.dumps(cards[0]), "%s %s" % (res, cards))
+gate = pick_first(b, "use #%d" % n)
+h.test_result("naming that issue again accepts it", gate["prereq"]["issue"] == n and gate["prereq"]["accepted"] is True,
+              str(gate))
+
+b = parked("first-refused")
+gate = pick_first(b, "use #%d" % b.ctx.issue)
+h.test_result("this ticket cannot wait on itself", "prereq" not in gate and "is this ticket" in gate["note"], str(gate))
+tickets.queue_followup(b.ctx.repo, 4400, "Later work", blocker=b.ctx.issue)
+gate = pick_first(b, "use #4400")
+h.test_result("this ticket cannot wait on a ticket that waits on it",
+              "prereq" not in gate and "already waits on this ticket" in gate["note"], str(gate))
+gate = pick_first(b, source="assumed")
+h.test_result("only a person's own answer files work ahead of this ticket",
+              "prereq" not in gate and "only you" in gate["note"] and not gate.get("filed"), str(gate))
+b.ctx.provider.create_issue = refuse  # type: ignore[method-assign]
+gate = pick_first(b)
+h.test_result("a filing that fails sets up no wait and says so on the next card",
+              "prereq" not in gate and "no network" in gate["note"], str(gate))
+
+for words, want in (("Ship the tables first, in their own pull request", True), ("Splitting it into a separate PR", True),
+                    ("Rename the helper", False)):
+    got_rec = fix._wants_own_pr({"items": {"r0-1": {"fix": words}}, "units": {}}, ["r0-1"])
+    h.test_result("%r %s the card's recommendation" % (words, "sets" if want else "leaves"), got_rec is want, str(got_rec))
+q = fix.gate_question("c", [{"id": "r0-1", "text": "t", "source": "answer"}], True, own_pr=True)
+h.test_result("work that needs its own pull request is recommended to go first, even after a retry",
+              q["recommended"] == "do_first" and q["expert_views"][0]["favours"] == "do_first"
+              and "brings the merged work" in q["outcome"], str(q))
+
 b = parked("gate-leave-bare")
 questions.apply_reply(b.ctx, "%s: leave" % gate_cards(b)[0]["id"])
 res = fix.run(b.ctx)
@@ -900,7 +985,8 @@ h.test_result("the follow-up quotes the words, says what will be done instead, a
               [c["id"] for c in cards] == [gate_id + "-words-1"]
               and '"put the old helper name back first"' in cards[0]["why"]
               and "This is what we're going to do instead: Rename the helper back" in cards[0]["why"]
-              and [o["id"] for o in cards[0]["options"]] == ["go_ahead", "retry", "file_blocked", "file_it", "leave", "hand"],
+              and [o["id"] for o in cards[0]["options"]] == ["go_ahead", "retry", "do_first", "file_blocked", "file_it", "leave",
+                                                            "hand"],
               str(cards))
 b.script([w("unit-a1-1", "src/a.py", "y = 2\n"), w("unit-sendback", "src/a.py", "y = 3\n"),
           verdicts(("r0-1", True), ("sb1-1", True))])

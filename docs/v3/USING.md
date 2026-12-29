@@ -513,10 +513,31 @@ Every card that offers to file an issue asks when it should run (#1290):
   default branch yet. The must-do card does not offer it either.
 - **An issue that already exists is used, not filed twice.** The choice then applies to that issue. If it is already
   queued, "blocked" adds this ticket to what it already waits for. If that would make a loop, or the issue is already
-  running or done, it is not blocked and the result says "could not be blocked" and why.
+  running or done, it is not blocked and the result says "could not be blocked" and why. An exact match (the finding's
+  own key) is queued as chosen. When there is no exact match and the issue was found by its title only, or only because
+  the card says it duplicates another finding, nothing is filed or queued, and the result names the issue and says
+  "not queued". Check the issue and, if it is the same problem, queue it in Tower. An item on the "Issues waiting for
+  your yes" list that already showed the match is queued as chosen.
 - **Titles that look alike** but were not judged the same problem are named, so you can check.
 - **A crash or a resume never files twice.** The driver saves what it is about to do, looks for the issue by its marker
   when it comes back, and queues it once.
+
+The must-do card, which asks about items still open before a ticket ships, has one more choice:
+**Do this first, then rebase** (`do_first`). Use it when part of the work must merge in its own pull request before this
+ticket does, such as a migration.
+
+- flow3 files one issue for just those items and queues it in Tower to start now. Add a reason that names an issue
+  (`#N`) to use that one instead.
+- This ticket stops with class `dependency` until that issue is closed by a merge. Tower then resumes it. Without
+  Tower, resume it yourself.
+- Before it ships, flow3 merges the updated base into this ticket's branch. It is a merge and not a true rebase; with
+  a squash merge the pull request's diff is the same.
+- If the issue was closed with no merge to show for it, the card comes back. Pick the choice again and name the issue
+  to accept it.
+- flow3 refuses an issue that already waits on this ticket, because neither could ever finish.
+
+The card recommends this choice when an item, or a fixer that got stuck on it, says the work needs its own pull
+request.
 
 ### Issues waiting for your yes
 
@@ -618,7 +639,9 @@ Comments are read when the plan is made, so a later comment does not reach a run
   recorded in stop.json (or after the stop time when that head is unknown; `null` when neither can be read), and
   `stale` is true when that count is above zero (#1395). Each stop also carries `copy`, its plain wording
   (`headline`, `what_happened`, `recommended`, `choices`, from `scripts/flow3/stop_copy.py`, #1396); the text
-  output prints the headline and recommendation above the class and raw reason. Repos hidden in Tower are left out and named at the end; `--repo` or `--repo-root` shows one
+  output prints the headline and recommendation above the class and raw reason. The inbox shows the same wording
+  as Tower for a check stop, and a `failing tests:` line naming up to five failing test names with "and N more" (or
+  "and at least N more") for the rest. Repos hidden in Tower are left out and named at the end; `--repo` or `--repo-root` shows one
   anyway. A flow whose files cannot be read (for example a torn last line in `events.jsonl`, or a
   corrupt `state.json`) is still listed, marked `UNREADABLE` with the exception class and what failed to read
   (`"unreadable"` in `--json`); every other flow is reported normally.
@@ -950,12 +973,26 @@ python3 -m scripts.flow3 main-check --status   last green sweep, merges since, d
 python3 -m scripts.flow3 main-check --start-if-due   start a due sweep in the background; one line, exit 0
 ```
 
-The sweep is often free: if a full check already passed on the tip's tree (a flow3 merge gate checks the tree it
-merges), the sweep is green without running anything. Otherwise it checks the tip in a throwaway worktree (the
-install, then the full check), waiting in the check queue's main lane like any full check. Only one sweep of a repo
-runs at a time. Its log is under `~/.claude/flow3/<repo>/main-check/`.
+The check runs in a folder always named `0000-driver-merge-test`. The name looks like a ticket worktree and holds words
+that tests search for, so a test that matches a bare word against a path fails here and not at one unlucky ticket's
+merge. The name is kept short because of the 104-byte macOS socket path limit, but with the usual macOS temp folder
+the path resolved through `/private/var` can already be over that limit, so a check must not bind a socket by absolute
+path under this folder.
+
+A sweep is skipped when it can be. If the same code already has a recorded full-check pass (a flow3 merge gate checks
+the tree it merges) and the sweep is not red, nothing runs and the green does not test the folder name. `--force`
+skips only the merge count: unless the sweep is red, a recorded pass is still reused. To test the folder name on a
+green tree, use the recipe under "Run the check from the sweep's folder name". While red, a sweep that is due or
+forced always runs the check again, and only a passing run clears the red. If the red sweep is not due yet, use
+`main-check --force`. Otherwise it checks the tip in a throwaway
+worktree at that folder name (the install, then the full check), waiting in the check queue's main lane like any full
+check. Only one sweep of a repo runs at a time. Its log is under `~/.claude/flow3/<repo>/main-check/`.
+
+The first sweep after upgrading may go red because of the folder name. That holds merges the same way any red does;
+the existing `--while-red` option lets one merge through.
 
 A red sweep exits 1 and prints the tip, the merges since the last green sweep as suspects, and the log path. The
+report has a `Folder:` line naming the sweep's folder (a red saved by an older version has none). The
 flow3 inbox shows a `DEFAULT BRANCH RED` block with one line, `main is red since the sweep at <tip>: N suspect
 merge(s)`, until a later sweep is green. A red sweep stops no running flow and no check, but it holds flow3's merge
 decision: `merge <issue> --merge` is refused until a sweep is green, unless you pass `--while-red` for that one merge
@@ -963,7 +1000,7 @@ decision: `merge <issue> --merge` is refused until a sweep is green, unless you 
 state file that cannot be read never holds a merge (one stderr line). Merges made outside flow3 (`gh pr merge`,
 `/merge-and-cleanup`, `/queued-merge`) are not held. If the last green commit
 is no longer in the history (main was rewritten), the next merge starts a sweep, and the suspects are the merges
-since the commit both histories share. A git or install fault exits 2 with one line and changes nothing.
+since the commit both histories share. A git or install fault exits 2 with one line and changes nothing; an install fault's message names the sweep's folder.
 
 The state is one file per repo, `<config home>/<owner>.<name>.sweep.json`, beside the check queue's per-repo file. It
 holds `last_green`, `checked_at`, and `red` only while red. No merge count is stored; it is always read from git.
@@ -976,6 +1013,20 @@ branch. That starts a due sweep in the background and returns at once with one l
 running`). It always exits 0, prints nothing for a repo with no flow3 config, and prints a fault as one line on
 stderr; `/cleanup` never waits for the sweep and never fails because of it. `--start-if-due` cannot be combined with
 `--force` or `--status`.
+
+### Run the check from the sweep's folder name
+
+Use this to reproduce a red, and before merging a change to the folder name. Pick the commit to check:
+
+```
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/repro-flow3-main-check-XXXXXXXX")
+git worktree add --detach "$tmp/0000-driver-merge-test" <commit>
+(cd "$tmp/0000-driver-merge-test" && <install command> && just check)   # omit the install command if the repo has none
+git worktree remove "$tmp/0000-driver-merge-test" && rmdir "$tmp"
+```
+
+Run the `git worktree` lines from the repo, and `just check` is this repo's full check. If git refuses to remove the
+worktree, the folder has changes: save them first, or pass `--force` to discard them.
 
 ## When a flow stops
 

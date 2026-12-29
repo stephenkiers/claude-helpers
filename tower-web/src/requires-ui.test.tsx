@@ -178,43 +178,58 @@ afterEach(() => {
 
 // Badge
 
-test("only a card with an unmet requirement has the blocked badge", async () => {
+test("only a card the server calls blocked has the blocked badge, linking to its one blocker", async () => {
   await showBoard(
     snap(
       [],
       [
-        ticket(9, { requires: [req(40, true), req(41, false)] }),
-        ticket(10, { requires: [req(40, true)] }),
+        ticket(9, {
+          blocked: true,
+          requires: [req(40, true), req(41, false)],
+        }),
+        ticket(10, { blocked: false, requires: [req(40, true)] }),
         ticket(11),
+        // Unmet, but the server does not call it blocked.
+        ticket(12, { requires: [req(41, false)] }),
       ],
     ),
   );
   const badge = within(screen.getByTestId(`card-${REPO}-9`)).getByTestId(
     `blocked-${REPO}-9`,
   );
-  expect(badge.textContent?.trim()).toBe("blocked");
+  expect(badge).toHaveTextContent("Blocked");
+  expect(badge.tagName).toBe("A");
+  expect(badge).toHaveAccessibleName("Blocked by #41");
   expect(screen.queryByTestId(`blocked-${REPO}-10`)).toBeNull();
   expect(screen.queryByTestId(`blocked-${REPO}-11`)).toBeNull();
+  expect(screen.queryByTestId(`blocked-${REPO}-12`)).toBeNull();
 });
 
 test("a flow card with an unmet requirement has the blocked badge", async () => {
   await showBoard(
     snap(
       [flowRow(9)],
-      [ticket(9, { state: "launched", requires: [req(41, false)] })],
+      [
+        ticket(9, {
+          state: "launched",
+          blocked: true,
+          requires: [req(41, false)],
+        }),
+      ],
     ),
   );
   expect(
     within(screen.getByTestId(`card-${REPO}-9`)).getByTestId(
       `blocked-${REPO}-9`,
     ),
-  ).toHaveTextContent("blocked");
+  ).toHaveTextContent("Blocked");
 });
 
-// Hover list
+// Blocker list
 
 function blockedTicket() {
   return ticket(9, {
+    blocked: true,
     requires: [
       req(40, true, { title: "Met dep", stage: "done" }),
       req(41, false, { title: "Open dep", stage: "review" }),
@@ -228,37 +243,42 @@ function blockedTicket() {
   });
 }
 
-test("hovering the badge lists every requirement, striking through the met one", async () => {
+test("clicking the badge of several blockers lists the unmet ones; the met one is struck through on the card", async () => {
   await showBoard(snap([], [blockedTicket()]));
   expect(screen.queryByTestId(`blocked-list-${REPO}-9`)).toBeNull();
-  fireEvent.mouseEnter(screen.getByTestId(`blocked-${REPO}-9`));
+  fireEvent.click(screen.getByTestId(`blocked-${REPO}-9`));
   await flush();
 
   const list = within(screen.getByTestId(`blocked-list-${REPO}-9`));
-  const met = list.getByTestId(`blocked-item-${REPO}-9-40`);
+  expect(list.queryByTestId(`blocked-item-${REPO}-9-40`)).toBeNull();
   const open = list.getByTestId(`blocked-item-${REPO}-9-41`);
   const loose = list.getByTestId(`blocked-item-${REPO}-9-42`);
-  for (const text of ["#40", "Met dep", "done"])
-    expect(met).toHaveTextContent(text);
   for (const text of ["#41", "Open dep", "review"])
     expect(open).toHaveTextContent(text);
   for (const text of ["#42", "Loose dep", "not queued"])
     expect(loose).toHaveTextContent(text);
-  expect(met).toHaveClass("line-through");
-  expect(open).not.toHaveClass("line-through");
-  expect(loose).not.toHaveClass("line-through");
+  const line = (n: number) => screen.getByTestId(`requires-${REPO}-9-${n}`);
+  expect(line(40)).toHaveClass("line-through");
+  expect(line(41)).not.toHaveClass("line-through");
+  expect(line(42)).not.toHaveClass("line-through");
   expect(open).not.toHaveTextContent("not queued");
 });
 
-test("focusing the badge also shows the list", async () => {
+test("the list closes on Escape and on a second click", async () => {
   await showBoard(snap([], [blockedTicket()]));
-  act(() => {
-    fireEvent.focus(screen.getByTestId(`blocked-${REPO}-9`));
-  });
-  await flush();
+  const badge = screen.getByTestId(`blocked-${REPO}-9`);
+  expect(badge).toHaveAccessibleName("Blocked by 2 tickets");
+  expect(badge).toHaveAttribute("aria-expanded", "false");
+  fireEvent.click(badge);
+  expect(badge).toHaveAttribute("aria-expanded", "true");
   expect(screen.getByTestId(`blocked-list-${REPO}-9`)).toHaveTextContent(
     "Open dep",
   );
+  fireEvent.keyDown(badge, { key: "Escape" });
+  expect(screen.queryByTestId(`blocked-list-${REPO}-9`)).toBeNull();
+  fireEvent.click(badge);
+  fireEvent.click(badge);
+  expect(screen.queryByTestId(`blocked-list-${REPO}-9`)).toBeNull();
 });
 
 // Drawer lists

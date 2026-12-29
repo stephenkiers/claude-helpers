@@ -571,7 +571,35 @@ def limit_stop_waits_for_its_reset_time():
           len(gw.named("resume")) == 1, gw.calls)
 
 
-for fn in (resume_due_at_table, limit_stop_waits_for_its_reset_time, overlay_cases, sweep_throttle, make_rule_refusals, lock_and_siblings,
+def dependency_stop_waits_for_its_issue():
+    repo, gw = "brk-dep", TickGateway()
+    flow = real_stop(repo, 1, "dependency", 3600)
+    path = flow.path / "stop.json"
+    mtime = path.stat().st_mtime
+    doc = json.loads(path.read_text())
+    doc["reason"] = "issue #1 depends on #40, which is not merged yet (state: open)"
+    path.write_text(json.dumps(doc))
+    os.utime(str(path), (mtime, mtime))
+    states, asked = {40: "open"}, []
+
+    def lookup(nums):
+        asked.append(list(nums))
+        return {n: states.get(n, "open") for n in nums}
+    o = orch(repo, gw, issue_states=lookup)
+    tickets.add(repo, 1, "Ticket 1")
+    for _ in range(3):
+        o.tick(real_now())
+    check("dependency: the issue it waits on is looked up", all(40 in a for a in asked) and asked, asked)
+    check("dependency: not resumed while that issue is open, and still shown as waiting",
+          gw.named("resume") == [] and shown(repo, 1) is not None, (gw.calls, heals_doc(repo)))
+    states[40] = "closed"
+    o.tick(real_now())
+    o.tick(real_now())
+    check("dependency: resumed once when that issue is closed", len(gw.named("resume")) == 1,
+          (gw.calls, heals_doc(repo)))
+
+
+for fn in (dependency_stop_waits_for_its_issue, resume_due_at_table, limit_stop_waits_for_its_reset_time, overlay_cases, sweep_throttle, make_rule_refusals, lock_and_siblings,
            failing_resume_is_shown_then_exhausted, malformed_heals_json_keeps_healing,
            overlay_hides_only_the_judged_stop, stop_changed_mid_tick_is_not_resumed, inflight_send_holds_its_slot,
            sweep_skips_a_ticket_that_left_the_group):

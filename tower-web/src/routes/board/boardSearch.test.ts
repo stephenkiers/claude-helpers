@@ -33,12 +33,7 @@ test.each<[string, unknown, Partial<BoardSearch>]>([
   ["a priority below the range", { minPriority: -1 }, {}],
   ["a fraction", { minPriority: 6.5 }, {}],
   ["a junk priority", { minPriority: "high" }, {}],
-  [
-    "a band and an order",
-    { priority: "high", order: "arrival" },
-    { priority: "high", order: "arrival" },
-  ],
-  ["an unknown band and order", { priority: "huge", order: 3 }, {}],
+  ["the old band and order params", { priority: "high", order: "arrival" }, {}],
   ["an unknown param", { other: "x" }, {}],
 ])("%s", (_name, raw, notDefault) => {
   const search = parseBoardSearch(raw);

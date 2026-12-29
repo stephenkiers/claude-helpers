@@ -847,9 +847,10 @@ class Orchestrator:
     def _lookup_states(self, rows: list[dict[str, Any]], flows: list[dict[str, Any]],
                        now: datetime) -> dict[int, str]:
         """One batched issue-state lookup for the requirements of live tickets no done flow meets, the epics,
-        the issue of every flow that waits on the human (stopped, waiting or at the merge gate), and the issue of
-        every ticket in launch_failed, so Needs you can set finished work aside without a GitHub call of its own
-        (#1394). A failed launch whose issue is closed is finished work, not a launch to requeue.
+        the issue each dependency stop waits on (heals.py resumes it once that is closed), the issue of every flow
+        that waits on the human (stopped, waiting or at the merge gate), and the issue of every ticket in
+        launch_failed, so Needs you can set finished work aside without a GitHub call of its own (#1394). A failed
+        launch whose issue is closed is finished work, not a launch to requeue.
 
         No call when there are none. A raised lookup is logged and returns cached result briefly (back off,
         do not demote). The result, or the error, is saved for the server when it differs from what is saved.
@@ -865,6 +866,8 @@ class Orchestrator:
                 wanted.add(tk["issue"])  # an epic closed elsewhere is done; a failed launch closed elsewhere is too
         wanted.update(f["issue"] for f in flows if f.get("status") in WAITING_STATUSES
                       and isinstance(f.get("issue"), int) and not isinstance(f.get("issue"), bool))
+        wanted.update(f["waiting_on"] for f in flows if f.get("status") == "stopped"
+                      and isinstance(f.get("waiting_on"), int))
         states: dict[int, str] = {}
         error: Optional[str] = None
         if wanted:
@@ -1104,15 +1107,15 @@ class Orchestrator:
                      if isinstance(f, dict) and f.get("status") != "unreadable"]
         flows = [self._with_driver(f) for f in flows]
         healed = 0
+        closed = frozenset(n for n, st in states.items() if st == "closed")
         try:  # runs while paused too: it then sends nothing but still writes heals.json
             running = sum(1 for f in flows if occupies_slot(f))
             healed = heals.run(self.repo, fresh, rows, self.gateway, now, paused or stopping,
-                               self._max_running() - running - unseen - waiting)
+                               self._max_running() - running - unseen - waiting, closed)
         except Exception as exc:  # a heal failure never fails the tick
             log.warning("tower: %s: heal pass failed: %s", self.repo, _one_line(exc))
         # A pause holds new tickets back, not the flows a shutdown parked.
         if not stopping and (not paused or restarts):
-            closed = frozenset(n for n, st in states.items() if st == "closed")
             # Held tickets are left out before the slot cap, so they cannot starve the ones behind them.
             held = frozenset(tk["issue"] for tk in rows
                              if tk.get("state") == "queued" and _launch_held(self.repo, tk["issue"]))

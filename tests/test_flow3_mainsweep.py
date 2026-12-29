@@ -293,6 +293,16 @@ code, out, err = off.sweep()
 h.test_result("sweep_every 0: nothing recorded or run, exit 0",
               code == 0 and "is 0 (off)" in out and off.state() == {} and off.runs() == 0, out + err)
 
+# sweep_every: 0 with a red and no green sweep recorded: status shows the red, and says no sweep is due.
+off_red = Repo("offred", every=0)
+mainsweep.write_state(mainsweep.state_path(off_red.clone), {  # type: ignore[arg-type]
+    "red": {"tip": off_red.tip(), "suspects": [], "merges": 0, "output_path": "", "at": "x"}})
+off_red_out = io.StringIO()
+mainsweep.status(off_red.clone, off_red.cfg, out=off_red_out)
+h.test_result("sweep_every 0, red with no green: status says off, Due no, and still shows the red",
+              "check.sweep_every: 0 (off)" in off_red_out.getvalue() and "Due: no" in off_red_out.getvalue()
+              and "is RED" in off_red_out.getvalue(), off_red_out.getvalue())
+
 # The install runs first in the throwaway worktree; a failed install is a fault, not red.
 inst = Repo("inst", every=1, install="python3 -c 'import sys; sys.exit(3)'")
 inst.sweep()
