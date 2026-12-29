@@ -10,6 +10,7 @@ call is allowed, or it failed), they are saved with `voice.say`, so the next ste
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from scripts.flow3 import context, inbox, questions, record, runner, stop_actions, voice
@@ -99,7 +100,7 @@ def run(flow: FlowDir, text: str, reader: Optional[Reader] = None,
     if flow.flow_state().status != "stopped":
         # A dead driver's flow is still marked running: a model call here would make it look alive again.
         why = "This ticket's driver died, so your words were not read."
-    elif runner.limit_wait_remaining() > 0:
+    elif runner.limit_wait_remaining(Path(str(flow.load().get("repo_root") or "."))) > 0:
         why = "The model usage limit is reached, so your words were not read."
     else:
         try:
