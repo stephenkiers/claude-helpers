@@ -83,20 +83,36 @@ def _fresh(ctx: Ctx) -> CheckRun:
     return run
 
 
+def _base_synced(ctx: Ctx) -> bool:
+    """False when the branch is still behind base (as ship._base_synced); read for the repaired head."""
+    try:
+        return not gitops.is_behind(ctx.worktree, "origin/" + ctx.cfg.base)
+    except gitops.GitError:
+        return False
+
+
 def _record_tests(ctx: Ctx, proof: Optional[Dict[str, Any]]) -> None:
     """
-    Refresh `gate_checks` for the repaired tree: the new tree and head, and the ticket's tests entry when they ran.
-    The old tree's tests, fast and collect entries and its uncollected list are dropped; base_synced and ship_fix
-    are kept.
+    Refresh `gate_checks` for the repaired tree: the new tree and head, base_synced recomputed for that head, and the
+    ticket's tests entry when they ran. The old tree's tests and fast entries are dropped. The uncollected list is
+    carried forward (only files that still exist), so the merge scan gives the same answer before and after a repair;
+    a collect entry is kept as "not checked again after the merge repair", with no pass claimed for the new tree.
+    ship_fix is kept.
     """
     old = dict(ctx.flow.data("gate_checks") or {})
+    wt = ctx.worktree
     checks: Dict[str, Any] = {}
     if proof is not None:
         checks["tests"] = {"ok": True, "command": str(proof.get("command") or ""),
                            "files": [str(f) for f in proof.get("files") or []], "reused": bool(proof.get("reused"))}
-    wt = ctx.worktree
+    kept = [str(f) for f in old.get("uncollected") or [] if (Path(wt) / str(f)).exists()]
+    old_collect = (old.get("checks") or {}).get("collect")
+    if isinstance(old_collect, dict):
+        checks["collect"] = {"ok": None, "summary": "not checked again after the merge repair",
+                             "unknown": [str(f) for f in old_collect.get("unknown") or []
+                                         if (Path(wt) / str(f)).exists()]}
     record_out = {**old, "tree": str(gitops.tree_id(wt)), "head": gitops.head_sha(wt),
-                  "base_synced": bool(old.get("base_synced", False)), "checks": checks, "uncollected": []}
+                  "base_synced": _base_synced(ctx), "checks": checks, "uncollected": kept}
     ctx.flow.set_data("gate_checks", record_out)
 
 

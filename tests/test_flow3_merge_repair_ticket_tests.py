@@ -139,4 +139,36 @@ def _no_tests_command() -> None:
     assert said, journal
 
 
+@case("T12 a repair recomputes base_synced for the repaired head, even when the old record said False")
+def _base_synced_recomputed() -> None:
+    from scripts.flow3.steps import merge_repair
+    flow, wt = merge_red("basesync", has_tests=False)
+    flow.set_data("gate_checks", {"tree": "old", "head": "old", "base_synced": False, "checks": {}, "uncollected": []})
+    merge_repair._record_tests(context.build(flow), None)
+    evidence = flow.data("gate_checks") or {}
+    assert evidence.get("head") == gitops.head_sha(wt), evidence
+    assert evidence.get("base_synced") is True, evidence
+
+
+@case("T12 an uncollected file before a repair still gives missing with quiet output after it")
+def _uncollected_kept() -> None:
+    from types import SimpleNamespace
+    from scripts.flow3 import mergegate, suite_scan
+    from scripts.flow3.steps import merge_repair
+    flow, _wt = merge_red("uncollected", has_tests=True)
+    flow.set_data("gate_checks", {"tree": "old", "head": "old", "base_synced": True,
+                                  "checks": {"collect": {"ok": False, "summary": "n", "unknown": []}},
+                                  "uncollected": [TICKET, "tests/gone.py"]})
+    merge_repair._record_tests(context.build(flow), None)
+    evidence = flow.data("gate_checks") or {}
+    assert evidence.get("uncollected") == [TICKET], evidence
+    assert (evidence.get("checks") or {}).get("collect", {}).get("ok") is None, evidence
+    quiet = TMP / "quiet-output.txt"
+    quiet.write_text("all green\n")
+    known = mergegate._known_uncollected(context.build(flow))
+    scan = suite_scan.scan_run([TICKET], SimpleNamespace(output_path=str(quiet), tree="", command="", mode="full"),
+                               flow.events(), uncollected=known)
+    assert scan.state == "missing", scan.data()
+
+
 h.summarize_and_exit()
