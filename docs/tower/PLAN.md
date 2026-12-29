@@ -140,7 +140,11 @@ and the ticket page's Needs you tab both render it; the Board card is the only o
 
 `GET /api/snapshot` returns repo_meta, needs entries, and view with colours. Repo_meta includes the colour
 assigned to each repo and the issue_url_base (the GitHub issues URL prefix, derived from flow.yaml in the config home).
-Needs has a top list (capped at 3), a rest count per repo, and entries (every waiting ticket, sorted). Card and option
+Needs has a top list (capped at 3), a rest count per repo, and entries (every waiting ticket, sorted). Every entry
+comes from one definition in `scripts/tower/needs.py`, which the tickets' `needs_you` flags, the Board, the Needs you
+page, the tab count and the macOS alert all use. Each entry has a `kind` (`decision`, `merge`, `problem`,
+`information` or `your_steps`) and a `status` (`waiting_human`, `merge_gate`, `stopped`, `launch_failed`,
+`ready_to_close` or `human_steps`). Card and option
 shapes the app reads are assumed, all optional and rendered defensively: `Expert.criticisms` (`[{option, problem}]`,
 the opposers of an option) and `Expert.stance`, from lane A's `questions.py`; card-level `impact` (#676); option
 `impact` (#639); option `affects` (`[{issue, how}]`, #679). Re-check these when #676, #639 and #679 merge.
@@ -179,7 +183,20 @@ the opposers of an option) and `Expert.stance`, from lane A's `questions.py`; ca
 - **Repos.** A chip per repo: show or hide (view only) and pause (the orchestrator starts nothing new).
 - **Disk.** Worktree sizes beside ticket state, with a suggested action. Nothing is deleted.
 - **Copy command.** Each ticket has the shell line that opens Claude in its worktree.
-- **Notifications.** A browser notification when a shown repo gains an item. Items come from the ticket row's `needs_you` (the same rule as the Board, the tab count and Needs you); hidden repos never notify, whatever the priority; only their chip in the repo picker shows a count. Exception: a finished split parent waiting for Start is marked as needing you by the Board itself, from `split.can_start` (its card sits in Not started and passes "Needs me only"); it is not yet in Needs you, the Board's "need you" count, the tab count or notifications. This is a temporary gap, to be closed by moving the rule to the server.
+- **Notifications.** Two notifiers; routing between them is a follow-up, so one new item can raise both.
+  - A macOS alert, sent by a Tower started with `up` on the Mac that runs it. It reads `needs.entries` for shown
+    repos (every needs-you kind, human steps included; one summary at start, each new item once, or one summary
+    when more than 3 arrive in one poll; a `not_fit` stop never alerts).
+  - A browser notification, once you allow it with "Enable notifications", when a shown repo gains an item. Items
+    come from the ticket row's `needs_you`, else its needs entry. Clicking it opens the ticket page.
+
+  Hidden repos never notify, whatever the priority; only their chip in the repo picker shows a count. The tab title
+  counts the `needs.entries` of shown repos. The browser keeps polling every 5 s; no WebSocket or SSE.
+
+  Exception: a finished split parent waiting for Start is marked as needing you by the Board itself, from
+  `split.can_start` (its card sits in Not started and passes "Needs me only"); it is not yet in Needs you, the
+  Board's "need you" count, the tab count or notifications. This is a temporary gap, to be closed by moving the
+  rule to the server.
 
 ## Building it safely
 

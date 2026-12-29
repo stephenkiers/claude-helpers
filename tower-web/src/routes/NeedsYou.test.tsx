@@ -8,7 +8,8 @@
 //       flows: Record<string, unknown[]>;
 //       needs: { top: NeedsEntry[]; rest: Record<repo, Record<kind, number>>; entries?: NeedsEntry[] };
 //       counts: Record<string, unknown> }
-//     NeedsEntry = { repo: string; issue: number; kind: "question" | "merge_gate" | "stop";
+//     NeedsEntry = { repo: string; issue: number; kind: "decision" | "merge" | "problem" | "information";
+//                    status: "waiting_human" | "merge_gate" | "stopped" | "launch_failed" | "ready_to_close";
 //                    priority: number (0-100); cards: QuestionCard[];
 //                    waiting_secs: number; title: string; flow: string; stage: string; since: string;
 //                    reason: string | null }
@@ -87,7 +88,8 @@ function entry(over: Partial<NeedsEntry> = {}): NeedsEntry {
   return {
     repo: "alpha",
     issue: 12,
-    kind: "question",
+    kind: "decision",
+    status: "waiting_human",
     priority: 30,
     cards: [card("q1")],
     waiting_secs: 60,
@@ -312,7 +314,15 @@ test("hiding a repo removes all its tickets, priority 100 included", () => {
 });
 
 test("a stop in a hidden repo is not shown", () => {
-  const top = [entry({ repo: "alpha", issue: 4, kind: "stop", cards: [] })];
+  const top = [
+    entry({
+      repo: "alpha",
+      issue: 4,
+      kind: "problem",
+      status: "stopped",
+      cards: [],
+    }),
+  ];
   render(ui(snap(top, { view: { repos: { alpha: { shown: false } } } })));
   expect(screen.queryByTestId("ticket-alpha-4")).toBeNull();
 });
@@ -322,7 +332,16 @@ test("a hidden repo with a stop shows neither the stop nor its orchestrator bann
   await renderInRouter(
     ui(
       snap(
-        [entry({ repo: "beta", issue: 7, kind: "stop", cards: [], reason })],
+        [
+          entry({
+            repo: "beta",
+            issue: 7,
+            kind: "problem",
+            status: "stopped",
+            cards: [],
+            reason,
+          }),
+        ],
         {
           view: { repos: { beta: { shown: false } } },
           orchestrators: {
@@ -341,7 +360,16 @@ test("the orchestrator banner shows for a shown repo with a stop", async () => {
   await renderInRouter(
     ui(
       snap(
-        [entry({ repo: "beta", issue: 7, kind: "stop", cards: [], reason })],
+        [
+          entry({
+            repo: "beta",
+            issue: 7,
+            kind: "problem",
+            status: "stopped",
+            cards: [],
+            reason,
+          }),
+        ],
         {
           orchestrators: {
             beta: { alive: false, last_tick: null, last_error: "lock held" },
@@ -372,7 +400,13 @@ test("a repo that is shown keeps all its tickets", () => {
 });
 
 function mergeGate() {
-  render(ui(snap([entry({ kind: "merge_gate", cards: [], issue: 20 })])));
+  render(
+    ui(
+      snap([
+        entry({ kind: "merge", status: "merge_gate", cards: [], issue: 20 }),
+      ]),
+    ),
+  );
   return within(screen.getByTestId("ticket-alpha-20"));
 }
 
@@ -645,7 +679,8 @@ test("a stop shows its reason and a Resume button that sends resume", async () =
     ui(
       snap([
         entry({
-          kind: "stop",
+          kind: "problem",
+          status: "stopped",
           cards: [],
           issue: 30,
           reason: "check failed twice",
@@ -681,7 +716,8 @@ test("every entry is a row, beyond the top tickets, and there is no counts block
   const top = [entry({ issue: 1 }), entry({ issue: 2 }), entry({ issue: 3 })];
   const stop = entry({
     issue: 6,
-    kind: "stop",
+    kind: "problem",
+    status: "stopped",
     cards: [],
     reason: "late stop",
   });
@@ -1084,7 +1120,8 @@ test("a merge-gate row's tag row shows merge gate", () => {
   const entries = [
     entry({
       issue: 1,
-      kind: "merge_gate",
+      kind: "merge",
+      status: "merge_gate",
       cards: [],
     }),
   ];
@@ -1243,28 +1280,31 @@ test("when the search hides an entry with priority urgent, the status line inclu
   expect(status).toHaveTextContent("2 urgent hidden");
 });
 
-test("kind:merge_gate filters by kind, and status: matches the Board vocabulary", () => {
+test("kind:merge filters by kind, and status: matches the Board vocabulary", () => {
   const entries = [
     entry({
       issue: 1,
-      kind: "merge_gate",
+      kind: "merge",
+      status: "merge_gate",
       title: "MG ticket",
     }),
     entry({
       issue: 2,
-      kind: "question",
+      kind: "decision",
+      status: "waiting_human",
       title: "Q ticket",
     }),
     entry({
       issue: 3,
-      kind: "stop",
+      kind: "problem",
+      status: "stopped",
       title: "Stop ticket",
     }),
   ];
   render(ui(snapEntries(entries)));
 
   const searchbox = screen.getByRole("searchbox", { name: /search/i });
-  fireEvent.change(searchbox, { target: { value: "kind:merge_gate" } });
+  fireEvent.change(searchbox, { target: { value: "kind:merge" } });
 
   expect(rowOrder()).toEqual(["ticket-alpha-1"]);
 
@@ -1617,7 +1657,13 @@ test("a set-aside ticket with new work does not take over from the selected one"
   await userEvent.click(rowToggle(screen.getByTestId("ticket-alpha-1")));
   expect(expandedOf(2)).toBe("true");
   const fresh = [
-    entry({ issue: 1, kind: "stop", reason: "broke", cards: [] }),
+    entry({
+      issue: 1,
+      kind: "problem",
+      status: "stopped",
+      reason: "broke",
+      cards: [],
+    }),
     entry({ issue: 2 }),
   ];
   rerender(
@@ -1629,6 +1675,36 @@ test("a set-aside ticket with new work does not take over from the selected one"
   );
   expect(expandedOf(2)).toBe("true");
   expect(expandedOf(1)).toBe("false");
+  expect(screen.queryByText(/set aside/)).toBeNull();
+});
+
+test("a set-aside ready-to-close epic is open again when it becomes ready again", async () => {
+  const readyEpic = (issue: number) =>
+    entry({
+      issue,
+      kind: "information",
+      status: "ready_to_close",
+      reason: "every requirement is met",
+      flow: null,
+      stage: null,
+      since: null,
+      cards: [],
+    });
+  const withList = (list: NeedsEntry[]) =>
+    snap(list, {
+      needs: { top: list, rest: {}, entries: list },
+    } as Partial<Snapshot>);
+  const { rerender } = render(
+    ui(withList([readyEpic(1), entry({ issue: 2 })])),
+  );
+  await userEvent.click(rowToggle(screen.getByTestId("ticket-alpha-1")));
+  expect(
+    within(screen.getByTestId("ticket-alpha-1")).getByText(/set aside/),
+  ).toBeInTheDocument();
+  // The epic gains a requirement and leaves the list, then becomes ready again.
+  rerender(ui(withList([entry({ issue: 2 })])));
+  rerender(ui(withList([readyEpic(1), entry({ issue: 2 })])));
+  expect(expandedOf(1)).toBe("true");
   expect(screen.queryByText(/set aside/)).toBeNull();
 });
 

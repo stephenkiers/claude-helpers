@@ -42,7 +42,8 @@ function entry(over: Partial<NeedsEntry> = {}): NeedsEntry {
   return {
     repo: "alpha",
     issue: 12,
-    kind: "question",
+    kind: "decision",
+    status: "waiting_human",
     priority: 30,
     cards: [card()],
     waiting_secs: 60,
@@ -138,7 +139,16 @@ test("a live row shows how long it has waited and keeps its priority enabled", (
 const HINT = /use Send back with/;
 
 function gateRow(head: string | null, flow = "7-old") {
-  return row(entry({ kind: "merge_gate", issue: 7, flow, head, cards: [] }));
+  return row(
+    entry({
+      kind: "merge",
+      status: "merge_gate",
+      issue: 7,
+      flow,
+      head,
+      cards: [],
+    }),
+  );
 }
 
 // Send a merge whose POST is refused with `error`, and wait for the refusal to show.

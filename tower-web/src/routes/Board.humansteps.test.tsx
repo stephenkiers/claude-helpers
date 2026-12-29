@@ -28,7 +28,8 @@ function step(id: string, status: StepView["status"]): StepView {
 const waiting: NeedsEntry = {
   repo: "alpha",
   issue: 12,
-  kind: "human_steps",
+  kind: "your_steps",
+  status: "human_steps",
   priority: 30,
   cards: [],
   waiting_secs: 60,
@@ -113,7 +114,7 @@ test("the card of a ticket with three steps and one done shows 'your turn (1/3)'
 });
 
 test("a stopped ticket with steps left keeps its 'stopped' label, not 'your turn'", async () => {
-  const stopped: NeedsEntry = { ...waiting, kind: "stop", cls: "failed" };
+  const stopped: NeedsEntry = { ...waiting, kind: "problem", cls: "failed" };
   const snap = {
     ...snapshot,
     flows: {

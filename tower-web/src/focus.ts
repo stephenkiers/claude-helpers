@@ -42,10 +42,10 @@ export function useJump(): (id: string) => void {
 /** What a ticket was waiting on when the reader set it aside. */
 interface AsideMark {
   kind: NeedsEntry["kind"];
-  flow: string;
-  /** A question's open card ids; a gate or stop's start time. */
+  flow: string | null;
+  /** A decision's open card ids; a gate or stop's start time. */
   cards: string[];
-  since: string;
+  since: string | null;
 }
 
 const ASIDE_KEY = "tower:set-aside";
@@ -62,7 +62,7 @@ function markOf(e: NeedsEntry): AsideMark {
 /** True while the ticket still waits on what it waited on when it was set aside. */
 export function stillSameWork(mark: AsideMark, e: NeedsEntry): boolean {
   if (mark.kind !== e.kind || mark.flow !== e.flow) return false;
-  if (e.kind === "question") {
+  if (e.kind === "decision") {
     return e.cards.every((c) => mark.cards.includes(c.id));
   }
   return mark.since === e.since;
@@ -113,7 +113,23 @@ export function useSetAside() {
       return next;
     });
   }, []);
-  return { isAside, setAside, release };
+  // A ready-to-close epic has no start time or card ids to compare, so its mark would outlive the work it was
+  // set aside for. Drop an `information` mark once its ticket is no longer in the server's list. Only that kind:
+  // the other marks compare their own start time or cards, and a brief read failure must not reopen them.
+  const releaseGone = useCallback((entries: readonly NeedsEntry[]) => {
+    const present = new Set(entries.map(keyOf));
+    setMarks((prev) => {
+      const gone = Object.keys(prev).filter(
+        (k) => prev[k].kind === "information" && !present.has(k),
+      );
+      if (gone.length === 0) return prev;
+      const next = { ...prev };
+      for (const k of gone) delete next[k];
+      writeAside(next);
+      return next;
+    });
+  }, []);
+  return { isAside, setAside, release, releaseGone };
 }
 
 /** The first row that is live and not set aside; undefined when there is none. */

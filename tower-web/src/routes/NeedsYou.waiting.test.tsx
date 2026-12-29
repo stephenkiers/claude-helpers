@@ -10,7 +10,8 @@ import { NeedsYou } from "./NeedsYou";
 const waitingStop: NeedsEntry = {
   repo: "alpha",
   issue: 41,
-  kind: "stop",
+  kind: "problem",
+  status: "stopped",
   priority: 30,
   cards: [],
   waiting_secs: 60,

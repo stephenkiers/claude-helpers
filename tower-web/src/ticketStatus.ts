@@ -122,6 +122,11 @@ export const KEY_OF_KIND: Record<NeedsYouKind, NeedsKind | "information"> = {
   your_steps: "human_steps",
 };
 
+/** What `kind:` matches: the kind itself and the older word for it, so saved searches keep working. */
+export function searchKind(kind: NeedsYouKind): string {
+  return `${kind} ${KEY_OF_KIND[kind]}`;
+}
+
 /** The one status marker a ticket's card shows. */
 export type Marker =
   | { tag: "blocked"; blockers: RequirementLink[] }

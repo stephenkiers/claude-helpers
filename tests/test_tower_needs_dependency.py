@@ -64,7 +64,7 @@ h.test_result("one whose reason names no ticket still waits, in plain words",
 h.test_result("waiting entries are not counted in rest or top",
               all(e["issue"] == 6 for e in out["top"]) and out["rest"] == {}, str(out["top"]))
 h.test_result("waiting_items and waiting_issues leave it out",
-              [i["issue"] for _k, i, _r in needs.waiting_items(s)] == [6] and needs.waiting_issues(s) == {6: "stop"})
+              [i["issue"] for _k, i, _r in needs.waiting_items(s)] == [6] and needs.waiting_issues(s) == {6: "problem"})
 h.test_result("a waiting dependency stop can be put away", waiting[5]["put_away"]["can"] is True)
 h.test_result("group_of: a non-stop or another class stays needs",
               needs.group_of("stop", other, s) == ("needs", "")

@@ -291,10 +291,14 @@ omits them, so every reader must treat them as optional.
 - `stage`: the stage of the newest matching flow (a done flow for a done ticket, otherwise a readable,
   unfinished one), or null when there is none.
 - `needs_you` and `needs_you_kind`: whether a human is needed, and why. The kinds are `decision` (a
-  question card), `problem` (a stop), `merge` (a merge gate) and `information`. A dead run counts as a
-  stop. A stop that Tower is still retrying does not count. A ready-to-close epic counts as `information`.
-  A ticket whose launch failed (registry `launch_failed`) with no live flow counts as `problem`, because
-  Tower does not launch it again until a human requeues it.
+  question card), `problem` (a stop), `merge` (a merge gate), `information` and `your_steps` (human steps
+  for you to do). A dead run counts as a stop. A stop that Tower is still retrying does not count. A ready-to-close
+  epic counts as `information`. A ticket whose launch failed (registry `launch_failed`) with no live flow counts
+  as `problem`, because Tower does not launch it again until a human requeues it, unless its issue is closed.
+  These fields, `needs.entries`, the Board, the Needs you page, the tab count and the macOS alert all use one
+  definition, `scripts/tower/needs.py`, so they agree. Each entry carries the same `kind` plus a `status`:
+  `waiting_human`, `merge_gate`, `stopped`, `launch_failed`, `ready_to_close` or `human_steps` (the status of a
+  `your_steps` entry).
 - `held`: true when a placed hold (ticket, epic or repo) covers the ticket. A shutdown hold does not count,
   including the wait to be restarted, although it appears in `held_by`.
 - `blocked` and `blocking`: a not-done ticket is `blocked` when one of its requirements is unmet; a done or
@@ -451,6 +455,7 @@ before it lifts. A reset time more than 7 days after the stop is ignored. While 
 the retries for that class are used up, the stop is shown with "Tower retried and will not again." Any
 other stop class is shown to you at once. The state is in `$TOWER_HOME/<repo>/heals.json`; when that file
 is more than two minutes old (no orchestrator ticking), Needs you shows every stop.
+A stop Tower is still retrying is not marked as needing you on the Board, and is hidden from the macOS alert as well as from Needs you.
 
 ### Sibling tickets
 
@@ -748,6 +753,8 @@ Disk sizes are measured only when Disk is opened. Running and Timings use the sn
   A held flow still shows its questions, merge gate and other stops in Needs you, with a Release button. The
   `held` stop itself is hidden while a hold covers the flow; if the hold is gone and the flow is still stopped,
   it shows in Needs you and raises an alert. A whole-repo hold also covers queued tickets that have no flow yet.
+  A card under a placed hold that still waits on an answer stays in its stage column with its marker, and
+  Needs you lists its question, gate or other stop.
   Pause and hold stay separate: resuming a paused repo does not lift a hold, and releasing a hold does not
   unpause a repo. Search a ticket by number or text; old done tickets appear while searching.
 
@@ -756,7 +763,10 @@ Disk sizes are measured only when Disk is opened. Running and Timings use the sn
 - `status:`, `stage:`, `repo:`, `epic:` and `kind:` match inside that one field (substring, case-insensitive).
   On the Board, `stage:` matches the column: `stage:not_started` (or the older `stage:queued`) finds Not started,
   and `stage:error` finds Error.
-  Needs you `status:` values are `waiting_human` (questions), `merge_gate`, and `stopped` (stops). Board has no `kind` field.
+  Needs you `status:` values are `waiting_human` (questions), `merge_gate`, `stopped` (stops), `launch_failed`,
+  `ready_to_close` and `human_steps`. Needs you `kind:` values are `decision`, `merge`, `problem`, `information` and
+  `your_steps`. A human-steps entry has status `human_steps` and kind `your_steps`, and it matches `status:waiting_human`
+  too, because that is the status the Needs you page uses for it. Board has no `kind` field.
 - `requires:N` finds tickets that require #N; `required-by:N` finds tickets that #N requires. The number
   is exact (`#N` also works). Board only.
 - Priority is not searched (`priority:` has no field); use the Board's **Minimum priority** slider instead.
@@ -806,7 +816,13 @@ Disk sizes are measured only when Disk is opened. Running and Timings use the sn
 - **Precedents.** Your past answers per repo, with whether you took the recommendation, and a hit
   rate per kind of question.
 
-The page can notify you when a new item needs you, if the browser allows notifications.
+**macOS alert.** The only notifier is a macOS alert, and it is sent only by a Tower started with the `up`
+command, on the Mac that runs it. It covers all five kinds of needs-you item (decision, merge, problem, information and your steps, which
+say "has steps for you"), and the first poll sends one summary of what already needs you. After that, each new item is
+announced once, up to one poll late. When more than 3 new items arrive in one poll, one summary with the count is sent instead. Items in a hidden repo never alert. A "not for flow3" stop is listed in Needs you
+and counted in the tab title, but it never alerts. The browser shows only the count in the
+tab title (`(N) Tower`); browser notifications are gone. The browser polls `/api/snapshot` every 5 s, with no
+WebSocket or SSE.
 
 ## Suitability check rows
 

@@ -20,6 +20,8 @@
 //     its name and error.
 //   - One card per ticket. A ticket with a run is in the column of that run's stage, stopped or not.
 //     column-error holds only failed launches and tickets that are not for flow3.
+//   - Whether a card waits on a human follows the ticket row's needs_you, else the snapshot.needs entries,
+//     not the flow status alone.
 //   - A ticket (snapshot.tickets) with state "queued" and no flow row of the same repo and issue goes in
 //     column-queued.
 //   - A flow with stage "done" and in_state_secs > 86400 is not rendered as a card; instead one element
@@ -79,15 +81,20 @@ function flow(over: Partial<ReadableFlowRow> = {}): ReadableFlowRow {
   };
 }
 
+function need(repo: string, issue: number, flow: string | null) {
+  return { repo, issue, flow, kind: "problem", status: "stopped" };
+}
+
 function snap(
   flows: Record<string, FlowRow[]>,
   tickets: Record<string, unknown[]> = {},
+  entries: unknown[] = [],
 ): Snapshot {
   return {
     repos: ["alpha", "beta"],
     view: { repos: {} },
     flows,
-    needs: { top: [], rest: {} },
+    needs: { top: [], rest: {}, entries },
     counts: {},
     tickets,
   } as unknown as Snapshot;
@@ -309,14 +316,18 @@ test("columns appear in flow order after Not started and Error", async () => {
 
 test("flows land in the column of their stage, a stopped flow included", async () => {
   await show(
-    snap({
-      alpha: [
-        flow({ issue: 1, stage: "plan" }),
-        flow({ issue: 2, stage: "review" }),
-        flow({ issue: 3, stage: "implement", status: "stopped" }),
-        flow({ issue: 4, stage: "done", status: "done", in_state_secs: 60 }),
-      ],
-    }),
+    snap(
+      {
+        alpha: [
+          flow({ issue: 1, stage: "plan" }),
+          flow({ issue: 2, stage: "review" }),
+          flow({ issue: 3, stage: "implement", status: "stopped" }),
+          flow({ issue: 4, stage: "done", status: "done", in_state_secs: 60 }),
+        ],
+      },
+      {},
+      [need("alpha", 3, "3-thing-aaaa")],
+    ),
   );
   expect(cardsIn("plan")).toEqual(["card-alpha-1"]);
   expect(cardsIn("review")).toEqual(["card-alpha-2"]);
@@ -469,34 +480,42 @@ test("a repo hidden in the repo bar is left off the board", async () => {
 
 test("filters narrow the board by epic, priority and needs-me", async () => {
   await show(
-    snap({
-      alpha: [
-        flow({ issue: 1, epic: "e1", priority: 100 }),
-        flow({
-          issue: 2,
-          epic: "e2",
-          priority: 10,
-          status: "waiting_human",
-        }),
+    snap(
+      {
+        alpha: [
+          flow({ issue: 1, epic: "e1", priority: 100 }),
+          flow({
+            issue: 2,
+            epic: "e2",
+            priority: 10,
+            status: "waiting_human",
+          }),
+        ],
+        beta: [
+          flow({
+            repo: "beta",
+            issue: 3,
+            epic: "e1",
+            priority: 10,
+            status: "stopped",
+          }),
+          flow({
+            repo: "beta",
+            issue: 4,
+            epic: "e2",
+            priority: 10,
+            stage: "merge_gate",
+            status: "merge_gate",
+          }),
+        ],
+      },
+      {},
+      [
+        need("alpha", 2, "2-thing-aaaa"),
+        need("beta", 3, "3-thing-aaaa"),
+        need("beta", 4, "4-thing-aaaa"),
       ],
-      beta: [
-        flow({
-          repo: "beta",
-          issue: 3,
-          epic: "e1",
-          priority: 10,
-          status: "stopped",
-        }),
-        flow({
-          repo: "beta",
-          issue: 4,
-          epic: "e2",
-          priority: 10,
-          stage: "merge_gate",
-          status: "merge_gate",
-        }),
-      ],
-    }),
+    ),
   );
   const all = () => screen.queryAllByTestId(/^card-/).length;
   expect(all()).toBe(4);
@@ -912,7 +931,15 @@ function epicRow(issue: number, state: string) {
 }
 
 test("a ready epic says so and its Close button sends close_epic", async () => {
-  await show(snap({}, { alpha: [epicRow(30, "ready_to_close")] }));
+  await show(
+    snap({}, { alpha: [epicRow(30, "ready_to_close")] }, [
+      {
+        ...need("alpha", 30, null),
+        kind: "information",
+        status: "ready_to_close",
+      },
+    ]),
+  );
   expect(cardsIn("merge_gate")).toEqual(["card-alpha-30"]);
   const card = within(screen.getByTestId("card-alpha-30"));
   expect(card.getByTestId("need-alpha-30")).toHaveTextContent("Close epic");

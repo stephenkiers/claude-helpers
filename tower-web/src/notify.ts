@@ -6,13 +6,46 @@ import { needsYouKind } from "./ticketStatus";
 import {
   isReadable,
   type NeedsKind,
+  needsEntries,
   type Priority,
   type Snapshot,
-  type TicketRow,
 } from "./types";
 
-/** One thing waiting on the human, from a ticket row's needs_you, needs.top, or a flow row. */
-export interface NeedItem {
+/** A need from a hidden repo is never notified or counted, whatever its priority or kind (#1130). */
+export function isNotifiable(
+  snapshot: Snapshot,
+  entry: { repo: string; priority: Priority },
+): boolean {
+  return snapshot.view.repos[entry.repo]?.shown !== false;
+}
+
+/**
+ * The number shown in the tab title: notifiable entries (hidden repos are never counted). When the server
+ * sends the full entries list, that is the count; otherwise the notifiable top plus every rest count.
+ */
+export function needsCount(snapshot: Snapshot): number {
+  if (snapshot.needs.entries !== undefined) {
+    return snapshot.needs.entries.filter((e) => isNotifiable(snapshot, e))
+      .length;
+  }
+  const top = snapshot.needs.top.filter((e) =>
+    isNotifiable(snapshot, e),
+  ).length;
+  let rest = 0;
+  for (const kinds of Object.values(snapshot.needs.rest)) {
+    for (const n of Object.values(kinds)) rest += n;
+  }
+  return top + rest;
+}
+
+/** Sets the tab title: "Tower" when nothing needs you, else "(N) Tower". */
+export function updateTitle(snapshot: Snapshot): void {
+  const count = needsCount(snapshot);
+  document.title = count === 0 ? "Tower" : `(${count}) Tower`;
+}
+
+/** One thing a browser notification is about, from a ticket row's needs_you, a needs entry, or a flow row. */
+interface NeedItem {
   repo: string;
   issue: number;
   kind: NeedsKind | "information";
@@ -29,24 +62,19 @@ const KIND_RANK: Record<NeedItem["kind"], number> = {
   information: 3,
 };
 
-function keyOf(e: { repo: string; issue: number; kind: string }): string {
+function keyOf(e: NeedItem): string {
   return `${e.repo}#${e.issue}:${e.kind}`;
-}
-
-function isLive(t: TicketRow): boolean {
-  return (t.registry_state ?? t.state) !== "removed";
 }
 
 /**
  * The full needs set, hidden repos included. A live ticket row with a boolean needs_you decides for its issue
- * alone. Other issues take needs.top plus every flow waiting on the human. One item per repo#issue, preferring
- * merge_gate > question > stop > information. Hidden repos are kept here only so that showing a repo again does
- * not announce what was already waiting; they are never notified or counted (isNotifiable).
+ * alone. Other issues take the server's needs entries; flow rows waiting on the human count only when the
+ * server sends no entry list. One item per repo#issue.
  */
-export function allNeeds(snapshot: Snapshot): NeedItem[] {
+function allNeeds(snapshot: Snapshot): NeedItem[] {
   const byIssue = new Map<string, NeedItem>();
   const put = (item: NeedItem) => {
-    const id = `${item.repo}#${item.issue}`;
+    const id = ticketKey(item.repo, item.issue);
     const have = byIssue.get(id);
     if (!have || KIND_RANK[item.kind] < KIND_RANK[have.kind]) {
       byIssue.set(id, item);
@@ -56,7 +84,8 @@ export function allNeeds(snapshot: Snapshot): NeedItem[] {
   const decided = new Set<string>();
   for (const [repo, rows] of Object.entries(snapshot.tickets ?? {})) {
     for (const t of rows) {
-      if (!isLive(t) || typeof t.needs_you !== "boolean") continue;
+      const live = (t.registry_state ?? t.state) !== "removed";
+      if (!live || typeof t.needs_you !== "boolean") continue;
       decided.add(ticketKey(repo, t.issue));
       const kind = needsYouKind(t);
       if (kind === null) continue;
@@ -70,28 +99,35 @@ export function allNeeds(snapshot: Snapshot): NeedItem[] {
     }
   }
 
-  for (const e of snapshot.needs.top) {
-    if (decided.has(`${e.repo}#${e.issue}`)) continue;
+  for (const e of needsEntries(snapshot)) {
+    if (decided.has(ticketKey(e.repo, e.issue))) continue;
     put({
       repo: e.repo,
       issue: e.issue,
-      kind: e.kind,
+      kind: needKey(e.kind),
       priority: e.priority,
       title: e.title,
     });
   }
   // A ticket whose waiting is its human steps keeps the kind human_steps, so saving a step is no new need.
   const stepIssues = new Set(
-    (snapshot.needs.entries ?? snapshot.needs.top)
-      .filter((e) => e.kind === "human_steps")
-      .map((e) => `${e.repo}#${e.issue}`),
+    needsEntries(snapshot)
+      .filter((e) => e.kind === "your_steps")
+      .map((e) => ticketKey(e.repo, e.issue)),
   );
   const index = ticketIndex(snapshot);
   for (const [repo, rows] of Object.entries(snapshot.flows)) {
     for (const r of rows) {
       if (!isReadable(r)) continue;
-      const ticket = index.get(ticketKey(repo, r.issue));
-      // Open human steps wait on the person even when the row says nothing is needed, as the board pins them
+      const id = ticketKey(repo, r.issue);
+      const ticket = index.get(id);
+      const item = {
+        repo,
+        issue: r.issue,
+        priority: ticket?.priority ?? r.priority ?? PRIORITY_DEFAULT,
+        title: r.title,
+      };
+      // Open human steps wait on the person even when the row says nothing is needed, as the board shows them
       // (needsRule.ts); a hold covering the flow means it waits on the hold.
       if (
         hasOpenSteps({
@@ -99,78 +135,27 @@ export function allNeeds(snapshot: Snapshot): NeedItem[] {
           held: (r.held_by?.length ?? 0) > 0,
         })
       ) {
-        put({
-          repo,
-          issue: r.issue,
-          kind: "human_steps",
-          priority: ticket?.priority ?? r.priority ?? PRIORITY_DEFAULT,
-          title: r.title,
-        });
+        put({ ...item, kind: "human_steps" });
       }
-      if (decided.has(ticketKey(repo, r.issue))) continue;
+      if (snapshot.needs.entries !== undefined || decided.has(id)) continue;
       const kind = needsYouKind(undefined, r);
       if (!kind) continue;
       const stepsWait =
         r.status === "waiting_human" &&
-        (ticket?.needs_you_kind === "your_steps" ||
-          stepIssues.has(`${repo}#${r.issue}`));
-      put({
-        repo,
-        issue: r.issue,
-        kind: stepsWait ? "human_steps" : needKey(kind),
-        priority: ticket?.priority ?? r.priority ?? PRIORITY_DEFAULT,
-        title: r.title,
-      });
+        (ticket?.needs_you_kind === "your_steps" || stepIssues.has(id));
+      put({ ...item, kind: stepsWait ? "human_steps" : needKey(kind) });
     }
   }
   return [...byIssue.values()];
 }
 
-/** One key per need, hidden repos included (so showing a repo again announces nothing old): `${repo}#${issue}:${kind}`. */
-export function needsKeys(snapshot: Snapshot): Set<string> {
-  return new Set(allNeeds(snapshot).map(keyOf));
-}
-
-/** A need from a hidden repo is never notified or counted, whatever its priority or kind (#1130). */
-export function isNotifiable(
-  snapshot: Snapshot,
-  entry: { repo: string; priority: Priority },
-): boolean {
-  return snapshot.view.repos[entry.repo]?.shown !== false;
-}
-
 /**
- * Keys of notifiable needs that were not in `prev` (null on first load: nothing is new). Hidden repos are never
- * notified. `prev` holds hidden needs too, so showing a hidden repo again does not announce what was already waiting.
+ * Needs of shown repos that were not in `prev` (null on first load: nothing is new). `prev` holds hidden needs
+ * too, so showing a hidden repo again does not announce what was already waiting.
  */
-export function newNeedsKeys(
-  prev: Set<string> | null,
-  snapshot: Snapshot,
-): string[] {
+function newNeeds(prev: Set<string> | null, needs: NeedItem[], snap: Snapshot) {
   if (prev === null) return [];
-  const out: string[] = [];
-  for (const e of allNeeds(snapshot)) {
-    const k = keyOf(e);
-    if (isNotifiable(snapshot, e) && !prev.has(k) && !out.includes(k)) {
-      out.push(k);
-    }
-  }
-  return out;
-}
-
-/** Notifiable needs (hidden repos are never counted), never fewer than the server's top plus its counts beyond the top. */
-export function needsCount(snapshot: Snapshot): number {
-  const full = allNeeds(snapshot).filter((e) =>
-    isNotifiable(snapshot, e),
-  ).length;
-  const top = snapshot.needs.top.filter((e) =>
-    isNotifiable(snapshot, e),
-  ).length;
-  let rest = 0;
-  for (const kinds of Object.values(snapshot.needs.rest)) {
-    for (const n of Object.values(kinds)) rest += n;
-  }
-  return Math.max(full, top + rest);
+  return needs.filter((e) => isNotifiable(snap, e) && !prev.has(keyOf(e)));
 }
 
 /** The browser's notification permission, or "unsupported" without the Notification API. */
@@ -201,18 +186,16 @@ export function createNotifier(
   let prev: Set<string> | null = null;
   return {
     update(snapshot: Snapshot): void {
-      const count = needsCount(snapshot);
-      document.title = count === 0 ? "Tower" : `(${count}) Tower`;
+      updateTitle(snapshot);
+      const needs = allNeeds(snapshot);
       if (notificationPermission() === "granted") {
-        const items = allNeeds(snapshot);
-        for (const k of newNeedsKeys(prev, snapshot)) {
-          const e = items.find((x) => keyOf(x) === k);
-          const text = e ? ticketTitleText(e) : { title: k, label: " #" };
+        for (const e of newNeeds(prev, needs, snapshot)) {
+          const text = ticketTitleText(e);
           const note = new Notification(`Tower: ${text.title}`, {
-            tag: k,
+            tag: keyOf(e),
             body: `${text.label} needs you`,
           });
-          if (e && onOpen) {
+          if (onOpen) {
             note.onclick = () => {
               window.focus();
               onOpen(e.repo, e.issue);
@@ -221,7 +204,7 @@ export function createNotifier(
           }
         }
       }
-      prev = needsKeys(snapshot);
+      prev = new Set(needs.map(keyOf));
     },
   };
 }

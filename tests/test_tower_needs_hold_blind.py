@@ -47,7 +47,7 @@ h.test_result("a held stop is not in entries", issues(res["entries"]) == [2], st
 
 # counted nowhere: with top=0 everything real lands in rest, and the held stop must not
 res = needs.queue({"alpha": snap([stop(1, "held"), stop(2, "check"), stop(3, "held")])}, {}, {}, NOW, top=0)
-h.test_result("a held stop is not counted in rest", res["rest"] == {"alpha": {"stop": 1}}, str(res))
+h.test_result("a held stop is not counted in rest", res["rest"] == {"alpha": {"problem": 1}}, str(res))
 
 res = needs.queue({"alpha": snap([stop(1, "held")])}, {}, {}, NOW, with_entries=True)
 h.test_result("only held stops leaves nothing needing the human",
