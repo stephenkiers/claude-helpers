@@ -320,8 +320,46 @@ def _diff_between(cwd: Path, frm: str, to: str, paths: Optional[List[str]] = Non
     return proc.stdout.decode("utf-8", "replace"), [line for line in names.splitlines() if line]
 
 
+def _rewritten_change(cwd: Path, mb: str, since: str, head: str, old_base: Optional[str],
+                      context: Optional[int]) -> Tuple[str, List[str]]:
+    """
+    The ticket's change for a branch whose history was rewritten after `since` (a rebase). Merges
+    `since` onto the new merge base `mb` in memory. A clean merge shows only what changed after
+    `since`; on a conflict, the conflicted files show the ticket's whole change against `mb`, and the
+    other files show what changed after `since`.
+    """
+    args = ["merge-tree", "--write-tree", "--name-only", "--no-messages"]
+    if old_base:
+        args.append("--merge-base=%s" % old_base)
+    rc, out, _ = _git_rc(args + [since, mb], cwd)
+    lines = out.splitlines()
+    tree = lines[0].strip() if lines else ""
+    if rc not in (0, 1) or (rc == 1 and not tree):
+        return _diff_between(cwd, mb, head, context=context)
+    if rc == 0:
+        return _diff_between(cwd, tree, head, context=context)
+    conflicted = [line.strip() for line in lines[1:] if line.strip()]
+    if not conflicted:
+        return _diff_between(cwd, mb, head, context=context)
+    wanted = set(conflicted)
+    for line in git(["diff", "--name-status", "-M", mb, head], cwd).splitlines():
+        parts = line.split("\t")
+        if parts[0].startswith("R") and len(parts) == 3 and (parts[1] in wanted or parts[2] in wanted):
+            wanted.update(parts[1:3])
+    literal_own = [":(literal)" + path for path in sorted(wanted)]
+    own_diff, own_names = _diff_between(cwd, mb, head, paths=literal_own, context=context)
+    rest = [path for path in git(["diff", "--name-only", "--no-renames", tree, head], cwd).splitlines()
+            if path and path not in wanted]
+    if not rest:
+        return own_diff, sorted(set(own_names))
+    rest_diff, rest_names = _diff_between(cwd, tree, head, paths=[":(literal)" + p for p in rest],
+                                          context=context)
+    return own_diff + rest_diff, sorted(set(own_names) | set(rest_names))
+
+
 def own_change(cwd: Path, base_ref: str, since: Optional[str] = None,
-               head: str = "HEAD", context: Optional[int] = None) -> Tuple[str, List[str]]:
+               head: str = "HEAD", context: Optional[int] = None,
+               old_base: Optional[str] = None) -> Tuple[str, List[str]]:
     """
     The branch's own change up to `head`, as (diff, files): what the branch did, never what a merge
     from `base_ref` brought in.
@@ -334,14 +372,24 @@ def own_change(cwd: Path, base_ref: str, since: Optional[str] = None,
         own changes cancel out;
       - that in-memory merge conflicts: the diff since..head, limited to the files the branch itself
         changed against the merge base. The base's edits to those same files show, its other files do not.
+    Rewritten history (`since` is no longer an ancestor of head, as after a rebase): a clean in-memory
+    merge shows only what changed after since; on a conflict the conflicted files show the ticket's
+    whole change against the new base, so earlier ticket lines reappear there but no base line does.
+    `old_base` is the old parent commit for a branch moved with `rebase --onto`; without it such a
+    diff may include the old parent's changes.
     `context` is the number of unchanged lines shown around each change (git's default 3 when None).
     Raises GitError when `base_ref` and `head` share no history.
     """
     mb = git(["merge-base", base_ref, head], cwd)
     if not since:
         return _diff_between(cwd, mb, head, context=context)
+    rewritten = _git_rc(["merge-base", "--is-ancestor", since, head], cwd)[0] == 1
+    if rewritten and old_base:
+        return _rewritten_change(cwd, mb, since, head, old_base, context)
     if _git_rc(["merge-base", "--is-ancestor", mb, since], cwd)[0] == 0:
         return _diff_between(cwd, since, head, context=context)
+    if rewritten:
+        return _rewritten_change(cwd, mb, since, head, old_base, context)
     rc, out, _ = _git_rc(["merge-tree", "--write-tree", since, mb], cwd)
     tree = out.splitlines()[0].strip() if out.strip() else ""
     if rc == 0 and tree:
