@@ -60,11 +60,44 @@ def _diff_stat(ctx: Ctx) -> List[str]:
     return ["  " + ln for ln in text.splitlines()] or ["  (no changes against %s)" % ctx.cfg.base]
 
 
-def _last_check(ctx: Ctx) -> List[str]:
-    """The `Check` section: per kind, the newest recorded result and whether it is for the shown tree."""
-    return gate_checks.check_lines(ctx.flow.events(),
-                                   has_spec_files=bool(ctx.flow.data("spec_tests").get("files")),
-                                   has_tests_command=repoconfig.has_tests(ctx.cfg), full_command=ctx.cfg.check_full)
+def shown_tree(flow: Any) -> str:
+    """
+    The tree of the pull request's head as the gate shows it: the commit a merge would approve (a finished
+    repair's head, else the commit last judged). "" when it cannot be read. Never raises.
+    """
+    try:
+        head = repair_record.repaired_head(flow) or record.merge_reference(flow)
+        evidence = _d(flow.data("gate_checks"))
+        if head and evidence.get("tree") and evidence.get("head") == head:
+            return str(evidence["tree"])
+        for where in (flow.get("worktree"), flow.get("repo_root") if head else None):
+            if where and Path(str(where)).is_dir():
+                return gitops.tree_id(Path(str(where)), head or "HEAD")
+    except Exception:  # noqa: BLE001 - an unreadable tree is said on the screen, it never hides the screen
+        pass
+    return ""
+
+
+def check_section(flow: Any, *, repo: str, has_tests_command: bool, full_command: str) -> List[str]:
+    """
+    The `Check` section: what ran on the shown tree, and what did not. A read error shows `not run on this tree`
+    for the checks, never an exception.
+    """
+    try:
+        tree = shown_tree(flow)
+        try:
+            full_on_record = bool(checks.pass_on_record(repo, tree, [full_command])) if tree else False
+        except Exception:  # noqa: BLE001 - an unreadable record is no pass
+            full_on_record = False
+        return gate_checks.check_lines(flow.events(), shown_tree=tree,
+                                       evidence=_d(flow.data("gate_checks")),
+                                       ticket_tests=_d(flow.data("ticket_tests")),
+                                       full_on_record=full_on_record,
+                                       has_spec_files=bool(_d(flow.data("spec_tests")).get("files")),
+                                       has_tests_command=has_tests_command, full_command=full_command)
+    except Exception:  # noqa: BLE001 - the screen still shows, with the checks marked as not run
+        return ["  %s the full suite (`%s`) has not passed on this tree." % (gate_checks.BANNER, full_command),
+                "  check not run on this tree (the record could not be read)"]
 
 
 TEST_BUDGET_FILE = "test_budget.json"
@@ -125,6 +158,29 @@ def approved_spec_edits(rounds: List[Any]) -> List[str]:
     return list(dict.fromkeys(lines))
 
 
+def _send_back_lines(ctx: Ctx, open_ids: List[str], titles: Dict[str, str]) -> List[str]:
+    """
+    Which open findings a send-back would take without the notes naming them (fix.sendback_candidates, the fix
+    step's own selection), which it would not, and the command. Read-only.
+    """
+    from scripts.flow3.steps import fix  # lazy: the fix step is not needed to merge
+    command = "  Send back with: %s merge %s --repo %s --send-back \"NOTES\"" % (
+        repoconfig.DRIVER, ctx.flow.get("issue"), ctx.repo)
+    try:
+        taken = fix.sendback_candidates(ctx)
+    except Exception as exc:  # noqa: BLE001 - said on the screen; it must not hide the findings
+        return ["  Which findings a send-back takes could not be worked out (%s), so name each one in your notes."
+                % type(exc).__name__, command]
+    if not taken:
+        lines = ["  A send-back takes no finding by itself: it needs notes that say what to change."]
+    else:
+        lines = ["  A send-back takes, besides what your notes say: " + _named(list(taken), titles)]
+    left = [i for i in open_ids if i not in taken]
+    if left:
+        lines.append("  A send-back does not take, unless your notes ask for it: " + _named(left, titles))
+    return lines + [command]
+
+
 def _findings(ctx: Ctx) -> List[str]:
     """
     Fixed and open findings. Open is every *doing it* finding no fix round fixed, from every review round, plus
@@ -150,7 +206,7 @@ def _findings(ctx: Ctx) -> List[str]:
     items = finding_summary.still_open(ctx.flow)
     if not items:
         lines.append("  Open: none")
-        return lines
+        return lines + _send_back_lines(ctx, [], titles)
     lines.append("  Open (%d), not fixed:" % len(items))
     grouped = finding_summary.problems(ctx.flow, items)
     for n, p in enumerate(grouped, 1):
@@ -162,7 +218,9 @@ def _findings(ctx: Ctx) -> List[str]:
         why = i["why"]
         lines.append("  - %s (%s)%s%s%s" % (i["id"], i["title"], also.get(i["id"], ""), (": " + why) if why else "",
                                           ": YOU ANSWERED `fix`, and it was not done" if i["asked"] else ""))
-    return lines
+    # A regression has no review title, so the open list's own title is used too.
+    return lines + _send_back_lines(ctx, [i["id"] for i in items],
+                                    {**titles, **{i["id"]: i["title"] for i in items}})
 
 
 def _deferred(ctx: Ctx) -> List[str]:
@@ -369,7 +427,12 @@ def screen(ctx: Ctx) -> str:
                 ctx.flow, "merge %s --merge" % ctx.flow.get("issue")))
         out += _section("Issues waiting for your yes (%d)" % len(waiting), lines)
     out += _section("What changed", _plan_units(ctx) + _diff_stat(ctx))
-    out += _section("Check", _last_check(ctx))
+    check = check_section(ctx.flow, repo=ctx.repo, has_tests_command=repoconfig.has_tests(ctx.cfg),
+                          full_command=ctx.cfg.check_full)
+    if check and check[0].strip().startswith(gate_checks.BANNER):  # the banner sits under the Pull request line
+        out.append(check[0].strip())
+        check = check[1:]
+    out += _section("Check", check)
     conflicts = _base_conflicts(ctx)
     if conflicts:
         out += _section("Conflicts settled when the base branch was merged in", conflicts)
