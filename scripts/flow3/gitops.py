@@ -10,7 +10,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
-from typing import List, Optional, Sequence, Set, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 
 class GitError(Exception):
@@ -41,13 +41,15 @@ def git(args: List[str], cwd: Path, check: bool = True) -> str:
     return proc.stdout.strip()
 
 
-def _git_rc(args: List[str], cwd: Path) -> Tuple[int, str, str]:
+def _git_rc(args: List[str], cwd: Path, env: Optional[Dict[str, str]] = None) -> Tuple[int, str, str]:
     """Run git and return (exit code, stdout, stderr). A directory that cannot be entered or a missing git
     comes back as exit code 127 with the error as stderr, never as an exception. 127 is not 1, so a caller
-    that reads exit code 1 as a real git answer (symbolic-ref: detached HEAD) is not misled."""
+    that reads exit code 1 as a real git answer (symbolic-ref: detached HEAD) is not misled.
+    With env, those variables are added to the inherited environment; None leaves the call unchanged."""
+    extra = {} if env is None else {"env": {**os.environ, **env}}
     try:
         proc = subprocess.run(["git"] + _UNQUOTED + list(args), cwd=str(cwd), stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, **extra)
     except OSError as exc:
         return 127, "", str(exc)
     return proc.returncode, proc.stdout, proc.stderr
@@ -377,14 +379,149 @@ def _replayed_resolution(cwd: Path) -> bool:
     """
     if _git_rc(["rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd)[0] != 0:
         return False
+    return not _staged_markers(cwd)
+
+
+def _staged_markers(cwd: Path) -> bool:
+    """True when what is staged (against HEAD) still holds a conflict marker. Run under the C locale so git's
+    English marker finding is what is matched."""
     done = subprocess.run(["git", "diff", "--cached", "--check", "HEAD"], cwd=str(cwd),
                           env={**os.environ, "LC_ALL": "C"}, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, universal_newlines=True)
-    return "leftover conflict marker" not in done.stdout
+    return "leftover conflict marker" in done.stdout
 
 
 def abort_merge(cwd: Path) -> None:
     git(["merge", "--abort"], cwd)
+
+
+# The rebase options Flow v3 always passes: no auto-stash, no ref updates beyond the branch, and no editor.
+_REBASE_CONFIG = ["-c", "rebase.autoStash=false", "-c", "rebase.updateRefs=false"]
+# The editor is set in the environment because an inherited GIT_EDITOR beats `-c core.editor`.
+_REBASE_ENV = {"GIT_EDITOR": "true", "GIT_SEQUENCE_EDITOR": "true", "LC_ALL": "C"}
+
+
+def _commit_id(cwd: Path, name: str) -> str:
+    """The full sha of the commit name. GitError when name is empty, starts with '-', or is not a commit."""
+    if not name or name.startswith("-"):
+        raise GitError("not a commit: %r" % name)
+    try:
+        return git(["rev-parse", "--verify", "--quiet", name + "^{commit}"], cwd)
+    except GitError:
+        raise GitError("not a commit: %r" % name)
+
+
+def _rebase_dir(cwd: Path) -> Optional[Path]:
+    """The rebase-merge or rebase-apply directory of the git dir when one exists, else None."""
+    git_dir = Path(git(["rev-parse", "--absolute-git-dir"], cwd))
+    for name in ("rebase-merge", "rebase-apply"):
+        if (git_dir / name).exists():
+            return git_dir / name
+    return None
+
+
+def _unmerged(cwd: Path) -> List[str]:
+    return [line for line in git(["diff", "--name-only", "--diff-filter=U"], cwd).splitlines() if line]
+
+
+def _file_text(path: Path) -> str:
+    """The text of path, or '' when it is missing."""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _continue_rebase(cwd: Path) -> Tuple[int, str, str]:
+    return _git_rc(_identity_args(cwd) + _REBASE_CONFIG + ["rebase", "--continue"], cwd, env=_REBASE_ENV)
+
+
+def _settle_rebase(cwd: Path, rc: int, out: str, err: str) -> Tuple[bool, List[str]]:
+    """
+    Read the state after a rebase or continue command (rc, out, err). Stops that rerere already resolved
+    are continued in a loop; a stop that makes no progress raises. Never returns (False, []).
+    """
+    last: Optional[Tuple[str, str]] = None
+    while True:
+        rdir = _rebase_dir(cwd)
+        if rdir is None:
+            if rc == 0:
+                return True, []
+            raise GitError("git rebase failed: %s" % err.strip())
+        files = _unmerged(cwd)
+        if files:
+            return False, files
+        replayed = "using previous resolution" in out or "using previous resolution" in err
+        if not replayed or _staged_markers(cwd):
+            detail = " (a conflict marker is staged)" if _staged_markers(cwd) else ""
+            raise GitError("git rebase stopped without a conflict to resolve%s: %s" % (detail, err.strip()))
+        token = (head_sha(cwd), _file_text(rdir / "git-rebase-todo"))
+        if token == last:
+            raise GitError("the rebase does not advance past HEAD %s: %s" % (token[0], err.strip()))
+        last = token
+        rc, out, err = _continue_rebase(cwd)
+
+
+def rebase_onto(cwd: Path, new_base: str, old_base: Optional[str] = None) -> Tuple[bool, List[str]]:
+    """
+    Rebase the current branch onto new_base (or, with old_base, `rebase --onto new_base old_base`: only the
+    commits after old_base). Three outcomes:
+      - (True, []): finished;
+      - (False, conflicted files): a conflict, and the rebase is left in progress for the caller to resolve
+        (rebase_continue) or undo (rebase_abort);
+      - GitError: any other failure, with no rebase left behind. A rebase already in progress, a detached
+        HEAD, a bad commit name, or an old_base that is not an ancestor of HEAD raises before anything changes.
+    Merge commits are dropped, along with any conflict resolution or edit made inside them, even when the
+    result is clean; a caller that must keep them calls squash_since first. A branch whose work is all
+    upstream finishes with (True, []) and HEAD equal to new_base, which a caller must check before pushing.
+    """
+    phrase = in_progress(cwd, strict=True)
+    if phrase:
+        raise GitError("cannot rebase: %s" % phrase)
+    new = _commit_id(cwd, new_base)
+    old: Optional[str] = None
+    if old_base is not None:
+        old = _commit_id(cwd, old_base)
+        if _git_rc(["merge-base", "--is-ancestor", old, "HEAD"], cwd)[0] != 0:
+            raise GitError("%s is not an ancestor of HEAD" % old_base)
+    orig = head_sha(cwd)
+    args = _identity_args(cwd) + _REBASE_CONFIG + ["rebase", "--no-autosquash", "--no-rebase-merges",
+                                                   "--empty=drop", "--no-fork-point"]
+    args += [new] if old is None else ["--onto", new, old]
+    rc, out, err = _git_rc(args, cwd, env=_REBASE_ENV)
+    try:
+        return _settle_rebase(cwd, rc, out, err)
+    except GitError as exc:
+        rdir = _rebase_dir(cwd)
+        if rdir is None:
+            raise
+        if _file_text(rdir / "orig-head").strip() == orig and _file_text(rdir / "onto").strip() == new:
+            arc, _aout, aerr = _git_rc(["rebase", "--abort"], cwd)
+            if arc != 0:
+                raise GitError("%s; the abort also failed: %s" % (exc, aerr.strip()))
+            raise
+        raise GitError("%s; a rebase that is not this one is still in progress and was left alone" % exc)
+
+
+def rebase_continue(cwd: Path) -> Tuple[bool, List[str]]:
+    """
+    Continue the rebase in progress after the caller has staged its resolutions. Returns (True, []) when
+    finished, or (False, files) when paths are still unmerged or the next commit conflicts. GitError when no
+    rebase is in progress, when a conflict marker is staged, or when git fails. It never aborts, so a
+    GitError can leave the rebase in progress.
+    """
+    if _rebase_dir(cwd) is None:
+        raise GitError("no rebase is in progress")
+    files = _unmerged(cwd)
+    if files:
+        return False, files
+    if _staged_markers(cwd):
+        raise GitError("a conflict marker is staged; resolve it before continuing the rebase")
+    return _settle_rebase(cwd, *_continue_rebase(cwd))
+
+
+def rebase_abort(cwd: Path) -> None:
+    git(["rebase", "--abort"], cwd)
 
 
 def push(cwd: Path, branch: str) -> None:
