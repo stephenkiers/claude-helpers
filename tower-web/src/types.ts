@@ -694,7 +694,7 @@ export interface CommandPayloads {
     issue: number;
     title: string;
     priority?: Priority;
-    /** Issues that must be merged or closed before this one launches. */
+    /** Issues whose work must be merged before this one launches. */
     requires?: number[];
     /** Related issues: a hint only, never affects launch order. */
     related?: number[];
@@ -828,10 +828,22 @@ export interface TicketLink {
   flow?: string | null;
 }
 
-/** One requirement of a ticket row. `why`: merged, closed, stopped, open or unknown. */
+/** One requirement of a ticket row. `why`: merged, override, closed, closed-unmerged, unverified, stopped, split, open or
+ * unknown. */
 export interface RequirementLink extends TicketLink {
   met: boolean;
-  why: "merged" | "closed" | "stopped" | "open" | "unknown" | "split";
+  why:
+    | "merged"
+    | "override"
+    | "closed"
+    | "closed-unmerged"
+    | "unverified"
+    | "stopped"
+    | "split"
+    | "open"
+    | "unknown";
+  /** The next step for this verdict, as the server words it. */
+  message?: string;
   /** Whether Tower holds a ticket for it. */
   queued?: boolean;
   /** Where an imported link came from; null when it was typed. */
@@ -916,7 +928,7 @@ export interface TicketRow {
   issue: number;
   title: string;
   priority: Priority;
-  /** Each requirement and whether it is met (its flow is done or its issue is closed). */
+  /** Each requirement and whether it is met (its work is merged; see `why`). */
   requires: RequirementLink[];
   /** Issues whose rows require this one; computed on read, never stored. */
   required_by: number[];

@@ -36,7 +36,7 @@ local = LocalProvider(TMP / "origin", "local/test")
 CASES = [
     ("existing body", "Intro\nDepends on #12, #13\nblocked by: #14\nbody #99 not a dep", (12, 13, 14)),
     ("Blocked by #2", "Blocked by #2", (2,)),
-    ("prose after a reference adds nothing", "Depends on: #6 because of the schema", ()),
+    ("prose after a reference is allowed", "Depends on: #6 because of the schema", (6,)),
     ("fenced line adds nothing", "```\nDepends on: #9\n```\nBlocked by #2", (2,)),
     ("tilde fenced line adds nothing", "~~~\nBlocked by #9\n~~~", ()),
 ]

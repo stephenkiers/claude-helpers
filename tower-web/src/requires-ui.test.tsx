@@ -281,6 +281,38 @@ test("the list closes on Escape and on a second click", async () => {
   expect(screen.queryByTestId(`blocked-list-${REPO}-9`)).toBeNull();
 });
 
+test("the blocked list says what to do about a closed-unmerged requirement", async () => {
+  const message =
+    "#41 is closed without merged work; reopen it, link the merged PR, or set `deps.strict_closed: false`";
+  await showBoard(
+    snap(
+      [],
+      [
+        ticket(9, {
+          blocked: true,
+          requires: [
+            req(41, false, { why: "closed-unmerged", message }),
+            req(42, false),
+          ],
+        }),
+        ticket(10, {
+          blocked: true,
+          requires: [req(41, false, { why: "closed-unmerged", message })],
+        }),
+      ],
+    ),
+  );
+  // One blocker: the badge is a link with no list, so its title carries the message.
+  expect(screen.getByTestId(`blocked-${REPO}-10`).title).toContain(
+    "link the merged PR",
+  );
+  fireEvent.click(screen.getByTestId(`blocked-${REPO}-9`));
+  await flush();
+  expect(screen.getByTestId(`blocked-item-${REPO}-9-41`)).toHaveTextContent(
+    "link the merged PR",
+  );
+});
+
 // Drawer lists
 
 const ISSUES = "https://github.com/owner/alpha/issues";

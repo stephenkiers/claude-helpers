@@ -1,9 +1,9 @@
 """
 The worktree stage (PLAN.md section 7.1).
 
-Order: dependencies named in the issue are merged, the human steps are synced, the suitability check and the
-human-steps panel are applied, then the ticket worktree and branch are cut from the fetched base, and the install
-runs. The base is assumed green (FEEDBACK.md entry 1). A repo that sets `check.base: true` also runs its fast check
+Order: the ticket's requirements are met (origin is fetched first only when a closed requirement needs its merge
+checked), the human steps are synced, the suitability check and the human-steps panel are applied, then origin is
+fetched, the ticket worktree and branch are cut from the fetched base, and the install runs. The base is assumed green (FEEDBACK.md entry 1). A repo that sets `check.base: true` also runs its fast check
 once on the untouched base, and a red base is then a stop before any model is spent.
 
 A steps-only ticket (confirmed on the panel as "Only these steps") never reaches the worktree: it is finished once
@@ -11,40 +11,66 @@ no step is open, by closing its issue.
 """
 
 import time
-from typing import Any, Dict, List, Optional, Tuple, cast
+from typing import Any, Dict, List, Optional, cast
 
-from scripts.flow3 import gitops, heal, human_steps, main_red, questions, record, suitability
+from scripts.flow3 import (deps, gitops, heal, human_steps, main_red, merge_evidence, questions, record,
+                           suitability)
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import Issue, ProviderError
 from scripts.flow3.steps import common
 from scripts.flow3.types import HUMAN_ANSWER, FlowStop, StageResult
 
-_DONE_STATES = ("closed", "merged")
+
 # The id of the suitability card, and the two options it offers.
 SUITABILITY_CARD = "suitability"
 BUILD = "build"
 DONT_BUILD = "dont_build"
 
 
-def _check_dependencies(ctx: Ctx) -> Tuple[List[int], Issue]:
-    """Raise FlowStop("dependency") for the first dependency that is not merged. Returns those checked and the issue."""
-    issue = ctx.provider.get_issue(ctx.issue)
+def _read_issue(ctx: Ctx) -> Issue:
+    """The ticket's issue from the provider; a failed read is a dependency stop, as it always was."""
+    try:
+        return ctx.provider.get_issue(ctx.issue)
+    except ProviderError as exc:
+        raise FlowStop("dependency", "issue #%d could not be read (%s)" % (ctx.issue, exc),
+                       tried=["read issue #%d from the provider" % ctx.issue])
+
+
+def _check_dependencies(ctx: Ctx, issue: Issue) -> List[deps.Verdict]:
+    """Raise FlowStop("dependency") for the first requirement that is not met. Returns the verdicts checked, each
+    with its `why`, so the step record says how a requirement was met (merged, closed, override).
+
+    Uses the same verdicts as Tower (deps.met), over the union of every requirement source. Origin is fetched only
+    when a merge check is needed, so a ticket that waits on a person costs no fetch.
+    """
     near = tuple(getattr(issue, "near_misses", ()) or ())
     if near:
         record.journal(ctx.flow, "Warning: these dependency lines were NOT read as dependencies, so the order "
                        "they name is not enforced: %s. Write each as 'Depends on #N' with nothing else on the "
                        "line. The flow continues." % "; ".join(near))
-    for dep in issue.depends_on:
-        try:
-            state = ctx.provider.get_issue(dep).state
-        except ProviderError as exc:
-            raise FlowStop("dependency", "issue #%d depends on #%d, which could not be read (%s)"
-                           % (ctx.issue, dep, exc), tried=["read issue #%d from the provider" % dep])
-        if state.lower() not in _DONE_STATES:
-            raise FlowStop("dependency", "issue #%d depends on #%d, which is not merged yet (state: %s)"
-                           % (ctx.issue, dep, state or "unknown"),
-                           tried=["read issue #%d from the provider" % dep])
-    return list(issue.depends_on), issue
+    gathered = merge_evidence.gather(ctx.repo, ctx.issue, ctx.provider, ctx.repo_root, ctx.cfg.base,
+                                     ctx.cfg.deps_strict_closed, body=issue.body,
+                                     refresh=lambda: gitops.fetch(ctx.repo_root))
+    if gathered["unread"]:
+        raise FlowStop("dependency", "; ".join(gathered["unread"]) + "; retry once the provider answers",
+                       tried=["read the blocked-by links of #%d from the provider" % ctx.issue])
+    edges = gathered["edges"]["edges"]
+    conflicts = {c["issue"]: c for c in gathered["edges"]["conflicts"]}
+    evidence = gathered["evidence"]
+    verdicts = deps.verdicts([e["issue"] for e in edges], evidence)
+    for edge, verdict in zip(edges, verdicts):
+        if verdict["met"]:
+            continue
+        n = edge["issue"]
+        provenance = edge["provenance"]
+        where = ""
+        conflict = conflicts.get(n)
+        if conflict is not None and conflict["kind"] == "source-only":
+            where = " (in %s, not in the stored requirements)" % ", ".join(conflict["sources"])
+        raise FlowStop("dependency", "issue #%d requires #%d (%s): %s%s"
+                       % (ctx.issue, n, provenance, verdict["message"], where),
+                       tried=["read #%d and its merge evidence" % n])
+    return verdicts
 
 
 # -- human steps ------------------------------------------------------------------------------
@@ -277,7 +303,8 @@ def run(ctx: Ctx) -> StageResult:
         return StageResult("done", {})
 
     fetched_at = time.time()  # taken before the issue is read, so a stale read cannot overwrite a newer sync
-    deps, issue = _check_dependencies(ctx)
+    issue = _read_issue(ctx)
+    deps_checked = _check_dependencies(ctx, issue)
     _guard(human_steps.sync, ctx.flow, issue, fetched_at=fetched_at)  # adds newly listed steps; the gates below read the record again
     listed = len(human_steps.parse(issue.body or "")[0])
     parked = _suitability_gate(ctx, issue, listed)
@@ -290,8 +317,8 @@ def run(ctx: Ctx) -> StageResult:
 
     base = ctx.cfg.base
     base_ref = "origin/%s" % base
-    slug = str(ctx.flow.get("slug") or "flow")
     gitops.fetch(ctx.repo_root)
+    slug = str(ctx.flow.get("slug") or "flow")
     path = gitops.worktree_path_for(ctx.repo_root, ctx.issue, slug)
     branch = "flow3/%d-%s" % (ctx.issue, slug)
     try:
@@ -341,7 +368,7 @@ def run(ctx: Ctx) -> StageResult:
     sections = [
         ("Given", "Issue #%d: %s" % (ctx.issue, ctx.flow.get("title"))),
         ("Did", "\n".join([
-            "- Dependencies: %s" % (", ".join("#%d (merged)" % d for d in deps) if deps else "none"),
+            "- Dependencies: %s" % (", ".join("#%d (%s)" % (v["issue"], v["why"]) for v in deps_checked) if deps_checked else "none"),
             "- Fetched origin and created branch `%s` at `%s` from `%s` (%s)." % (branch, path, base_ref, base_sha[:12]),
             "- Install: %s." % ("ran `%s`" % ctx.cfg.install if installed else "none configured"),
             base_line,

@@ -37,8 +37,14 @@ CASES = [
      [flow("running", steps_only=True)], {1: "open"}, (False, "open")),
 ]
 
+MESSAGES = {
+    "closed": "#1 is closed (its steps are done)",
+    "merged": "#1 is merged",
+    "open": "#1 is still open; this ticket starts once its work is merged",
+}
+
 for name, flows, states, (met, why) in CASES:
     got = tickets.requirement_status([1], flows, states)
-    h.test_result(name, got == [{"issue": 1, "met": met, "why": why}], repr(got))
+    h.test_result(name, got == [{"issue": 1, "met": met, "why": why, "message": MESSAGES[why]}], repr(got))
 
 h.summarize_and_exit()

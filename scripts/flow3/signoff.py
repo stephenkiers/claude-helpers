@@ -79,10 +79,18 @@ def choices_for(item: Mapping[str, Any], issue: int = 0, split: bool = False) ->
     code is not on the default branch yet. Low-severity lines are kept in one tracker issue or left."""
     if item.get("source") == LOW_TRACKER:
         return [("later", "create the low-severity tracker issue with these lines"), ("leave", "do not file it")]
-    me = "#%d" % issue if issue else "this ticket"
-    until = "%s is closed" % me if split else "%s is done or closed" % me
+    from scripts.flow3 import deps  # lazy: deps is only needed for the wording
+    if split:
+        me = "#%d" % issue if issue else "this ticket"
+        waits = ("until %s is closed with a merged PR linked (closing it without one is not enough unless "
+                 "`deps.strict_closed: false`)" % me)
+    elif issue:
+        waits = deps.release_phrase(issue)
+    else:
+        waits = ("until this ticket's work is merged (closing it unmerged is not enough unless "
+                 "`deps.strict_closed: false`)")
     out: List[Tuple[Choice, str]] = [("now", "file it and queue it to start now"),
-           ("blocked", "file it; it waits until %s" % until),
+           ("blocked", "file it; it waits %s" % waits),
            ("later", "file it and start nothing"),
            ("leave", "do not file it")]
     return out[1:] if item.get("own_change") else out

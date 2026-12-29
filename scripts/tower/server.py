@@ -107,6 +107,7 @@ def _with_links(repo: str, rows: List[Dict[str, Any]], flows: List[Dict[str, Any
     Issue states come from the orchestrator's saved lookup; the server never asks GitHub (#783).
     """
     states = orchestrator.saved_issue_states(repo)
+    merged, unverified, strict = orchestrator.saved_merge_evidence(repo)
     reverse = tickets.required_by(rows)
     epics = tickets.epic_labels(rows)
     queued = {t.get("issue") for t in rows if t.get("state") != "removed"}
@@ -115,14 +116,16 @@ def _with_links(repo: str, rows: List[Dict[str, Any]], flows: List[Dict[str, Any
     for t in rows:
         row = dict(t)
         reqs = [n for n in (t.get("requires") or []) if isinstance(n, int)]
-        row["requires"] = tickets.requirement_status(reqs, flows, states)
+        row["requires"] = tickets.requirement_status(reqs, flows, states, rows=rows, merged=merged,
+                                                    unverified=unverified, strict=strict)
         origins = t.get("requires_source")
         for link in row["requires"]:
             n = link["issue"]
             link.update(info(n))
             link["queued"] = n in queued
             link["source"] = origins.get(str(n)) if isinstance(origins, dict) else None
-            link["label"] = None if link["met"] or n in queued else "requires #%d, not queued" % n
+            unqueued_open = link["why"] in ("open", "unknown") and n not in queued
+            link["label"] = "requires #%d, not queued" % n if unqueued_open else None
         issue = t.get("issue")
         row["required_by"] = reverse.get(issue, []) if isinstance(issue, int) else []
         row["related"] = [n for n in (t.get("related") or []) if isinstance(n, int)]
@@ -163,6 +166,7 @@ def _attach_split_cards(repo: str, raw_rows: List[Dict[str, Any]], flows: List[D
     A failure on one row logs one warning and leaves that row's card None.
     """
     states: Optional[Dict[int, str]] = None
+    evidence: Dict[str, Any] = {}
     flow_map: Optional[Dict[int, FlowDir]] = None
     for row in out_rows:
         if not row.get("split_into"):
@@ -173,11 +177,14 @@ def _attach_split_cards(repo: str, raw_rows: List[Dict[str, Any]], flows: List[D
             continue
         try:
             if states is None:
+                merged, unverified, strict = orchestrator.saved_merge_evidence(repo)
+                evidence = {"rows": raw_rows, "merged": merged, "unverified": unverified, "strict": strict}
                 states = orchestrator.saved_issue_states(repo)
             if flow_map is None:
                 flow_map = splitstart.split_flow_map(repo)
             fd = flow_map.get(issue)
-            card = None if fd is None else splitstart.card_for_flow(repo, issue, fd, raw_rows, flows, states)
+            card = None if fd is None else splitstart.card_for_flow(repo, issue, fd, raw_rows, flows,
+                                                                       states, evidence)
             row["split"] = card if card is not None and card.get("flow") == row.get("name") else None
         except Exception as exc:
             log.warning("tower: split card for #%s in %s failed: %s", issue, repo, exc_line(exc))
