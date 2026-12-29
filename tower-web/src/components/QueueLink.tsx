@@ -1,4 +1,5 @@
 import { useCheckQueue } from "../queries";
+import { useWindowViewContext, withRepos } from "../windowView";
 import { isHiddenTicket } from "./CheckLineup";
 
 export function QueueLink({
@@ -9,6 +10,7 @@ export function QueueLink({
   repos: string[];
 }) {
   const q = useCheckQueue();
+  const view = useWindowViewContext();
   let text: string;
   if (q.isError) {
     text = "Queue unavailable";
@@ -21,7 +23,10 @@ export function QueueLink({
     text = `Queue: ${running} running, ${waiting} waiting`;
   }
   return (
-    <a href="/monitor/lineup" className="text-sm text-blue-700 underline">
+    <a
+      href={withRepos("/monitor/lineup", view)}
+      className="text-sm text-blue-700 underline"
+    >
       {text}
     </a>
   );

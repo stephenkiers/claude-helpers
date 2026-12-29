@@ -5,13 +5,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import {
-  controlOrchestrator,
-  postCommand,
-  removeRepo,
-  setRepoShown,
-  setView,
-} from "./api";
+import { controlOrchestrator, postCommand, removeRepo, setView } from "./api";
 import type { StoredColor } from "./components/repoColors";
 import {
   COMMAND_KEY,
@@ -42,11 +36,6 @@ export function useRepoControls() {
       postCommand(v.repo, "pause", { paused: v.paused }),
     onSuccess: () => invalidate(),
   });
-  const shown = useMutation({
-    mutationFn: (v: { repo: string; shown: boolean }) =>
-      setRepoShown(v.repo, v.shown),
-    onSuccess: () => invalidate(),
-  });
   const color = useMutation({
     mutationKey: ["repo-color"],
     mutationFn: (v: { repo: string; color: StoredColor | null }) =>
@@ -59,7 +48,7 @@ export function useRepoControls() {
     mutationFn: (v: { repo: string }) => removeRepo(v.repo),
     onSuccess: () => invalidate(),
   });
-  return { control, pause, shown, color, remove };
+  return { control, pause, color, remove };
 }
 
 /**

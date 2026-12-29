@@ -1,19 +1,17 @@
 import { useRouter } from "@tanstack/react-router";
 import type { AnchorHTMLAttributes, MouseEvent } from "react";
-
-/** A path inside Tower. `//host` is another site. */
-function isInApp(href: string): boolean {
-  return href.startsWith("/") && !href.startsWith("//");
-}
+import { isInApp, useWindowViewContext, withRepos } from "../windowView";
 
 /**
  * An `<a href>` that opens Tower's own pages without reloading the app. Modified clicks, external links,
  * and links with a `target` or `download` are left to the browser, and so is every click when there is no router.
+ * The page it opens shows the same repos as this window.
  */
 export function AppLink(
   props: AnchorHTMLAttributes<HTMLAnchorElement> & { href: string },
 ) {
-  const { href, onClick, children, ...rest } = props;
+  const { href: plainHref, onClick, children, ...rest } = props;
+  const href = withRepos(plainHref, useWindowViewContext());
   // Typed as always set, but undefined or null outside a RouterProvider (many component tests).
   const router = useRouter({ warn: false }) as
     | ReturnType<typeof useRouter>

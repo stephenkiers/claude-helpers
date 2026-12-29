@@ -9,6 +9,7 @@ import {
   type RouterHistory,
   RouterProvider,
   redirect,
+  retainSearchParams,
   useNavigate,
   useParams,
   useRouter,
@@ -19,7 +20,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { MonitorLink } from "./components/MonitorLink";
 import { RepoChips } from "./components/RepoChips";
 import { useRepoControls } from "./mutations";
-import { hiddenNeedsCount } from "./needsYouView";
+import { repoNeedsCount } from "./needsYouView";
 import {
   createNotifier,
   notificationPermission,
@@ -42,6 +43,7 @@ import { TicketPage } from "./routes/ticket/TicketPage";
 import { parseIssue, parseTicketSearch } from "./routes/ticket/ticketModel";
 import { slowRepos } from "./slowReads";
 import { isReadable } from "./types";
+import { useWindowView, WindowViewContext } from "./windowView";
 
 const queryClient = new QueryClient();
 
@@ -63,8 +65,9 @@ function useBoardParams() {
 
 function Layout() {
   const snap = useLiveSnapshot();
-  const { control, pause, shown } = useRepoControls();
+  const { control, pause } = useRepoControls();
   const data = snap.data;
+  const view = useWindowView(data);
   const slow = slowRepos(data?.timings).length > 0;
   const [permission, setPermission] = useState(notificationPermission);
   const navigate = useNavigate();
@@ -123,10 +126,12 @@ function Layout() {
               orchestrators={data.orchestrators}
               holds={data.holds}
               repoMeta={data.repo_meta}
-              hiddenCounts={Object.fromEntries(
-                data.repos.map((repo) => [repo, hiddenNeedsCount(data, repo)]),
+              needsCounts={Object.fromEntries(
+                data.repos.map((repo) => [repo, repoNeedsCount(data, repo)]),
               )}
-              onToggleShown={(repo, s) => shown.mutate({ repo, shown: s })}
+              onToggleShown={view.setShown}
+              onOnlyShow={view.only}
+              onShowAll={view.showAll}
               onTogglePause={(repo, p) => pause.mutate({ repo, paused: p })}
               onControl={(repo, action) => control.mutate({ repo, action })}
             />
@@ -145,11 +150,6 @@ function Layout() {
         )}
       </div>
       <div className="space-y-4">
-        {shown.isError && (
-          <p role="alert" className="text-sm text-red-700">
-            Could not change what Needs you shows: {shown.error.message}
-          </p>
-        )}
         {control.isError && (
           <p role="alert" className="text-sm text-red-700">
             Could not start or stop the orchestrator: {control.error.message}
@@ -266,7 +266,30 @@ function TicketRoute() {
   );
 }
 
-const rootRoute = createRootRoute({ component: Layout });
+/** Gives every page this window's view, read from the address. */
+function Root() {
+  const param = useRouterState({
+    select: (s) => {
+      const { repos } = s.location.search;
+      return repos === undefined ? undefined : String(repos);
+    },
+  });
+  const view = useMemo(() => ({ param }), [param]);
+  return (
+    <WindowViewContext.Provider value={view}>
+      <Layout />
+    </WindowViewContext.Provider>
+  );
+}
+
+const rootRoute = createRootRoute({
+  // The router JSON-parses search values, so a repo named 2048 arrives as a number.
+  validateSearch: (raw: Record<string, unknown>): { repos?: string } =>
+    raw.repos === undefined ? {} : { repos: String(raw.repos) },
+  // Links and navigations keep this window's repos. Plain hrefs need withRepos (AppLink does it).
+  search: { middlewares: [retainSearchParams(["repos"])] },
+  component: Root,
+});
 const monitorRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/monitor",

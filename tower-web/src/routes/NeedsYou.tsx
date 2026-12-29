@@ -356,7 +356,11 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
         Group by epic
       </label>
       {waiting.length === 0 && others.length === 0 && !isSearching && (
-        <p className="text-slate-500">Nothing is waiting on you.</p>
+        <p className="text-slate-500">
+          {snapshot.repos.some((r) => snapshot.view.repos[r]?.shown === false)
+            ? "Nothing is waiting for you, based on current filters."
+            : "Nothing is waiting on you."}
+        </p>
       )}
       {byEpic
         ? groupByEpic(ranked, (d) => d.epic).flatMap((g, groupIdx) => [
