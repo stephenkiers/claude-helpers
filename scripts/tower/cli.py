@@ -17,7 +17,7 @@ from typing import IO, Any, Callable, Optional, Sequence
 
 from . import addplan, commands, feedback, tickets, timings
 from .flow3cli import Gateway
-from .orchestrator import Orchestrator
+from .orchestrator import Orchestrator, control_problem
 from .paths import repo_dir, tower_home
 from .supervisor import Supervisor
 from .server import ensure_token, make_server as _default_make_server
@@ -92,30 +92,45 @@ def _build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def _remembered_repos() -> list[tuple[str, str]]:
+def _remembered_repos() -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """Return ``(pairs, skipped)``: the (name, root) pairs remembered in each repo's control.json, and
+    (name, message) for each validly named repo whose control.json is bad. A missing control.json, or a
+    valid one without a repo_root, is skipped silently. A skipped repo is not started, and nothing is
+    written to its control.json; the other repos start as usual."""
     home = tower_home()
     out: list[tuple[str, str]] = []
+    skipped: list[tuple[str, str]] = []
     try:
         names = sorted(p.name for p in home.iterdir() if p.is_dir() and not p.name.startswith("."))
     except OSError:
-        return out
+        return out, skipped
     for name in names:
         try:
             repo_dir(name)
+        except (OSError, ValueError):
+            continue
+        problem = control_problem(name)
+        if problem is not None:
+            skipped.append((name, problem))
+            continue
+        try:
             ctl = read_json(home / name / "control.json", {})
         except (OSError, ValueError):
             continue
         root = ctl.get("repo_root") if isinstance(ctl, dict) else None
         if isinstance(root, str) and root:
             out.append((name, root))
-    return out
+    return out, skipped
 
 
 def _cmd_up(args: argparse.Namespace, out: IO[str], make_server: Optional[Callable[..., Any]],
             gateway_factory: Optional[Callable[[bool], Any]]) -> int:
     if len(args.repo) != len(args.repo_root):
         raise _UsageError("each --repo needs a matching --repo-root (%d vs %d)" % (len(args.repo), len(args.repo_root)))
-    pairs = list(zip(args.repo, args.repo_root)) if args.repo else _remembered_repos()
+    if args.repo:
+        pairs, skipped = list(zip(args.repo, args.repo_root)), []
+    else:
+        pairs, skipped = _remembered_repos()
     for name, _root in pairs:
         repo_dir(name)  # ValueError on a bad name
     dry_run = not args.live
@@ -174,6 +189,9 @@ def _cmd_up(args: argparse.Namespace, out: IO[str], make_server: Optional[Callab
         out.write("Tower: http://127.0.0.1:%d/#%s\n" % (port, server.app.token))
         if dry_run:
             out.write("DRY RUN: no flow3 command will be run (pass --live to launch flows)\n")
+        for name, message in skipped:
+            out.write("not started: %s: %s\n" % (name, message))
+            log.warning("tower: not started: %s: %s", name, message)
         out.flush()
         try:
             if args.max_ticks is not None:
