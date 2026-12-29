@@ -22,7 +22,7 @@ os.environ["FLOW3_CLAUDE_BIN"] = str(ROOT / "tests" / "flow3_fake_claude.py")
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3 import context, gitops, heal, questions, runner  # noqa: E402
+from scripts.flow3 import context, gitops, heal, questions, record, runner  # noqa: E402
 from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.flow3.steps import ship, work  # noqa: E402
 from scripts.flow3.types import Answer, FlowStop  # noqa: E402
@@ -88,6 +88,9 @@ card = {"id": "Q1", "decision": "What about the columns?", "kind": "behaviour", 
         "options": [{"id": "keep", "label": "Keep", "consequence": "Columns stay."},
                     {"id": "drop", "label": "Drop", "consequence": "Columns go."}]}
 questions._record(ctx, "implement", card, Answer("Q1", "keep", ANSWER, "human"))
+# A decision no person made, answered by an option alone.
+record.write_decision(flow, {**card, "id": "Q2", "decision": "What about the rows?"},
+                      Answer("Q2", "drop", "", "assumed"), "implement")
 commit(clone, {"need1.txt": "one\n"})  # the base moves, so the ticket's test is red at ship
 sh(["git", "push", "-q", "origin", "main"], clone)
 
@@ -113,6 +116,10 @@ fixer_limits = getattr(work, "fixer_limits", None)
 limits = fixer_limits(ctx) if fixer_limits else ""
 h.test_result("T3: the limits say to report blocked, and are in the prompt",
               "blocked" in limits.lower() and limits in prompt, limits)
+h.test_result("T3: the human's answer is one line with its question",
+              "The human's answers:\n- What about the columns?: %s\n\n" % ANSWER in limits, limits)
+h.test_result("T3: a decision no person made is not listed as the human's",
+              "Other recorded decisions:\n- What about the rows?: Drop\n\n" in limits, limits)
 h.test_result("T3: the in-bounds fix ships", stop is None and (wt / "app.txt").read_text() == "x one\n",
               "stop=%s" % stop)
 h.test_result("T3: the edit to the spec test is reverted", prompt != "" and (wt / TICKET).read_text() == TICKET_PY)

@@ -5,10 +5,12 @@ sandbox, shipped once per way check.collect can answer. The local provider and t
 """
 
 import _test_harness  # noqa: F401  (isolates direct runs)
+import dataclasses
 import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -104,6 +106,23 @@ for name, body, listed in CASES:
         h.test_result("T6: %s records the file as unknown, not uncollected" % name,
                       collect.get("unknown") == [TICKET] and evidence.get("uncollected") == []
                       and collect.get("ok") is not True, str(evidence))
+
+# A slow check.collect cannot hold the ship for files x timeout: the whole pass is bounded.
+collect_sh.write_text("sleep 30\n")
+commit(wt, {"tests/test_u.py": "def test_u():\n    pass\n"})
+short = dataclasses.replace(ctx, cfg=dataclasses.replace(ctx.cfg, check_timeout_secs=3))
+began = time.monotonic()
+slow_stop: Optional[Exception] = None
+try:
+    ship.run(short)
+except FlowStop as exc:
+    slow_stop = exc
+took = time.monotonic() - began
+collect = ((flow.data("gate_checks") or {}).get("checks") or {}).get("collect") or {}
+h.test_result("T6: a slow check.collect is cut off, and the files are unknown",
+              slow_stop is None and collect.get("unknown") == [TICKET, "tests/test_u.py"]
+              and "ran out of time" in str(collect.get("summary")).lower() and took < 25,
+              "stop=%s took=%.1f collect=%s" % (slow_stop, took, collect))
 
 heal._sleep, runner._sleep = _REAL_SLEEPS
 h.summarize_and_exit()

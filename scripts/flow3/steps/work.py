@@ -292,32 +292,45 @@ def _text_at(ctx: Ctx, sha: str, path: str) -> Optional[str]:
 LOST_TEST_FILES = "lost"  # key in the ticket tests record: test files a fixer removed or emptied
 
 
-def _lost_reason(ctx: Ctx, path: str) -> str:
-    """Why a test file proves nothing at HEAD (deleted or renamed, or no longer defines a test); "" when it does."""
+def _lost_reason(ctx: Ctx, path: str, had_tests: bool) -> str:
+    """
+    Why a test file proves nothing at HEAD (deleted or renamed, or, when it defined tests before, no longer
+    defines one); "" when it does.
+    """
     now = _text_at(ctx, "HEAD", path)
     if now is None:
         return "deleted or renamed"
-    return "" if testpaths.defines_tests(now) else "no longer defines a test"
+    return "no longer defines a test" if had_tests and not testpaths.defines_tests(now) else ""
 
 
 def _gutted(ctx: Ctx, pre: str, files: Sequence[str]) -> List[Tuple[str, str]]:
     """
-    The (file, reason) pairs for test files that defined a test at `pre` and no longer proves anything at HEAD. A
-    file that defined no test at `pre` is never named. Read from the commits, so it judges what will be shipped.
+    The (file, reason) pairs for test files that existed at `pre` and are gone at HEAD, or defined a test at `pre`
+    and define none at HEAD. Read from the commits, so it judges what will be shipped.
     """
     out: List[Tuple[str, str]] = []
     for f in files:
         before = _text_at(ctx, pre, f)
-        if before is None or not testpaths.defines_tests(before):
+        if before is None:
             continue
-        why = _lost_reason(ctx, f)
+        why = _lost_reason(ctx, f, testpaths.defines_tests(before))
         if why:
             out.append((f, why))
     return out
 
 
-def _saved_lost(ctx: Ctx) -> List[str]:
-    return [str(f) for f in ctx.flow.data(TICKET_TESTS).get(LOST_TEST_FILES) or []]
+def _saved_lost(ctx: Ctx) -> Dict[str, bool]:
+    """The test files on record as lost, each with whether it defined tests before the fixer."""
+    saved = ctx.flow.data(TICKET_TESTS).get(LOST_TEST_FILES)
+    return {str(f): bool(had) for f, had in saved.items()} if isinstance(saved, dict) else {}
+
+
+def _note_lost(ctx: Ctx, pre: str, gone: Sequence[Tuple[str, str]]) -> None:
+    """Keep the lost test files on record, so a resume still stops until each is back."""
+    if not gone:
+        return
+    found = {f: testpaths.defines_tests(_text_at(ctx, pre, f) or "") for f, _ in gone}
+    _save_ticket_tests(ctx, LOST_TEST_FILES, {**_saved_lost(ctx), **found})
 
 
 def _check_lost(ctx: Ctx) -> None:
@@ -329,10 +342,10 @@ def _check_lost(ctx: Ctx) -> None:
     saved = _saved_lost(ctx)
     if not saved:
         return
-    still = [(f, _lost_reason(ctx, f)) for f in saved]
+    still = [(f, _lost_reason(ctx, f, had)) for f, had in saved.items()]
     still = [(f, why) for f, why in still if why]
     if len(still) != len(saved):
-        _save_ticket_tests(ctx, LOST_TEST_FILES, [f for f, _ in still])
+        _save_ticket_tests(ctx, LOST_TEST_FILES, {f: saved[f] for f, _ in still})
     if still:
         raise FlowStop("check", "the ticket's own test files were removed or emptied by a fixer, so they prove nothing "
                        "and nothing was merged: %s" % "; ".join("%s (%s)" % fw for fw in still),
@@ -358,6 +371,14 @@ def judge_fixer_test_edits(ctx: Ctx, pre: str, mode: str, rnd: int, post: str = 
     changed = [f for f in gitops.git(["diff", "--name-only", "--no-renames", pre, post], wt).splitlines()
                if f and f not in spec and is_test_path(f)
                and (_existed_before(ctx, f) or (include_new and _text_at(ctx, pre, f) is not None))]
+    if include_new:
+        # A test the ticket added that is now gone or emptied is not an edit to weigh: it is recorded as lost, and
+        # the ticket-tests proof stops as `check` until it is back.
+        added = [f for f in changed if testpaths.is_test_case_path(f) and not _existed_before(ctx, f)]
+        gone = _gutted(ctx, pre, added)
+        _note_lost(ctx, pre, gone)
+        lost_now = {f for f, _ in gone}
+        changed = [f for f in changed if f not in lost_now]
     if not changed:
         return
     kind = "tests" if include_new else "existing tests"
@@ -974,7 +995,7 @@ def prove_ticket_tests(ctx: Ctx, fixer: Optional[Callable[[CheckRun, int], None]
             if gone:
                 # A test the fixer deleted, renamed or emptied proves nothing; keep it on record so a resume still
                 # stops until it is back, and stop before any run can read it as green.
-                _save_ticket_tests(ctx, LOST_TEST_FILES, sorted(set(_saved_lost(ctx)) | {f for f, _ in gone}))
+                _note_lost(ctx, pre, gone)
                 tried.append(check_attempts.ONE_FIXER_ROUND)
                 raise _ticket_tests_red(ctx, run, files, tried,
                                         "the fixer removed or emptied a ticket test, so it proves nothing: %s"
