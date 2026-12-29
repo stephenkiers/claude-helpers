@@ -5,7 +5,8 @@ The shown tree is the tree of the pull request's head, which the caller passes i
 ticket's own tests, the fast check, the full check) the section prints exactly one of `passed`, `FAILED` or
 `not run on this tree`, judged against the shown tree. A result on another tree is only extra information,
 labelled as earlier. The ticket's own tests take their verdict only from the ticket-test record. Ship's evidence
-record (`gate_checks` in the flow data) is read before the events, which are all an older flow has.
+record (`gate_checks` in the flow data) is used only when no event gives a verdict for the shown tree; events on
+the shown tree are read first, and an older flow, which has only events, is covered by that same order.
 """
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
@@ -13,8 +14,6 @@ from scripts.testctl import guard as test_guard
 
 # Event kinds that carry a check result.
 _RESULT_KINDS = ("check", "check_reused")
-# The order the section lists the kinds in (the tests row comes from the ticket-test record only).
-KINDS = ("tests", "fast", "full")
 # How the line that says the full suite has not passed on the shown tree begins.
 BANNER = "NOT TESTED:"
 
@@ -43,12 +42,18 @@ def _relevant(events: Sequence[Mapping[str, Any]]) -> List[Mapping[str, Any]]:
     return [ev for ev in events if ev.get("kind") in _RESULT_KINDS and kind_of(ev.get("mode")) is not None]
 
 
-def _newest(kind: str, evs: Sequence[Mapping[str, Any]], shown: str) -> Optional[Dict[str, Any]]:
-    """The newest event of `kind` on the shown tree that carries a verdict, or None."""
+def _newest(kind: str, evs: Sequence[Mapping[str, Any]], shown: str, command: str = "") -> Optional[Dict[str, Any]]:
+    """
+    The newest event of `kind` on the shown tree that carries a verdict, or None. When `command` is given, an event
+    whose recorded `command` is present and differs from it is skipped; events with no command still count.
+    """
     if not shown:
         return None
     for ev in reversed(evs):
         if kind_of(ev.get("mode")) != kind or str(ev.get("tree") or "") != shown:
+            continue
+        ev_command = str(ev.get("command") or "")
+        if command and ev_command and ev_command != command:
             continue
         ok = event_ok(ev)
         if ok is None:
@@ -139,7 +144,8 @@ def check_lines(events: Sequence[Mapping[str, Any]], *, shown_tree: str, evidenc
 
     found: Dict[str, Optional[Dict[str, Any]]] = {}
     for kind in ("fast", "full"):
-        v = _newest(kind, evs, shown_tree) or _from_evidence(ev_record, kind, shown_tree)
+        v = (_newest(kind, evs, shown_tree, full_command if kind == "full" else "")
+             or _from_evidence(ev_record, kind, shown_tree))
         if v is None and kind == "full" and full_on_record and shown_tree:
             v = {"tree": shown_tree, "ok": True, "reused": True}
         found[kind] = v

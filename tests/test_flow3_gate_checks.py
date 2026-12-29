@@ -117,6 +117,49 @@ for name, events in (("no events never reads passed", []),
                         has_spec_files=True, has_tests_command=False, full_command=FULL)
     h.test_result(name, not any(PASSED in ln for ln in lines), "\n".join(lines))
 
+def gate_run(evidence: Dict[str, Any], shown: str = A) -> List[str]:
+    return check_lines([], shown_tree=shown, evidence=evidence, ticket_tests={}, full_on_record=False,
+                       has_spec_files=True, has_tests_command=True, full_command=FULL)
+
+
+COLLECT_OK = {"tree": A, "checks": {"collect": {"ok": True, "summary": "3 collected"}}, "uncollected": []}
+COLLECT_BAD = {"tree": A, "checks": {"collect": {"ok": False, "summary": "1 error"}},
+               "uncollected": ["tests/test_broken.py"]}
+COLLECT_NONE = {"tree": A, "checks": {"collect": {"ok": None, "summary": "timed out"}}, "uncollected": []}
+UNSYNCED = {"tree": A, "checks": {}, "base_synced": False}
+COLLECT_LINES = ("collection:", "not synced with its base")
+for name, evidence, want, absent in (
+        ("collect ok True says all files were collected", COLLECT_OK,
+         "collection: all of the ticket's test files were collected", "collection: files not collected"),
+        ("collect ok False names the uncollected file", COLLECT_BAD,
+         "collection: files not collected: tests/test_broken.py", "all of the ticket's test files"),
+        ("collect ok None says it could not be checked", COLLECT_NONE,
+         "collection: could not be checked: timed out", "all of the ticket's test files"),
+        ("base_synced False prints the not-synced note", UNSYNCED,
+         "the branch was not synced with its base when this was checked", "collection:")):
+    lines = gate_run(evidence)
+    text = "\n".join(lines)
+    h.test_result(name, want in text and absent not in text, text)
+
+for name, evidence in (("collect ok True is not printed for another tree", dict(COLLECT_OK, tree=B)),
+                       ("collect ok False is not printed for another tree", dict(COLLECT_BAD, tree=B)),
+                       ("base_synced False is not printed for another tree", dict(UNSYNCED, tree=B))):
+    text = "\n".join(gate_run(evidence))
+    h.test_result(name, not any(part in text for part in COLLECT_LINES), text)
+
+# A green full event recorded with an older check command does not count as the full check.
+old_green = {"kind": "check", "mode": "full", "tree": A, "ok": True, "command": "old-command"}
+lines = check_lines([old_green], shown_tree=A, evidence={}, ticket_tests={}, full_on_record=False,
+                    has_spec_files=False, has_tests_command=False, full_command=FULL)
+h.test_result("a green full event with an old command keeps the NOT TESTED banner",
+              bool(lines) and lines[0].startswith("  NOT TESTED") and "full check not run on this tree" in "\n".join(lines),
+              "\n".join(lines))
+current_green = dict(old_green, command=FULL)
+lines = check_lines([current_green], shown_tree=A, evidence={}, ticket_tests={}, full_on_record=False,
+                    has_spec_files=False, has_tests_command=False, full_command=FULL)
+h.test_result("a green full event with the current command reads passed",
+              "full check passed" in "\n".join(lines) and "NOT TESTED" not in "\n".join(lines), "\n".join(lines))
+
 # #1077: the `Tests added (inform only)` section
 got = test_guard_lines(None, "git failed:\n  bad revision")
 h.test_result("#1077: a guard error is one line naming the reason",
