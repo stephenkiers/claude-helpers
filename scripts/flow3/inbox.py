@@ -708,6 +708,8 @@ def render(data: Dict[str, Any]) -> str:
     if not steps_waiting:
         out.append("  (none)")
     out += ["", "MERGE GATES (%d)" % len(gates)]
+    if gates:
+        out.append("  Each gate screen shows which checks passed on this code.")
     for g in gates:
         out.append("  #%s %s (waiting since %s, score %s)" % (g["issue"], g["title"], g["since"][:19],
                                                               g.get("score", 0)))
