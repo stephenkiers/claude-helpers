@@ -5,6 +5,7 @@ returns ``(status, headers, body)`` and needs no socket. ``_Handler`` is a thin 
 over it and ``make_server`` binds 127.0.0.1 and wires the two together.
 
 Writes: the API writes only ``<repo>/commands/*.json`` (through ``commands.submit``), ``view.json``,
+the saved quick filters (``views.json``, its copies in ``views-history/`` and ``views.v<N>.bak.json``),
 the ``token`` file, and whatever ``disk.report`` caches. It never writes under FLOW3_HOME.
 
 Commands are accepted only while a live orchestrator holds the repo (409 otherwise), and
@@ -33,13 +34,13 @@ from urllib.parse import parse_qs, urlsplit
 
 from scripts.flow3 import hold as flow_hold
 from scripts.flow3 import human_steps
-from scripts.flow3 import inbox
+from scripts.flow3 import inbox, tower_view
 from scripts.flow3.paths import flow_home
 from scripts.flow3.state import FlowDir
 from scripts.workflow import check_queue
 
 from . import (addplan, colors, commands, disk, feedback, heals, issue_links, lineup, needs, orchestrator, precedents,
-               readmodel, reader, refs, splitstart, tickets, timeline, timings)
+               readmodel, reader, refs, splitstart, tickets, timeline, timings, views)
 from . import flow3cli
 from .paths import repo_dir, tower_home
 from .store import LockBusy, atomic_write_json, locked, read_json
@@ -419,12 +420,12 @@ class TowerApp:
             "/api/check-queue": self._check_queue, "/api/check-queue/limits": self._check_limits,
             "/api/command": self._command_status, "/api/merge-gate": self._merge_gate,
             "/api/ref": self._ref, "/api/hold-preview": self._hold_preview,
-            "/api/step-prompt": self._step_prompt}
+            "/api/step-prompt": self._step_prompt, "/api/views": self._views}
         posts: Dict[str, Callable[[Dict[str, Any]], Any]] = {
             "/api/command": self._command, "/api/view": self._view, "/api/orchestrator": self._orchestrator,
             "/api/repo": self._register_repo, "/api/repo/remove": self._remove_repo, "/api/add-plan": self._add_plan,
             "/api/check-queue/move": self._check_move, "/api/check-queue/limit": self._check_limit,
-            "/api/card-feedback": self._card_feedback}
+            "/api/card-feedback": self._card_feedback, "/api/views": self._change_views}
         if method == "GET" and path in gets:
             return _json_response(200, gets[path](query))
         if method == "POST" and path in posts:
@@ -1089,6 +1090,43 @@ class TowerApp:
             doc["repos"][repo] = entry
             atomic_write_json(self.home / "view.json", doc)
         return {"ok": True, "view": doc}
+
+    def _views(self, _query: Optional[Dict[str, List[str]]] = None) -> Dict[str, Any]:
+        """The saved quick filters. ``error`` says why the file could not be used."""
+        saved = tower_view.read_views(self.home)
+        out: Dict[str, Any] = {"state": saved.state, "filters": saved.filters}
+        if saved.error is not None:
+            out["error"] = saved.error
+        return out
+
+    def _change_views(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Create, update, rename or delete one saved filter; the reply is every filter as it is now."""
+        op = data.get("op")
+        keys = {"create": {"name", "repos", "board", "needs"}, "update": {"id", "repos", "board", "needs"},
+                "rename": {"id", "name"}, "delete": {"id"}}.get(op if isinstance(op, str) else "")
+        if keys is None:
+            raise ApiError(400, "op must be create, update, rename or delete")
+        if set(data) != keys | {"op"}:
+            raise ApiError(400, "%s takes exactly: %s" % (op, ", ".join(sorted(keys))))
+        if "id" in keys and not isinstance(data["id"], str):
+            raise ApiError(400, "id must be text")
+        extra: Dict[str, Any] = {}
+        try:
+            if op == "create":
+                extra["id"] = views.create(self.home, data["name"], data["repos"], data["board"], data["needs"])
+            elif op == "update":
+                views.update(self.home, data["id"], data["repos"], data["board"], data["needs"])
+            elif op == "rename":
+                views.rename(self.home, data["id"], data["name"])
+            else:
+                views.delete(self.home, data["id"])
+        except views.InvalidFilter as exc:
+            raise ApiError(400, str(exc)) from None
+        except views.UnknownFilter as exc:
+            raise ApiError(404, str(exc)) from None
+        except views.ViewsConflict as exc:
+            raise ApiError(409, str(exc)) from None
+        return {**self._views(), **extra}
 
 
 class _Handler(BaseHTTPRequestHandler):
