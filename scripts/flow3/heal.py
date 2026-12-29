@@ -1408,7 +1408,7 @@ def fixer_round(ctx: Ctx, mode: str, command: str, current: CheckRun, fixer: Cal
 
 
 # The line a fast check records when the base is not merged in because main is red (#1509).
-MAIN_HELD = "did not merge main in, because main is red"
+_MAIN_HELD = "did not merge main in, because main is red"
 
 
 def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int], None]] = None,
@@ -1444,7 +1444,7 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
         # can fail for that reason alone, so sync the base before spending fixer rounds on a reused red.
         held = mode == "fast" and main_red.hold_sync(ctx)
         if held:
-            tried.append(MAIN_HELD)
+            tried.append(_MAIN_HELD)
         if not held and _is_clean(wt) and _behind_base(ctx) and sync_base(ctx, red_before=True):
             tried.append("merged the base into the branch")
             rerun = _run_check(ctx, mode, command, priority)
@@ -1468,7 +1468,7 @@ def check(ctx: Ctx, mode: str = "fast", fixer: Optional[Callable[[CheckRun, int]
         # stale branch outright). Bring the base in once before spending re-runs or fixer calls on it.
         held = mode == "fast" and main_red.hold_sync(ctx)
         if held:
-            tried.append(MAIN_HELD)
+            tried.append(_MAIN_HELD)
         synced = bool(not held and _is_clean(wt) and _behind_base(ctx) and sync_base(ctx, red_before=True))
         if synced:
             tried.append("merged the base into the branch")
