@@ -12,11 +12,15 @@ import {
   retainSearchParams,
   useNavigate,
   useParams,
-  useRouter,
   useRouterState,
   useSearch,
 } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  FilterMenu,
+  type PickFilter,
+  type SavedFilters,
+} from "./components/FilterMenu";
 import { MonitorLink } from "./components/MonitorLink";
 import { RepoChips } from "./components/RepoChips";
 import { useRepoControls } from "./mutations";
@@ -25,11 +29,12 @@ import {
   createNotifier,
   notificationPermission,
   requestNotificationPermission,
+  updateTitle,
 } from "./notify";
-import { useLiveSnapshot, useSnapshot } from "./queries";
+import { useLiveSnapshot, useSnapshot, useViews } from "./queries";
 import { Board } from "./routes/Board";
-import { boardHref, saveBoardHref } from "./routes/board/boardReturn";
-import { parseBoardSearch, toBoardParams } from "./routes/board/boardSearch";
+import { saveBoardHref } from "./routes/board/boardReturn";
+import { overridesOf } from "./routes/board/boardSearch";
 import { Disk } from "./routes/Disk";
 import { FlowPage } from "./routes/FlowPage";
 import { Lineup } from "./routes/Lineup";
@@ -43,7 +48,18 @@ import { TicketPage } from "./routes/ticket/TicketPage";
 import { parseIssue, parseTicketSearch } from "./routes/ticket/ticketModel";
 import { slowRepos } from "./slowReads";
 import { isReadable } from "./types";
-import { useWindowView, WindowViewContext } from "./windowView";
+import {
+  ADDRESS_KEYS,
+  DEFAULT_ID,
+  filterAddress,
+  PLAIN_DEFAULT,
+  parseWindowAddress,
+  resolveWindowView,
+  useWindowView,
+  useWindowViewContext,
+  type WindowAddress,
+  WindowViewContext,
+} from "./windowView";
 
 const queryClient = new QueryClient();
 
@@ -53,25 +69,41 @@ const tabs = [
   { to: "/precedents", label: "Precedents" },
 ] as const;
 
-/** The Board tab keeps the Board's last filters. */
-function useBoardParams() {
-  const router = useRouter();
-  const here = useRouterState({ select: (s) => s.location });
-  const href = here.pathname === "/board" ? here.href : boardHref();
-  const at = href.indexOf("?");
-  const query = at < 0 ? "" : href.slice(at).replace(/#.*$/, "");
-  return toBoardParams(parseBoardSearch(router.options.parseSearch(query)));
+/** The filters every page needs before it can show anything; `null` while they load for the first time. */
+function useSavedFilters(): SavedFilters | null {
+  const views = useViews();
+  const message = views.error?.message;
+  // The query forgets its error while it tries again; the line on the page must not flicker.
+  const [lastError, setLastError] = useState("");
+  if (message !== undefined && message !== lastError) setLastError(message);
+  const { data, isFetched } = views;
+  return useMemo(() => {
+    if (data) return data;
+    if (!isFetched) return null;
+    return { state: "failed", filters: [PLAIN_DEFAULT], error: lastError };
+  }, [data, isFetched, lastError]);
 }
 
-function Layout() {
+function Layout({
+  saved,
+  onPick,
+}: {
+  saved: SavedFilters | null;
+  onPick: PickFilter;
+}) {
   const snap = useLiveSnapshot();
   const { control, pause } = useRepoControls();
-  const data = snap.data;
+  // Nothing is shown or announced before this window knows which repos it shows.
+  const data = saved ? snap.data : undefined;
   const view = useWindowView(data);
+  const context = useWindowViewContext();
+  const filterName =
+    context && context.filter.id !== DEFAULT_ID
+      ? context.filter.name
+      : undefined;
   const slow = slowRepos(data?.timings).length > 0;
   const [permission, setPermission] = useState(notificationPermission);
   const navigate = useNavigate();
-  const boardParams = useBoardParams();
   const notifier = useRef(
     createNotifier(
       (repo, issue) =>
@@ -85,6 +117,10 @@ function Layout() {
   useEffect(() => {
     if (data) notifier.current.update(data);
   }, [data]);
+  // After the notifier, which sets the title without a filter's name.
+  useEffect(() => {
+    if (data) updateTitle(data, filterName);
+  }, [data, filterName]);
   return (
     <div className="space-y-4 p-6">
       {data?.dry_run === true && (
@@ -137,6 +173,9 @@ function Layout() {
             />
           )}
         </div>
+        {data && saved && (
+          <FilterMenu snapshot={data} saved={saved} onPick={onPick} />
+        )}
         {permission === "default" && (
           <button
             type="button"
@@ -165,7 +204,6 @@ function Layout() {
             <Link
               key={t.to}
               to={t.to}
-              search={t.to === "/board" ? boardParams : undefined}
               className="px-1 py-2"
               activeProps={{
                 className: "px-1 py-2 border-b-2 border-blue-600",
@@ -179,7 +217,18 @@ function Layout() {
       </div>
       <div>
         {snap.isError && <p className="text-red-700">{snap.error.message}</p>}
-        <Outlet />
+        {saved?.state === "failed" && (
+          <p role="alert" className="text-sm text-red-700">
+            Saved filters could not be loaded: {saved.error}
+          </p>
+        )}
+        {context?.isUnknown &&
+          (saved?.state === "ok" || saved?.state === "missing") && (
+            <p role="status" className="text-sm text-slate-600">
+              That filter no longer exists. Showing Default.
+            </p>
+          )}
+        {saved ? <Outlet /> : <p className="text-slate-500">Loading.</p>}
       </div>
     </div>
   );
@@ -187,24 +236,43 @@ function Layout() {
 
 function NeedsYouRoute() {
   const snap = useSnapshot();
+  const view = useWindowViewContext();
+  const filter = view?.filter ?? PLAIN_DEFAULT;
+  const navigate = useNavigate();
   if (!snap.data) return <p className="text-slate-500">Loading.</p>;
-  return <NeedsYou snapshot={snap.data} />;
+  return (
+    <NeedsYou
+      snapshot={snap.data}
+      search={view?.needs}
+      resetKey={view?.resetKey}
+      onSearchChange={(next) => {
+        const { q, byEpic } = overridesOf(next, filter.needs);
+        void navigate({
+          to: "/",
+          search: () => ({ nq: q, byEpic }),
+          replace: true,
+          resetScroll: false,
+        });
+      }}
+    />
+  );
 }
 
 function BoardRoute() {
-  const params = useSearch({ strict: false });
-  const search = useMemo(() => parseBoardSearch(params), [params]);
+  const view = useWindowViewContext();
+  const filter = view?.filter ?? PLAIN_DEFAULT;
   const navigate = useNavigate();
   const href = useRouterState({ select: (s) => s.location.href });
   // Ignores any other path, so leaving the Board does not overwrite it.
   useEffect(() => saveBoardHref(href), [href]);
   return (
     <Board
-      search={search}
+      search={view?.board}
+      resetKey={view?.resetKey}
       onSearchChange={(next) =>
         void navigate({
           to: "/board",
-          search: () => toBoardParams(next),
+          search: () => overridesOf(next, filter.board),
           replace: true,
           // A filter change is not a new page: stay where the reader is.
           resetScroll: false,
@@ -266,28 +334,51 @@ function TicketRoute() {
   );
 }
 
-/** Gives every page this window's view, read from the address. */
+/** Gives every page this window's view: its filter, and the changes in the address on top. */
 function Root() {
-  const param = useRouterState({
-    select: (s) => {
-      const { repos } = s.location.search;
-      return repos === undefined ? undefined : String(repos);
-    },
+  const saved = useSavedFilters();
+  // As text, so that a navigation that changes none of it gives the same view object.
+  const key = useRouterState({
+    select: (s) => JSON.stringify(parseWindowAddress(s.location.search)),
   });
-  const view = useMemo(() => ({ param }), [param]);
+  const [picks, setPicks] = useState(0);
+  const filters = saved?.filters;
+  const view = useMemo(
+    () =>
+      resolveWindowView(
+        filters ?? [PLAIN_DEFAULT],
+        JSON.parse(key) as WindowAddress,
+        picks,
+      ),
+    [filters, key, picks],
+  );
+  const navigate = useNavigate();
+  const pick: PickFilter = (id, options) => {
+    setPicks((n) => n + 1);
+    return navigate({
+      to: ".",
+      search: (prev: Record<string, unknown>) => ({
+        ...prev,
+        ...filterAddress(id),
+      }),
+      hash: true,
+      replace: options?.replace,
+      resetScroll: false,
+      hashScrollIntoView: false,
+    });
+  };
   return (
     <WindowViewContext.Provider value={view}>
-      <Layout />
+      <Layout saved={saved} onPick={pick} />
     </WindowViewContext.Provider>
   );
 }
 
 const rootRoute = createRootRoute({
-  // The router JSON-parses search values, so a repo named 2048 arrives as a number.
-  validateSearch: (raw: Record<string, unknown>): { repos?: string } =>
-    raw.repos === undefined ? {} : { repos: String(raw.repos) },
-  // Links and navigations keep this window's repos. Plain hrefs need withRepos (AppLink does it).
-  search: { middlewares: [retainSearchParams(["repos"])] },
+  // The router writes everything this returns into the URL, so a value that is not understood is left out.
+  validateSearch: parseWindowAddress,
+  // Links and navigations keep this window's filters. Plain hrefs need withRepos (AppLink does it).
+  search: { middlewares: [retainSearchParams([...ADDRESS_KEYS])] },
   component: Root,
 });
 const monitorRoute = createRoute({
@@ -309,9 +400,6 @@ const routeTree = rootRoute.addChildren([
   createRoute({
     getParentRoute: () => rootRoute,
     path: "/board",
-    // The router writes everything this returns into the URL, so the defaults are left out.
-    validateSearch: (raw: Record<string, unknown>) =>
-      toBoardParams(parseBoardSearch(raw)),
     component: BoardRoute,
   }),
   createRoute({

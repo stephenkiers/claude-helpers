@@ -20,6 +20,8 @@ import type {
   Receipt,
   Snapshot,
   TimelineRow,
+  ViewsRequest,
+  ViewsResponse,
 } from "./types";
 
 export const TOKEN_KEY = "tower-token";
@@ -303,4 +305,21 @@ export function stepPrompt(
 export function getDisk(repo: string): Promise<DiskRow[]> {
   const q = new URLSearchParams({ repo });
   return request<DiskRow[]>(`/api/disk?${q.toString()}`);
+}
+
+/** A reply without filters is a failed load: the page then shows everything instead of guessing. */
+function checkViews(reply: ViewsResponse): ViewsResponse {
+  if (!Array.isArray(reply?.filters) || reply.filters.length === 0) {
+    throw new Error("the server sent no filters");
+  }
+  return reply;
+}
+
+export async function getViews(): Promise<ViewsResponse> {
+  return checkViews(await request<ViewsResponse>("/api/views"));
+}
+
+/** Save one change to the filters; the reply holds every filter as it now is. */
+export async function postViews(body: ViewsRequest): Promise<ViewsResponse> {
+  return checkViews(await post<ViewsResponse>("/api/views", body));
 }

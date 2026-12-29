@@ -1,6 +1,7 @@
 import {
   replaceEqualDeep,
   type UseQueryResult,
+  useMutation,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -18,7 +19,9 @@ import {
   getRef,
   getSnapshot,
   getTimeline,
+  getViews,
   holdPreview,
+  postViews,
 } from "./api";
 import type {
   CheckLimit,
@@ -26,6 +29,8 @@ import type {
   LineupTicket,
   Receipt,
   Snapshot,
+  ViewsRequest,
+  ViewsResponse,
 } from "./types";
 import {
   applyWindowView,
@@ -42,6 +47,7 @@ export const COMMAND_POLL_MS = 1000;
 /** Every query key the UI uses, built in one place so the tuples stay identical everywhere. */
 export const qk = {
   snapshot: ["snapshot"],
+  views: ["views"],
   flow: (repo: string, flow: string) => ["flow", repo, flow],
   flowPrefix: (repo: string) => ["flow", repo],
   receipt: (repo: string, id: string | null) => ["receipt", repo, id],
@@ -284,4 +290,38 @@ export function precedentsQuery(repo: string) {
     queryKey: qk.precedents(repo),
     queryFn: () => getPrecedents(repo),
   };
+}
+
+/** The saved filters, re-fetched as often as the snapshot so every window follows a change. Use it once. */
+export function useViews(): UseQueryResult<ViewsResponse> {
+  return useQuery({
+    queryKey: qk.views,
+    queryFn: () => getViews(),
+    refetchInterval: SNAPSHOT_POLL_MS,
+    retry: false,
+  });
+}
+
+/**
+ * Posts one filter change. `beforeShown` runs between the server's reply and the reply reaching the page.
+ * A fetch that was already under way is dropped, so an older answer cannot replace the reply.
+ */
+export function useSaveViews() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      body,
+      beforeShown,
+    }: {
+      body: ViewsRequest;
+      beforeShown?: () => Promise<void>;
+    }) => {
+      await qc.cancelQueries({ queryKey: qk.views });
+      const { id, ...reply } = await postViews(body);
+      await beforeShown?.();
+      await qc.cancelQueries({ queryKey: qk.views });
+      qc.setQueryData<ViewsResponse>(qk.views, reply);
+      return id;
+    },
+  });
 }
