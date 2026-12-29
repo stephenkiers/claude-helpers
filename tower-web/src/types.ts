@@ -822,6 +822,27 @@ export interface Snapshot {
   >;
   /** Optional: how long the last snapshot took and each repo's latest tick and read timings. */
   timings?: Timings;
+  /** Optional: folders a copied command may `cd` to. */
+  paths?: KnownPaths;
+  /** Optional: Tower's own settings files that exist and cannot be read. */
+  file_errors?: FileError[];
+}
+
+/** Absolute paths of directories that exist on the server; one that does not exist is left out. */
+export interface KnownPaths {
+  tower_home?: string;
+  /** The claude-helpers checkout the server runs from. */
+  helpers?: string;
+  repos: Record<string, string>;
+  /** By repo, then issue number: the ticket's worktree. */
+  tickets: Record<string, Record<string, string>>;
+}
+
+export interface FileError {
+  name: "view.json" | "control.json";
+  path: string;
+  repo: string | null;
+  message: string;
 }
 
 /** A linked ticket as the server describes it (#785). */
