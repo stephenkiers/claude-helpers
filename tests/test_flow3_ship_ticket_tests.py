@@ -50,8 +50,8 @@ act = acts.pop(0) if acts else ""
 open(ctl + "/queue", "w").write(" ".join(acts))
 if act == "ok":
     sys.exit(0)
-if act in ("break", "harmless"):
-    name, text = ("need5.txt", "five") if act == "break" else ("extra%d.txt" % len(acts), "x")
+if act == "break":
+    name, text = ("need5.txt", "five")
     open(ctl + "/moves", "a").write(act + "\\n")
     subprocess.check_call(["git", "pull", "-q"], cwd=other)
     open(other + "/" + name, "w").write(text + "\\n")
@@ -59,6 +59,12 @@ if act in ("break", "harmless"):
         subprocess.check_call(["git"] + args, cwd=other)
     print("the branch is stale")
     sys.exit(1)
+if act == "commit":
+    open("extra%d.txt" % len(acts), "w").write("x\\n")
+    subprocess.check_call(["git", "add", "-A"])
+    subprocess.check_call(["git", "commit", "-q", "-m", "code moved"])
+    open(ctl + "/moves", "a").write("commit\\n")
+    sys.exit(0)
 sys.exit(subprocess.call([sys.executable, "tests/test_t.py"]))
 '''
 DONE = {"status": "done", "summary": "did it"}
@@ -217,7 +223,7 @@ h.test_result("T17: a base the fast check merged in is proved again and the fixe
               "fixers=%d stop=%s" % (fixers, stop))
 
 (b.wt / "more.txt").write_text("again\n")
-(b.ctl / "queue").write_text("harmless ok " * 5)
+(b.ctl / "queue").write_text("commit " * 5)
 (b.ctl / "moves").write_text("")
 before = b.pushed()
 stop, fixers = b.ship()
