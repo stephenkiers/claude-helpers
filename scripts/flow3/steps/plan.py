@@ -29,8 +29,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional, Sequence, Set, Tuple
 
-from scripts.flow3 import (comments as issue_comments, config, consensus, entries, heal, human_steps, north_star,
-                           plan_split, principles, prompts, questions, record, schemas, siblings, split_record, voice)
+from scripts.flow3 import (comments as issue_comments, config, consensus, deps, entries, heal, human_steps,
+                           merge_evidence, north_star, plan_split, principles, prompts, questions, record, schemas, siblings,
+                           split_record, tickets, voice)
 from scripts.flow3.retry import MAX_RESUMABLE_ATTEMPTS, counts_as_attempt
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import common, plan_beyond, plan_split_step, work
@@ -253,6 +254,20 @@ def _spec(ctx: Ctx, role: str, prompt: str, label: str, resume: Optional[str] = 
                     allowed_tools=tools, resume_session=resume, label=label)
 
 
+def _requires_for_context(ctx: Ctx, body: Optional[str]) -> List[int]:
+    """The issues this ticket requires, from the same reader as the worktree gate, for the sibling context only.
+
+    A registry read error counts as no row. Nothing here gates the plan.
+    """
+    try:
+        rows = tickets.load(ctx.repo)
+    except Exception:  # noqa: BLE001 - a registry error means no stored edges, never a stop here
+        rows = []
+    own = merge_evidence.stored_edges(rows, ctx.issue)
+    read = deps.read_edges(ctx.issue, stored=own["stored"], stored_source=own["stored_source"], body=body)
+    return [e["issue"] for e in read["edges"]]
+
+
 # -- inputs and experts -----------------------------------------------------------------------
 # the caps live in scripts/flow3/comments.py (decision 51)
 
@@ -284,7 +299,7 @@ def _inputs(ctx: Ctx, d: Dict[str, Any]) -> Dict[str, str]:
             "read_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
 
-    sset = siblings.ensure(ctx, issue.depends_on)
+    sset = siblings.ensure(ctx, _requires_for_context(ctx, issue.body))
     sib_text, sib_tag = siblings.render_block(sset)
 
     block = d["comments_block"]

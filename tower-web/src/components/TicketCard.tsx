@@ -82,7 +82,6 @@ export interface BoardItem {
   setAside?: SetAside;
 }
 
-
 const BAR_KIND: Record<NeedsYouKind, string> = {
   problem: "problem",
   decision: "decision",
@@ -380,6 +379,15 @@ function Tags({
   );
 }
 
+/** What to do about an unmet requirement that will not clear by itself; "" when waiting is enough. */
+function nextStep(r: RequirementLink): string {
+  const needsAction =
+    r.why === "closed-unmerged" ||
+    r.why === "unverified" ||
+    r.why === "stopped";
+  return !r.met && needsAction ? (r.message ?? "") : "";
+}
+
 /** The Blocked chip: a link to its one blocker, or a button that opens the list of several. */
 function BlockedChip({
   id,
@@ -404,7 +412,9 @@ function BlockedChip({
         href={hrefOf(only)}
         data-testid={testId}
         aria-label={`Blocked by #${only.issue}`}
-        title={`#${only.issue} ${only.title ?? ""}`.trim()}
+        title={[`#${only.issue} ${only.title ?? ""}`.trim(), nextStep(only)]
+          .filter(Boolean)
+          .join("\n")}
         className="relative z-10 inline-block"
       >
         {chip}
@@ -445,7 +455,10 @@ function BlockedChip({
                 #{r.issue} {r.title}
               </AppLink>
               {r.stage ? ` (${r.stage})` : ""}
-              {r.queued === false ? ", not queued" : ""}
+              {!r.met && r.queued === false ? ", not queued" : ""}
+              {nextStep(r) ? (
+                <div className="text-slate-600">{nextStep(r)}</div>
+              ) : null}
             </li>
           ))}
         </ul>

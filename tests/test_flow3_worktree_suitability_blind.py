@@ -108,6 +108,18 @@ def ticket(body="Add the widget.\n"):
     return _NUMBER[0]
 
 
+def close_as_merged(number):
+    """Close the issue with a merged PR whose merge commit is on origin/main."""
+    sha = subprocess.run(["git", "rev-parse", "origin/main"], cwd=str(CLONE), check=True, stdout=subprocess.PIPE,
+                         universal_newlines=True).stdout.strip()
+    pr = 9000 + number
+    (ORIGIN / "flow3" / "prs").mkdir(exist_ok=True)
+    (ORIGIN / "flow3" / "prs" / ("%d.json" % pr)).write_text(json.dumps(
+        {"number": pr, "state": "merged", "branch": "dep-%d" % number, "base": "main", "title": "Dependency",
+         "body": "Closes #%d" % number, "merge_sha": sha}))
+    (ISSUES / ("%d.closed" % number)).write_text("")
+
+
 def run(n, *flags):
     return call(["run", str(n), "--repo-root", str(CLONE), *flags])
 
@@ -205,7 +217,7 @@ def test_launch_and_verdicts():
     run(n)
     h.test_result("T9 an unmerged dependency stops before any call",
                   stop_class(n) == "dependency" and roles() == [], "%s %s" % (stop_class(n), roles()))
-    (ISSUES / ("%d.closed" % dep)).write_text("")
+    close_as_merged(dep)
     resume(n)
     h.test_result("T9 once merged, the check runs once", roles() == ["suitability"] and built(n), str(roles()))
     flow(n).set_data("worktree", {})
@@ -220,7 +232,7 @@ def test_launch_and_verdicts():
     script()
     resume(n)
     first = stop_class(n)
-    (ISSUES / ("%d.closed" % dep)).write_text("")
+    close_as_merged(dep)
     rc, out = resume(n)
     h.test_result("T8 an old flow resumes with no suitability call",
                   first == "dependency" and built(n) and roles() == [], "%s %s %s" % (first, roles(), out))

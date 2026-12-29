@@ -68,5 +68,19 @@ answer from a person: an answer settled by a model or reused from another ticket
 issues and lines on an existing low-severity tracker need no yes. `questions.file_signoff: false` restores the old
 behaviour, and only the file outside the repo can set it, because turning it off widens what flow3 may do alone.
 
-**Release rule unchanged.** A ticket is still released only when what it requires is done or closed. Stopping or
-abandoning a ticket does not release its dependants; flow3 and Tower warn about them instead.
+**Release rule unchanged.** ~~A ticket is still released only when what it requires is done or closed.~~ Superseded
+by the 2026-12 amendment below (#1197). Stopping or abandoning a ticket does not release its dependants; flow3 and Tower
+warn about them instead.
+
+## Amendment (2026-12, #1197) — a closed issue must have merged work to release its dependants
+
+**Release rule.** A requirement is met when either:
+- its flow or registry row is `done`, or
+- its closed issue has merged work under `origin/<base>`.
+
+A closed issue with no merged work is blocked by default (`closed-unmerged`). The message asks for a reopen, a link to the
+merged PR, or the setting below. `deps.strict_closed: false` in flow.yaml restores the old rule, where a closed issue
+alone releases its dependants. This supersedes the "Release rule unchanged ... done or closed" sentence above.
+
+**Epics.** An epic does not start work on top of its sub-issues, so it does not need their work merged: it is ready to close
+once each sub-issue is met or closed. A sub-issue closed as won't-do counts for the epic and still blocks its dependants.

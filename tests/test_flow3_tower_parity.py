@@ -18,7 +18,8 @@ os.environ["FLOW3_HOME"] = str(TMP / "home")
 os.environ["HOME"] = str(TMP / "userhome")
 (TMP / "userhome").mkdir()
 
-from scripts.flow3 import inbox, questions, stop_actions, stop_copy  # noqa: E402
+from scripts.flow3 import inbox, put_away, questions, stop_actions, stop_copy  # noqa: E402
+from scripts.flow3.state import FlowDir  # noqa: E402
 from scripts.tower import needs, reader  # noqa: E402
 
 REPO = "proj"
@@ -122,6 +123,13 @@ def scored(it, age, kind=0):
     return dict(it, score=sum(parts(age, kind).values()), score_parts=parts(age, kind))
 
 
+def drops(name, status, open_questions=(), merged_hint=False):
+    """The `put_away_info` of a flow with no pull request, steps or agents. Only the token is taken from the code."""
+    return {"status": status, "questions": list(open_questions), "pr": None, "steps": [], "panel_waiting": False,
+            "agents": [], "unknown": [], "merged_hint": merged_hint,
+            "token": put_away.summary(FlowDir(TMP / "home" / REPO / name))["token"]}
+
+
 def days(day, hour=0):
     return float((day - 1) * 86400 + hour * 3600)
 
@@ -140,15 +148,21 @@ EXPECTED_FLOWS = [
 EXPECTED_QUESTIONS = [
     scored(item("4-all-answered", 4, "plan", ts(2), cards=[], markdown=questions.render_md(answered_batch),
                 note="every question is answered; the flow continues when the answer is sent",
-                last_answer="", answered_at=""), 1969),
+                last_answer="", answered_at="", followups=[], waited_on_by=[],
+                put_away_info=drops("4-all-answered", "waiting_human")), 1969),
     scored(item("3-no-batch", 3, "plan", ts(3), cards=[], markdown="",
-                note="parked, but no open question batch is recorded", last_answer="", answered_at=""), 982),
+                note="parked, but no open question batch is recorded", last_answer="", answered_at="",
+                followups=[], waited_on_by=[], put_away_info=drops("3-no-batch", "waiting_human")), 982),
     scored(item("2-open-batch", 2, "plan", ts(4), cards=[card("q-open", "open")],
-                markdown=questions.render_md(open_batch), note="", last_answer="", answered_at=""), 489),
+                markdown=questions.render_md(open_batch), note="", last_answer="", answered_at="",
+                followups=[], waited_on_by=[],
+                put_away_info=drops("2-open-batch", "waiting_human",
+                                    [{"id": "q-open", "text": "Decide q-open?"}])), 489),
 ]
 EXPECTED_GATES = [scored(item("5-merge-gate", 5, "merge", ts(4), see="python3 -m scripts.flow3 gate 5",
                               created=CREATED, head=None, steps=None, last_answer="",
-                              followups=[], waited_on_by=[]), 489, kind=10)]
+                              followups=[], waited_on_by=[],
+                              put_away_info=drops("5-merge-gate", "merge_gate", merged_hint=True)), 489, kind=10)]
 EXPECTED_STOPS = [scored(item("6-stopped", 6, "implement", ts(5), cls="runner", reason="the call failed",
                               evidence="exit 1", resume_command="python3 -m scripts.flow3 resume proj 6",
                               stale=False, blocked=None, worktree=None, dirty=[], dirty_protected=[],
@@ -158,7 +172,8 @@ EXPECTED_STOPS = [scored(item("6-stopped", 6, "implement", ts(5), cls="runner", 
                               commits_since=None, copy=stop_copy.describe("runner", "the call failed"),
                               actions=stop_actions.actions_for("runner", "the call failed"), card=None, made_at="",
                               recheck=None, flow_dir=str(TMP / "home" / REPO / "6-stopped"),
-                              steps=None, followups=[], waited_on_by=[]), 242)]  # #1292 a stopped card carries its human steps (none here)
+                              steps=None, followups=[], waited_on_by=[],
+                              put_away_info=drops("6-stopped", "stopped")), 242)]  # #1292 a stopped card carries its human steps (none here)
 
 h = Harness("Flow v3 and Tower parity")
 

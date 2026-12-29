@@ -27,7 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple, get_args
 
-from scripts.flow3 import gitops, low_tracker, scratch
+from scripts.flow3 import deps, gitops, low_tracker, scratch
 from scripts.flow3.followup_match import Candidate, parse_marker
 from scripts.flow3.repoconfig import RepoConfig, repo_name
 from scripts.workflow.fsutil import atomic_write_text, read_json_object
@@ -35,6 +35,10 @@ from scripts.workflow.fsutil import atomic_write_text, read_json_object
 
 class ProviderError(Exception):
     """A provider operation failed."""
+
+
+class IssueNotFound(ProviderError):
+    """The provider confirmed that the issue does not exist. Any other ProviderError is a failed read."""
 
 
 class BaseMoved(ProviderError):
@@ -165,35 +169,16 @@ _DEPENDS = _DEPENDS_LINE = DEPENDS  # kept as aliases
 # A line that starts with the keyword; group 1 is what follows the optional colon. Used to warn about near misses
 # to DEPENDS. Looser about whitespace than DEPENDS (\s, so a non-breaking space is still noticed).
 _KEYWORD_LINE = re.compile(r"^\s*(?:depends\s+on|blocked\s+by)\b\s*:?\s*(.*)$", re.IGNORECASE)
-_FENCE_OPEN = re.compile(r"[ \t]*(`{3,}|~{3,})")
-_FENCE_CLOSE = re.compile(r"[ \t]*(`{3,}|~{3,})[ \t]*")
-
-
-def _lines_outside_fences(body: str) -> List[str]:
-    """The lines of `body` that are not inside a ``` or ~~~ fence. A fence closes only on a line made of the
-    opening fence's character, at least as many times as it was opened, and nothing else."""
-    out: List[str] = []
-    fence: Optional[str] = None  # the run of ` or ~ that opened the current fence
-    for line in body.splitlines():
-        if fence is not None:
-            close = _FENCE_CLOSE.fullmatch(line)
-            if close and close.group(1)[0] == fence[0] and len(close.group(1)) >= len(fence):
-                fence = None
-            continue
-        opened = _FENCE_OPEN.match(line)
-        if opened:
-            fence = opened.group(1)
-            continue
-        out.append(line)
-    return out
 
 
 def dependency_numbers(body: str) -> Tuple[int, ...]:
-    """The issue numbers named by dependency lines in an issue body, in order, without repeats. Lines inside
-    ``` or ~~~ fences are skipped. Only a whole dependency line (DEPENDS) counts; a line with trailing text is
-    not a dependency and is reported by dependency_near_misses instead."""
+    """The issue numbers named by whole dependency lines (DEPENDS) in an issue body, in order, without repeats.
+    Lines inside code fences are skipped.
+
+    This does not gate anything: deps.body_requirements is the one reader that does. This is only the strict
+    whole-line check behind the near-miss warning and its tests."""
     found: List[int] = []
-    for line in _lines_outside_fences(body):
+    for line in deps.lines_outside_fences(body):
         match = DEPENDS.fullmatch(line)
         if match:
             found += [int(n) for n in re.findall(r"#(\d+)", match.group(1))]
@@ -202,11 +187,11 @@ def dependency_numbers(body: str) -> Tuple[int, ...]:
 
 def dependency_near_misses(body: str) -> Tuple[str, ...]:
     """Lines outside fences that start with 'Depends on' or 'Blocked by' and name an issue, but are not a whole
-    dependency line. They are NOT read as dependencies (see dependency_numbers); they are returned, stripped and
-    in order, so the caller can warn that the line should be tidied. A keyword with nothing after it, whose
-    references start the next non-blank line, is returned joined with that line."""
+    dependency line (see dependency_numbers). They are returned, stripped and in order, so the caller can warn that
+    the line should be tidied; whether a line gates is decided by deps.body_requirements. A keyword with nothing
+    after it, whose references start the next non-blank line, is returned joined with that line."""
     out: List[str] = []
-    lines = _lines_outside_fences(body)
+    lines = deps.lines_outside_fences(body)
     for index, line in enumerate(lines):
         keyword = _KEYWORD_LINE.match(line)
         if not keyword or DEPENDS.fullmatch(line):
@@ -218,6 +203,12 @@ def dependency_near_misses(body: str) -> Tuple[str, ...]:
             if re.match(r"#\d+", following):
                 out.append("%s %s" % (line.strip(), following))
     return tuple(out)
+
+
+def _unread_near_misses(body: str) -> Tuple[str, ...]:
+    """The near misses that `deps.body_requirements` (the one reader behind Issue.depends_on) does not read
+    either, so a warning that a line was not read is true."""
+    return tuple(line for line in dependency_near_misses(body) if not deps.body_requirements(line))
 
 
 class Provider:
@@ -242,6 +233,11 @@ class Provider:
         raise NotImplementedError
 
     def merge_pr(self, number: int, head_sha: str, title: str) -> None:
+        raise NotImplementedError
+
+    def merged_pr(self, number: int) -> Optional[str]:
+        """The merge commit sha of the highest-numbered merged PR that closes the issue, or None when there is
+        authoritatively none. Raises ProviderError when the lookup fails."""
         raise NotImplementedError
 
     def list_open(self, limit: int) -> List[OpenItem]:
@@ -343,14 +339,16 @@ class LocalProvider(Provider):
         path = self._issue_file(number)
         try:
             text = path.read_text(encoding="utf-8")
-        except OSError:
-            raise ProviderError("issue #%d not found" % number)
+        except FileNotFoundError:
+            raise IssueNotFound("issue #%d not found" % number)
+        except OSError as exc:
+            raise ProviderError("issue #%d could not be read: %s" % (number, exc))
         first, _, rest = text.partition("\n")
         title = first[1:].strip() if first.startswith("#") else first.strip()
         closed = (self.data / "issues" / ("%d.closed" % number)).exists()
         return Issue(number=number, title=title, body=rest.strip("\n"),
-                     state="closed" if closed else "open", depends_on=dependency_numbers(rest),
-                     comments=self._comments(number), near_misses=dependency_near_misses(rest))
+                     state="closed" if closed else "open", depends_on=tuple(deps.body_requirements(rest)),
+                     comments=self._comments(number), near_misses=_unread_near_misses(rest))
 
     def _comments(self, number: int) -> Tuple[IssueComment, ...]:
         """Comments from the optional `<number>.comments.json`: a list of author/association/created/body."""
@@ -761,6 +759,9 @@ class LocalProvider(Provider):
                 cur = self._read_pr(num)
                 if cur["state"] == "open":
                     cur["state"] = "merged"
+                    # kept for merged_pr: merge_commit is temporary, and a branch the repo's own command landed has none
+                    cur["merge_sha"] = (str(cur["merge_commit"]) if self._merge_commit_landed(cur)
+                                        else self._branch_tip(str(cur["branch"])))
                     cur["closes_pending"] = True
                     self._save_pr(cur)
                 rec.clear()
@@ -821,6 +822,24 @@ class LocalProvider(Provider):
         except (ProviderError, OSError) as exc:
             raise ProviderError("PR #%d is merged, but closing its issues failed: %s. Do not merge again; fix "
                                 "the cause and re-run, and the closing is retried." % (num, exc)) from exc
+
+    def merged_pr(self, number: int) -> Optional[str]:
+        """Scan the PR records for merged ones whose body closes the issue; the highest-numbered wins."""
+        best: Optional[Dict[str, Any]] = None
+        for path in sorted((self.data / "prs").glob("*.json"), key=lambda p: int(p.stem) if p.stem.isdigit() else 0):
+            if not path.stem.isdigit():
+                continue
+            rec = read_json_object(path)
+            if not rec or rec.get("state") != "merged":
+                continue
+            if number in [int(n) for n in _CLOSES.findall(str(rec.get("body") or ""))]:
+                best = rec
+        if best is None:
+            return None
+        sha = best.get("merge_sha")
+        if not sha:
+            raise ProviderError("PR #%d was merged before merge shas were recorded" % int(best["number"]))
+        return str(sha)
 
     def merge_pr(self, number: int, head_sha: str, title: str) -> None:
         """Squash-merge the PR into its base and record it. Holds the per-PR lock ('merge-<n>') from the state
@@ -891,8 +910,9 @@ class GithubProvider(Provider):
 
     name = "github"
 
-    def __init__(self, slug: str, gh_bin: Optional[str] = None) -> None:
+    def __init__(self, slug: str, gh_bin: Optional[str] = None, base: Optional[str] = None) -> None:
         self.slug = slug
+        self.base = base or None
         self.gh_bin = gh_bin or os.environ.get("FLOW3_GH_BIN") or "gh"
         # The timeout of get_issue. Start lowers it for its own reads; every other caller keeps _GH_TIMEOUT_SECS.
         self.read_timeout_secs: float = _GH_TIMEOUT_SECS
@@ -932,15 +952,22 @@ class GithubProvider(Provider):
                            state=str(rec.get("state") or "").lower())
 
     def get_issue(self, number: int) -> Issue:
-        rec = self._json(["issue", "view", str(number), "--json", "number,title,body,state,comments"],
-                         timeout=self.read_timeout_secs)
+        try:
+            rec = self._json(["issue", "view", str(number), "--json", "number,title,body,state,comments"],
+                             timeout=self.read_timeout_secs)
+        except ProviderError as exc:
+            # Only GitHub saying this number does not exist; any other failure is a failed read.
+            missing = r"could not resolve to an (?:issue or pull request|issue) with the number of %d\b" % number
+            if re.search(missing, str(exc), re.IGNORECASE):
+                raise IssueNotFound("issue #%d not found" % number) from exc
+            raise
         if not isinstance(rec, dict):
             raise ProviderError("issue #%d: unexpected gh output" % number)
         body = str(rec.get("body") or "")
         return Issue(number=int(rec.get("number") or number), title=str(rec.get("title") or ""), body=body,
-                     state=str(rec.get("state") or "").lower(), depends_on=dependency_numbers(body),
+                     state=str(rec.get("state") or "").lower(), depends_on=tuple(deps.body_requirements(body)),
                      comments=self._as_comments(rec.get("comments")),
-                     near_misses=dependency_near_misses(body))
+                     near_misses=_unread_near_misses(body))
 
     def blocked_by(self, number: int) -> List[int]:
         """GitHub's issue dependencies. A blocker in another repository is left out."""
@@ -1048,6 +1075,60 @@ class GithubProvider(Provider):
             elif state in ("closed", "merged"):
                 out[n] = "closed"
         return out
+
+    def merged_pr(self, number: int) -> Optional[str]:
+        """One `gh api graphql` call. For a pull request number: its own merge commit sha when it is merged, else None.
+        For an issue: the merge commit sha of the highest-numbered merged pull request of this repository that
+        closes it, or None (pull requests from another repository are ignored). When the configured base is
+        known, the pull requests merged into that base are preferred; only when none of them landed there is
+        the highest-numbered merged one of this repository used. ProviderError when gh cannot run,
+        exits without usable data, or the number is missing from the reply (#1197)."""
+        owner, _, name = self.slug.partition("/")
+        query = ("query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { "
+                 "issueOrPullRequest(number: %d) { __typename "
+                 "... on PullRequest { merged mergeCommit { oid } } "
+                 "... on Issue { closedByPullRequestsReferences(first: 20, includeClosedPrs: true) { nodes { number "
+                 "merged baseRefName mergeCommit { oid } repository { nameWithOwner } } } } } } }" % number)
+        proc = self._gh_raw(["api", "graphql", "-f", "query=" + query, "-f", "owner=" + owner,
+                             "-f", "name=" + name], _GH_STATES_TIMEOUT_SECS)  # -f: raw strings
+        try:
+            doc = json.loads(proc.stdout.decode("utf-8", "replace"))
+        except ValueError:
+            doc = None
+        repo = (doc.get("data") or {}).get("repository") if isinstance(doc, dict) else None
+        node = repo.get("issueOrPullRequest") if isinstance(repo, dict) else None
+        if not isinstance(node, dict):
+            raise ProviderError("gh api graphql for #%d failed (exit %d): %s" % (
+                number, proc.returncode, proc.stderr.decode("utf-8", "replace").strip()[:300]))
+        if node.get("__typename") == "PullRequest":
+            if node.get("merged") is not True:
+                return None
+            commit = node.get("mergeCommit")
+            oid = commit.get("oid") if isinstance(commit, dict) else None
+            if not oid:
+                raise ProviderError("PR #%d is merged but GitHub gave no merge commit" % number)
+            return str(oid)
+        refs = node.get("closedByPullRequestsReferences")
+        nodes = refs.get("nodes") if isinstance(refs, dict) else None
+        if not isinstance(nodes, list):
+            raise ProviderError("gh api graphql for issue #%d: unexpected reply" % number)
+        same_repo = self.slug.lower()
+        merged = [n for n in nodes if isinstance(n, dict) and n.get("merged") is True
+                  and type(n.get("number")) is int
+                  and isinstance(n.get("repository"), dict)
+                  and str(n["repository"].get("nameWithOwner") or "").lower() == same_repo]
+        if self.base:
+            on_base = [n for n in merged if str(n.get("baseRefName") or "") == self.base]
+            if on_base:
+                merged = on_base
+        if not merged:
+            return None
+        best = max(merged, key=lambda n: n["number"])
+        commit = best.get("mergeCommit")
+        oid = commit.get("oid") if isinstance(commit, dict) else None
+        if not oid:
+            raise ProviderError("PR #%d is merged but GitHub gave no merge commit" % best["number"])
+        return str(oid)
 
     def issue_closures(self, numbers: Sequence[int]) -> Dict[int, Optional[IssueClosure]]:
         """One `gh api graphql` call for all numbers: the closer of each closed issue, from its last ClosedEvent.
@@ -1352,7 +1433,7 @@ def for_repo(repo_root: Path, cfg: RepoConfig) -> Provider:
         url = gitops.git(["remote", "get-url", "origin"], repo_root, check=False)
         if not url:
             raise ProviderError("the repo has no origin remote")
-        return GithubProvider(parse_remote_url(url))
+        return GithubProvider(parse_remote_url(url), base=cfg.base)
     raise ProviderError("unknown provider %r" % cfg.provider)
 
 

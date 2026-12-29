@@ -59,7 +59,8 @@ class World:
         stop = StopInfo(cls=cls, reason="r", stage="plan", evidence=None, tried=(), resume_command="resume")
         flow.set_flow_state(FlowState(stage="plan", status="stopped", stop=stop))
         addplan.provider_for = lambda _repo: self
-        self.orch = Orchestrator(repo, TMP / "root", self, {"max_running": 2}, issue_states=self.issue_states)
+        self.orch = Orchestrator(repo, TMP / "root", self, {"max_running": 2}, issue_states=self.issue_states,
+                                 merge_evidence=lambda numbers: {"merged": list(numbers), "unverified": {}})
 
     # provider
     def get_issue(self, number: int) -> Any:
