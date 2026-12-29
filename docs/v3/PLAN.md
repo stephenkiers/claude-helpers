@@ -706,6 +706,10 @@ release is automatic and an edit that would weaken the test (a test removed or r
 skip) is put back, leaving the finding open at the merge gate. A release never covers a path in
 `protected_paths`, which stays protected (decision 53).
 
+The human's answer to a fixer's question also releases a spec test, for the edit they approved (#624). Only a human
+answer does this. After the unit, a judge call compares the edit with the approval, and an edit that goes beyond it is
+put back in the same way.
+
 Then the review runs again on the fix diff only, because fixes introduce their own problems. On the full path that
 later round is one `fix_review` call (sonnet) on the delta since the last round with 10 lines of context, plus Security
 Sage when a fixed finding was security-flagged or the delta touches a file a security finding named; no sweep, promote
