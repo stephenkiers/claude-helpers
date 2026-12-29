@@ -38,8 +38,8 @@ from scripts.flow3.paths import flow_home
 from scripts.flow3.state import FlowDir
 from scripts.workflow import check_queue
 
-from . import (addplan, colors, commands, disk, feedback, heals, issue_links, lineup, needs, orchestrator, precedents, readmodel,
-               reader, refs, tickets, timeline, timings)
+from . import (addplan, colors, commands, disk, feedback, heals, issue_links, lineup, needs, orchestrator, precedents,
+               readmodel, reader, refs, splitstart, tickets, timeline, timings)
 from . import flow3cli
 from .paths import repo_dir, tower_home
 from .store import LockBusy, atomic_write_json, locked, read_json
@@ -150,6 +150,36 @@ def _mark_held_tickets(repo: str, rows: List[Dict[str, Any]], flows: List[Dict[s
         if row.get("kind") == "epic":
             held += [h for h in holds if h.get("scope") == "epic" and h.get("target") == issue and h not in held]
         row["held_by"] = held
+
+
+def _attach_split_cards(repo: str, raw_rows: List[Dict[str, Any]], flows: List[Dict[str, Any]],
+                        out_rows: List[Dict[str, Any]]) -> None:
+    """Set ``split`` on each flow row whose ``split_into`` is non-empty: its split card, or None.
+
+    The card is built from the raw ticket rows and the flows; the saved issue states are read once per repo, and
+    the flow dirs are scanned once per repo (the parent to finished-split flow map is built on the first split row).
+    A failure on one row logs one warning and leaves that row's card None.
+    """
+    states: Optional[Dict[int, str]] = None
+    flow_map: Optional[Dict[int, FlowDir]] = None
+    for row in out_rows:
+        if not row.get("split_into"):
+            continue
+        issue = row.get("issue")
+        if not isinstance(issue, int):
+            row["split"] = None
+            continue
+        try:
+            if states is None:
+                states = orchestrator.saved_issue_states(repo)
+            if flow_map is None:
+                flow_map = splitstart.split_flow_map(repo)
+            fd = flow_map.get(issue)
+            card = None if fd is None else splitstart.card_for_flow(repo, issue, fd, raw_rows, flows, states)
+            row["split"] = card if card is not None and card.get("flow") == row.get("name") else None
+        except Exception as exc:
+            log.warning("tower: split card for #%s in %s failed: %s", issue, repo, exc_line(exc))
+            row["split"] = None
 
 
 def _flow_running(repo: str, row: Mapping[str, Any]) -> bool:
@@ -441,8 +471,8 @@ class TowerApp:
                 snap = reader.snapshot(repo)
                 # The saved issue states (never a GitHub call here): Needs you leaves finished work out (#1394).
                 snap["issue_states"] = orchestrator.saved_issue_states(repo)
-                rows = _with_links(repo, [t for t in tickets.load(repo) if isinstance(t, dict)],
-                                   snap.get("flows") or [])
+                raw_rows = [t for t in tickets.load(repo) if isinstance(t, dict)]
+                rows = _with_links(repo, raw_rows, snap.get("flows") or [])
                 by_issue = {t.get("issue"): t for t in rows}
                 epics = tickets.epic_labels(rows)
                 out_rows = []
@@ -456,6 +486,7 @@ class TowerApp:
                     row["in_state_secs"] = round(timeline.in_state_secs(repo, row, now), 1)
                     row["stale"] = bool(timeline.is_stale(row, now, None))
                     out_rows.append(row)
+                _attach_split_cards(repo, raw_rows, snap.get("flows") or [], out_rows)
                 _mark_held_tickets(repo, rows, out_rows, snap.get("holds") or [])
             except Exception as exc:
                 log.warning("tower: snapshot of %s failed: %s", repo, exc_line(exc))

@@ -356,6 +356,35 @@ def _parked_pair(name):
     return repo_n, gid_n, group(repo_n)
 
 
+# Review r1-2: reusers scans finished split parts, at any depth, of a split parent the epic requires; a part that
+# belongs to another live epic is not named.
+from scripts.flow3 import split_record as _sr_r12  # noqa: E402
+from scripts.flow3.types import Answer as _Answer_r12  # noqa: E402
+
+proj_r12, repo_r12, gid_r12 = _fresh_epic("reusers-split-parts", (5,), outside=False)
+tickets.add(repo_r12, 6, "Part 6")
+tickets.add(repo_r12, 7, "Part 7")
+tickets.add(repo_r12, 8, "Nested part 8")
+tickets.add(repo_r12, 9, "Other epic's part 9")
+tickets.add(repo_r12, 200, "Other epic", requires=[9], kind="epic")
+for _n, _kids in ((5, [6, 7, 9]), (7, [8])):
+    _sr_r12.write(repo_r12, {"parent": _n, "parent_flow": "", "group_id": "epic-%d" % _n,
+                             "children": [{"number": k, "title": "part %d" % k, "depends_on": None} for k in _kids],
+                             "decided_text": {}, "rulings": [], "directions": []})
+tickets.set_state(repo_r12, 6, "done")
+tickets.set_state(repo_r12, 8, "done")
+for _n in (6, 8, 9):
+    FlowDir.create(repo_r12, _n, "Part %d" % _n, proj_r12)
+    record.write_decision(FlowDir.find(repo_r12, _n), {"options": [{"id": "wood", "label": "Wood"}]},
+                          _Answer_r12(question_id="q%d" % _n, option_id="wood", text="Wood", source="epic",
+                                      ruling_id="R1"), "plan")
+doc_r12 = epic.group_doc(repo_r12, 100)
+named_r12 = sorted({r["issue"] for r in epic.reusers(doc_r12, "R1")})
+h.test_result("a done split part and a done nested part of a required split parent are named",
+              named_r12 == [6, 8], str(named_r12))
+h.test_result("a part of a split parent owned by another live epic is not named",
+              9 not in named_r12, str(named_r12))
+
 # D14: ledger ids survive a corrupt line and the version is the largest suffix.
 proj_i, repo_i, gid_i = _fresh_epic("ledger-ids", (1,), outside=False)
 ledger_i = Path(epic.epic_dir(repo_i, gid_i)) / "rulings.jsonl"

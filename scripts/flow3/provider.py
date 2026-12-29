@@ -894,12 +894,14 @@ class GithubProvider(Provider):
     def __init__(self, slug: str, gh_bin: Optional[str] = None) -> None:
         self.slug = slug
         self.gh_bin = gh_bin or os.environ.get("FLOW3_GH_BIN") or "gh"
+        # The timeout of get_issue. Start lowers it for its own reads; every other caller keeps _GH_TIMEOUT_SECS.
+        self.read_timeout_secs: float = _GH_TIMEOUT_SECS
 
-    def _gh(self, args: List[str]) -> str:
+    def _gh(self, args: List[str], timeout: Optional[float] = None) -> str:
         argv = [self.gh_bin] + args + ["-R", self.slug]
         try:
             proc = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                  stderr=subprocess.PIPE, timeout=_GH_TIMEOUT_SECS)
+                                  stderr=subprocess.PIPE, timeout=_GH_TIMEOUT_SECS if timeout is None else timeout)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise ProviderError("gh %s could not run: %s" % (" ".join(args[:2]), exc))
         if proc.returncode != 0:
@@ -907,8 +909,8 @@ class GithubProvider(Provider):
                 " ".join(args[:2]), proc.returncode, proc.stderr.decode("utf-8", "replace").strip()))
         return proc.stdout.decode("utf-8", "replace")
 
-    def _json(self, args: List[str]) -> Any:
-        text = self._gh(args)
+    def _json(self, args: List[str], timeout: Optional[float] = None) -> Any:
+        text = self._gh(args, timeout)
         try:
             return json.loads(text)
         except ValueError:
@@ -930,7 +932,8 @@ class GithubProvider(Provider):
                            state=str(rec.get("state") or "").lower())
 
     def get_issue(self, number: int) -> Issue:
-        rec = self._json(["issue", "view", str(number), "--json", "number,title,body,state,comments"])
+        rec = self._json(["issue", "view", str(number), "--json", "number,title,body,state,comments"],
+                         timeout=self.read_timeout_secs)
         if not isinstance(rec, dict):
             raise ProviderError("issue #%d: unexpected gh output" % number)
         body = str(rec.get("body") or "")

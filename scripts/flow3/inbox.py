@@ -25,6 +25,7 @@ from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequ
 from scripts.flow3 import (agents, budget_raise, dead_driver, hold, human_steps, mainsweep, paths, questions, recheck,
                            record, reply_state, score, shutdown, signoff, state, stop_actions, stop_card, stop_copy,
                            tickets)
+from scripts.flow3.split_status import finished_split
 from scripts.flow3.types import HUMAN_ANSWER
 from scripts.flow3.state import FlowDir
 from scripts.workflow.fsutil import LockHeld, nonblocking_flock
@@ -136,7 +137,7 @@ def last_refusal(tried: Any) -> Optional[str]:
 
 def split_into(doc: Dict[str, Any], st: Any) -> List[int]:
     """The tickets a flow was split into (its `split` stop), in filing order; [] for any other flow."""
-    if st.status != "stopped" or st.stop is None or st.stop.cls != "split":
+    if not finished_split(st.status, st.stop.cls if st.stop is not None else None):
         return []
     plan = (doc.get("data") or {}).get("plan")
     filed = ((plan or {}).get("split") or {}).get("filed") if isinstance(plan, dict) else None
