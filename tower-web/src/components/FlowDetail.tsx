@@ -57,7 +57,7 @@ function FlowHeader({
   );
 }
 
-/** The whole detail of one flow. Used in the Board drawer and on /flow/<repo>/<flow>. */
+/** The whole detail of one flow. Used on /flow/<repo>/<flow>, for a flow with no ticket page. */
 export function FlowDetail({
   repo,
   flow,
@@ -67,9 +67,9 @@ export function FlowDetail({
 }: {
   repo: string;
   flow: string;
-  /** The caller already shows the title (the drawer); keep it for screen readers only. */
+  /** The caller already shows the title; keep it for screen readers only. */
   hideTitle?: boolean;
-  /** Extra controls under the header (the drawer's priority select). */
+  /** Extra controls under the header. */
   actions?: ReactNode;
   /** Base URL for GitHub issue links, e.g., https://github.com/owner/repo */
   issueUrlBase?: string | null;

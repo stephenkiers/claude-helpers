@@ -555,4 +555,24 @@ twice_lines = [ln for ln in (twice.path / "journal.md").read_text().splitlines()
 h.test_result("r2-3: the second dead-driver reason keeps the stage of the original event",
               len(twice_lines) == 1 and "stage_start (merge)" in twice_lines[-1], str(twice_lines))
 
+# r0-20: failing test names travel from a raised FlowStop through the engine and driver.step to the saved stop.
+# Removing the forwarding at engine.py (FlowStop -> Event) or driver.py (Event -> make_stop) must fail this test.
+failing_name = "tests/test_a.py::test_one"
+ft_flow = FlowDir.create("proj", 9601, "Failing names", ROOT)
+
+
+def _red_check(c: Any) -> StageResult:
+    raise FlowStop("check", "red", failing_tests=[failing_name])
+
+
+act = engine.run_flow(ft_flow, Event("start"), make_stages({"plan": _red_check}), ctx)
+ft_stop = record.read_stop(ft_flow)
+ft_state_stop = ft_flow.flow_state().stop
+h.test_result("r0-20: the stop action carries the failing test name",
+              act.kind == "stop" and act.stop is not None and tuple(act.stop.failing_tests) == (failing_name,), str(act))
+h.test_result("r0-20: stop.json holds the failing test name",
+              ft_stop is not None and ft_stop.get("failing_tests") == [failing_name], str(ft_stop))
+h.test_result("r0-20: the flow state's stop holds the failing test name",
+              ft_state_stop is not None and tuple(ft_state_stop.failing_tests) == (failing_name,), str(ft_state_stop))
+
 h.summarize_and_exit()

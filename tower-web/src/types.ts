@@ -280,6 +280,10 @@ export interface Followup {
   choice: FollowupChoice | null;
   /** The existing issue about the same problem, when there is one. */
   issue: number | null;
+  /** How the existing issue matched: true for an exact match, "likely" for a title match, null when none. */
+  matched?: true | "likely" | null;
+  /** The finding id (r<round>-<n>) this item's card says it duplicates, when there is one. */
+  duplicates?: string | null;
   /** Issues with a close title that are not known to be the same problem. */
   look_alikes: { issue: number; title: string }[];
   /** How many low-severity lines a tracker item holds; 0 for any other item. */
@@ -1113,6 +1117,8 @@ export interface StopCopy {
   what_happened: string;
   recommended: string;
   choices: string[];
+  /** Set only on a `check` stop that named failing tests. */
+  failing?: { names: string[]; more: number; at_least: boolean };
 }
 
 export interface FlowDetail {

@@ -14,7 +14,9 @@ Conventions for every module:
 - Model outputs are plain dicts already validated against `schemas.py`.
 - State root is `state.flow_home()` (`$FLOW3_HOME`, else `~/.claude/flow3`). Tests set `FLOW3_HOME`
   to a temp dir and never touch the real home.
-- A stage that cannot continue raises `types.FlowStop(cls, reason, evidence, tried)`.
+- A stage that cannot continue raises `types.FlowStop(cls, reason, evidence, tried, resumable=False, failing_tests=None)`.
+  `failing_tests` is a list of at most 10 test names (default empty), stored in stop.json as `"failing_tests"`.
+  A `check` stop's `tried` entries must come from `scripts/flow3/check_attempts.py`, because an unlisted entry can make the card fall back to neutral wording.
 
 ## state.py
 
@@ -216,8 +218,10 @@ class ResumeRefused(Exception)                  # message is the refusal text. T
 
 `StopInfo` (types.py) gains defaulted fields after its existing ones: `blocked` (dict or None: `needs`, `what`,
 `said`, `files`, and `log` or `log_tail`), `worktree` (str), `head` (str), `tree` (str, the `worktree_fingerprint`,
-not a git tree id) and `released` (tuple of paths released for the attempt that produced the stop). `Event`
-gains `blocked` (set on `stage_failed`), `release` (bool), `release_paths` (tuple) and `commit` (bool). Old stop.json and state.json
+not a git tree id), `released` (tuple of paths released for the attempt that produced the stop) and `failing_tests` (tuple of
+at most 10 test names, default empty, stored in stop.json). `Event`
+gains `blocked` (set on `stage_failed`), `release` (bool), `release_paths` (tuple), `commit` (bool) and
+`failing_tests` (tuple of at most 10 test names, default empty). Old stop.json and state.json
 files load with these defaults. `Event.expect_head` (string, empty when none) is the commit approved by a `merge_decision`
 merge; `run_flow` writes it to the flow's `merge_expect` data under `.run.lock`, after checking the flow is at the merge gate.
 With no `expect_head`, `run_flow` writes `record.merge_reference` (the head the gate showed) instead.
@@ -528,6 +532,11 @@ class BaseMoved(ProviderError)                     # the merge was refused becau
 class Issue: number: int; title: str; body: str; state: str; depends_on: Tuple[int, ...]
 @dataclass(frozen=True)
 class PullRequest: number: int; url: str; branch: str; base: str; state: str   # "open" | "merged" | "closed"
+CloseOutcome = Literal['closed', 'already_closed', 'merged']
+ClosureKind = Literal['pr', 'commit', 'unknown']
+@dataclass(frozen=True)
+class IssueClosure: issue: int; kind: Literal['pr','commit','unknown']; pr: Optional[int] = None; sha: Optional[str] = None; via_pr: Optional[int] = None
+    # to_json() -> {'version': 1, 'issue', 'kind', 'pr', 'sha', 'via_pr'}; from_json(obj) raises ValueError on bad input
 class Provider:
     name: str
     def get_issue(self, number: int) -> Issue
@@ -535,14 +544,57 @@ class Provider:
     def open_pr(self, branch: str, base: str, title: str, body: str) -> PullRequest
     def pr_state(self, number: int) -> str
     def merge_pr(self, number: int, head_sha: str, title: str) -> None   # squash, pinned to head_sha
+    def issue_closures(self, numbers: Sequence[int]) -> Dict[int, Optional[IssueClosure]]
+        # None = open; a closed issue always maps to a closure; numbers not found are left out; raises ProviderError on failure
+    def record_closure(self, closure: IssueClosure) -> bool
+        # write-once; True when this call wrote the record; on GitHub a no-op returning False
+    def close_pr(self, number: int) -> CloseOutcome
+        # never closes a merged PR
 def for_repo(repo_root: Path, cfg: RepoConfig) -> Provider
 ```
+
+`close_pr` outcomes: `'closed'` means the PR is closed now; `'already_closed'` means it was closed before;
+`'merged'` means it was left alone. On Local, `close_pr` and `merge_pr` of the same PR take the per-PR lock
+`<origin>/flow3/.merge-<n>.lock`, so a merge in progress is either finished first or waited for; a PR never
+reads as both merged and closed. GitHub may return `'closed'` for a PR that was already closed, because
+`gh` is believed to exit 0 in that case, so callers must not read `'closed'` as proof that this call closed it.
 
 The `local` provider keeps its data inside the bare remote that `origin` points at:
 `<origin>/flow3/issues/<n>.md` (first line `# <title>`, then the body; a line `Depends on: #4, #5`
 names dependencies; a file `<n>.closed` marks it closed), optionally `<origin>/flow3/issues/<n>.comments.json`
 (a JSON list of objects with `author`, `association`, `created` and `body`; a missing `association` means `owner`;
 comments are read oldest first by `created`), and `<origin>/flow3/prs/<n>.json`.
+
+The closer record `<origin>/flow3/issues/<n>.closer.json` says what closed the issue. It holds a JSON object
+`{version: 1, issue, kind, pr, sha, via_pr}`, validated on read. A Local merge writes it before `<n>.closed`, for
+every issue the PR closes. It is written atomically (via `os.link`) and is never overwritten. The newest closer
+wins, as on GitHub: when an open issue still has a record from an earlier close, recording a different closer or
+calling `close_issue` moves the old record aside to `<n>.closer.<stamp>.stale.json`. A `.closed` with no closer
+file (from `close_issue`, or a merge before this change) reads as kind `unknown`. A merge never claims an issue
+that already has a `.closed` file. Looking up a closed issue whose closer file is corrupt or not UTF-8 raises
+`ProviderError`; recording a closer on an open issue moves a corrupt file aside; recording on a closed issue leaves
+the file alone and returns False. `record_closure` is meant for a closed issue: on Local, a record written while the
+issue is open is moved aside by a later `close_issue`.
+
+Recovery: a Local merge marks the PR record `closes_pending` (a temporary key in `<origin>/flow3/prs/<n>.json`)
+until every issue is closed. Two more temporary keys support it: `closes_done` (the issue numbers already closed by
+this merge; a retry skips them, so a reopened issue is not closed again) and `merge_commit` (the squash commit's sha,
+saved before the push; if the push landed but the merge was not recorded, `pr_state` sees the commit on base and
+records the merge). All three are removed together when the closing finishes. If a close fails part way, the next
+`pr_state` call on that PR finishes the rest. The first attempt raises `ProviderError` with a message that says the
+PR is merged and only closing its issues failed, and says not to merge again. A retry from `pr_state` or `close_pr`
+does not raise: it prints one line to stderr and still returns `'merged'`.
+
+GitHub lookup: `issue_closures` reads the last `ClosedEvent` in one graphql query, maps a null or other closer to
+`'unknown'`, and maps a pull request or commit from another repository to `'unknown'` (its number would name an
+unrelated item here; an associated pull request from another repository gives `via_pr` null). A node with a missing
+or unexpected state raises `ProviderError`. It has not been verified against live GitHub.
+
+Failure rule: a lookup failure raises `ProviderError` and never reads as not closed, so callers can say
+"could not check". This deliberately differs from the fail-safe in
+[ADR-0025](../adr/0025-expert-fleet.md), which maps a failure to not-closed.
+
+`IssueClosure` carries only numbers, a kind and a hex sha, never free text.
 
 ## principles.py
 
@@ -854,16 +906,18 @@ Review routing, low stakes and the open list (#981, #1117, #1118):
   the finding's own file is kept whole there, and an entry that splits to nothing is kept as written.
 - **`filed[<finding id>]`** on a review round: `{"issue": n, "title", "key", "matched": false | true | "likely",
   "score"?: float, "alerted"?: true}`, or `{"error": str, "draft": path, ...}` when filing failed (the draft is kept and listed as
-  not filed). `matched: true` is an exact match on the follow-up key; `"likely"` is a likely title match against an
+  not filed). `matched: true` is an exact match on the follow-up key, or a match through a duplicate when `duplicates` is set; `"likely"` is a likely title match against an
   open issue (`followup_match.likely_match`, with its `score`). A match files nothing; a note that the
   problem came up again is added to the matched issue. Also `look_alikes` (`[{"issue", "title"}]`: close titles that are
   not the same problem), `timing` (`now`, `blocked` or `later`), `queue` and `queue_error` (what `queue_followup` said),
-  `intent` (`"file"` while a filing is under way, so a resume looks for the issue by its marker), and `pending` (the id
-  of its `data.signoff` item while it waits for a yes).
+  `intent` (`"file"` while a filing is under way, so a resume looks for the issue by its marker), `duplicates` (the card
+  this one duplicates, set only when the card had no exact match of its own), and `pending` (the id
+  of its `data.signoff` item while it waits for a yes). A `"likely"` match, or a record with `duplicates`, is queued only
+  when the record has `shown`, which only the sign-off list sets; otherwise `queue.state` is `unseen`.
 - **`data.signoff`** (`scripts/flow3/signoff.py`, its only writer): `{"items": [item]}`, the issues flow3 wants to file
   and has no yes for. An item has `id` (`f1`, ...), `key` (the follow-up key), `source` (`plan`, `review`, `settled` or
   `low_tracker`), `finding_ids`, `title`, `body`, `severity`, `files`, `own_change`, `why`, `recommended`, `look_alikes`,
-  `match`, `tracker_lines`, `status`, `choice`, `issue`, `queue`, `error` and `draft`; keys with no value may be absent. Choices are `now`, `blocked`,
+  `match`, `shown`, `duplicates`, `matched` (true or `"likely"`), `tracker_lines`, `status`, `choice`, `issue`, `queue`, `error` and `draft`; keys with no value may be absent. Choices are `now`, `blocked`,
   `later` and `leave` (`now` is not allowed when `own_change`; `low_tracker` allows only `later` and `leave`). Status goes
   `pending` -> `filing` -> `done`, or to `declined`, `failed` (still unanswered: retry or leave) or `dropped` (the
   finding was fixed). `choice` is saved, with status `filing`, before anything is filed. Merge and `abandon` are refused

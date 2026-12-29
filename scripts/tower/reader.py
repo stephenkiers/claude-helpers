@@ -148,6 +148,8 @@ def snapshot(repo: str) -> Dict[str, Any]:
         row["steps_only"] = bool(view.get("steps_only") or row.get("steps_only"))
         if item is not None and item[0] == "stops":
             row["stop_cls"] = item[1].get("cls")  # the Board tells a parked (held) stop from one to act on
+            if item[1].get("cls") == "dependency":  # the issue it waits on: the orchestrator looks up its state
+                row["waiting_on"] = stop_copy.waiting_on(item[1].get("reason"))
             if item[1].get("cls") == "not_fit":  # the Board's card shows the same "not for flow3" tag
                 row["suitability"] = item[1].get("suitability") or None
         out["flows"].append(row)
@@ -500,12 +502,14 @@ def flow_detail(repo: str, flow: str) -> Dict[str, Any]:
         stop["followups"], stop["waited_on_by"] = signoff.public_rows(fd), inbox.waited_on_by(row)
         unsigned_split = stop.get("cls") == "split" and bool(stop["followups"])
         stop["copy"] = (stop_copy.split_unsigned(len(stop["followups"])) if unsigned_split
-                        else stop_copy.describe(stop.get("cls"), stop.get("reason")))  # plain wording (#1396)
+                        else stop_copy.describe_stop(raw))  # plain wording (#1396), the same as the inbox's
         # The stop's own headline, actions and card only leave here checked (#1420).
         headline = stop_actions.headline_for(raw)
         if headline and not unsigned_split:
             stop["copy"]["headline"] = headline
+        # The raw headline and failing test names are not sent on: only the checked copy carries them (#1420, #1510).
         stop.pop("headline", None)
+        stop.pop("failing_tests", None)
         stop["actions"] = stop_actions.actions_for(raw.get("cls"), raw.get("reason"), raw,
                                                    raised_usd=budget_raise.raised_usd(fd))
         if unsigned_split:  # its sub-tickets carry the work, so there is nothing to resume (#1290)

@@ -277,7 +277,7 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
         if item["cls"] == "not_fit":
             # The check's view: looks-like, reason, suggestion and the copy prompt (built in code, see record.not_fit_view).
             item["suitability"] = record.not_fit_view(flow) or {}
-        item["copy"] = stop_copy.describe(item["cls"], item["reason"])  # plain wording (#1396)
+        item["copy"] = stop_copy.describe_stop(stop)  # plain wording (#1396), the same as Tower's
         headline = stop_actions.headline_for(stop)
         if headline:
             item["copy"]["headline"] = headline
@@ -724,6 +724,15 @@ def render(data: Dict[str, Any]) -> str:
             out += _card_lines(copy.get("headline"), card, s.get("actions") or [])
         elif copy.get("headline"):
             out.append("    %s. %s" % (copy["headline"], copy.get("recommended", "")))
+            if s["cls"] == "check" and copy.get("what_happened"):
+                out.append("    %s" % copy["what_happened"])
+        failing = copy.get("failing")
+        if failing and failing.get("names"):
+            line = "    failing tests: %s" % "; ".join(failing["names"])
+            more = int(failing.get("more") or 0)
+            if more > 0:
+                line += (" and at least %d more" if failing.get("at_least") else " and %d more") % more
+            out.append(line)
         out.append("    class: %s" % s["cls"])
         if s["cls"] == "not_fit":
             # Not a resume: the choices are run anyway, remove, or edit the ticket and run again.

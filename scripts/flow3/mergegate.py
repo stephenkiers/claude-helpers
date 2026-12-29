@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from scripts.flow3 import (
-    checks, config, finding_dedupe, finding_summary, gate_checks, gitops, heal, human_steps, mainsweep, mustdo,
+    check_attempts, checks, config, finding_dedupe, finding_summary, gate_checks, gitops, heal, human_steps, mainsweep, mustdo,
     north_star, panel_decided, record, repoconfig, signoff, ticket_metrics,
 )
 from scripts.flow3.context import Ctx
@@ -621,7 +621,8 @@ def _merge_locked(ctx: Ctx) -> Optional[Dict[str, Any]]:
                 heal._settle_driver_changes(ctx, "pre_merge", keep=False)
             if not run.ok:
                 raise FlowStop("check", "the pre-merge command failed (exit %d): %s" % (run.exit_code, command),
-                               evidence=run.output_path, tried=["ran it on the exact tree that would merge"])
+                               evidence=run.output_path, tried=[check_attempts.RAN_ON_MERGE_TREE],
+                               failing_tests=heal.failing_tests(run))
         if _head_moved(ctx):  # a commit made while the check ran is not approved either
             return None
         # The commit the full check and the pre-merge commands judged is the one pushed and merged. Recorded in the

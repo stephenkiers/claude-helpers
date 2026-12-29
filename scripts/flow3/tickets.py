@@ -876,6 +876,13 @@ class QueueResult:
     message: str = ""
 
 
+def waits_on(repo: str, issue: int, other: int) -> Optional[str]:
+    """Why ``issue`` cannot also wait on ``other``: the loop message when ``other`` already (through any number of
+    tickets) waits on ``issue``, else None. Reads the registry; writes nothing."""
+    loop = _cycle_path(load(repo), issue, [other])
+    return None if loop is None else cycle_message(loop)
+
+
 def queue_followup(repo: str, issue: int, title: str, blocker: Optional[int] = None) -> QueueResult:
     """
     Put an issue flow3 just filed (or matched) into Tower's queue, in one locked change (#1290).

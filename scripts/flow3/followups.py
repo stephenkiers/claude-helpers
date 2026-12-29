@@ -20,7 +20,7 @@ from scripts.flow3.steps import common
 from scripts.flow3.steps.common import Timing
 from scripts.flow3.tower_live import tower_live
 
-__all__ = ["Finding", "Match", "NO_MATCH", "Outcome", "RECENT_LIMIT", "file_and_queue", "look_alike_words"]
+__all__ = ["Finding", "Match", "NO_MATCH", "Outcome", "RECENT_LIMIT", "file_and_queue", "look_alike_words", "queue_text"]
 
 Doc = Dict[str, Any]
 # The newest issues read, open and closed, to find one an interrupted run already created.
@@ -29,14 +29,18 @@ RECENT_LIMIT = 200
 
 @dataclass(frozen=True)
 class Match:
-    """What the search for an existing issue found. `how` is exact, likely (the duplicate judge said so) or dup (the
-    card itself names the one it duplicates, `duplicates`); `look_alikes` are close titles that are not the same."""
+    """What the search for an existing issue found. `how` is exact, likely (matched by title only, the duplicate judge
+    said so) or dup (the card itself names the one it duplicates, `duplicates`); `look_alikes` are close titles that
+    are not the same. A likely or duplicate match is queued only when the caller's record has `shown`, which only the
+    sign-off list sets."""
     issue: Optional[int] = None
     how: str = ""
     score: float = 0.0
     duplicates: str = ""
     look_alikes: Tuple[Tuple[int, str], ...] = ()
-    unseen: bool = False  # not the issue the human was shown: used so nothing is filed twice, never queued
+    # a sign-off item whose shown match has closed, so a different issue was found: used so nothing is filed twice,
+    # never queued
+    unseen: bool = False
 
 
 NOT_QUEUED = ("cannot_block", "epic", "done", "unseen")  # queue states where the choice was not carried out
@@ -115,9 +119,36 @@ def _create(ctx: Ctx, rec: Doc, finding: Finding, timing: Timing, save: Callable
                    got.get("draft"))
 
 
+def queue_text(rec: Doc) -> str:
+    """The sentence about the queue: the error when it could not be written, else the saved message (prefixed
+    "not queued: " when Tower refused it), else nothing."""
+    if rec.get("queue_error"):
+        return "but not queued: %s" % rec["queue_error"]
+    done = rec.get("queue") or {}
+    text = str(done.get("message") or "")
+    if done.get("state") in NOT_QUEUED:
+        text = "not queued: " + text
+    return text
+
+
+def _unshown(rec: Doc, issue: int, this: int, timing: Timing) -> str:
+    """Why a guessed match the card did not show is not queued."""
+    if issue == this:
+        return "#%d is this ticket, so there is nothing to queue" % issue
+    if rec.get("matched") == "likely":
+        words = ("#%d was matched by its title only and you had not seen it; check that it is the same problem, then "
+                 "queue it in Tower yourself" % issue)
+    else:
+        words = ("#%d was not shown on the card, which only says it duplicates %s; check that it is the same problem, "
+                 "then queue it in Tower yourself" % (issue, rec.get("duplicates")))
+    return words + (", after #%d" % this if timing == "blocked" else "")
+
+
 def _queue(ctx: Ctx, rec: Doc, title: str, timing: Timing, save: Callable[[], None]) -> Tuple[bool, str]:
     """(False only when the queue could not be written, the sentence about it), run once per timing. A refusal
-    (NOT_QUEUED) is saved and returns True: it would repeat on a retry."""
+    (NOT_QUEUED) is saved and returns True: it would repeat on a retry. A likely or duplicate match is queued only when
+    the caller's record has `shown`, which only the sign-off list sets; `unseen` is a sign-off item whose shown match
+    has closed."""
     issue = int(rec["issue"])
     done = rec.get("queue") or {}
     if done.get("timing") != timing:
@@ -126,6 +157,8 @@ def _queue(ctx: Ctx, rec: Doc, title: str, timing: Timing, save: Callable[[], No
         if rec.get("unseen"):
             state, requires, message = "unseen", (), \
                 "#%d is not the issue you were shown, so queue it yourself if you want it run" % issue
+        elif (rec.get("matched") == "likely" or rec.get("duplicates")) and not rec.get("shown"):
+            state, requires, message = "unseen", (), _unshown(rec, issue, ctx.issue, timing)
         elif issue == ctx.issue:
             words = "it cannot be blocked by itself" if timing == "blocked" else "it is already running"
             state, requires, message = "cannot_block" if timing == "blocked" else "already_running", (), \
@@ -144,9 +177,10 @@ def _queue(ctx: Ctx, rec: Doc, title: str, timing: Timing, save: Callable[[], No
         rec["queue"] = done
         save()
         flow_record.journal(ctx.flow, "Issue #%d: %s." % (issue, message))
-    text = str(done.get("message") or "")
-    if done.get("state") in NOT_QUEUED:
-        text = "not queued: " + text
+    elif rec.get("queue_error"):  # queued for this timing already: a leftover error is no longer true
+        rec.pop("queue_error")
+        save()
+    text = queue_text(rec)
     if done.get("state") in ("queued", "blocked", "already_queued") and not tower_live(ctx.repo):
         text += ". " + common.TOWER_OFF_NOTE
     return True, text
@@ -155,9 +189,9 @@ def _queue(ctx: Ctx, rec: Doc, title: str, timing: Timing, save: Callable[[], No
 def _head(rec: Doc) -> str:
     if not rec.get("matched"):
         return "filed as #%s" % rec["issue"]
-    if rec["matched"] == "likely":
-        return "likely already tracked as #%s (title match), not filed" % rec["issue"]
     same = " (it duplicates %s)" % rec["duplicates"] if rec.get("duplicates") else ""
+    if rec["matched"] == "likely":
+        return "likely already tracked as #%s (title match), not filed%s" % (rec["issue"], same)
     return "already tracked as #%s%s" % (rec["issue"], same)
 
 
