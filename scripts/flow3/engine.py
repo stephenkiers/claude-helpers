@@ -15,7 +15,7 @@ import time
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, List, Mapping, NoReturn, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, NoReturn, Optional, Sequence, Tuple
 
 from scripts.flow3 import (agents, checks, codepin, dead_driver, driver, gitops, heal, hold, human_steps, questions,
                            record, repair_record, shutdown, signoff, stop_card)
@@ -986,7 +986,7 @@ def _record_dead_driver(flow: FlowDir) -> None:
     record.journal(flow, "Resumed at %s after a dead driver: %s." % (st.stage, reason))
 
 
-def _merge_override(flow: FlowDir, event: Event, build_ctx: Callable[[FlowDir], Any]) -> Mapping[str, Any]:
+def _merge_override(flow: FlowDir, event: Event, build_ctx: Callable[[FlowDir], Any]) -> Dict[str, Any]:
     """What `--while-red` covers for this decision: the red main has now, and no later one. Empty without it."""
     if not event.while_red:
         return {}
