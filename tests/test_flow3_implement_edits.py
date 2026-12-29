@@ -610,7 +610,7 @@ h.test_result("F4: handoff path comparison uses normalised equality",
               f"done={res.kind=='done'}, handoffs={handoffs}")
 
 # -- round 2 (spec-blind author): F1 blocked or empty test edit, F6 judge round, F8 fast-fixer re-measure,
-#    F19 lint-only red without check.tests
+#    F19 no check.tests
 b = mkbox("f1-empty", mkplan(two=False))
 b.spec_results("fail", "fail")
 b.script([w("unit-u1", "src/a.py"), judge("test_wrong", "the assertion is too strict", weakens=False, edit="loosen it"),
@@ -656,10 +656,9 @@ b = mkbox("f19-lint-only", mkplan(two=False), spec_cmd=False)
 b.results("lint", "lint", "pass")
 b.script([w("unit-u1", "src/a.py"), w("fix-r1", "src/a.py", "x = 2\n", role="fixer")])
 kind19 = outcome(b)
-ls19 = labels(b)
-h.test_result("F19: without check.tests a lint-only red takes the fallback, never a spec run, and ends with a result",
-              b.spec_runs() == [] and kind19 != "stop:EMPTY" and len(ls19) >= 2 and ls19[1] in ("fix-r1", "judge-u1", "fix-judged-u1-r1"),
-              "%s %s" % (kind19, ls19))
+h.test_result("F19: without check.tests the stage stops as config; the fast check is never the measurement",
+              kind19 == "stop:config" and b.spec_runs() == [] and b.runs() == 0 and labels(b) == [],
+              "%s %s" % (kind19, labels(b)))
 
 
 # -- round 3: spec-file scope, judge-row resume, local cards, repair label
