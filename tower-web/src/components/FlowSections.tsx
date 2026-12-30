@@ -112,11 +112,14 @@ export function LinkList({
 }
 
 function SuiteScanLine({ scan }: { scan: SuiteScan }) {
-  // Seen and assumed both read as passed (green); missing and skipped are the ones to look at (amber).
+  // Seen and assumed passed are green; missing and skipped are the ones to look at (amber). Output that could not
+  // be checked is neither, so it is not shown as a pass.
   const tone =
     scan.state === "missing" || scan.state === "skipped"
       ? "text-amber-800"
-      : "text-green-700";
+      : scan.line.includes("could not be checked")
+        ? "text-slate-700"
+        : "text-green-700";
   const tipId = useId();
   return (
     <div className="group text-sm">
