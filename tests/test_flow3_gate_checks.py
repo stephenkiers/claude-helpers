@@ -199,8 +199,8 @@ for name, output, state in (
         ("all skipped, verbose", "tests/test_t.py::test_a SKIPPED (no db)  [100%]\n", "skipped"),
         ("all skipped, vitest", " ↓ tests/test_t.py (2 tests | 2 skipped)\n", "skipped"),
         ("some skipped", "tests/test_t.py s.   [100%]\n", "seen"),
-        ("partly skipped, no file names: not reported as skipped",
-         "tests/test_other.py . [100%]\nSKIPPED [1] tests/test_t.py:3: why\n1 passed, 1 skipped in 0.01s\n", "seen"),
+        ("summary-only skip in a run that lists files is skipped, though another file passed",
+         "tests/test_other.py . [100%]\nSKIPPED [1] tests/test_t.py:3: why\n1 passed, 1 skipped in 0.01s\n", "skipped"),
         ("module skip in a run that lists files is skipped",
          "tests/test_other.py . [100%]\nSKIPPED [1] tests/test_t.py:3: why\n1 skipped in 0.01s\n", "skipped")):
     got = suite_scan.scan([T], output)
