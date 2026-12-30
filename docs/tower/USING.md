@@ -462,8 +462,9 @@ and reused answers that you did not overrule.
 Which tickets need a human is decided by the ticket row's `needs_you` (see "Ticket row fields" above). The
 Board's markers and its "N need you" line, notifications, the tab count and the Needs you page all use it, so a
 launch-failed ticket, a ready-to-close epic and a held ticket that still waits on an answer count everywhere the
-same way, with one exception: the Board's line leaves out blocked tickets. A hidden repo never notifies, and its
-tickets are not counted in the tab count; only its chip in the repo picker shows how many need you.
+same way, with one exception: the Board's line leaves out blocked tickets. A split ticket that only waits for
+Start does not count as needing you anywhere and has no marker. A hidden repo never notifies, and its tickets
+are not counted in the tab count; only its chip in the repo picker shows how many need you.
 
 - **Panel consensus.** With `questions.consensus: apply` and `questions.panel_stances: true`, a question is
   answered by the panel when every live stance view favours one option, Contrarian Carl is included, the
@@ -784,8 +785,12 @@ Disk sizes are measured only when Disk is opened. Running and Timings use the sn
 
   Cards are in the order Tower would launch them: highest effective priority first (the number after
   inheritance), then oldest first. Click a card to open its ticket page, where you also change its priority.
-  The line **N need you** counts the tickets of all shown repos that need you, whatever the filters say. It leaves
-  out blocked tickets, because their blocker comes first.
+  The line **N need you** counts the tickets of all shown repos that need you, whatever the filters say. With no
+  other filter set, **Needs me only** shows the counted tickets that have a card. It leaves out blocked tickets,
+  because their blocker comes first. A ticket that needs you but has no card (an epic that was not made by a split
+  and is not ready to close, or a closed split ticket that Tower has marked done and whose proposed issues still
+  wait for your answer) is counted too, and the line names it beside the number, with a link. A split ticket that
+  only waits for Start is in neither, so look for its **Start** button in Not started.
 
   **Filters:** search, **Epic**, **Minimum priority** (a slider and a number box, compared with the effective
   priority), and the checkboxes **Needs me only**, **Blocking** and **Blocked**. A ticket must pass all of them.
