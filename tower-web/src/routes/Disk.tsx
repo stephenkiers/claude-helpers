@@ -1,7 +1,10 @@
 import { useQueries } from "@tanstack/react-query";
 import { useState } from "react";
+import { ErrorNotice } from "../components/ErrorNotice";
 import { useShownRepos } from "../components/useShownRepos";
-import { diskQuery } from "../queries";
+import { queryErrorId } from "../dismissStore";
+import { duError } from "../embeddedErrors";
+import { diskQuery, qk } from "../queries";
 import type { DiskRow } from "../types";
 
 function formatSize(kb: number | null): string {
@@ -17,6 +20,21 @@ function bySize(a: DiskRow, b: DiskRow): number {
   return b.size_kb - a.size_kb;
 }
 
+/** Why one worktree has no size. */
+function DuErrorNotice({ row }: { row: DiskRow & { repo: string } }) {
+  const { repo, issue } = row;
+  const failed = duError(repo, row);
+  if (!failed) return null;
+  return (
+    <ErrorNotice
+      message={failed.message}
+      doing="Measuring a worktree"
+      place={issue ? { kind: "ticket", repo, issue } : { kind: "repo", repo }}
+      dismiss={{ kind: "hide", id: failed.id }}
+    />
+  );
+}
+
 export function Disk() {
   const { repos, loaded } = useShownRepos();
   const [showGone, setShowGone] = useState(false);
@@ -24,7 +42,9 @@ export function Disk() {
     queries: repos.map((repo) => diskQuery(repo)),
   });
   const rows = qs
-    .flatMap((q, i) => (q.data ?? []).map((r) => ({ ...r, repo: repos[i] })))
+    .flatMap((q, i) =>
+      (q.data ?? []).map((r) => ({ ...r, repo: repos[i] ?? "" })),
+    )
     .sort(bySize);
   // When the snapshot itself failed, Layout shows that error; Disk does not add its own.
   const pending = !loaded || qs.some((q) => q.isPending);
@@ -34,7 +54,18 @@ export function Disk() {
   const visible = showGone ? rows : rows.filter((r) => !r.gone);
   return (
     <section className="space-y-3">
-      {error && <p className="text-red-700">{error.message}</p>}
+      {repos.map((repo, i) => {
+        const failed = qs[i]?.error;
+        return failed ? (
+          <ErrorNotice
+            key={repo}
+            message={failed.message}
+            doing="Measuring this repo's worktrees"
+            place={{ kind: "repo", repo }}
+            dismiss={{ kind: "hide", id: queryErrorId(qk.disk(repo)) }}
+          />
+        ) : null;
+      })}
       {gone.length > 0 && (
         <div className="flex flex-wrap items-center gap-3 text-sm">
           <button
@@ -96,9 +127,7 @@ export function Disk() {
               <td className="px-2 py-1">{r.issue ?? ""}</td>
               <td className="px-2 py-1">
                 {formatSize(r.size_kb)}
-                {r.du_error !== undefined && (
-                  <div className="text-xs text-amber-700">{r.du_error}</div>
-                )}
+                <DuErrorNotice row={r} />
               </td>
               <td className="px-2 py-1">{r.status ?? ""}</td>
               <td className="px-2 py-1">{r.suggestion}</td>

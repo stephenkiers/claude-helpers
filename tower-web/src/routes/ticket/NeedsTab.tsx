@@ -1,8 +1,10 @@
 import type { ReactNode } from "react";
 import { AppLink } from "../../components/AppLink";
 import { CloseEpic } from "../../components/CloseEpic";
+import { ErrorNotice } from "../../components/ErrorNotice";
 import { SetAsideList } from "../../components/SetAsideList";
 import { TicketRow } from "../../components/TicketRow";
+import { launchError } from "../../embeddedErrors";
 import { keyOf } from "../../focus";
 import { ticketHref } from "../../links";
 import { worktreeOf } from "../../needsYouView";
@@ -50,7 +52,15 @@ function NoCard({
           tries again.
         </p>
         {row.last_error ? (
-          <p className="whitespace-pre-wrap text-red-700">{row.last_error}</p>
+          <ErrorNotice
+            message={row.last_error}
+            doing="Launching a ticket"
+            place={{ kind: "ticket", repo, issue }}
+            dismiss={{
+              kind: "hide",
+              id: launchError(repo, issue, row.last_error).id,
+            }}
+          />
         ) : null}
       </div>
     );

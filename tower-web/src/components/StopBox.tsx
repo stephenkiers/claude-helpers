@@ -13,6 +13,7 @@ export function StopBox(props: { entry: FlowNeedsEntry; disabled?: boolean }) {
         reason={entry.reason}
         evidence={entry.evidence}
         repo={entry.repo}
+        issue={entry.issue}
         flow={entry.flow}
         worktree={entry.worktree ?? null}
         blocked={entry.blocked ?? null}

@@ -974,6 +974,29 @@ when a repo it shows gains an item. The tab title counts what needs you in the r
 repo; at zero the `(N)` is left out. The browser polls `/api/snapshot` every 5 s, with no
 WebSocket or SSE.
 
+### Error messages
+
+Every error Tower shows has the same two buttons (#1564). Validation hints, warnings and stop cards are not
+errors and keep their own controls.
+
+- **Copy Claude prompt** copies a shell command: `cd '<folder>' && claude '<prompt>'`. The folder is the ticket's
+  worktree, else the repo checkout, else `$TOWER_HOME`; an error in Tower itself uses the claude-helpers checkout.
+  The prompt says what Tower was doing, the error, the ticket or file involved and what to look at first, and
+  tells Claude to explain before it changes anything. Tower runs nothing itself. When Tower knows no folder, the
+  command has no `cd` and the page says so: run it from the right folder. When the browser refuses the clipboard,
+  the command is shown so you can copy it by hand.
+- **Dismiss** only hides the message in this page. It comes back when the error clears and happens again, when its
+  text changes, or when the page reloads. It never unblocks anything: a control the error disables stays disabled,
+  and "orchestrator not running" stays in place.
+
+**Look at the command before you paste it.** The error text goes into your shell history and the Claude session.
+Tower replaces its own token, a user name or password in a URL, `Bearer` values, and keys that look like GitHub's
+or start with `sk-` with `[redacted]`. A secret of any other shape is copied as it is.
+
+**Damaged settings files.** When `view.json` or `control.json` under `$TOWER_HOME` can't be read, each page shows an
+error that names the file. Tower only reports it and does not repair or change the file. What Tower holds back until
+you repair it, and how to recover, is in [When a settings file is bad](#when-a-settings-file-is-bad).
+
 ## Suitability check rows
 
 When flow3 checks a new ticket and it is not something flow3 should run, the ticket gets a row in Needs You

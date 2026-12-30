@@ -1,4 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   createRootRoute,
   createRoute,
@@ -16,6 +20,8 @@ import {
   useSearch,
 } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { ErrorPlace } from "./claudePrompts";
+import { ErrorNotice } from "./components/ErrorNotice";
 import {
   FilterMenu,
   type PickFilter,
@@ -23,6 +29,9 @@ import {
 } from "./components/FilterMenu";
 import { MonitorLink } from "./components/MonitorLink";
 import { RepoChips } from "./components/RepoChips";
+import { queryErrorId, watchQuerySuccess } from "./dismissStore";
+import { fileError } from "./embeddedErrors";
+import { KnownPathsContext } from "./knownPaths";
 import { useRepoControls } from "./mutations";
 import { repoNeedsCount } from "./needsYouView";
 import {
@@ -31,7 +40,7 @@ import {
   requestNotificationPermission,
   updateTitle,
 } from "./notify";
-import { useLiveSnapshot, useSnapshot, useViews } from "./queries";
+import { qk, useLiveSnapshot, useSnapshot, useViews } from "./queries";
 import { Board } from "./routes/Board";
 import { saveBoardHref } from "./routes/board/boardReturn";
 import { overridesOf } from "./routes/board/boardSearch";
@@ -84,6 +93,11 @@ function useSavedFilters(): SavedFilters | null {
   }, [data, isFetched, lastError]);
 }
 
+/** The repo a start, stop, pause or resume was for. */
+function repoPlace(repo: string | undefined): ErrorPlace {
+  return repo === undefined ? { kind: "tower" } : { kind: "repo", repo };
+}
+
 function Layout({
   saved,
   onPick,
@@ -92,6 +106,9 @@ function Layout({
   onPick: PickFilter;
 }) {
   const snap = useLiveSnapshot();
+  const qc = useQueryClient();
+  // Here and not in the notices, so a dismissal also ends while its page is not open.
+  useEffect(() => watchQuerySuccess(qc.getQueryCache()), [qc]);
   const { control, pause } = useRepoControls();
   // Nothing is shown or announced before this window knows which repos it shows.
   const data = saved ? snap.data : undefined;
@@ -122,115 +139,146 @@ function Layout({
     if (data) updateTitle(data, filterName);
   }, [data, filterName]);
   return (
-    <div className="space-y-4 p-6">
-      {data?.dry_run === true && (
-        <div
-          role="status"
-          className="rounded bg-amber-300 px-3 py-2 text-center font-bold"
-        >
-          DRY RUN: commands are recorded but nothing is executed
-        </div>
-      )}
-      <div data-testid="top-bar" className="flex items-start gap-3">
-        <Link
-          to="/orchestrators"
-          aria-label="Manage orchestrators"
-          title="Manage orchestrators"
-          className="shrink-0 rounded border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"
-        >
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 24 24"
-            className="h-5 w-5"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
+    <KnownPathsContext.Provider value={snap.data?.paths}>
+      <div className="space-y-4 p-6">
+        {data?.dry_run === true && (
+          <div
+            role="status"
+            className="rounded bg-amber-300 px-3 py-2 text-center font-bold"
           >
-            <circle cx="12" cy="12" r="3" />
-            <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
-          </svg>
-        </Link>
-        <MonitorLink slow={slow} />
-        <div className="min-w-0 flex-1">
-          {data && (
-            <RepoChips
-              repos={data.repos}
-              view={data.view}
-              paused={data.paused ?? {}}
-              orchestrators={data.orchestrators}
-              holds={data.holds}
-              repoMeta={data.repo_meta}
-              needsCounts={Object.fromEntries(
-                data.repos.map((repo) => [repo, repoNeedsCount(data, repo)]),
-              )}
-              onToggleShown={view.setShown}
-              onOnlyShow={view.only}
-              onShowAll={view.showAll}
-              onTogglePause={(repo, p) => pause.mutate({ repo, paused: p })}
-              onControl={(repo, action) => control.mutate({ repo, action })}
+            DRY RUN: commands are recorded but nothing is executed
+          </div>
+        )}
+        <div data-testid="top-bar" className="flex items-start gap-3">
+          <Link
+            to="/orchestrators"
+            aria-label="Manage orchestrators"
+            title="Manage orchestrators"
+            className="shrink-0 rounded border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100"
+          >
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              className="h-5 w-5"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
+            </svg>
+          </Link>
+          <MonitorLink slow={slow} />
+          <div className="min-w-0 flex-1">
+            {data && (
+              <RepoChips
+                repos={data.repos}
+                view={data.view}
+                paused={data.paused ?? {}}
+                orchestrators={data.orchestrators}
+                holds={data.holds}
+                repoMeta={data.repo_meta}
+                needsCounts={Object.fromEntries(
+                  data.repos.map((repo) => [repo, repoNeedsCount(data, repo)]),
+                )}
+                onToggleShown={view.setShown}
+                onOnlyShow={view.only}
+                onShowAll={view.showAll}
+                onTogglePause={(repo, p) => pause.mutate({ repo, paused: p })}
+                onControl={(repo, action) => control.mutate({ repo, action })}
+              />
+            )}
+          </div>
+          {data && saved && (
+            <FilterMenu snapshot={data} saved={saved} onPick={onPick} />
+          )}
+          {permission === "default" && (
+            <button
+              type="button"
+              className="shrink-0 rounded border border-slate-400 px-3 py-1 text-sm"
+              onClick={async () =>
+                setPermission(await requestNotificationPermission())
+              }
+            >
+              Enable notifications
+            </button>
+          )}
+        </div>
+        <div className="space-y-4">
+          {control.isError && (
+            <ErrorNotice
+              message={`Could not start or stop the orchestrator: ${control.error.message}`}
+              doing="Starting or stopping the orchestrator"
+              place={repoPlace(control.variables?.repo)}
+              dismiss={{ kind: "reset", run: control.reset }}
             />
           )}
-        </div>
-        {data && saved && (
-          <FilterMenu snapshot={data} saved={saved} onPick={onPick} />
-        )}
-        {permission === "default" && (
-          <button
-            type="button"
-            className="shrink-0 rounded border border-slate-400 px-3 py-1 text-sm"
-            onClick={async () =>
-              setPermission(await requestNotificationPermission())
-            }
-          >
-            Enable notifications
-          </button>
-        )}
-      </div>
-      <div className="space-y-4">
-        {control.isError && (
-          <p role="alert" className="text-sm text-red-700">
-            Could not start or stop the orchestrator: {control.error.message}
-          </p>
-        )}
-        {pause.isError && (
-          <p role="alert" className="text-sm text-red-700">
-            Could not pause or resume launches: {pause.error.message}
-          </p>
-        )}
-        <nav className="flex gap-4 border-b border-slate-300">
-          {tabs.map((t) => (
-            <Link
-              key={t.to}
-              to={t.to}
-              className="px-1 py-2"
-              activeProps={{
-                className: "px-1 py-2 border-b-2 border-blue-600",
-              }}
-              activeOptions={{ exact: true, includeSearch: false }}
-            >
-              {t.label}
-            </Link>
-          ))}
-        </nav>
-      </div>
-      <div>
-        {snap.isError && <p className="text-red-700">{snap.error.message}</p>}
-        {saved?.state === "failed" && (
-          <p role="alert" className="text-sm text-red-700">
-            Saved filters could not be loaded: {saved.error}
-          </p>
-        )}
-        {context?.isUnknown &&
-          (saved?.state === "ok" || saved?.state === "missing") && (
-            <p role="status" className="text-sm text-slate-600">
-              That filter no longer exists. Showing Default.
-            </p>
+          {pause.isError && (
+            <ErrorNotice
+              message={`Could not pause or resume launches: ${pause.error.message}`}
+              doing="Pausing or resuming launches"
+              place={repoPlace(pause.variables?.repo)}
+              dismiss={{ kind: "reset", run: pause.reset }}
+            />
           )}
-        {saved ? <Outlet /> : <p className="text-slate-500">Loading.</p>}
+          <nav className="flex gap-4 border-b border-slate-300">
+            {tabs.map((t) => (
+              <Link
+                key={t.to}
+                to={t.to}
+                className="px-1 py-2"
+                activeProps={{
+                  className: "px-1 py-2 border-b-2 border-blue-600",
+                }}
+                activeOptions={{ exact: true, includeSearch: false }}
+              >
+                {t.label}
+              </Link>
+            ))}
+          </nav>
+        </div>
+        <div>
+          {snap.isError && (
+            <ErrorNotice
+              message={snap.error.message}
+              doing="Loading Tower's data"
+              place={{ kind: "tower" }}
+              dismiss={{ kind: "hide", id: queryErrorId(qk.snapshot) }}
+            />
+          )}
+          {(snap.data?.file_errors ?? []).map((file) => {
+            const { id, message } = fileError(file.path, file.message);
+            return (
+              <ErrorNotice
+                key={id}
+                message={message}
+                doing="Looking at Tower"
+                place={{ kind: "home", file: file.path }}
+                dismiss={{ kind: "hide", id }}
+              />
+            );
+          })}
+          {saved?.state === "failed" && (
+            <ErrorNotice
+              blocked="Saving filters is off until they load."
+              message={`Saved filters could not be loaded: ${saved.error}`}
+              doing="Loading the saved filters"
+              place={{ kind: "home", file: "views.json" }}
+              dismiss={{ kind: "hide", id: queryErrorId(qk.views) }}
+            />
+          )}
+          {context?.isUnknown &&
+            (saved?.state === "ok" || saved?.state === "missing") && (
+              <p role="status" className="text-sm text-slate-600">
+                That filter no longer exists. Showing Default.
+              </p>
+            )}
+          {saved ? <Outlet /> : <p className="text-slate-500">Loading.</p>}
+        </div>
       </div>
-    </div>
+    </KnownPathsContext.Provider>
   );
 }
 

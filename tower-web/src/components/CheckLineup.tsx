@@ -1,11 +1,14 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { ApiError, getCommand, moveCheck, setCheckLimit } from "../api";
+import type { ErrorPlace } from "../claudePrompts";
+import { queryErrorId } from "../dismissStore";
 import { flowUrl } from "../links";
 import { qk, useCheckLimits, useCheckQueue } from "../queries";
 import { formatDuration } from "../time";
 import type { CheckLimit, CommandRecord, LineupTicket, MoveTo } from "../types";
 import { COMMAND_POLL_MS, isTerminal } from "../useCommand";
+import { ErrorNotice } from "./ErrorNotice";
 import { TicketTitle } from "./TicketTitle";
 
 const SOURCE_TEXT: Record<string, string> = {
@@ -32,12 +35,43 @@ function errMsg(err: unknown): string {
     : "request failed";
 }
 
+interface Message {
+  kind: "ok" | "error";
+  text: string;
+}
+
 /** What a settled command shows inline: null when it simply worked. */
-function outcomeText(rec: CommandRecord | null): string | null {
-  if (!rec) return "Still waiting for the orchestrator.";
+function outcome(rec: CommandRecord | null): Message | null {
+  if (!rec) return { kind: "ok", text: "Still waiting for the orchestrator." };
   if (rec.status === "ok") return null;
-  if (rec.status === "dry_run") return "Dry run: recorded, not applied";
-  return rec.detail || `Command ${rec.status}`;
+  if (rec.status === "dry_run")
+    return { kind: "ok", text: "Dry run: recorded, not applied" };
+  return { kind: "error", text: rec.detail || `Command ${rec.status}` };
+}
+
+function MessageLine(props: {
+  message: Message | null;
+  doing: string;
+  place: ErrorPlace;
+  onDismiss: () => void;
+}) {
+  const { message } = props;
+  if (!message) return null;
+  if (message.kind === "error")
+    return (
+      <ErrorNotice
+        variant="inline"
+        message={message.text}
+        doing={props.doing}
+        place={props.place}
+        dismiss={{ kind: "reset", run: props.onDismiss }}
+      />
+    );
+  return (
+    <span role="status" className="basis-full text-xs text-slate-600">
+      {message.text}
+    </span>
+  );
 }
 
 function basename(path: string | null): string {
@@ -123,13 +157,21 @@ export function moveWarning(
 const BTN =
   "rounded border border-slate-300 px-1 text-xs hover:bg-slate-100 disabled:opacity-40";
 
+function ticketPlace(t: LineupTicket): ErrorPlace {
+  const repo = t.flow?.repo ?? t.tower_repo ?? t.repo;
+  const issue = t.flow?.issue ?? null;
+  return issue === null
+    ? { kind: "repo", repo }
+    : { kind: "ticket", repo, issue };
+}
+
 function MoveControls({ t, all }: { t: LineupTicket; all: LineupTicket[] }) {
   const qc = useQueryClient();
   const [pending, setPending] = useState<{ to: MoveTo; text: string } | null>(
     null,
   );
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
+  const [message, setMessage] = useState<Message | null>(null);
   const waiters = all.filter((x) => x.key === t.key && x.state === "waiting");
   const last = Math.max(0, ...waiters.map((x) => x.position ?? 0));
   const pos = t.position ?? 0;
@@ -146,9 +188,9 @@ function MoveControls({ t, all }: { t: LineupTicket; all: LineupTicket[] }) {
         to,
       });
       const rec = await follow(r.repo, r.id);
-      setMessage(outcomeText(rec));
+      setMessage(outcome(rec));
     } catch (err) {
-      setMessage(errMsg(err));
+      setMessage({ kind: "error", text: errMsg(err) });
     } finally {
       setBusy(false);
       void qc.invalidateQueries({ queryKey: qk.checkQueue });
@@ -209,11 +251,12 @@ function MoveControls({ t, all }: { t: LineupTicket; all: LineupTicket[] }) {
           </button>
         </span>
       ) : null}
-      {message ? (
-        <span role="status" className="basis-full text-xs text-slate-600">
-          {message}
-        </span>
-      ) : null}
+      <MessageLine
+        message={message}
+        doing="Moving a check in the queue"
+        place={ticketPlace(t)}
+        onDismiss={() => setMessage(null)}
+      />
     </span>
   );
 }
@@ -223,7 +266,7 @@ function LimitControl({ limit }: { limit: CheckLimit }) {
   const [draft, setDraft] = useState<string | null>(null);
   const [zeroAsk, setZeroAsk] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
+  const [message, setMessage] = useState<Message | null>(null);
   const text = draft ?? String(limit.value);
 
   async function save(value: number) {
@@ -233,10 +276,10 @@ function LimitControl({ limit }: { limit: CheckLimit }) {
     try {
       const r = await setCheckLimit({ repo: limit.repo, value });
       const rec = await follow(limit.repo, r.id);
-      setMessage(outcomeText(rec));
+      setMessage(outcome(rec));
       setDraft(null);
     } catch (err) {
-      setMessage(errMsg(err));
+      setMessage({ kind: "error", text: errMsg(err) });
     } finally {
       setBusy(false);
       void qc.invalidateQueries({ queryKey: qk.checkLimits });
@@ -251,7 +294,10 @@ function LimitControl({ limit }: { limit: CheckLimit }) {
       n < limit.min ||
       n > limit.max
     ) {
-      setMessage(`Enter a whole number from ${limit.min} to ${limit.max}.`);
+      setMessage({
+        kind: "ok",
+        text: `Enter a whole number from ${limit.min} to ${limit.max}.`,
+      });
       return;
     }
     setMessage(null);
@@ -306,11 +352,12 @@ function LimitControl({ limit }: { limit: CheckLimit }) {
           </button>
         </span>
       ) : null}
-      {message ? (
-        <span role="status" className="basis-full text-xs text-slate-600">
-          {message}
-        </span>
-      ) : null}
+      <MessageLine
+        message={message}
+        doing="Changing how many checks run at a time"
+        place={{ kind: "repo", repo: limit.repo }}
+        onDismiss={() => setMessage(null)}
+      />
     </li>
   );
 }
@@ -356,7 +403,12 @@ export function CheckLineup({
       </h3>
       <LimitHeader hidden={hidden} />
       {q.isError ? (
-        <p className="text-slate-500">Check queue unavailable.</p>
+        <ErrorNotice
+          message={`Check queue unavailable: ${q.error.message}`}
+          doing="Loading the check queue"
+          place={{ kind: "tower" }}
+          dismiss={{ kind: "hide", id: queryErrorId(qk.checkQueue) }}
+        />
       ) : tickets.length === 0 ? (
         <p className="text-slate-500">
           {q.data ? "No checks queued" : "Loading checks..."}

@@ -1,7 +1,10 @@
 import { Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { useDismissed } from "../dismissStore";
+import { tickError } from "../embeddedErrors";
 import { useRepoControls } from "../mutations";
 import type { OrchestratorState } from "../types";
+import { CopyFlowCommand } from "./CopyFlowCommand";
+import { ErrorNotice } from "./ErrorNotice";
 import { OrchestratorControl } from "./OrchestratorControl";
 
 /** Run from the claude-helpers checkout; repos Tower has seen before are picked up automatically. */
@@ -22,31 +25,10 @@ function firstRun(repo: string): string {
   return `${START_COMMAND} --repo ${repo} --repo-root <path to ${repo} checkout>`;
 }
 
-function CopyButton(props: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <button
-      type="button"
-      className="rounded border border-slate-300 px-2 py-0.5 text-xs"
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(props.text);
-          setCopied(true);
-        } catch {
-          setCopied(false);
-        }
-      }}
-    >
-      {copied ? "Copied" : "Copy"}
-    </button>
-  );
-}
-
 /**
- * One quiet line per repo whose orchestrator is down or failing. The line carries the last error
- * (shown without expanding), so a held repo says why. The start instructions stay folded until
- * asked for, so the notice costs a single line of the page. A repo whose control.json is bad is
- * the exception: its notice opens on the repair message, and the start hints are not offered.
+ * What is wrong with one repo's orchestrator: a quiet line when it is down, and its last tick error. The start
+ * instructions stay folded until asked for, so the line costs a single line of the page. A repo whose control.json
+ * is bad gets no start instructions: it cannot start until the file is repaired, which its error says.
  */
 export function OrchestratorNotice(props: {
   repo: string;
@@ -54,80 +36,86 @@ export function OrchestratorNotice(props: {
 }) {
   const { repo, state } = props;
   const { control } = useRepoControls();
+  const tick = tickError(repo, state);
+  const tickDismissed = useDismissed(tick?.id ?? null, tick?.message);
   if (!state) return null;
-  if (state.alive && !state.last_error) return null;
   const down = !state.alive;
+  const showTick = tick !== null && !tickDismissed;
+  if (!down && !showTick) return null;
   const broken = hasControlProblem(state);
   return (
-    <details
+    <div
       data-testid={`orchestrator-notice-${repo}`}
-      open={broken || undefined}
-      className="rounded border border-slate-200 bg-slate-50 px-3 py-1 text-sm text-slate-600"
+      className="space-y-1 rounded border border-slate-200 bg-slate-50 px-3 py-1 text-sm text-slate-600"
     >
-      <summary className="cursor-pointer">
-        <span role="status">
-          {down
-            ? `${repo}: orchestrator not running, so answers can't be sent.`
-            : `${repo}: orchestrator error: `}
-          {state.last_error && (
-            <span className="text-red-700">
-              {down ? " Last error: " : ""}
-              {state.last_error}
-            </span>
-          )}
-        </span>{" "}
-        <span className="underline">
-          {down && !broken ? "How to start it" : "Details"}
-        </span>
-      </summary>
-      <div className="space-y-2 py-2">
-        {broken ? (
-          <p className="text-red-700">{state.last_error}</p>
-        ) : (
-          <>
-            {down && (
-              <>
-                {state.repo_root ? (
-                  <OrchestratorControl
-                    repo={repo}
-                    state={state}
-                    busy={control.isPending}
-                    onControl={(action, root) =>
-                      control.mutate({ repo, action, root })
-                    }
-                  />
-                ) : (
-                  <p>
-                    <Link to="/orchestrators" hash={repo} className="underline">
-                      Set up {repo} on the Orchestrators page
-                    </Link>
-                  </p>
-                )}
-                {control.isError && (
-                  <p role="alert" className="text-xs text-red-700">
-                    {control.error.message}
-                  </p>
-                )}
-                <p>Or in a terminal, from your claude-helpers checkout:</p>
-                <p className="flex flex-wrap items-center gap-2">
-                  <code className="rounded bg-white px-2 py-1">
-                    {START_COMMAND}
-                  </code>
-                  <CopyButton text={START_COMMAND} />
-                </p>
-                <p className="text-xs">
-                  Leave it running. Without <code>--live</code> it is a dry run
-                  that launches nothing. First time for {repo}? Add{" "}
-                  <code>{firstRun(repo).slice(START_COMMAND.length + 1)}</code>.
-                </p>
-              </>
+      {down && broken && (
+        <p role="status">
+          {`${repo}: orchestrator not running, so answers can't be sent.`}
+        </p>
+      )}
+      {down && !broken && (
+        <details>
+          <summary className="cursor-pointer">
+            <span role="status">
+              {`${repo}: orchestrator not running, so answers can't be sent.`}
+            </span>{" "}
+            <span className="underline">How to start it</span>
+          </summary>
+          <div className="space-y-2 py-2">
+            {state.repo_root ? (
+              <OrchestratorControl
+                repo={repo}
+                state={state}
+                busy={control.isPending}
+                onControl={(action, root) =>
+                  control.mutate({ repo, action, root })
+                }
+              />
+            ) : (
+              <p>
+                <Link to="/orchestrators" hash={repo} className="underline">
+                  Set up {repo} on the Orchestrators page
+                </Link>
+              </p>
             )}
-            {state.last_error && !down && (
-              <p className="text-xs">Last error: {state.last_error}</p>
+            {control.isError && (
+              <ErrorNotice
+                message={control.error.message}
+                doing="Starting the orchestrator"
+                place={{ kind: "repo", repo }}
+                dismiss={{ kind: "reset", run: control.reset }}
+              />
             )}
-          </>
-        )}
-      </div>
-    </details>
+            <p>Or in a terminal, from your claude-helpers checkout:</p>
+            <p className="flex flex-wrap items-center gap-2">
+              <code className="rounded bg-white px-2 py-1">
+                {START_COMMAND}
+              </code>
+              <CopyFlowCommand
+                command={START_COMMAND}
+                label="Copy"
+                className="rounded border border-slate-300 px-2 py-0.5 text-xs"
+              />
+            </p>
+            <p className="text-xs">
+              Leave it running. Without <code>--live</code> it is a dry run that
+              launches nothing. First time for {repo}? Add{" "}
+              <code>{firstRun(repo).slice(START_COMMAND.length + 1)}</code>.
+            </p>
+          </div>
+        </details>
+      )}
+      {showTick && (
+        <div>
+          <p>{repo}: orchestrator error</p>
+          <ErrorNotice
+            message={tick.message}
+            doing="Looking at an orchestrator"
+            place={{ kind: "repo", repo }}
+            dismiss={{ kind: "hide", id: tick.id }}
+          />
+        </div>
+      )}
+    </div>
   );
 }

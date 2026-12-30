@@ -1,6 +1,9 @@
 // The Monitor page's Running tab: the running flows and the orchestrators of the shown repos.
 import { Link } from "@tanstack/react-router";
+import { ErrorNotice } from "../components/ErrorNotice";
 import { TicketTitle } from "../components/TicketTitle";
+import { UnreadableFlow } from "../components/UnreadableFlow";
+import { tickError } from "../embeddedErrors";
 import { flowUrl } from "../links";
 import { stateLabel } from "../orchestratorState";
 import { useSnapshot } from "../queries";
@@ -61,10 +64,7 @@ export function Running() {
           </p>
           <ul className="space-y-1 text-sm">
             {unreadable.map((row) => (
-              <li key={`${row.repo}/${row.name}`}>
-                <span>{row.repo}</span> <span>{row.name}</span>:{" "}
-                <span className="text-red-700">{row.error}</span>
-              </li>
+              <UnreadableFlow key={`${row.repo}/${row.name}`} row={row} />
             ))}
           </ul>
         </section>
@@ -78,6 +78,7 @@ export function Running() {
           <ul className="space-y-2 text-sm">
             {shown.map((repo) => {
               const state = data.orchestrators?.[repo];
+              const tick = tickError(repo, state);
               return (
                 <li
                   key={repo}
@@ -89,10 +90,14 @@ export function Running() {
                     Last tick:{" "}
                     {formatAgoFrom(state?.last_tick ?? null, Date.now())}
                   </span>
-                  {state?.last_error && (
-                    <span className="text-red-700">
-                      Last error: {state.last_error}
-                    </span>
+                  {tick && (
+                    <ErrorNotice
+                      variant="inline"
+                      message={tick.message}
+                      doing="Looking at the orchestrator"
+                      place={{ kind: "repo", repo }}
+                      dismiss={{ kind: "hide", id: tick.id }}
+                    />
                   )}
                   <Link
                     to="/orchestrators"

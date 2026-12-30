@@ -511,8 +511,8 @@ test("a shown repo with a bad control.json shows its notice even with no Needs y
     ),
   );
   const notice = screen.getByTestId("orchestrator-notice-alpha");
-  expect(notice).toHaveAttribute("open");
-  expect(within(notice).getByRole("status")).toHaveTextContent(CONTROL_ERROR);
+  expect(within(notice).getByRole("alert")).toBeVisible();
+  expect(within(notice).getByRole("alert")).toHaveTextContent(CONTROL_ERROR);
 });
 
 test("a stopped orchestrator with a bad control.json opens on the repair message and offers no start hints", async () => {
@@ -533,9 +533,8 @@ test("a stopped orchestrator with a bad control.json opens on the repair message
     ),
   );
   const notice = screen.getByTestId("orchestrator-notice-alpha");
-  expect(notice).toHaveAttribute("open");
-  expect(within(notice).getByRole("status")).toHaveTextContent(CONTROL_ERROR);
-  expect(notice).toHaveTextContent(CONTROL_ERROR);
+  expect(within(notice).getByRole("alert")).toBeVisible();
+  expect(within(notice).getByRole("alert")).toHaveTextContent(CONTROL_ERROR);
   expect(notice).not.toHaveTextContent("python3 -m scripts.tower up --live");
   expect(
     within(notice).queryByRole("button", { name: /Start orchestrator/ }),
@@ -556,8 +555,8 @@ test("a bad control.json on a stopped repo with no checkout path shows the repai
     ),
   );
   const notice = screen.getByTestId("orchestrator-notice-alpha");
-  expect(notice).toHaveAttribute("open");
-  expect(notice).toHaveTextContent(CONTROL_ERROR);
+  expect(within(notice).getByRole("alert")).toBeVisible();
+  expect(within(notice).getByRole("alert")).toHaveTextContent(CONTROL_ERROR);
   expect(within(notice).queryByRole("link")).toBeNull();
   expect(notice).not.toHaveTextContent("python3 -m scripts.tower up --live");
 });

@@ -1,6 +1,8 @@
 import { Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
+import { tickError } from "../embeddedErrors";
 import type { Hold, OrchestratorState, Snapshot } from "../types";
+import { ErrorNotice } from "./ErrorNotice";
 import { HoldControl } from "./HoldControl";
 import { hasControlProblem } from "./OrchestratorNotice";
 import { RepoColorPicker } from "./RepoColorPicker";
@@ -119,6 +121,7 @@ export function RepoChips(props: {
         const note = orchestratorNote(orch);
         // A bad control.json means Tower cannot tell whether the repo is paused, so Pause/Resume is disabled.
         const brokenControl = hasControlProblem(orch);
+        const problem = tickError(repo, orch);
         const waiting = needsCounts?.[repo] ?? 0;
         const waitingText = `${waiting} ${waiting === 1 ? "ticket needs" : "tickets need"} you in this ${shown ? "" : "hidden "}repo`;
         const colour = repoMeta?.[repo]?.color ?? null;
@@ -228,10 +231,16 @@ export function RepoChips(props: {
                     ? `Resume launches for ${repo}`
                     : `Pause new launches for ${repo}`}
                 </button>
-                {brokenControl && (
-                  <p className="px-2 text-xs text-red-700">
-                    {orch?.last_error}
-                  </p>
+                {brokenControl && problem && (
+                  <div className="px-2">
+                    <ErrorNotice
+                      message={problem.message}
+                      doing="Looking at a repo's menu"
+                      place={{ kind: "repo", repo }}
+                      dismiss={{ kind: "hide", id: problem.id }}
+                      blocked="Pausing is off until the file is fixed."
+                    />
+                  </div>
                 )}
                 <div className="flex flex-wrap items-center gap-2 px-2 py-1">
                   <span className="font-medium">Hold all flows</span>

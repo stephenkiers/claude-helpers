@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { viewsFileError } from "../embeddedErrors";
 import { filterCount } from "../needsYouView";
 import { useSaveViews } from "../queries";
 import type {
@@ -23,6 +24,7 @@ import {
   useWindowViewContext,
   type WindowView,
 } from "../windowView";
+import { ErrorNotice } from "./ErrorNotice";
 
 /** The loaded filters, or Default alone with `failed` when they could not be loaded. */
 export interface SavedFilters {
@@ -351,19 +353,31 @@ function FilterPanel(
         )}
       </div>
       {save.isError && (
-        <p role="alert" className="text-sm text-red-700">
-          {save.error.message}
-        </p>
+        <ErrorNotice
+          message={save.error.message}
+          doing="Saving a filter"
+          place={{ kind: "home", file: "views.json" }}
+          dismiss={{ kind: "reset", run: save.reset }}
+        />
       )}
     </div>
   );
 }
 
 function StatusText({ saved }: { saved: SavedFilters }) {
+  const failed = viewsFileError(saved);
+  if (failed)
+    return (
+      <ErrorNotice
+        blocked="Saving filters is off until the file can be read."
+        message={failed.message}
+        doing="Reading the saved filters"
+        place={{ kind: "home", file: "views.json" }}
+        dismiss={{ kind: "hide", id: failed.id }}
+      />
+    );
   let text: string;
   if (saved.state === "missing") text = "No saved filters yet.";
-  else if (saved.state === "unreadable")
-    text = `The saved filters file could not be read: ${saved.error}. Saving is off.`;
   else if (saved.state === "newer")
     text =
       "The saved filters file was written by a newer Tower. Saving is off.";

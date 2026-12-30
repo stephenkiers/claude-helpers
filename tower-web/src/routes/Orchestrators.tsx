@@ -1,8 +1,10 @@
 import { useMutation } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useState } from "react";
 import { registerRepo } from "../api";
+import { ErrorNotice } from "../components/ErrorNotice";
 import { OrchestratorControl } from "../components/OrchestratorControl";
 import { RepoColorPicker } from "../components/RepoColorPicker";
+import { tickError } from "../embeddedErrors";
 import { usePendingRepoColor, useRepoControls } from "../mutations";
 import { stateLabel } from "../orchestratorState";
 import { useInvalidateSnapshot, useLiveSnapshot } from "../queries";
@@ -63,9 +65,14 @@ function Card(props: {
   // A colour save for this repo, from any picker, also holds the card's other actions.
   const colourPending = usePendingRepoColor(repo) !== undefined;
   const busy = othersBusy || colourPending;
-  const errors = [control, save, pause, remove]
-    .filter((m) => m.isError)
-    .map((m) => (m.error as Error).message);
+  const place = { kind: "repo", repo } as const;
+  const failures = [
+    { doing: "Starting or stopping the orchestrator", action: control },
+    { doing: "Saving the checkout path", action: save },
+    { doing: "Pausing or resuming launches", action: pause },
+    { doing: "Removing a repo from Tower", action: remove },
+  ];
+  const tick = tickError(repo, state);
   const btn = "rounded border border-slate-300 px-2 py-1 disabled:opacity-50";
   return (
     <section
@@ -90,14 +97,19 @@ function Card(props: {
             {formatAgoFrom(state?.last_tick ?? null, Date.now())}
           </dd>
         </div>
-        {state?.last_error && (
-          <div className="text-red-700">Last error: {state.last_error}</div>
-        )}
         <div data-testid={`orchestrator-counts-${repo}`}>
           {liveFlowCount(snap, repo)} live flows,{" "}
           {openCommandCount(snap.commands?.[repo])} open commands
         </div>
       </dl>
+      {tick && (
+        <ErrorNotice
+          message={tick.message}
+          doing="Looking at the orchestrator"
+          place={place}
+          dismiss={{ kind: "hide", id: tick.id }}
+        />
+      )}
       <div className="space-y-1">
         <label className="block text-xs">
           Checkout path for {repo}
@@ -207,11 +219,17 @@ function Card(props: {
           </button>
         )}
       </div>
-      {errors.map((e) => (
-        <p key={e} role="alert" className="text-sm text-red-700">
-          {e}
-        </p>
-      ))}
+      {failures.map(({ doing, action }) =>
+        action.error ? (
+          <ErrorNotice
+            key={doing}
+            message={action.error.message}
+            doing={doing}
+            place={place}
+            dismiss={{ kind: "reset", run: action.reset }}
+          />
+        ) : null,
+      )}
     </section>
   );
 }
@@ -270,11 +288,18 @@ function AddRepo(props: { refresh: () => void }) {
       >
         Add repo
       </button>
-      {(clientError ?? (add.isError ? add.error.message : null)) && (
+      {clientError ? (
         <p role="alert" className="text-sm text-red-700">
-          {clientError ?? add.error?.message}
+          {clientError}
         </p>
-      )}
+      ) : add.isError ? (
+        <ErrorNotice
+          message={add.error.message}
+          doing="Adding a repo to Tower"
+          place={{ kind: "home" }}
+          dismiss={{ kind: "reset", run: add.reset }}
+        />
+      ) : null}
     </form>
   );
 }

@@ -137,7 +137,10 @@ test("a repo with a bad control.json disables Pause and gives the reason", async
   });
   expect(pause).toBeDisabled();
   expect(pause).toHaveAttribute("title", reason);
-  expect(screen.getByText(reason)).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent(reason);
+  expect(
+    screen.getByRole("button", { name: "Copy Claude prompt" }),
+  ).toBeInTheDocument();
   await userEvent.click(pause);
   expect(onTogglePause).not.toHaveBeenCalled();
 });

@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
+import { queryErrorId } from "../dismissStore";
 import {
   flowLogQuery,
   heldStopQuery,
@@ -15,6 +16,7 @@ import {
 } from "../types";
 import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
+import { ErrorNotice } from "./ErrorNotice";
 import { HoldControl } from "./HoldControl";
 
 /** Far past any real stop's evidence; a bound for a runaway string, not a display limit. */
@@ -32,15 +34,33 @@ export function evidenceText(evidence: unknown): string {
 /** One check log of a flow, fetched only when it is mounted. */
 export function CheckLogView({
   repo,
+  issue,
   flow,
   name,
 }: {
   repo: string;
+  /** Without it, an error is about the repo. */
+  issue?: number;
   flow: string;
   name: string;
 }) {
   const q = useQuery(flowLogQuery(repo, flow, name));
-  if (q.isError) return <p className="text-red-700">Log unavailable.</p>;
+  if (q.isError)
+    return (
+      <ErrorNotice
+        message={`Log unavailable: ${q.error.message}`}
+        doing="Loading a check log"
+        place={
+          issue === undefined
+            ? { kind: "repo", repo }
+            : { kind: "ticket", repo, issue }
+        }
+        dismiss={{
+          kind: "hide",
+          id: queryErrorId(flowLogQuery(repo, flow, name).queryKey),
+        }}
+      />
+    );
   if (!q.data) return <p className="text-slate-500">Loading log...</p>;
   return (
     <div>
@@ -61,9 +81,10 @@ export function CheckLogView({
 function BlockedDetail(props: {
   blocked: StopBlocked;
   repo?: string;
+  issue?: number;
   flow?: string;
 }) {
-  const { blocked, repo, flow } = props;
+  const { blocked, repo, issue, flow } = props;
   const [logOpen, setLogOpen] = useState(false);
   const canFetchLog = Boolean(blocked.log && flow && repo);
   return (
@@ -96,7 +117,12 @@ function BlockedDetail(props: {
         >
           <summary>Check log (tail)</summary>
           {logOpen ? (
-            <CheckLogView repo={repo} flow={flow} name={blocked.log ?? ""} />
+            <CheckLogView
+              repo={repo}
+              issue={issue}
+              flow={flow}
+              name={blocked.log ?? ""}
+            />
           ) : null}
         </details>
       ) : blocked.log_tail ? (
@@ -170,6 +196,7 @@ export function StopSummary(props: {
   reason?: string | null;
   evidence?: unknown;
   repo?: string;
+  issue?: number;
   flow?: string;
   worktree?: string | null;
   blocked?: StopBlocked | null;
@@ -188,6 +215,7 @@ export function StopSummary(props: {
     reason,
     evidence,
     repo,
+    issue,
     flow,
     worktree,
     blocked,
@@ -244,7 +272,12 @@ export function StopSummary(props: {
         </div>
       ) : null}
       {blocked ? (
-        <BlockedDetail blocked={blocked} repo={repo} flow={flow} />
+        <BlockedDetail
+          blocked={blocked}
+          repo={repo}
+          issue={issue}
+          flow={flow}
+        />
       ) : null}
       <details className="text-xs text-slate-600" data-testid="stop-details">
         <summary>Details</summary>
@@ -308,7 +341,13 @@ export function ResumeButton(props: {
       >
         Resume
       </button>
-      <CommandState phase={cmd.phase} error={cmd.error} />
+      <CommandState
+        phase={cmd.phase}
+        error={cmd.error}
+        doing="Resuming a stopped ticket"
+        place={{ kind: "ticket", repo, issue }}
+        dismiss={{ kind: "reset", run: cmd.reset }}
+      />
     </div>
   );
 }
@@ -332,7 +371,13 @@ export function FixedItResumeButton(props: {
       >
         I fixed it, resume
       </button>
-      <CommandState phase={cmd.phase} error={cmd.error} />
+      <CommandState
+        phase={cmd.phase}
+        error={cmd.error}
+        doing="Resuming a ticket after fixing it by hand"
+        place={{ kind: "ticket", repo, issue }}
+        dismiss={{ kind: "reset", run: cmd.reset }}
+      />
     </div>
   );
 }
@@ -356,7 +401,13 @@ export function ReleaseResumeButton(props: {
       >
         Release spec files and resume
       </button>
-      <CommandState phase={cmd.phase} error={cmd.error} />
+      <CommandState
+        phase={cmd.phase}
+        error={cmd.error}
+        doing="Releasing the protected spec files and resuming a ticket"
+        place={{ kind: "ticket", repo, issue }}
+        dismiss={{ kind: "reset", run: cmd.reset }}
+      />
     </div>
   );
 }
@@ -484,7 +535,13 @@ export function CommitResume(props: {
           </p>
         </div>
       ) : null}
-      <CommandState phase={cmd.phase} error={cmd.error} />
+      <CommandState
+        phase={cmd.phase}
+        error={cmd.error}
+        doing="Committing a stopped ticket's work and resuming it"
+        place={{ kind: "ticket", repo, issue }}
+        dismiss={{ kind: "reset", run: cmd.reset }}
+      />
     </div>
   );
 }
@@ -503,7 +560,15 @@ function HeldActions(props: {
   });
   if (!q.data)
     return q.isError ? (
-      <p className="text-sm text-red-700">Could not load the holds.</p>
+      <ErrorNotice
+        message={`Could not load the holds: ${q.error.message}`}
+        doing="Loading a ticket's holds"
+        place={{ kind: "ticket", repo, issue }}
+        dismiss={{
+          kind: "hide",
+          id: queryErrorId(heldStopQuery(repo, issue).queryKey),
+        }}
+      />
     ) : (
       <p className="text-sm text-slate-500">Checking holds...</p>
     );

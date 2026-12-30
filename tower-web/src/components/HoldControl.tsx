@@ -1,5 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
+import type { ErrorPlace } from "../claudePrompts";
+import { queryErrorId } from "../dismissStore";
 import { holdPreviewQuery, useReceipt } from "../queries";
 import {
   type CommandInput,
@@ -10,6 +12,7 @@ import {
 } from "../types";
 import { errorText, useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
+import { ErrorNotice } from "./ErrorNotice";
 import { TicketTitle } from "./TicketTitle";
 
 interface Props {
@@ -66,6 +69,10 @@ export function HoldControl({ repo, scope, target, held }: Props) {
   const cancelRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const cmd = useCommand(repo);
+  const place: ErrorPlace =
+    scope !== "repo" && target !== null
+      ? { kind: "ticket", repo, issue: target }
+      : { kind: "repo", repo };
 
   const preview = useQuery({
     ...holdPreviewQuery(repo, scope, target),
@@ -142,7 +149,13 @@ export function HoldControl({ repo, scope, target, held }: Props) {
 
   const feedback = (
     <>
-      <CommandState phase={cmd.phase} error={cmd.error} />
+      <CommandState
+        phase={cmd.phase}
+        error={cmd.error}
+        doing="Holding or releasing work"
+        place={place}
+        dismiss={{ kind: "reset", run: cmd.reset }}
+      />
       {receipt.data?.output ? (
         <pre className="whitespace-pre-wrap text-xs">{receipt.data.output}</pre>
       ) : null}
@@ -218,9 +231,15 @@ export function HoldControl({ repo, scope, target, held }: Props) {
       {view === "error" ? (
         <div role="dialog" aria-labelledby={titleId} className={PANEL}>
           <h2 id={titleId}>Hold {label}?</h2>
-          <p role="alert" className="text-red-600">
-            Could not load the preview: {errorText(preview.error)}
-          </p>
+          <ErrorNotice
+            message={`Could not load the preview: ${errorText(preview.error)}`}
+            doing="Previewing a hold"
+            place={place}
+            dismiss={{
+              kind: "hide",
+              id: queryErrorId(holdPreviewQuery(repo, scope, target).queryKey),
+            }}
+          />
           {cancelButton}
         </div>
       ) : null}

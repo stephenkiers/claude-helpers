@@ -77,6 +77,68 @@ ENRICH_LIMIT = 3  # Enrichment (similar decisions) is capped at each repo's firs
 _NO_ENRICH_STATUSES = frozenset({"launch_failed", "ready_to_close"})
 
 
+def _is_damaged(path: Path, *dict_keys: str) -> bool:
+    """True when ``path`` exists but is not a readable UTF-8 JSON object, or one of ``dict_keys`` is in it and is
+    not an object. A missing file is not damaged. Reads only, never raises."""
+    try:
+        doc = json.loads(path.read_bytes().decode("utf-8"))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, RecursionError):  # UnicodeDecodeError and JSONDecodeError are ValueErrors
+        return True
+    return not isinstance(doc, dict) or any(k in doc and not isinstance(doc[k], dict) for k in dict_keys)
+
+
+def _file_errors(home: Path, repos: List[str]) -> List[Dict[str, Any]]:
+    """Tower's own settings files that exist and cannot be read, each with the sentence the page shows."""
+    out: List[Dict[str, Any]] = []
+    path = home / "view.json"
+    if _is_damaged(path, "repos"):
+        out.append({"name": "view.json", "path": str(path), "repo": None,
+                    "message": "Tower can't read its view settings (view.json), so they are shown with defaults."})
+    for repo in repos:
+        path = home / repo / "control.json"
+        if _is_damaged(path):
+            out.append({"name": "control.json", "path": str(path), "repo": repo,
+                        "message": "The pause setting for %s can't be read (control.json). "
+                                   "Tower starts no new tickets for it until the file is fixed." % repo})
+    return out
+
+
+def _real_dir(value: Any) -> Optional[str]:
+    """``value`` when it is the absolute path of a directory that exists, else None."""
+    if isinstance(value, (str, Path)) and os.path.isabs(value) and os.path.isdir(value):
+        return str(value)
+    return None
+
+
+def _known_paths(home: Path, roots: Mapping[str, Any], flows: Mapping[str, List[Dict[str, Any]]]) -> Dict[str, Any]:
+    """The folders a copied command may ``cd`` to; a folder that is not there is left out.
+
+    A ticket's folder is the worktree of its newest readable flow whose worktree still exists.
+    """
+    out: Dict[str, Any] = {"repos": {}, "tickets": {}}
+    for key, value in (("tower_home", home), ("helpers", REPO_ROOT)):
+        folder = _real_dir(value)
+        if folder is not None:
+            out[key] = folder
+    for repo, root in roots.items():
+        folder = _real_dir(root)
+        if folder is not None:
+            out["repos"][repo] = folder
+    for repo, rows in flows.items():
+        found: Dict[str, str] = {}
+        readable = [r for r in rows if r.get("status") != "unreadable" and isinstance(r.get("issue"), int)]
+        # Oldest first, so the newest one is written last: the same (created, name) order as elsewhere in Tower.
+        for row in sorted(readable, key=lambda r: (str(r.get("created") or ""), str(r.get("name") or ""))):
+            folder = _real_dir(row.get("worktree"))
+            if folder is not None:
+                found[str(row["issue"])] = folder
+        if found:
+            out["tickets"][repo] = found
+    return out
+
+
 def _link_infos(rows: List[Dict[str, Any]], flows: List[Dict[str, Any]]) -> Callable[[int], Dict[str, Any]]:
     """issue -> ``{issue, title, stage, has_flow, flow}`` for showing a linked ticket (#785).
 
@@ -646,7 +708,9 @@ class TowerApp:
                   "tickets": ticket_rows, "paused": paused, "dry_run": bool(self.dry_run),
                   "orchestrators": orchestrators, "commands": recent, "repo_errors": repo_errors,
                   "repo_meta": repo_meta, "timings": timing_doc,
-                  "holds": {repo: snaps[repo].get("holds", []) for repo in repos}}
+                  "holds": {repo: snaps[repo].get("holds", []) for repo in repos},
+                  "paths": _known_paths(self.home, {r: orchestrators[r]["repo_root"] for r in repos}, flows),
+                  "file_errors": _file_errors(self.home, repos)}
         finished = timings.clock()
         with self._timing_lock:
             if self._last_snapshot is None or finished > self._last_snapshot[0]:

@@ -1,6 +1,8 @@
 import { useState } from "react";
 import type { FlowDetail } from "../types";
 import { PHASE_TEXT, useCommand } from "../useCommand";
+import { CopyFlowCommand } from "./CopyFlowCommand";
+import { ErrorNotice } from "./ErrorNotice";
 
 type Answered = FlowDetail["answered_questions"][number];
 
@@ -38,6 +40,15 @@ export function MakeRuleButton(props: {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(ruleText(props.answered));
   const cmd = useCommand(props.repo);
+  const failure = cmd.error ? (
+    <ErrorNotice
+      message={cmd.error}
+      doing="Making an answer a rule for the epic"
+      place={{ kind: "ticket", repo: props.repo, issue: props.issue }}
+      dismiss={{ kind: "reset", run: cmd.reset }}
+      variant="inline"
+    />
+  ) : null;
 
   if (editing) {
     return (
@@ -78,11 +89,7 @@ export function MakeRuleButton(props: {
         >
           Cancel
         </button>
-        {cmd.error ? (
-          <span role="alert" className="text-xs text-red-700">
-            {cmd.error}
-          </span>
-        ) : null}
+        {failure}
       </span>
     );
   }
@@ -101,39 +108,9 @@ export function MakeRuleButton(props: {
         <span role="status" className="ml-1 text-xs text-slate-500">
           {PHASE_TEXT[cmd.phase]}
         </span>
-      ) : null}
-      {cmd.error ? (
-        <span role="alert" className="ml-1 text-xs text-red-700">
-          {cmd.error}
-        </span>
-      ) : null}
+      ) : null}{" "}
+      {failure}
     </span>
-  );
-}
-
-function CopyCommand(props: { text: string; label: string }) {
-  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
-  return (
-    <button
-      type="button"
-      className="rounded border border-slate-300 px-1 text-xs"
-      aria-label={`Copy ${props.label}`}
-      onClick={async () => {
-        try {
-          if (!navigator.clipboard) throw new Error("no clipboard");
-          await navigator.clipboard.writeText(props.text);
-          setState("copied");
-        } catch {
-          setState("failed");
-        }
-      }}
-    >
-      {state === "copied"
-        ? "Copied"
-        : state === "failed"
-          ? "Copy failed"
-          : "Copy"}
-    </button>
   );
 }
 
@@ -158,7 +135,11 @@ export function ReusedAnswers(props: {
               {a.question || a.id}: <em>{a.answer}</em>
               <div className="flex items-center gap-1">
                 <code className="text-xs">{command}</code>
-                <CopyCommand text={command} label="overrule command" />
+                <CopyFlowCommand
+                  command={command}
+                  label="Copy overrule command"
+                  className="rounded border border-slate-300 px-1 text-xs"
+                />
               </div>
             </li>
           );
