@@ -39,21 +39,24 @@ export type WindowAddress = Partial<BoardSearch> & {
   byEpic?: boolean;
 };
 
-/** The keys that change something on top of the chosen filter. */
-const OVERRIDE_KEYS = [
-  "repos",
-  "q",
-  "minPriority",
-  "needsMe",
-  "blocked",
-  "blocking",
-  "epic",
-  "nq",
-  "byEpic",
-] as const satisfies readonly (keyof WindowAddress)[];
+// A record and not a list, so a key added to WindowAddress and forgotten here does not compile.
+const IS_ADDRESS_KEY: Record<keyof WindowAddress, true> = {
+  view: true,
+  repos: true,
+  q: true,
+  minPriority: true,
+  needsMe: true,
+  blocked: true,
+  blocking: true,
+  epic: true,
+  nq: true,
+  byEpic: true,
+};
 
 /** Every key every page's address keeps. */
-export const ADDRESS_KEYS = ["view", ...OVERRIDE_KEYS] as const;
+export const ADDRESS_KEYS = Object.keys(
+  IS_ADDRESS_KEY,
+) as (keyof WindowAddress)[];
 
 /** The router JSON-parses search values, so a repo named 2048 arrives as a number. */
 export function parseWindowAddress(

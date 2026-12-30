@@ -28,16 +28,6 @@ function text(v: unknown): string {
   return "";
 }
 
-function flag(v: unknown): boolean {
-  return ["true", "1"].includes(text(v));
-}
-
-function priorityNumber(v: unknown): number {
-  const s = text(v).trim();
-  const n = /^\d+$/.test(s) ? Number(s) : BOARD_DEFAULTS.minPriority;
-  return n <= 100 ? n : BOARD_DEFAULTS.minPriority;
-}
-
 /** A flag that is really there: undefined for anything that is neither true nor false. */
 export function readFlag(v: unknown): boolean | undefined {
   if (["true", "1"].includes(text(v))) return true;
@@ -97,31 +87,6 @@ export function overridesOf<T extends object>(
     if (next[key] === base[key]) out[key] = undefined;
   }
   return out;
-}
-
-/** The filters in raw URL params. Anything missing or not understood becomes that filter's default. */
-export function parseBoardSearch(raw: unknown): BoardSearch {
-  const r = (typeof raw === "object" && raw !== null ? raw : {}) as Record<
-    string,
-    unknown
-  >;
-  return {
-    q: text(r.q),
-    minPriority: priorityNumber(r.minPriority),
-    needsMe: flag(r.needsMe),
-    blocked: flag(r.blocked),
-    blocking: flag(r.blocking),
-    epic: text(r.epic),
-  };
-}
-
-/** The params to put in the URL: only the filters that are not at their default. */
-export function toBoardParams(search: BoardSearch): Partial<BoardSearch> {
-  return Object.fromEntries(
-    Object.entries(search).filter(
-      ([key, value]) => value !== BOARD_DEFAULTS[key as keyof BoardSearch],
-    ),
-  );
 }
 
 /** Each filter that is set, in words. */

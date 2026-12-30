@@ -179,20 +179,15 @@ export function getReceipt(repo: string, id: string): Promise<Receipt> {
   return request<Receipt>(`/api/receipt?${q.toString()}`);
 }
 
-/** A `POST /api/view` change: at least one of `shown` and `color`; `color: null` clears the colour. */
-export type ViewChange =
-  | { shown: boolean; color?: StoredColor | null }
-  | { shown?: boolean; color: StoredColor | null };
+/** A `POST /api/view` change; `color: null` clears the colour. */
+export type ViewChange = { color: StoredColor | null };
 
 /**
- * Post only the keys given. The page only sends `color` (the shared RepoColorPicker). `shown` is the stored
- * default that the macOS alert and `flow3 inbox` follow; what a window shows is in its address (windowView.ts).
+ * Save a repo's colour. The page never sends the stored `shown`, which the macOS alert and `flow3 inbox` follow
+ * only while there is no `views.json`; what a window shows is in its address (windowView.ts).
  */
 export function setView(repo: string, change: ViewChange): Promise<unknown> {
-  const body: Record<string, unknown> = { repo };
-  if (change.shown !== undefined) body.shown = change.shown;
-  if (change.color !== undefined) body.color = change.color;
-  return post<unknown>("/api/view", body);
+  return post<unknown>("/api/view", { repo, ...change });
 }
 
 /** Start or stop one repo's orchestrator. The first start of a repo needs its checkout path. */
