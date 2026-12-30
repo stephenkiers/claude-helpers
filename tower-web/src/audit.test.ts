@@ -67,12 +67,18 @@ test.each(RULES)("no $name in source files", ({ pattern, allowed }) => {
 const ERROR_MARKUP: { what: string; pattern: RegExp }[] = [
   { what: 'role="alert"', pattern: /role="alert"/g },
   { what: "Last error", pattern: /Last error/g },
-  // As a prop (`={`) or inside a template (`${`) it may be on its way to ErrorNotice.
+  // As a prop (`={`) or inside a template (`${`) it may be on its way to ErrorNotice. Braces with a `;` hold
+  // statements and `return {` starts an object, so neither is markup.
   {
     what: "error.message as text",
-    pattern: /(?<![=$])\{[^{}]*\.error\??\.message[^{}]*\}/g,
+    pattern:
+      /(?<![=$]|\breturn )\{[^{};]*\b(?:error|err)\??\.message[^{};]*\}/g,
   },
-  { what: "red text", pattern: /<(?:p|span|div|li)\b[^>]*\btext-red-\d/g },
+  // `=>` inside an attribute does not end the tag.
+  {
+    what: "red text",
+    pattern: /<(?:p|span|div|li)\b(?:=>|[^>])*\btext-red-\d/g,
+  },
 ];
 
 /** Red or alert markup that is not an error, as the exact number of hits in each file. */
@@ -129,6 +135,10 @@ test.each([
   '<p role="alert">{message}</p>',
   "<dd>Last error: {state.last_error}</dd>",
   "<b>{q.error.message}</b>",
+  "<b>{error.message}</b>",
+  "<b>{error?.message}</b>",
+  "<b>{err.message}</b>",
+  '<p onClick={() => go()} className="text-red-700">{text}</p>',
   "<b>{add.isError ? add.error?.message : null}</b>",
   '<span className="ml-1 text-xs text-red-700">{cmd.error}</span>',
 ])("the error guard reports %s", (code) => {
