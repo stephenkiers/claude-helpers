@@ -168,6 +168,8 @@ export function Board(props: {
   /** The filters from the URL. Without it the Board holds them itself. */
   search?: BoardSearch;
   onSearchChange?: (next: BoardSearch) => void;
+  /** A new value drops what was typed and not yet written to the URL. */
+  resetKey?: string;
 }) {
   const snapQ = useLiveSnapshot();
   const elapsed = useAgeSecs(snapQ.dataUpdatedAt);
@@ -175,6 +177,7 @@ export function Board(props: {
   const { search, setText, setMinPriority, change } = useBoardSearch(
     props.search,
     props.onSearchChange,
+    props.resetKey,
   );
   const pending = usePendingPriorities();
 

@@ -470,29 +470,76 @@ need you. See [Window views](#window-views).
 
 ### Window views
 
-Each browser window (or tab) shows its own set of repos. The set is the `repos` parameter in the page address, so
-it survives a refresh, a bookmark and a link opened in a new tab, and changing it in one window changes no other:
+Each browser window (or tab) has its own view: a saved filter ([Quick filters](#quick-filters)) and the changes you
+made on top of it. Both are in the page address, so they survive a refresh, a bookmark and a link opened in a new
+tab, and changing them in one window changes no other. The repos part of a view is the `repos` parameter:
 
-- No `repos`: every repo Tower knows is shown. This is the default, and it includes repos with `shown: false` in
-  `view.json`.
+- No `repos`: the repos of the window's filter. With **Default** as it is before you save anything, that is every
+  repo Tower knows, including repos with `shown: false` in `view.json`.
+- `?repos=*`: every repo, when the filter lists fewer.
 - `?repos=alpha,beta`: exactly those repos. Unknown names are ignored, and dropped the next time you change the
-  view. A comma inside a repo name is written `%2C` and a percent sign `%25`, before the usual address encoding.
+  view. A comma inside a repo name is written `%2C`, a percent sign `%25` and a star `%2A`, before the usual address
+  encoding.
 - `?repos=`: no repo.
 
 You change it with the eye on a repo's chip (hide or show), **Only show** in the chip's menu, and **Show all**,
 which sits after the chips while some repo is hidden. The Orchestrators card's Hide/Show button and the ticket
 page's **Show this repo** change the same thing. A change applies at once with no new request, since the page
-always loads every repo, and Back undoes it. Ending on every repo removes `repos`, so the window follows the
-default again.
+always loads every repo, and Back undoes it. Ending on the filter's own repos removes `repos`, so the window
+follows the filter again.
 
 Which alerts follow which view:
 
-| Follows this window | Follows `view.json` |
+| Follows this window | Follows the saved **Default** filter |
 |---|---|
 | browser notifications, the tab title and its count | the macOS alert, `flow3 inbox` |
 
-The page no longer changes `shown` in `view.json`. `POST /api/view` still sets it
-(`{"repo": "alpha", "shown": false}`).
+Until you save a filter for the first time there is no `views.json`, and the macOS alert and `flow3 inbox` follow
+`shown` in `view.json` instead. The page does not change that flag; `POST /api/view` still sets it
+(`{"repo": "alpha", "shown": false}`). **The first save of any filter ends that**: from then on the `shown` flags in
+`view.json` are ignored, and Default covers every repo until you update it. To keep a repo quiet, hide it and
+**Update Default**.
+
+### Quick filters
+
+A quick filter is a named view: which repos are shown, the Board's filters, and the Needs you page's search and
+"Group by epic". The dropdown at the right of the repo chips names the filter this window uses, with `· changed`
+when the window shows something else than the filter does.
+
+- **Open it** with a click or Cmd+K (not Ctrl+K). Type part of a filter's name, or of a repo in its list, move with
+  the up and down arrows, and press Enter to switch. Escape or a click elsewhere closes it.
+- **Switching** drops every change on top, and Back brings them back. Choosing the filter you are already on clears
+  your changes.
+- **Save as new filter** saves what the window shows now, under a name of up to 60 characters. Two names may not
+  differ only in case.
+- **Update** (only offered when something changed) saves the window's changes into the filter it uses. A repo in the
+  filter that Tower does not know at the moment stays in it.
+- **Rename** and **Delete** are on each row; Delete asks first. Default has neither.
+- **Updating Default** so that it loses a repo asks first, because the macOS alert and `flow3 inbox` follow Default.
+- A filter saved while every repo is shown covers every repo, later ones included. Otherwise it is a fixed list, and
+  a repo Tower learns about later is not in it.
+
+The number beside a filter is how many unblocked tickets need you in its repos and match its Needs you search. Its
+Board filters and your unsaved changes do not count, and zero shows no number. Useful searches: `kind:merge` lists
+the tickets waiting for your merge decision, and `stage:merge` every ticket in the merge stage.
+
+**In the address.** `view=<id>` names the filter, and no `view` is Default. Only what differs from the filter is
+written after it: `repos` (above); `q`, `minPriority`, `needsMe`, `blocked`, `blocking` and `epic` for the Board; `nq`
+and `byEpic` for Needs you. All of them stay in the address on every page.
+
+**Filters are live.** Every window using a filter follows it, so an update, a rename or a delete made in one window
+reaches the others with their next poll (5 s). A window whose filter was deleted shows Default and says
+`That filter no longer exists. Showing Default.`
+
+**Where they are kept.** Filters are in `$TOWER_HOME/views.json`, one indented file you can keep under version control
+(a symlink stays a symlink). It holds the names of your repos, so do not commit it to a public repo. Before each save
+the old file is copied to `$TOWER_HOME/views-history/`, which keeps the newest 20 copies. Before the first save of a
+file from an older version, it is also copied to `views.v<N>.bak.json`, which Tower never overwrites. To go back,
+replace `views.json` with one of the copies.
+
+If the file cannot be read, or a newer Tower wrote it, Tower shows Default with every repo, the dropdown says why, and
+saving is off so that nothing is overwritten. The macOS alert and `flow3 inbox` then hide nothing. If the page cannot
+load the filters at all, it shows every repo under the line `Saved filters could not be loaded:` and keeps trying.
 
 - **Panel consensus.** With `questions.consensus: apply` and `questions.panel_stances: true`, a question is
   answered by the panel when every live stance view favours one option, Contrarian Carl is included, the
@@ -873,7 +920,7 @@ Disk sizes are measured only when Disk is opened. Running and Timings use the sn
   Matching is case-insensitive and treats `_` as a space (`merge gate` matches `merge_gate`).
 - Every word must match (AND). A space works for `_`.
 - Search never shows a repo this window hides. The status line shows how many items match, and on Needs you how many urgent items are hidden.
-- The Board keeps its search and filters in the page's address. The Needs you search does not persist.
+- Both pages keep their search and filters in the page's address, and a [quick filter](#quick-filters) can save them.
 
 **Words Tower uses:**
 - **Ticket**: one GitHub issue Tower holds. It has one Board card and one page.
@@ -918,12 +965,13 @@ Disk sizes are measured only when Disk is opened. Running and Timings use the sn
 **macOS alert.** This alert is sent only by a Tower started with the `up`
 command, on the Mac that runs it. It covers all five kinds of needs-you item (decision, merge, problem, information and your steps, which
 say "has steps for you"), and the first poll sends one summary of what already needs you. After that, each new item is
-announced once, up to one poll late. When more than 3 new items arrive in one poll, one summary with the count is sent instead. Items in a repo with `shown: false` in `view.json` never alert, whatever any browser window shows. A "not for flow3" stop is listed in Needs you
+announced once, up to one poll late. When more than 3 new items arrive in one poll, one summary with the count is sent instead. Items in a repo that the saved Default filter leaves out never alert, whatever any browser window shows; before any filter was saved, a repo with `shown: false` in `view.json` never alerts ([Window views](#window-views)). A "not for flow3" stop is listed in Needs you
 and counted in the tab title, but it never alerts.
 
 **In the browser.** After you click **Enable notifications**, each open window also raises a browser notification
 when a repo it shows gains an item. The tab title counts what needs you in the repos the window shows:
-`(N) Tower`, or `(N) alpha · Tower` when it shows exactly one repo; at zero the `(N)` is left out. The browser polls `/api/snapshot` every 5 s, with no
+`(N) <filter> · Tower` under a saved filter; on Default `(N) Tower`, or `(N) alpha · Tower` when it shows exactly one
+repo; at zero the `(N)` is left out. The browser polls `/api/snapshot` every 5 s, with no
 WebSocket or SSE.
 
 ## Suitability check rows
@@ -1104,7 +1152,10 @@ recorded yet` instead of rows.
 | Path | What |
 |---|---|
 | `$TOWER_HOME/token` | the API token (mode 0600) |
-| `$TOWER_HOME/view.json` | each repo's colour, and the `shown` flag that the macOS alert and `flow3 inbox` follow (browser windows use their own address, see Window views) |
+| `$TOWER_HOME/view.json` | each repo's colour, and the `shown` flag that the macOS alert and `flow3 inbox` follow only while there is no `views.json` (see [Window views](#window-views)) |
+| `$TOWER_HOME/views.json` | the saved quick filters; the macOS alert and `flow3 inbox` follow its Default. Holds repo names: do not commit it to a public repo |
+| `$TOWER_HOME/views-history/` | the newest 20 earlier versions of `views.json`; other files there are left alone |
+| `$TOWER_HOME/views.v<N>.bak.json` | `views.json` as it was before Tower moved it on from version N; never overwritten |
 | `$FLOW3_HOME/<repo>/tickets.json` | the shared ticket registry (Tower and flow3 rows, priorities); flow3 owns it |
 | `$TOWER_HOME/<repo>/tickets.json.migrated` | the pre-#675 Tower ticket file, renamed after import |
 | `$TOWER_HOME/<repo>/events.jsonl` | the timeline |

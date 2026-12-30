@@ -39,13 +39,17 @@ export function needsCount(snapshot: Snapshot): number {
   return top + rest;
 }
 
-/** Sets the tab title: "Tower", with "(N)" before it when something needs you and the repo when only one is shown. */
-export function updateTitle(snapshot: Snapshot): void {
+/**
+ * Sets the tab title: "Tower", with "(N)" before it when something needs you. Before "Tower" stands the saved
+ * filter's name when one is given, else the repo when only one is shown.
+ */
+export function updateTitle(snapshot: Snapshot, filterName?: string): void {
   const count = needsCount(snapshot);
   const shown = snapshot.repos.filter(
     (repo) => snapshot.view.repos[repo]?.shown !== false,
   );
-  const name = shown.length === 1 ? `${shown[0]} · Tower` : "Tower";
+  const what = filterName ?? (shown.length === 1 ? shown[0] : undefined);
+  const name = what === undefined ? "Tower" : `${what} · Tower`;
   document.title = count === 0 ? name : `(${count}) ${name}`;
 }
 

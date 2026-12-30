@@ -1,7 +1,56 @@
 // Which tickets need the human: the Needs you page's list, and the counts taken from it.
 import { keyOf } from "./focus";
+import { matchesQuery, type SearchFields } from "./search";
 import { ticketIndex, ticketKey } from "./ticketRef";
-import type { NeedsEntry, Snapshot, TicketRow } from "./types";
+import { needsYouKind, searchKind } from "./ticketStatus";
+import {
+  type NeedsEntry,
+  type NeedsYouKind,
+  needsEntries,
+  type SavedFilter,
+  type Snapshot,
+  type TicketRow,
+} from "./types";
+
+/** The `status:` word a ticket row with no entry gets from its kind. */
+const ROW_STATUS: Record<NeedsYouKind, string | null> = {
+  decision: "waiting_human",
+  merge: "merge_gate",
+  problem: "stopped",
+  your_steps: "waiting_human",
+  information: null,
+};
+
+/** What the search reads of a ticket row that has no needs entry. */
+export function otherFields(repo: string, row: TicketRow): SearchFields {
+  // The same words the entry rows use (kind:decision, status:stopped ...), so the search means one thing.
+  const kind = needsYouKind(row);
+  return {
+    issue: row.issue,
+    title: row.title,
+    stage: row.stage ?? "",
+    repo,
+    epic: row.epic ?? null,
+    kind: kind ? searchKind(kind) : null,
+    status: kind ? ROW_STATUS[kind] : null,
+    reason: null,
+  };
+}
+
+/** What the search reads of a needs entry. */
+export function needsFields(e: NeedsEntry): SearchFields {
+  return {
+    issue: e.issue,
+    title: e.title,
+    stage: e.stage ?? "",
+    repo: e.repo,
+    epic: e.epic ?? null,
+    kind: searchKind(e.kind),
+    // A ticket on its human steps is a waiting_human flow.
+    status: e.status === "human_steps" ? "waiting_human" : e.status,
+    reason: e.reason,
+  };
+}
 
 export function visible(snapshot: Snapshot, e: NeedsEntry): boolean {
   // A hidden repo is never shown, stops and priority 100 included (#1130).
@@ -64,12 +113,40 @@ export function boardNeedsYou(snapshot: Snapshot): TicketId[] {
   );
 }
 
+/** A live, unblocked ticket that needs the human. */
+function isWaiting(row: TicketRow): boolean {
+  return (
+    row.needs_you === true &&
+    row.blocked !== true &&
+    (row.registry_state ?? row.state) !== "removed"
+  );
+}
+
 /** How many unblocked tickets of a repo need the human, whether this window shows the repo or not. */
 export function repoNeedsCount(snapshot: Snapshot, repo: string): number {
-  return (snapshot.tickets?.[repo] ?? []).filter(
-    (row) =>
-      row.needs_you === true &&
-      row.blocked !== true &&
-      (row.registry_state ?? row.state) !== "removed",
-  ).length;
+  return (snapshot.tickets?.[repo] ?? []).filter(isWaiting).length;
+}
+
+/**
+ * How many tickets a saved filter would list for you: unblocked, in its repos, matching its Needs you search.
+ * What this window has changed on top of a filter, and the filter's Board part, do not count.
+ */
+export function filterCount(snapshot: Snapshot, filter: SavedFilter): number {
+  const { q } = filter.needs;
+  const entries = new Map<string, NeedsEntry[]>();
+  for (const e of needsEntries(snapshot)) {
+    const key = ticketKey(e.repo, e.issue);
+    entries.set(key, [...(entries.get(key) ?? []), e]);
+  }
+  let count = 0;
+  for (const [repo, rows] of Object.entries(snapshot.tickets ?? {})) {
+    if (filter.repos !== null && !filter.repos.includes(repo)) continue;
+    for (const row of rows) {
+      if (!isWaiting(row)) continue;
+      const own = entries.get(ticketKey(repo, row.issue));
+      const fields = own?.map(needsFields) ?? [otherFields(repo, row)];
+      if (fields.some((f) => matchesQuery(f, q))) count += 1;
+    }
+  }
+  return count;
 }

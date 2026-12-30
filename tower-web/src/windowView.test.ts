@@ -1,10 +1,13 @@
 // The window view's pure rules: reading and writing the `repos` address value, and applying it to a snapshot.
 import { expect, test } from "vitest";
-import { snapshotOf } from "./test-tower";
+import { savedFilter, snapshotOf } from "./test-tower";
 import {
   applyWindowView,
   formatReposParam,
+  PLAIN_DEFAULT,
   parseReposParam,
+  parseWindowAddress,
+  resolveWindowView,
   withRepos,
 } from "./windowView";
 
@@ -18,17 +21,33 @@ test.each([
 });
 
 test("formatReposParam leaves the value out when every known repo is listed, and is empty for none", () => {
-  expect(formatReposParam(["alpha", "beta"], ["alpha", "beta"])).toBe(
+  expect(formatReposParam(["alpha", "beta"], ["alpha", "beta"], null)).toBe(
     undefined,
   );
-  expect(formatReposParam(["alpha"], ["alpha", "beta"])).toBe("alpha");
-  expect(formatReposParam([], ["alpha"])).toBe("");
+  expect(formatReposParam(["alpha"], ["alpha", "beta"], null)).toBe("alpha");
+  expect(formatReposParam([], ["alpha"], null)).toBe("");
 });
 
-test("names holding a comma or a percent sign survive the round trip", () => {
-  const odd = ["a,b", "50%", "x%2Cy", "alpha"];
-  const value = formatReposParam(odd, [...odd, "beta"]);
+test.each([
+  [["alpha", "beta"], "*"],
+  [["alpha"], undefined],
+  [["beta"], "beta"],
+  [[], ""],
+])("under a filter of alpha, showing %j writes repos %j", (list, want) => {
+  expect(formatReposParam(list, ["alpha", "beta"], ["alpha"])).toBe(want);
+});
+
+test("a filter's unknown repo does not count as a difference", () => {
+  expect(
+    formatReposParam(["alpha"], ["alpha", "beta"], ["alpha", "gone"]),
+  ).toBe(undefined);
+});
+
+test("names holding a comma, a percent sign or a star survive the round trip", () => {
+  const odd = ["a,b", "50%", "x%2Cy", "*", "%2A", "alpha"];
+  const value = formatReposParam(odd, [...odd, "beta"], null);
   expect(parseReposParam(value)).toEqual(odd);
+  expect(parseReposParam(formatReposParam(["*"], odd, null))).toEqual(["*"]);
 });
 
 const snapshot = () =>
@@ -72,5 +91,60 @@ test.each([
   ["https://x.test/board", "alpha", "https://x.test/board"],
   ["//x.test/board", "alpha", "//x.test/board"],
 ])("withRepos(%s) in a window with repos %j is %s", (href, param, want) => {
-  expect(withRepos(href, { param })).toBe(want);
+  const address = param === undefined ? {} : { repos: param };
+  expect(withRepos(href, resolveWindowView([PLAIN_DEFAULT], address))).toBe(
+    want,
+  );
+});
+
+test("withRepos carries the chosen filter and its changes, and drops an older address's own", () => {
+  const view = resolveWindowView([PLAIN_DEFAULT], {
+    view: "f-00000001",
+    nq: "kind:merge",
+    blocked: false,
+  });
+  expect(withRepos("/board?view=f-00000002&q=walls&tab=x", view)).toBe(
+    "/board?view=f-00000001&tab=x&blocked=false&nq=kind%3Amerge",
+  );
+});
+
+const alpha = savedFilter({
+  id: "f-00000001",
+  name: "Alpha",
+  repos: ["alpha", "gone"],
+  board: { ...PLAIN_DEFAULT.board, q: "walls", needsMe: true, minPriority: 40 },
+  needs: { q: "kind:merge", byEpic: true },
+});
+const under = (raw: Record<string, unknown>) =>
+  resolveWindowView(
+    [PLAIN_DEFAULT, alpha],
+    parseWindowAddress({ view: alpha.id, ...raw }),
+  );
+
+test("a filter's values apply, and the address changes them one by one, also to false, empty and zero", () => {
+  expect(under({})).toMatchObject({
+    param: "alpha,gone",
+    board: alpha.board,
+    needs: alpha.needs,
+    valuesDiffer: false,
+  });
+  const changed = under({ needsMe: false, q: "", minPriority: 0, nq: "" });
+  expect(changed.board).toEqual({
+    ...alpha.board,
+    needsMe: false,
+    q: "",
+    minPriority: 0,
+  });
+  expect(changed.needs).toEqual({ q: "", byEpic: true });
+  expect(changed.valuesDiffer).toBe(true);
+});
+
+test("a minimum priority that is no number is ignored", () => {
+  expect(under({ minPriority: "high" }).board.minPriority).toBe(40);
+});
+
+test("a filter that is not there gives Default and says so", () => {
+  const view = resolveWindowView([PLAIN_DEFAULT, alpha], { view: "f-gone" });
+  expect(view.isUnknown).toBe(true);
+  expect(view.filter).toBe(PLAIN_DEFAULT);
 });

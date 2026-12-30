@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """StopAlerter: first poll sends one summary, later polls announce each new stop once."""
+import json
 import sys
 from pathlib import Path
 from unittest import mock
@@ -7,6 +8,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _test_harness import Harness  # noqa: E402
+from _tempdirs import temp_dir  # noqa: E402
+from scripts.flow3.tower_view import default_filter  # noqa: E402
 from scripts.tower import cli, stop_alert  # noqa: E402
 from scripts.tower.stop_alert import StopAlerter  # noqa: E402
 
@@ -48,12 +51,14 @@ class _Done(BaseException):
     """Ends the otherwise endless alert loop once the snapshots run out."""
 
 
-def loop_titles(snaps):
-    """Run the real cli._alert_loop over ``snaps`` and return the notification titles it sent."""
+def loop_titles(snaps, tower_home=None):
+    """Run the real cli._alert_loop over ``snaps``, with the filters in ``tower_home``, and return the notification titles it sent."""
     titles = []
     feed = iter(snaps)
 
     class App:
+        home = tower_home or Path(temp_dir(prefix="tower-stop-alert-"))
+
         def snapshot(self):
             try:
                 return next(feed)
@@ -88,21 +93,38 @@ titles = loop_titles([board(1, 2), board(2), board(1, 2)])
 h.test_result("the loop still forgets a stop that cleared on a good read", len(titles) == 2, str(titles))
 
 
-def with_view(snap, view):
-    return dict(snap, view=view)
+def home_with(**files):
+    """A new Tower home holding ``view.json`` and ``views.json`` as given."""
+    home = Path(temp_dir(prefix="tower-stop-alert-"))
+    for name, doc in files.items():
+        (home / (name + ".json")).write_text(json.dumps(doc))
+    return home
+
+
+def views_doc(repos, version=1):
+    return {"version": version, "filters": [dict(default_filter(), repos=repos)]}
 
 
 two = board(1)
 two["needs"]["entries"].append(dict(stop(2), repo="beta", flow="b2"))
 beta_hidden = {"repos": {"beta": {"shown": False}, "alpha": {"shown": True}}}
-titles = loop_titles([with_view(board(), beta_hidden), with_view(two, beta_hidden)])
-h.test_result("the loop alerts for a shown repo and not for one hidden in view.json",
+titles = loop_titles([board(), two], home_with(view=beta_hidden))
+h.test_result("with no views.json the loop alerts for a shown repo and not for one hidden in view.json",
               len(titles) == 1 and "#1" in titles[0], str(titles))
-titles = loop_titles([with_view(board(1), {"repos": {"alpha": {"shown": False}}})])
+titles = loop_titles([board(1)], home_with(view={"repos": {"alpha": {"shown": False}}}))
 h.test_result("the loop sends nothing when the only waiting repo is hidden", titles == [], str(titles))
 for bad in (None, [], {}, {"repos": None}, {"repos": {"alpha": None}}, {"repos": {"alpha": {"shown": None}}}):
-    titles = loop_titles([with_view(board(1), bad)])
-    h.test_result("a view of %r hides nothing" % (bad,), len(titles) == 1, str(titles))
+    titles = loop_titles([board(1)], home_with(view=bad))
+    h.test_result("a view.json of %r hides nothing" % (bad,), len(titles) == 1, str(titles))
+titles = loop_titles([board(), two], home_with(views=views_doc(["alpha"])))
+h.test_result("the loop alerts only for the Default filter's repos", len(titles) == 1 and "#1" in titles[0], str(titles))
+titles = loop_titles([board(1)], home_with(views=views_doc(["beta"])))
+h.test_result("the loop sends nothing for a repo not in the Default filter", titles == [], str(titles))
+alpha_muted = {"repos": {"alpha": {"shown": False}}}
+for label, doc in (("Default with all repos", views_doc(None)), ("a newer file", views_doc(["beta"], 2)),
+                   ("an unreadable file", {"version": 1})):
+    titles = loop_titles([board(1)], home_with(view=alpha_muted, views=doc))
+    h.test_result("%s hides nothing, whatever view.json says" % label, len(titles) == 1, str(titles))
 titles = loop_titles([board(1)])
 h.test_result("a snapshot with no view key still alerts", len(titles) == 1, str(titles))
 h.summarize_and_exit()

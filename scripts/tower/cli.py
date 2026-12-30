@@ -15,6 +15,8 @@ import time
 from pathlib import Path
 from typing import IO, Any, Callable, Optional, Sequence
 
+from scripts.flow3 import tower_view
+
 from . import addplan, commands, feedback, tickets, timings
 from .flow3cli import Gateway
 from .orchestrator import Orchestrator, control_problem_line
@@ -218,19 +220,11 @@ def _cmd_up(args: argparse.Namespace, out: IO[str], make_server: Optional[Callab
 _ALERT_SUSTAINED_FAILURES = 3
 
 
-def _hidden_by_default(snap: Any) -> set[str]:
-    """Repos the stored view (``view.json``) hides: ``shown`` is exactly False. Tolerates a malformed view."""
-    view = snap.get("view")
-    repos = view.get("repos") if isinstance(view, dict) else None
-    if not isinstance(repos, dict):
-        return set()
-    return {repo for repo, entry in repos.items() if isinstance(entry, dict) and entry.get("shown") is False}
-
-
 def _alert_loop(app: Any, poll_secs: float) -> None:
     """Announce each new needs-you item through a macOS notification; never raises.
 
-    The snapshot carries every repo's entries; alerts follow the stored view, not any browser window's.
+    The snapshot carries every repo's entries; alerts follow the Default quick filter
+    (``tower_view.repo_filter``), not any browser window's.
     A failing pass is logged once per distinct message (so a repeating failure does not spam the log),
     and once more when it has failed several passes in a row, so a dead alerter is visible.
     """
@@ -243,7 +237,7 @@ def _alert_loop(app: Any, poll_secs: float) -> None:
             snap = app.snapshot()
             unreadable = [(repo, row.get("name")) for repo, rows in (snap.get("flows") or {}).items()
                           for row in rows if row.get("status") == "unreadable"]
-            hidden = _hidden_by_default(snap)
+            hidden = tower_view.repo_filter(app.home)
             entries = [e for e in (snap.get("needs") or {}).get("entries") or [] if e.get("repo") not in hidden]
             alerter.poll(entries, snap.get("repo_errors") or (), unreadable)
             failures = 0

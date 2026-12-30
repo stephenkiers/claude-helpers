@@ -4,14 +4,23 @@ import { BOARD_DEFAULTS, type BoardSearch } from "./boardSearch";
 /** How long typing or sliding must pause before the filter is reported (and so written to the URL). */
 export const TEXT_DEBOUNCE_MS = 300;
 
-/** A control's value, ahead of `current` while the reader is still changing it. */
-function useDraft<T>(current: T) {
+/**
+ * A control's value, ahead of `current` while the reader is still changing it. A new `resetKey` (another saved
+ * filter was picked) drops what was typed and not yet reported, even when `current` stays the same.
+ */
+export function useDraft<T>(current: T, resetKey?: string) {
   const [draft, setDraft] = useState(current);
   const [seen, setSeen] = useState(current);
   // The value last reported and not yet seen back, so our own change coming back is not taken for one from
   // outside (it would undo what was typed since).
   const [sent, setSent] = useState<{ value: T } | null>(null);
-  if (current !== seen) {
+  const [key, setKey] = useState(resetKey);
+  if (resetKey !== key) {
+    setKey(resetKey);
+    setSeen(current);
+    setSent(null);
+    setDraft(current);
+  } else if (current !== seen) {
     setSeen(current);
     setSent(null);
     if (sent === null || current !== sent.value) setDraft(current);
@@ -30,13 +39,14 @@ function useDraft<T>(current: T) {
 export function useBoardSearch(
   given?: BoardSearch,
   onChange?: (next: BoardSearch) => void,
+  resetKey?: string,
 ) {
   const [local, setLocal] = useState<BoardSearch>(BOARD_DEFAULTS);
   const reported = given ?? local;
   const report = onChange ?? setLocal;
 
-  const text = useDraft(reported.q);
-  const minPriority = useDraft(reported.minPriority);
+  const text = useDraft(reported.q, resetKey);
+  const minPriority = useDraft(reported.minPriority, resetKey);
   const search: BoardSearch = {
     ...reported,
     q: text.draft,

@@ -62,7 +62,10 @@ every file under `scripts/` into `~/.claude`.
 `$TOWER_HOME` (default `~/.claude/tower`):
 
 ```
-view.json                       which repos the macOS alert and flow3 inbox cover, and each repo's colour (a browser window's repos are in its address, `?repos=`, not here); repos[repo] has shown (bool) and color (palette name, #rrggbb or null; hex is stored in lowercase); written only by the API's view command handler; POST /api/view body: shown? (boolean) and/or color? (palette name, #rrggbb or null), at least one required, anything else is 400; invalid stored colours are dropped from the snapshot; a missing file starts empty; a file that cannot be read or is not valid makes a save answer 409 (`Not saved: view.json cannot be read or is not valid. ...`), is never overwritten, and the snapshot shows it as an empty view
+view.json                       each repo's colour, and, only while there is no views.json, which repos the macOS alert and flow3 inbox cover (a browser window's view is in its address, not here); repos[repo] has shown (bool) and color (palette name, #rrggbb or null; hex is stored in lowercase); written only by the API's view command handler; POST /api/view body: shown? (boolean) and/or color? (palette name, #rrggbb or null), at least one required, anything else is 400; invalid stored colours are dropped from the snapshot; a missing file starts empty; a file that cannot be read or is not valid makes a save answer 409 (`Not saved: view.json cannot be read or is not valid. ...`), is never overwritten, and the snapshot shows it as an empty view
+views.json                      the saved quick filters: version, and per filter id, name, repos (null is every repo), board and needs; Default always exists, and the macOS alert and flow3 inbox cover its repos; written only by POST /api/views (create, update, rename, delete); an unreadable or newer file is never written; holds repo names, so not for a public repo
+views-history/                  the newest 20 earlier versions of views.json, one per save
+views.v<N>.bak.json             views.json before its first save by a Tower with a later version; never overwritten
 token                           the API token, mode 0600
 <repo>/tickets.json.migrated    the pre-#675 registry, renamed after its one-time import
 <repo>/events.jsonl             append-only timeline
@@ -121,7 +124,8 @@ quick return, kind and broken-merge bonuses, defined in `scripts/flow3/score.py`
 (#1131): the ticket's effective priority, re-read every 5 s while it waits, plus the boosts its last answered card
 carried, plus 35 points for every 120 s waited. The check queue keeps its classes (merge-gate checks first, low
 background checks last) and manual moves above the score. `needs.entries` carries every repo; each
-browser window shows, counts and notifies only the repos in its address (`?repos=`, all when absent), and every
+browser window shows, counts and notifies only the repos in its view (the saved filter in `?view=`, Default when
+absent, changed by `?repos=`), and every
 repo's chip shows how many of its unblocked tickets need you.
 
 ## Timers
@@ -187,7 +191,7 @@ the opposers of an option) and `Expert.stance`, from lane A's `questions.py`; ca
 - **Copy command.** Each ticket has the shell line that opens Claude in its worktree.
 - **Notifications.** Two notifiers; routing between them is a follow-up, so one new item can raise both.
   - A macOS alert, sent by a Tower started with `up` on the Mac that runs it. It reads `needs.entries` for repos
-    not hidden in `view.json` (every needs-you kind, human steps included; one summary at start, each new item once, or one summary
+    in the saved Default filter, or before any filter was saved not hidden in `view.json` (every needs-you kind, human steps included; one summary at start, each new item once, or one summary
     when more than 3 arrive in one poll; a `not_fit` stop never alerts).
   - A browser notification, once you allow it with "Enable notifications", when a repo that window shows gains an item. Items
     come from the ticket row's `needs_you`, else its needs entry. Clicking it opens the ticket page.

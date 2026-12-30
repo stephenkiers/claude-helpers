@@ -1,7 +1,8 @@
 """Atomic JSON files, flock-guarded JSON lines and a small file-lock helper.
 
 Public API:
-  atomic_write_json(path, data)   temp file in the same directory + os.replace
+  atomic_write_json(path, data, indent=None)
+                                  temp file in the same directory + os.replace
   read_json(path, default=None)   parsed JSON, or default when the file is missing or corrupt
   read_json_strict(path, default, kind)
                                   parsed JSON, default when missing; raises UnreadableJson when
@@ -24,7 +25,7 @@ import logging
 import os
 import tempfile
 from pathlib import Path
-from typing import Any, Iterator, Union
+from typing import Any, Iterator, Optional, Union
 
 log = logging.getLogger("tower")
 
@@ -73,15 +74,15 @@ def locked(path: PathLike, blocking: bool = True) -> Iterator[None]:
         os.close(fd)  # closing releases the flock
 
 
-def atomic_write_json(path: PathLike, data: Any) -> None:
+def atomic_write_json(path: PathLike, data: Any, *, indent: Optional[int] = None) -> None:
     """Write ``data`` as JSON to ``path`` atomically (temp file, then ``os.replace``).
 
-    Creates parent directories. On any failure the exception propagates, the old file is
+    One line, unless ``indent`` is given. Creates parent directories. On any failure the exception propagates, the old file is
     untouched and no temp file is left behind.
     """
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(data)  # serialise first so bad data never creates a temp file
+    text = json.dumps(data, indent=indent)  # serialise first so bad data never creates a temp file
     fd, tmp = tempfile.mkstemp(dir=str(p.parent), prefix=".%s." % p.name, suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:

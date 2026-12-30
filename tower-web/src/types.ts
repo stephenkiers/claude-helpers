@@ -1,4 +1,5 @@
 import type { StoredColor } from "./components/repoColors";
+import type { BoardSearch } from "./routes/board/boardSearch";
 
 export type CommandKind =
   | "reply"
@@ -1326,3 +1327,39 @@ export interface CheckLog {
   text: string;
   truncated: boolean;
 }
+
+/** The Needs you page's own filters. */
+export interface NeedsSearch {
+  q: string;
+  byEpic: boolean;
+}
+
+/** What a saved filter holds besides its id and name; the same keys as views.json. */
+export interface FilterValues {
+  /** null is every repo, later ones included; a list is exactly those. */
+  repos: string[] | null;
+  board: BoardSearch;
+  needs: NeedsSearch;
+}
+
+export interface SavedFilter extends FilterValues {
+  id: string;
+  name: string;
+}
+
+export type ViewsState = "ok" | "missing" | "unreadable" | "newer";
+
+export interface ViewsResponse {
+  state: ViewsState;
+  /** Default first. Only Default when the file is missing, unreadable or newer. */
+  filters: SavedFilter[];
+  error?: string;
+  /** The new filter's id, in the reply to a create. */
+  id?: string;
+}
+
+export type ViewsRequest =
+  | ({ op: "create"; name: string } & FilterValues)
+  | ({ op: "update"; id: string } & FilterValues)
+  | { op: "rename"; id: string; name: string }
+  | { op: "delete"; id: string };
