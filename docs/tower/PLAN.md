@@ -62,15 +62,15 @@ every file under `scripts/` into `~/.claude`.
 `$TOWER_HOME` (default `~/.claude/tower`):
 
 ```
-view.json                       which repos the macOS alert and flow3 inbox cover, and each repo's colour (a browser window's repos are in its address, `?repos=`, not here); repos[repo] has shown (bool) and color (palette name, #rrggbb or null; hex is stored in lowercase); written only by the API's view command handler; POST /api/view body: shown? (boolean) and/or color? (palette name, #rrggbb or null), at least one required, anything else is 400; invalid stored colours are dropped from the snapshot
+view.json                       which repos the macOS alert and flow3 inbox cover, and each repo's colour (a browser window's repos are in its address, `?repos=`, not here); repos[repo] has shown (bool) and color (palette name, #rrggbb or null; hex is stored in lowercase); written only by the API's view command handler; POST /api/view body: shown? (boolean) and/or color? (palette name, #rrggbb or null), at least one required, anything else is 400; invalid stored colours are dropped from the snapshot; a missing file starts empty; a file that cannot be read or is not valid makes a save answer 409 (`Not saved: view.json cannot be read or is not valid. ...`), is never overwritten, and the snapshot shows it as an empty view
 token                           the API token, mode 0600
 <repo>/tickets.json.migrated    the pre-#675 registry, renamed after its one-time import
 <repo>/events.jsonl             append-only timeline
 <repo>/commands/<ts>-<id>.json  written by the API (temp file, then rename); consumed by the orchestrator
 <repo>/commands-done/           consumed commands with their result
 <repo>/receipts/<id>.json       what a reply did, card by card
-<repo>/precedents-retired.json  ids of decisions the human retired from suggestion
-<repo>/control.json             paused or not; orchestrator is the only writer
+<repo>/precedents-retired.json  ids of decisions the human retired from suggestion; a file that cannot be read or is not valid is never overwritten, and retiring or restoring a decision fails until it is repaired
+<repo>/control.json             paused or not; the orchestrator writes it, and so does POST /api/repo, which writes repo_root while the orchestrator is stopped; a file that cannot be read or is not valid is never overwritten, and it holds launches and the repo's automatic resumes and sends-on of answered or steps-completed flows until it is repaired (running flows carry on; the snapshot shows the reason as that orchestrator's last_error, and `tower up` prints `not started: <repo>: ...` for it)
 card-feedback.jsonl             "This card isn't helping" notes (#1395); appended by the API, under a flock
 ```
 
@@ -195,10 +195,10 @@ the opposers of an option) and `Expert.stance`, from lane A's `questions.py`; ca
   A repo a window hides never notifies there, whatever the priority. The tab title counts what needs you in the
   repos the window shows, and names the repo when it shows exactly one. The browser keeps polling every 5 s; no WebSocket or SSE.
 
-  Exception: a finished split parent waiting for Start is marked as needing you by the Board itself, from
-  `split.can_start` (its card sits in Not started and passes "Needs me only"); it is not yet in Needs you, the
-  Board's "need you" count, the tab count or notifications. This is a temporary gap, to be closed by moving the
-  rule to the server.
+  Exception: a finished split parent that only waits for Start has a **Start** button on its card in Not started,
+  from `split.can_start`. It is not in the server's needs list, so it has no marker and is not in Needs you,
+  "Needs me only", the Board's "need you" count, the tab count or notifications. This is a temporary gap, to be
+  closed by moving the rule to the server.
 
 ## Building it safely
 

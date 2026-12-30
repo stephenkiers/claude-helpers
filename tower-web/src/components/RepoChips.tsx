@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import type { Hold, OrchestratorState, Snapshot } from "../types";
 import { HoldControl } from "./HoldControl";
+import { hasControlProblem } from "./OrchestratorNotice";
 import { RepoColorPicker } from "./RepoColorPicker";
 import { colorStyle } from "./repoColors";
 
@@ -116,6 +117,8 @@ export function RepoChips(props: {
         const isPaused = paused[repo] === true;
         const orch = orchestrators?.[repo];
         const note = orchestratorNote(orch);
+        // A bad control.json means Tower cannot tell whether the repo is paused, so Pause/Resume is disabled.
+        const brokenControl = hasControlProblem(orch);
         const waiting = needsCounts?.[repo] ?? 0;
         const waitingText = `${waiting} ${waiting === 1 ? "ticket needs" : "tickets need"} you in this ${shown ? "" : "hidden "}repo`;
         const colour = repoMeta?.[repo]?.color ?? null;
@@ -212,14 +215,24 @@ export function RepoChips(props: {
                 )}
                 <button
                   type="button"
-                  className="block w-full rounded px-2 py-1 text-left hover:bg-slate-100"
-                  title="Running flows continue; pausing only stops new launches"
+                  className="block w-full rounded px-2 py-1 text-left hover:bg-slate-100 disabled:opacity-50 disabled:hover:bg-transparent"
+                  title={
+                    brokenControl
+                      ? (orch?.last_error ?? undefined)
+                      : "Running flows continue; pausing only stops new launches"
+                  }
+                  disabled={brokenControl}
                   onClick={() => onTogglePause(repo, !isPaused)}
                 >
                   {isPaused
                     ? `Resume launches for ${repo}`
                     : `Pause new launches for ${repo}`}
                 </button>
+                {brokenControl && (
+                  <p className="px-2 text-xs text-red-700">
+                    {orch?.last_error}
+                  </p>
+                )}
                 <div className="flex flex-wrap items-center gap-2 px-2 py-1">
                   <span className="font-medium">Hold all flows</span>
                   <HoldControl
