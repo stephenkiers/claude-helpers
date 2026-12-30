@@ -43,7 +43,7 @@ from . import (addplan, colors, commands, disk, feedback, heals, issue_links, li
                readmodel, reader, refs, splitstart, tickets, timeline, timings, views)
 from . import flow3cli
 from .paths import repo_dir, tower_home
-from .store import LockBusy, atomic_write_json, locked, read_json
+from .store import LockBusy, UnreadableJson, atomic_write_json, locked, read_json, read_json_strict
 from .supervisor import SupervisorError
 from .util import exc_line, one_line
 from scripts.workflow.repo_identity import config_home
@@ -101,7 +101,7 @@ def _file_errors(home: Path, repos: List[str]) -> List[Dict[str, Any]]:
         if _is_damaged(path):
             out.append({"name": "control.json", "path": str(path), "repo": repo,
                         "message": "The pause setting for %s can't be read (control.json). "
-                                   "It may show as not paused." % repo})
+                                   "Tower starts no new tickets for it until the file is fixed." % repo})
     return out
 
 
@@ -282,7 +282,8 @@ def _json_response(status: int, data: Any) -> Response:
 
 
 def _error(status: int, message: str) -> Response:
-    return _json_response(status, {"error": _one_line(message)})
+    # 1000, not the default 300: the control.json message names a path and ends with its consequence.
+    return _json_response(status, {"error": one_line(message, 1000)})
 
 
 def _not_found_page() -> Response:
@@ -377,6 +378,8 @@ class TowerApp:
         self._keys: Dict[str, str] = {}
         self._keys_at = -1e9
         self._keys_lock = threading.Lock()
+        # The last bad view.json message logged, so a file that stays bad is logged once, not on every poll.
+        self._logged_view_problem: Optional[str] = None
 
     # ---- checks -------------------------------------------------------------------------------
     def _allowed_hosts(self) -> Tuple[str, str]:
@@ -517,14 +520,29 @@ class TowerApp:
             raise ApiError(400, "missing parameter: %s" % name)
         return values[0]
 
-    def _view_doc(self) -> Dict[str, Any]:
-        try:
-            doc = read_json(self.home / "view.json", None)
-        except OSError:
-            doc = None
-        if not isinstance(doc, dict) or not isinstance(doc.get("repos"), dict):
-            return {"repos": {}}
+    def _load_view(self) -> Dict[str, Any]:
+        """view.json, read strictly, for a read-change-write. A missing file is empty; a bad one raises
+        UnreadableJson so it is never overwritten. An object without `repos` gets an empty one."""
+        path = self.home / "view.json"
+        doc = read_json_strict(path, {"repos": {}}, dict)
+        if "repos" not in doc:
+            doc["repos"] = {}
+        if not isinstance(doc["repos"], dict):
+            raise UnreadableJson(path)
         return doc
+
+    def _view_doc(self) -> Dict[str, Any]:
+        """view.json for display only (lenient). Never use this before a write: use _load_view()."""
+        try:
+            view = self._load_view()
+        except UnreadableJson as exc:
+            text = str(exc)
+            if text != self._logged_view_problem:  # once per distinct problem, not on every poll
+                self._logged_view_problem = text
+                log.warning("tower: %s", text)
+            return {"repos": {}}
+        self._logged_view_problem = None
+        return view
 
     def snapshot(self, _query: Optional[Dict[str, List[str]]] = None) -> Dict[str, Any]:
         start = timings.clock()
@@ -623,9 +641,9 @@ class TowerApp:
         orchestrators: Dict[str, Dict[str, Any]] = {}
         recent: Dict[str, List[Dict[str, Any]]] = {}
         for repo in repos:
-            try:
-                control = read_json(self.home / repo / "control.json", default={})
-            except OSError:
+            try:  # strict, so a bad file is not warned on every poll; control_problem() below shows it
+                control = read_json_strict(self.home / repo / "control.json", {}, dict)
+            except (OSError, UnreadableJson):
                 control = {}
             paused[repo] = bool(control.get("paused")) if isinstance(control, dict) else False
             root = control.get("repo_root") if isinstance(control, dict) else None
@@ -634,6 +652,9 @@ class TowerApp:
                                        root_exists=Path(root).is_dir() if isinstance(root, str) and root else None,
                                        suggested_root=self._suggest_root(repo),
                                        controllable=self.supervisor is not None)
+            problem = orchestrator.control_problem(repo)  # shown whether or not the orchestrator runs; nothing written
+            if problem is not None:
+                orchestrators[repo]["last_error"] = problem
             try:
                 recent[repo] = commands.recent(repo, 20)
             except Exception as exc:
@@ -746,7 +767,10 @@ class TowerApp:
         """Tower repo name -> the checkout its orchestrator was started on (from control.json)."""
         out: Dict[str, str] = {}
         for repo in self.known_repos():
-            control = read_json(self.home / repo / "control.json", default={})
+            try:  # strict: a bad file is warned about once per distinct problem, not on every call
+                control = read_json_strict(self.home / repo / "control.json", {}, dict)
+            except UnreadableJson:
+                continue
             root = control.get("repo_root") if isinstance(control, dict) else None
             if isinstance(root, str) and root:
                 out[repo] = root
@@ -1054,10 +1078,10 @@ class TowerApp:
                 raise ApiError(409, "stop the orchestrator before changing its path")
             path = self.home / repo / "control.json"
             try:
-                current = read_json(path, default={})
-            except OSError:
-                current = {}
-            doc = dict(current) if isinstance(current, dict) else {}
+                current = read_json_strict(path, {}, dict)
+            except UnreadableJson as exc:
+                raise ApiError(409, "Not saved: %s" % exc) from None
+            doc = dict(current)
             doc["repo_root"] = root
             path.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_json(path, doc)
@@ -1119,8 +1143,11 @@ class TowerApp:
                 if root is not None and not isinstance(root, str):
                     raise ApiError(400, "repo_root must be a string")
                 if not root:
-                    control = read_json(self.home / repo / "control.json", default={})
-                    root = control.get("repo_root") if isinstance(control, dict) else None
+                    try:
+                        control = read_json_strict(self.home / repo / "control.json", {}, dict)
+                    except UnreadableJson as exc:
+                        raise ApiError(409, orchestrator.control_problem_line(exc)) from None
+                    root = control.get("repo_root")
                 if not root:
                     raise ApiError(400, "repo_root is needed the first time a repo is started")
                 self.supervisor.start(repo, root)
@@ -1142,7 +1169,10 @@ class TowerApp:
             if data["color"] is not None and color_value is None:
                 raise ApiError(400, "color must be a palette name, #rrggbb or null")
         with self._view_lock:
-            doc = self._view_doc()
+            try:
+                doc = self._load_view()
+            except UnreadableJson as exc:
+                raise ApiError(409, "Not saved: %s" % exc) from None
             entry = dict(doc["repos"].get(repo)) if isinstance(doc["repos"].get(repo), dict) else {}
             if has_shown:
                 entry["shown"] = data["shown"]

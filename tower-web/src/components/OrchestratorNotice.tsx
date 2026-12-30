@@ -10,13 +10,25 @@ import { OrchestratorControl } from "./OrchestratorControl";
 /** Run from the claude-helpers checkout; repos Tower has seen before are picked up automatically. */
 export const START_COMMAND = "python3 -m scripts.tower up --live";
 
+/** The start of the line the server sends while a repo's control.json cannot be read (orchestrator.control_problem). */
+const CONTROL_PROBLEM_START =
+  "Cannot start new tickets: Tower cannot tell whether this repo is paused.";
+
+/** True when the repo's control.json is bad: last_error then holds the repair message, not a run error. */
+export function hasControlProblem(
+  state: OrchestratorState | undefined,
+): boolean {
+  return !!state?.last_error?.startsWith(CONTROL_PROBLEM_START);
+}
+
 function firstRun(repo: string): string {
   return `${START_COMMAND} --repo ${repo} --repo-root <path to ${repo} checkout>`;
 }
 
 /**
  * What is wrong with one repo's orchestrator: a quiet line when it is down, and its last tick error. The start
- * instructions stay folded until asked for, so the line costs a single line of the page.
+ * instructions stay folded until asked for, so the line costs a single line of the page. A repo whose control.json
+ * is bad gets no start instructions: it cannot start until the file is repaired, which its error says.
  */
 export function OrchestratorNotice(props: {
   repo: string;
@@ -30,12 +42,18 @@ export function OrchestratorNotice(props: {
   const down = !state.alive;
   const showTick = tick !== null && !tickDismissed;
   if (!down && !showTick) return null;
+  const broken = hasControlProblem(state);
   return (
     <div
       data-testid={`orchestrator-notice-${repo}`}
       className="space-y-1 rounded border border-slate-200 bg-slate-50 px-3 py-1 text-sm text-slate-600"
     >
-      {down && (
+      {down && broken && (
+        <p role="status">
+          {`${repo}: orchestrator not running, so answers can't be sent.`}
+        </p>
+      )}
+      {down && !broken && (
         <details>
           <summary className="cursor-pointer">
             <span role="status">

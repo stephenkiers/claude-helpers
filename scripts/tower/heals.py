@@ -56,7 +56,7 @@ from scripts.flow3.types import epoch_or_none
 
 from . import reader, tickets
 from .paths import repo_dir
-from .store import atomic_write_json, read_json
+from .store import UnreadableJson, atomic_write_json, read_json, read_json_strict
 from .util import exc_line, parse_iso
 
 COOLOFF_SECS = {"limit": 900, "merge-contended": 120, "dependency": 60}
@@ -635,10 +635,12 @@ def _inflight(doc: dict[str, Any], flows: list[dict[str, Any]], now: datetime) -
 
 def _paused(repo: str) -> bool:
     try:
-        control = read_json(repo_dir(repo) / "control.json", {})
-    except (OSError, ValueError):
+        control = read_json_strict(repo_dir(repo) / "control.json", {}, dict)
+    except UnreadableJson:
+        return True  # an unreadable pause record fails closed: nothing is hidden
+    except ValueError:  # a bad repo name
         return False
-    return isinstance(control, dict) and bool(control.get("paused"))
+    return bool(control.get("paused"))
 
 
 def overlay(repo: str, snap: dict[str, Any], now: datetime) -> dict[str, Any]:

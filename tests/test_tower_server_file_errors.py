@@ -30,7 +30,8 @@ TOWER = TMP / "tower"
 VIEW = TOWER / "view.json"
 CONTROL = TOWER / "alpha" / "control.json"
 VIEW_TEXT = "Tower can't read its view settings (view.json), so they are shown with defaults."
-CONTROL_TEXT = "The pause setting for alpha can't be read (control.json). It may show as not paused."
+CONTROL_TEXT = ("The pause setting for alpha can't be read (control.json). "
+                "Tower starts no new tickets for it until the file is fixed.")
 h = Harness("Tower damaged settings files and known folders")
 
 WORKTREE = TMP / "wt" / "alpha-1"

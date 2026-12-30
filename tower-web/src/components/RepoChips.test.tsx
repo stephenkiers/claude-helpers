@@ -124,6 +124,27 @@ test("a repo whose orchestrator is down or failing says so on its chip", async (
   ).toBeInTheDocument();
 });
 
+test("a repo with a bad control.json disables Pause and gives the reason", async () => {
+  const reason =
+    "Cannot start new tickets: Tower cannot tell whether this repo is paused. control.json cannot be read or is not valid.";
+  const { onTogglePause } = await setup({
+    orchestrators: {
+      beta: { alive: true, last_tick: null, last_error: reason },
+    },
+  });
+  const pause = screen.getByRole("button", {
+    name: "Pause new launches for beta",
+  });
+  expect(pause).toBeDisabled();
+  expect(pause).toHaveAttribute("title", reason);
+  expect(screen.getByRole("alert")).toHaveTextContent(reason);
+  expect(
+    screen.getByRole("button", { name: "Copy Claude prompt" }),
+  ).toBeInTheDocument();
+  await userEvent.click(pause);
+  expect(onTogglePause).not.toHaveBeenCalled();
+});
+
 test("a healthy orchestrator adds no note", async () => {
   await setup({
     orchestrators: {
