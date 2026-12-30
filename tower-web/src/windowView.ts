@@ -180,6 +180,29 @@ export function covers(saved: string[] | null, repo: string): boolean {
   return saved === null || saved.includes(repo);
 }
 
+/** The repos to save, from what this window shows. A repo Tower does not know now stays in the filter. */
+export function reposToSave(
+  snapshot: Snapshot,
+  keepUnknownOf: SavedFilter | null,
+): string[] | null {
+  const known = snapshot.repos;
+  const shown = known.filter((r) => snapshot.view.repos[r]?.shown !== false);
+  if (shown.length === known.length) return null;
+  const unknown = (keepUnknownOf?.repos ?? []).filter(
+    (r) => !known.includes(r),
+  );
+  return [...shown, ...unknown];
+}
+
+/** The known repos that a filter covers with `before` and no longer covers with `after`. */
+export function reposLeftOut(
+  known: string[],
+  before: string[] | null,
+  after: string[] | null,
+): string[] {
+  return known.filter((r) => covers(before, r) && !covers(after, r));
+}
+
 const applied = new WeakMap<Snapshot, Map<string | undefined, Snapshot>>();
 const results = new WeakSet<object>();
 

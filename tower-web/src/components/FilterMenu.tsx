@@ -20,8 +20,9 @@ import type {
   ViewsResponse,
 } from "../types";
 import {
-  covers,
   DEFAULT_ID,
+  reposLeftOut,
+  reposToSave,
   useWindowView,
   useWindowViewContext,
   type WindowView,
@@ -163,20 +164,6 @@ function matchesFind(filter: SavedFilter, find: string): boolean {
   );
 }
 
-/** The repos to save, from what this window shows. A repo Tower does not know now stays in the filter. */
-function reposToSave(
-  snapshot: Snapshot,
-  keepUnknownOf: SavedFilter | null,
-): string[] | null {
-  const known = snapshot.repos;
-  const shown = known.filter((r) => snapshot.view.repos[r]?.shown !== false);
-  if (shown.length === known.length) return null;
-  const unknown = (keepUnknownOf?.repos ?? []).filter(
-    (r) => !known.includes(r),
-  );
-  return [...shown, ...unknown];
-}
-
 function FilterPanel(
   props: Props & {
     view: WindowView;
@@ -262,9 +249,7 @@ function FilterPanel(
   // The alerts and the inbox follow Default, so taking a repo out of it silences that repo.
   const leftOut =
     current.id === DEFAULT_ID
-      ? snapshot.repos.filter(
-          (r) => covers(current.repos, r) && !covers(updatedRepos, r),
-        )
+      ? reposLeftOut(snapshot.repos, current.repos, updatedRepos)
       : [];
 
   /** Runs `move` and closes the panel, unless the person has since closed it or gone to another filter. */
