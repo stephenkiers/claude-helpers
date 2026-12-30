@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from scripts.flow3 import (check_files, failing_files, gitops, heal, main_red, mainsweep, questions, record,
-                           repair_record, repoconfig)
+                           repair_record, repoconfig, suite_scan)
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import work
 from scripts.flow3.types import CheckRun, FlowStop, StageResult
@@ -103,8 +103,14 @@ def _record_tests(ctx: Ctx, proof: Optional[Dict[str, Any]]) -> None:
     wt = ctx.worktree
     checks: Dict[str, Any] = {}
     if proof is not None:
-        checks["tests"] = {"ok": True, "command": str(proof.get("command") or ""),
-                           "files": [str(f) for f in proof.get("files") or []], "reused": bool(proof.get("reused"))}
+        files = [str(f) for f in proof.get("files") or []]
+        tests: Dict[str, Any] = {"ok": True, "command": str(proof.get("command") or ""), "files": files,
+                                 "reused": bool(proof.get("reused"))}
+        # Ticket files wholly skipped on the repaired tree stay reported as skipped (ship does the same).
+        skipped = suite_scan.ticket_skips(files, str(gitops.tree_id(wt)), ctx.flow.events())
+        if skipped:
+            tests["skipped_files"] = skipped
+        checks["tests"] = tests
     kept = [str(f) for f in old.get("uncollected") or [] if (Path(wt) / str(f)).exists()]
     old_collect = (old.get("checks") or {}).get("collect")
     if isinstance(old_collect, dict):
