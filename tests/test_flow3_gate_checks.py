@@ -4,6 +4,7 @@ Table tests for scripts/flow3/gate_checks.py (#648, #696, #1166): the merge gate
 events and the ticket's test record.
 """
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
@@ -197,9 +198,22 @@ for name, output, state in (
         ("all skipped, progress line", "tests/test_t.py ss   [100%]\n", "skipped"),
         ("all skipped, verbose", "tests/test_t.py::test_a SKIPPED (no db)  [100%]\n", "skipped"),
         ("all skipped, vitest", " ↓ tests/test_t.py (2 tests | 2 skipped)\n", "skipped"),
-        ("some skipped", "tests/test_t.py s.   [100%]\n", "seen")):
+        ("some skipped", "tests/test_t.py s.   [100%]\n", "seen"),
+        ("partly skipped, no file names: not reported as skipped",
+         "tests/test_other.py . [100%]\nSKIPPED [1] tests/test_t.py:3: why\n1 passed, 1 skipped in 0.01s\n", "seen"),
+        ("module skip in a run that lists files is skipped",
+         "tests/test_other.py . [100%]\nSKIPPED [1] tests/test_t.py:3: why\n1 skipped in 0.01s\n", "skipped")):
     got = suite_scan.scan([T], output)
     h.test_result("suite scan: " + name, got.state == state, repr(got))
+
+# With no file named, scan says "assumed"; ticket_skips must not call a partly skipped file skipped.
+with tempfile.TemporaryDirectory() as tmp:
+    out = Path(tmp) / "out.txt"
+    out.write_text(".s [100%]\nSKIPPED [1] tests/test_t.py:3: why\n1 passed, 1 skipped in 0.01s\n", encoding="utf-8")
+    run_events = [{"kind": "check", "mode": "tests", "ok": True, "tree": A, "output": str(out),
+                   "command": "python3 tests/test_t.py"}]
+    h.test_result("ticket skips: partly skipped with no file names is not skipped",
+                  suite_scan.ticket_skips([T], A, run_events) == [], repr(suite_scan.ticket_skips([T], A, run_events)))
 
 # A green full event recorded with an older check command does not count as the full check.
 old_green = {"kind": "check", "mode": "full", "tree": A, "ok": True, "command": "old-command"}

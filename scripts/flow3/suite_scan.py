@@ -45,6 +45,9 @@ _SKIP_SUMMARY = re.compile(r"^\s*SKIPPED \[\d+\] ")
 _COUNTS = re.compile(r"\((\d+) tests?(?: \| (\d+) skipped)?\)")
 _ONLY_SKIPS = re.compile(r"^[= ]*\d+ skipped(?:, \d+ (?:warnings?|deselected))* in [\d.]+s", re.MULTILINE)
 _SOME_RAN = re.compile(r"\b\d+ (?:passed|failed)\b")
+# A per-file result line: `tests/test_a.py ..s [ 50%]`, or `tests/test_a.py::t PASSED`. Short-summary lines do not match.
+_PER_FILE = re.compile(r"^\S+\.py" + _PROGRESS)
+_PER_TEST = re.compile(r"^\S+\.py::.* (PASSED|FAILED|ERROR|XPASS|XFAIL|SKIPPED)\b")
 
 
 @dataclass
@@ -188,8 +191,20 @@ def _outcomes(path: str, lines: Sequence[str]) -> Set[str]:
     return found
 
 
-def _all_skipped(outcomes: Set[str]) -> bool:
-    return bool(outcomes & {"skip", "summary"}) and not outcomes & {"ran", "named"}
+def _summary_is_whole(lines: Sequence[str]) -> bool:
+    """
+    True when a `summary` skip line proves that the whole file was skipped: the output reports no passed or failed
+    test, or it lists per-file results, so a file with a passing test would have been named.
+    """
+    if not any(_SOME_RAN.search(line) for line in lines):
+        return True
+    return any(_PER_FILE.match(line) or _PER_TEST.match(line) for line in lines)
+
+
+def _all_skipped(outcomes: Set[str], whole: bool) -> bool:
+    if outcomes & {"ran", "named"}:
+        return False
+    return "skip" in outcomes or ("summary" in outcomes and whole)
 
 
 def _run_lines(text: str) -> List[str]:
@@ -223,7 +238,8 @@ def scan(files: Sequence[str], text: str) -> Scan:
     body = "\n".join(lines)
     gone = [f for f in wanted if not _mentioned(f, body)]
     outcomes = {f: _outcomes(f, lines) for f in wanted}
-    skipped = [f for f in wanted if _all_skipped(outcomes[f])]
+    whole = _summary_is_whole(lines)
+    skipped = [f for f in wanted if _all_skipped(outcomes[f], whole)]
     ran = [f for f in wanted if "ran" in outcomes[f]]
     state = "missing" if gone else "skipped" if skipped else "seen"
     return Scan(state, wanted, missing=gone, skipped=skipped, ran=ran)
@@ -255,7 +271,8 @@ def ticket_skips(files: Sequence[str], tree: str, events: Sequence[Mapping[str, 
             lines = _run_lines(_read(path) or "")
             body = "\n".join(lines)
             only = bool(_ONLY_SKIPS.search(body)) and not _SOME_RAN.search(body)
-            found.update(f for f in files if (only and f in command) or _all_skipped(_outcomes(f, lines)))
+            whole = _summary_is_whole(lines)
+            found.update(f for f in files if (only and f in command) or _all_skipped(_outcomes(f, lines), whole))
         return sorted(found)
     except Exception:
         return []
