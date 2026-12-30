@@ -4,10 +4,12 @@ scripts/tower/views.py. Every home is a temporary directory."""
 
 import _test_harness  # noqa: F401  (isolates direct runs)
 import copy
+import errno
 import json
 import re
 import sys
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -215,6 +217,12 @@ for op in (lambda: views.update(home, "f-ffffffff", None, BOARD, NEEDS),
 h.test_result("no refusal wrote anything", (home / "views.json").read_bytes() == before)
 
 second = views.create(home, "x" * 60, [], BOARD, NEEDS)
+before = (home / "views.json").read_bytes()
+said = refused(views.ViewsConflict, views.rename, home, second, "aLPHA")
+h.test_result("renaming to another filter's name in another case is refused",
+              said == 'A filter named "Alpha" already exists.', repr(said))
+h.test_result("renaming to only spaces is refused", bool(refused(views.InvalidFilter, views.rename, home, second, "   ")))
+h.test_result("no refused rename wrote anything", (home / "views.json").read_bytes() == before)
 views.rename(home, fid, "ALPHA")  # its own name in another case is not a duplicate
 views.update(home, "default", ["beta"], BOARD, {"q": "roof", "byEpic": True})
 got = read_views(home)
@@ -225,4 +233,19 @@ h.test_result("an update replaces the settings",
               got.filters[0]["repos"] == ["beta"] and got.filters[0]["needs"] == {"q": "roof", "byEpic": True})
 views.delete(home, fid)
 h.test_result("delete removes only that filter", [f["id"] for f in read_views(home).filters] == ["default", second])
+
+# ---- a disk that refuses the write ---------------------------------------------------------------
+home = new_home()
+(home / "views.lock").mkdir()
+said = refused(views.ViewsWriteFailed, views.create, home, "Alpha", None, BOARD, NEEDS)
+h.test_result("a lock file that cannot be opened is refused in words",
+              said == "The saved filters could not be written (Is a directory), so nothing was saved.", repr(said))
+h.test_result("and nothing was written", [p.name for p in home.iterdir()] == ["views.lock"])
+home = new_home()
+with mock.patch.object(store.os, "replace", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+    said = refused(views.ViewsWriteFailed, views.create, home, "Alpha", None, BOARD, NEEDS)
+h.test_result("a first save on a full disk is refused in words",
+              said == "The saved filters could not be written (No space left on device), so nothing was saved.",
+              repr(said))
+h.test_result("and leaves no filters file and no part of one", [p.name for p in home.iterdir()] == ["views.lock"])
 h.summarize_and_exit()

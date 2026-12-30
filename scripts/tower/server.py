@@ -1156,11 +1156,14 @@ class TowerApp:
         return {"ok": True, "view": doc}
 
     def _views(self, _query: Optional[Dict[str, List[str]]] = None) -> Dict[str, Any]:
-        """The saved quick filters. ``error`` says why the file could not be used."""
+        """The saved quick filters. ``error`` says why the file could not be used. ``muted``, only while there is
+        no file, is the repos ``view.json`` still hides from alerts and the inbox; the first save ends that."""
         saved = tower_view.read_views(self.home)
         out: Dict[str, Any] = {"state": saved.state, "filters": saved.filters}
         if saved.error is not None:
             out["error"] = saved.error
+        if saved.state == "missing":
+            out["muted"] = sorted(tower_view.hidden_repos(self.home))
         return out
 
     def _change_views(self, data: Dict[str, Any]) -> Dict[str, Any]:
@@ -1190,6 +1193,8 @@ class TowerApp:
             raise ApiError(404, str(exc)) from None
         except views.ViewsConflict as exc:
             raise ApiError(409, str(exc)) from None
+        except views.ViewsWriteFailed as exc:
+            raise ApiError(500, str(exc)) from None
         return {**self._views(), **extra}
 
 

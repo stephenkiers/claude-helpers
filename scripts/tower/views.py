@@ -7,19 +7,17 @@ version it is also copied to ``views.v<N>.bak.json``, which is never overwritten
 """
 from __future__ import annotations
 
-import contextlib
 import logging
 import os
 import re
 import secrets
-import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping
 
 from scripts.flow3.tower_view import CURRENT_VERSION, DEFAULT_ID, MIGRATIONS, check_filter, read_views
 
-from .store import atomic_write_json, locked
+from .store import atomic_write_bytes, atomic_write_json, locked
 
 log = logging.getLogger("tower")
 
@@ -46,9 +44,16 @@ class ViewsConflict(ViewsError):
     """The name is taken, or the file on disk cannot safely be replaced."""
 
 
+class ViewsWriteFailed(ViewsError):
+    """The disk refused the write."""
+
+
 def create(home: Path, name: Any, repos: Any, board: Any, needs: Any, *, current_version: int = CURRENT_VERSION,
            migrations: Migrations = MIGRATIONS) -> str:
-    """Add a filter after the others and return its new id."""
+    """Add a filter after the others and return its new id.
+
+    Raises: InvalidFilter, ViewsConflict, ViewsWriteFailed.
+    """
     made: List[str] = []
 
     def change(filters: List[Filter]) -> List[Filter]:
@@ -67,7 +72,10 @@ def create(home: Path, name: Any, repos: Any, board: Any, needs: Any, *, current
 
 def update(home: Path, fid: Any, repos: Any, board: Any, needs: Any, *, current_version: int = CURRENT_VERSION,
            migrations: Migrations = MIGRATIONS) -> None:
-    """Replace what a filter shows. Its id, name and place stay."""
+    """Replace what a filter shows. Its id, name and place stay.
+
+    Raises: InvalidFilter, UnknownFilter, ViewsConflict, ViewsWriteFailed.
+    """
     def change(filters: List[Filter]) -> List[Filter]:
         at = _index(filters, fid)
         new = {**filters[at], "repos": repos, "board": board, "needs": needs}
@@ -79,6 +87,10 @@ def update(home: Path, fid: Any, repos: Any, board: Any, needs: Any, *, current_
 
 def rename(home: Path, fid: Any, name: Any, *, current_version: int = CURRENT_VERSION,
            migrations: Migrations = MIGRATIONS) -> None:
+    """Give a filter another name. Default keeps its own.
+
+    Raises: InvalidFilter, UnknownFilter, ViewsConflict, ViewsWriteFailed.
+    """
     def change(filters: List[Filter]) -> List[Filter]:
         if fid == DEFAULT_ID:
             raise InvalidFilter("The Default filter cannot be renamed.")
@@ -92,6 +104,10 @@ def rename(home: Path, fid: Any, name: Any, *, current_version: int = CURRENT_VE
 
 def delete(home: Path, fid: Any, *, current_version: int = CURRENT_VERSION,
            migrations: Migrations = MIGRATIONS) -> None:
+    """Remove a filter. Default stays.
+
+    Raises: InvalidFilter, UnknownFilter, ViewsConflict, ViewsWriteFailed.
+    """
     def change(filters: List[Filter]) -> List[Filter]:
         if fid == DEFAULT_ID:
             raise InvalidFilter("The Default filter cannot be deleted.")
@@ -125,18 +141,23 @@ def _check(new: Filter, filters: List[Filter]) -> None:
 def _save(home: Path, change: Callable[[List[Filter]], List[Filter]], current_version: int,
           migrations: Migrations) -> None:
     path = home / "views.json"
-    with locked(home / "views.lock"):
-        views = read_views(home, current_version=current_version, migrations=migrations)
-        if views.state == "unreadable":
-            raise ViewsConflict("The saved filters file could not be read: %s. Saving is off." % views.error)
-        if views.state == "newer":
-            raise ViewsConflict("The saved filters file was written by a newer Tower. Saving is off.")
-        filters = change(views.filters)
-        if views.state == "ok":
-            _keep_copies(home, path, views.version or current_version, current_version)
-        # The real path, so a views.json that is a link stays one.
-        atomic_write_json(os.path.realpath(path), {"version": current_version, "filters": filters}, indent=2)
-        _prune(home / "views-history")
+    try:
+        with locked(home / "views.lock"):
+            views = read_views(home, current_version=current_version, migrations=migrations)
+            if views.state == "unreadable":
+                raise ViewsConflict("The saved filters file could not be read: %s. Saving is off." % views.error)
+            if views.state == "newer":
+                raise ViewsConflict("The saved filters file was written by a newer Tower. Saving is off.")
+            filters = change(views.filters)
+            if views.state == "ok":
+                _keep_copies(home, path, views.version or current_version, current_version)
+            # The real path, so a views.json that is a link stays one.
+            atomic_write_json(os.path.realpath(path), {"version": current_version, "filters": filters}, indent=2)
+            _prune(home / "views-history")
+    except OSError as exc:
+        log.warning("tower: %s was not written: %s", path, exc)
+        raise ViewsWriteFailed("The saved filters could not be written (%s), so nothing was saved."
+                               % (exc.strerror or type(exc).__name__)) from exc
 
 
 def _keep_copies(home: Path, path: Path, version: int, current_version: int) -> None:
@@ -146,10 +167,10 @@ def _keep_copies(home: Path, path: Path, version: int, current_version: int) -> 
         if version < current_version:
             backup = home / ("views.v%d.bak.json" % version)
             if not os.path.lexists(backup):
-                _write_copy(backup, old)
+                atomic_write_bytes(backup, old)
         folder = home / "views-history"
         folder.mkdir(parents=True, exist_ok=True)
-        _write_copy(_history_path(folder), old)
+        atomic_write_bytes(_history_path(folder), old)
     except OSError as exc:
         raise ViewsConflict("The earlier version could not be copied first (%s), so nothing was saved."
                             % (exc.strerror or type(exc).__name__)) from exc
@@ -162,21 +183,6 @@ def _history_path(folder: Path) -> Path:
         if not os.path.lexists(path):
             return path
         now += timedelta(microseconds=1)
-
-
-def _write_copy(path: Path, data: bytes) -> None:
-    """All of ``data`` at ``path``, or no file there: a cut-off copy must never pass for a good one."""
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".%s." % path.name, suffix=".tmp")
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
 
 
 def _prune(folder: Path) -> None:
