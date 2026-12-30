@@ -51,17 +51,15 @@ export interface ErrorCommandInput {
   place: ErrorPlace;
   /** What the person cannot do until the error is gone. */
   blocked?: string;
-  /** A fixed phrase from the code, never data: it lands outside the data block. */
-  lookFirst?: string;
   paths?: KnownPaths;
   /** Strings that must never be copied, such as the Tower token. */
   secrets: readonly string[];
 }
 
-// C0 except LF, DEL, C1, and the characters that reorder text on screen.
+// C0 except LF, DEL, C1, the characters that reorder text on screen, and the ones that show as nothing.
 const CONTROL_CHARS =
   // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this removes
-  /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+  /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\u200b-\u200d\u2028\u2029\u2060\ufeff\u{e0000}-\u{e007f}]/gu;
 
 function withoutControls(value: string): string {
   return value
@@ -175,7 +173,7 @@ export function errorCommand(input: ErrorCommandInput): {
   lines.push(
     `Involved: ${involved.length > 0 ? involved.map((part) => data(part)).join("; ") : "Tower itself"}`,
     "</error-data>",
-    `Look at first: ${input.lookFirst ?? facts.lookFirst}`,
+    `Look at first: ${facts.lookFirst}`,
     "Rules:",
     "- Explain the cause and propose a fix before changing anything.",
     "- Back up a damaged file before changing it.",
@@ -183,7 +181,20 @@ export function errorCommand(input: ErrorCommandInput): {
     "- Do not edit anything under $FLOW3_HOME by hand.",
   );
   if (facts.rule) lines.push(facts.rule);
-  if (folder !== undefined && folder === paths?.tower_home)
+  // Claude may start in a checkout other work depends on; only a ticket's own worktree is safe to edit in.
+  if (
+    place.kind === "repo" ||
+    (place.kind === "ticket" && folder !== folders[0])
+  )
+    lines.push(
+      "- Make any code change in a new git worktree, not in the checkout you start in.",
+    );
+  // The repo and home hints send Claude to Tower's own files, whichever folder it starts in.
+  if (
+    place.kind === "repo" ||
+    place.kind === "home" ||
+    (folder !== undefined && folder === paths?.tower_home)
+  )
     lines.push("- Do not read, print or copy the file named token.");
   const prompt = lines.join("\n");
   return folder === undefined

@@ -3,6 +3,7 @@
 Public API:
   atomic_write_json(path, data, indent=None)
                                   temp file in the same directory + os.replace
+  atomic_write_bytes(path, data)  the same, for bytes as they are
   read_json(path, default=None)   parsed JSON, or default when the file is missing or corrupt
   read_json_strict(path, default, kind)
                                   parsed JSON, default when missing; raises UnreadableJson when
@@ -75,18 +76,22 @@ def locked(path: PathLike, blocking: bool = True) -> Iterator[None]:
 
 
 def atomic_write_json(path: PathLike, data: Any, *, indent: Optional[int] = None) -> None:
-    """Write ``data`` as JSON to ``path`` atomically (temp file, then ``os.replace``).
+    """Write ``data`` as JSON to ``path`` with ``atomic_write_bytes``. One line, unless ``indent`` is given."""
+    atomic_write_bytes(path, json.dumps(data, indent=indent).encode("utf-8"))  # bad data fails before any file is made
 
-    One line, unless ``indent`` is given. Creates parent directories. On any failure the exception propagates, the old file is
-    untouched and no temp file is left behind.
+
+def atomic_write_bytes(path: PathLike, data: bytes) -> None:
+    """Write ``data`` to ``path`` atomically (temp file, then ``os.replace``).
+
+    Creates parent directories. On any failure the exception propagates, the old file is untouched and no
+    temp file is left behind.
     """
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(data, indent=indent)  # serialise first so bad data never creates a temp file
     fd, tmp = tempfile.mkstemp(dir=str(p.parent), prefix=".%s." % p.name, suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, str(p))

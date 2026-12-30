@@ -28,9 +28,9 @@ import {
   type SavedFilters,
 } from "./components/FilterMenu";
 import { MonitorLink } from "./components/MonitorLink";
+import { PageNotices } from "./components/PageNotices";
 import { RepoChips } from "./components/RepoChips";
-import { queryErrorId, watchQuerySuccess } from "./dismissStore";
-import { fileError } from "./embeddedErrors";
+import { watchQuerySuccess } from "./dismissStore";
 import { KnownPathsContext } from "./knownPaths";
 import { useRepoControls } from "./mutations";
 import { repoNeedsCount } from "./needsYouView";
@@ -40,7 +40,7 @@ import {
   requestNotificationPermission,
   updateTitle,
 } from "./notify";
-import { qk, useLiveSnapshot, useSnapshot, useViews } from "./queries";
+import { useLiveSnapshot, useSnapshot, useViews } from "./queries";
 import { Board } from "./routes/Board";
 import { saveBoardHref } from "./routes/board/boardReturn";
 import { overridesOf } from "./routes/board/boardSearch";
@@ -240,41 +240,11 @@ function Layout({
           </nav>
         </div>
         <div>
-          {snap.isError && (
-            <ErrorNotice
-              message={snap.error.message}
-              doing="Loading Tower's data"
-              place={{ kind: "tower" }}
-              dismiss={{ kind: "hide", id: queryErrorId(qk.snapshot) }}
-            />
-          )}
-          {(snap.data?.file_errors ?? []).map((file) => {
-            const { id, message } = fileError(file.path, file.message);
-            return (
-              <ErrorNotice
-                key={id}
-                message={message}
-                doing="Looking at Tower"
-                place={{ kind: "home", file: file.path }}
-                dismiss={{ kind: "hide", id }}
-              />
-            );
-          })}
-          {saved?.state === "failed" && (
-            <ErrorNotice
-              blocked="Saving filters is off until they load."
-              message={`Saved filters could not be loaded: ${saved.error}`}
-              doing="Loading the saved filters"
-              place={{ kind: "home", file: "views.json" }}
-              dismiss={{ kind: "hide", id: queryErrorId(qk.views) }}
-            />
-          )}
-          {context?.isUnknown &&
-            (saved?.state === "ok" || saved?.state === "missing") && (
-              <p role="status" className="text-sm text-slate-600">
-                That filter no longer exists. Showing Default.
-              </p>
-            )}
+          <PageNotices
+            snap={snap}
+            saved={saved}
+            isUnknown={context?.isUnknown ?? false}
+          />
           {saved ? <Outlet /> : <p className="text-slate-500">Loading.</p>}
         </div>
       </div>

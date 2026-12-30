@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { currentToken } from "../api";
 import { type ErrorPlace, errorCommand } from "../claudePrompts";
 import { dismissError, useDismissed } from "../dismissStore";
@@ -25,10 +26,10 @@ export function ErrorNotice(props: {
   dismiss: Dismiss;
   /** What the code disables because of this error, and why. */
   blocked?: string;
-  /** A fixed phrase that replaces the place's default; never data. */
-  lookFirst?: string;
   /** `inline` renders only elements that may sit inside a span or a list item. */
   variant?: "block" | "inline";
+  /** Shown instead once the error is dismissed, where nothing else would say why the place is empty. */
+  fallback?: ReactNode;
 }) {
   const { message, dismiss, variant = "block" } = props;
   const paths = useKnownPaths();
@@ -36,13 +37,12 @@ export function ErrorNotice(props: {
     dismiss.kind === "hide" ? dismiss.id : null,
     message,
   );
-  if (hidden) return null;
+  if (hidden) return props.fallback ?? null;
   const { command, hasFolder } = errorCommand({
     message,
     doing: props.doing,
     place: props.place,
     blocked: props.blocked,
-    lookFirst: props.lookFirst,
     paths,
     secrets: [currentToken()],
   });

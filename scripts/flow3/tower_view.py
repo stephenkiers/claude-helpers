@@ -1,6 +1,7 @@
 """Tower's view settings and saved quick filters, read-only, for flow3 (#1130, #1508). flow3 never imports Tower, so
 the rule for where Tower's home is lives here, and `scripts.tower.paths.tower_home` delegates to it. The one parser
 of ``views.json`` lives here too; `scripts.tower.views` imports it and adds the writes."""
+# mypy: strict-equality
 from __future__ import annotations
 
 import json
@@ -8,7 +9,10 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional
+from typing import Any, Callable, Dict, FrozenSet, List, Literal, Mapping, Optional
+
+ViewsState = Literal["missing", "ok", "unreadable", "newer"]
+RepoFilterSource = Literal["view", "views", "unreadable"]
 
 CURRENT_VERSION = 1
 # Entry N turns a version N document into a version N+1 document. The reader sets ``version`` itself.
@@ -131,7 +135,7 @@ def _check_doc(doc: Dict[str, Any]) -> None:
 class Views:
     """What ``views.json`` holds. ``filters`` always starts with the Default filter, made up when the file is not ok."""
 
-    state: str  # missing, ok, unreadable or newer
+    state: ViewsState
     filters: List[Dict[str, Any]]
     version: Optional[int] = None  # the version in the file, before any migration
     error: Optional[str] = None
@@ -178,9 +182,10 @@ def read_views(home: Optional[Path] = None, *, current_version: int = CURRENT_VE
 class RepoFilter:
     """The repos Tower's Mac alert and ``flow3 inbox`` leave out: ``repo in f`` means hidden."""
 
-    source: str  # view (view.json's mutes), views (the Default filter) or unreadable (hides nothing)
+    source: RepoFilterSource  # view (view.json's mutes), views (the Default filter) or unreadable (hides nothing)
     hidden: FrozenSet[str] = frozenset()
     only: Optional[FrozenSet[str]] = None  # when set, every repo not in it is hidden
+    error: Optional[str] = None  # why views.json cannot be used, when source is unreadable
 
     def __contains__(self, repo: object) -> bool:
         return repo in self.hidden or (self.only is not None and repo not in self.only)
@@ -193,6 +198,6 @@ def repo_filter(home: Optional[Path] = None) -> RepoFilter:
     if views.state == "missing":
         return RepoFilter("view", hidden=hidden_repos(home))
     if views.state != "ok":
-        return RepoFilter("unreadable")
+        return RepoFilter("unreadable", error=views.error)
     repos = views.filters[0]["repos"]
     return RepoFilter("views", only=None if repos is None else frozenset(repos))

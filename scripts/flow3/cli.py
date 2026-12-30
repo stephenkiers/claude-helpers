@@ -1800,6 +1800,9 @@ def cmd_inbox(args: Any) -> int:
     data = inbox.collect(scope, skip_repos=skip)
     print(json.dumps(data, indent=2, sort_keys=True) if args.json
           else inbox.render(data, by_default_filter=skip.source == "views").rstrip("\n"))
+    if skip.source == "unreadable":  # on stderr with --json, so stdout stays one JSON document
+        print("Tower's saved filters can't be used (%s), so no repo is hidden." % skip.error,
+              file=sys.stderr if args.json else sys.stdout)
     return 0
 
 

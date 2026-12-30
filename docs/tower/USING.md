@@ -498,7 +498,8 @@ Until you save a filter for the first time there is no `views.json`, and the mac
 `shown` in `view.json` instead. The page does not change that flag; `POST /api/view` still sets it
 (`{"repo": "alpha", "shown": false}`). **The first save of any filter ends that**: from then on the `shown` flags in
 `view.json` are ignored, and Default covers every repo until you update it. To keep a repo quiet, hide it and
-**Update Default**.
+**Update Default**. Default then lists the repos it covers, so a repo Tower learns about later also sends no
+alerts and is left out of `flow3 inbox` until you show it and update Default again.
 
 ### Quick filters
 

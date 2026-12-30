@@ -125,6 +125,12 @@ for label, doc in (("Default with all repos", views_doc(None)), ("a newer file",
                    ("an unreadable file", {"version": 1})):
     titles = loop_titles([board(1)], home_with(view=alpha_muted, views=doc))
     h.test_result("%s hides nothing, whatever view.json says" % label, len(titles) == 1, str(titles))
+with mock.patch.object(cli, "log") as logged:
+    loop_titles([board(1)] * 3, home_with(views=views_doc(["beta"], 2)))
+said = [c.args[0] % c.args[1:] for c in logged.warning.call_args_list]
+h.test_result("a filters file that cannot be used is logged once, with the reason", said == [
+    "tower: the saved filters can't be used (version 2, this Tower reads up to version 1), so alerts cover every repo"],
+    repr(said))
 titles = loop_titles([board(1)])
 h.test_result("a snapshot with no view key still alerts", len(titles) == 1, str(titles))
 h.summarize_and_exit()

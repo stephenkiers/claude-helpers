@@ -54,6 +54,8 @@ default_repos(["alpha"], version=2)
 h.test_result("a newer file hides nothing", hidden() == ("unreadable", []), repr(hidden()))
 VIEWS.write_text("{")
 h.test_result("an unreadable file hides nothing", hidden() == ("unreadable", []), repr(hidden()))
+h.test_result("and says why it cannot be used", (repo_filter().error or "").startswith("not valid JSON"),
+              repr(repo_filter()))
 
 # ---- flow3 inbox ----
 for repo in ("alpha", "beta"):
@@ -69,9 +71,9 @@ for repo in ("alpha", "beta"):
         "resume_command": "python3 -m scripts.flow3 resume x 1"}))
 
 
-def inbox(*argv):
+def inbox(*argv, err=None):
     out = io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out if err is None else err):
         rc = cli.main(["inbox", *argv])
     return rc, out.getvalue()
 
@@ -85,6 +87,19 @@ h.test_result("the inbox lists only the Default filter's repos, and says what it
 rc, text = inbox("--repo", "beta")
 h.test_result("--repo still lists a repo outside the Default filter",
               rc == 0 and "Stop in beta" in text and "not listed" not in text, text)
+good = VIEWS.read_text()
+default_repos(["alpha"], version=2)
+UNUSED = "Tower's saved filters can't be used (version 2, this Tower reads up to version 1), so no repo is hidden."
+rc, text = inbox()
+h.test_result("a filters file that cannot be used hides nothing, and the inbox says so once",
+              rc == 0 and "Stop in beta" in text and text.splitlines().count(UNUSED) == 1, text)
+err = io.StringIO()
+rc, text = inbox("--json", err=err)
+h.test_result("with --json that line is on stderr and stdout is still JSON",
+              isinstance(json.loads(text), dict) and err.getvalue().splitlines() == [UNUSED], err.getvalue())
+h.test_result("--repo does not mention the filters", UNUSED not in inbox("--repo", "beta")[1])
+VIEWS.write_text(good)
+h.test_result("a usable file gives no such line", "can't be used" not in inbox()[1])
 with_filter = json.loads(inbox("--json")[1])
 VIEWS.unlink()
 without = json.loads(inbox("--json")[1])

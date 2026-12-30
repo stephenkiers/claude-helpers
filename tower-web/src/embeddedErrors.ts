@@ -77,10 +77,9 @@ export function filingError(
 }
 
 /** The saved filters file could not be read, so nothing can be saved to it. */
-export function viewsFileError(saved: {
-  state: string;
-  error?: string;
-}): EmbeddedError | null {
+export function viewsFileError(
+  saved: ViewsResponse | { state: "failed" },
+): EmbeddedError | null {
   if (saved.state !== "unreadable") return null;
   return {
     id: `${embeddedSource(qk.views)}file`,
@@ -97,6 +96,21 @@ export function duError(
     id: `${embeddedSource(qk.disk(repo))}${row.worktree}`,
     message: row.du_error,
   };
+}
+
+/** Id starts of the snapshot errors that come from reading `repo`. When that read fails, their absence proves nothing. */
+function repoSources(repo: string): string[] {
+  return [
+    `${SNAP}flow:${repo}/`,
+    `${SNAP}launch:${repo}#`,
+    `${SNAP}followup:${repo}/`,
+  ];
+}
+
+/** Id starts of the errors this answer says nothing about. */
+export function unknownSources(queryKey: QueryKey, data: unknown): string[] {
+  if (!data || embeddedSource(queryKey) !== SNAP) return [];
+  return Object.keys((data as Snapshot).repo_errors ?? {}).flatMap(repoSources);
 }
 
 function snapshotErrors(snapshot: Snapshot): (EmbeddedError | null)[] {
@@ -120,6 +134,11 @@ function snapshotErrors(snapshot: Snapshot): (EmbeddedError | null)[] {
   return out;
 }
 
+// The names the keys of qk start with, taken from qk so a renamed key cannot leave this file behind.
+const [DISK] = qk.disk("");
+const [FLOW] = qk.flow("", "");
+const [MERGE_RECAP] = qk.mergeRecap("", "");
+
 /** Every error a query's answer carries now. An answer of any other query carries none. */
 export function embeddedErrors(
   queryKey: QueryKey,
@@ -131,16 +150,16 @@ export function embeddedErrors(
   let found: (EmbeddedError | null)[] = [];
   if (source === SNAP) {
     found = snapshotErrors(data as Snapshot);
-  } else if (kind === "views") {
+  } else if (kind === qk.views[0]) {
     found = [viewsFileError(data as ViewsResponse)];
-  } else if (kind === "disk") {
+  } else if (kind === DISK) {
     found = (data as DiskRow[]).map((row) => duError(String(repo), row));
-  } else if (kind === "flow") {
+  } else if (kind === FLOW) {
     const d = data as FlowDetail;
     found = (d.stop?.followups ?? []).map((row) =>
       filingError(source, d.repo || String(repo), String(flow), row),
     );
-  } else if (kind === "merge-recap") {
+  } else if (kind === MERGE_RECAP) {
     found = ((data as MergeRecap).followups ?? []).map((row) =>
       filingError(source, String(repo), String(flow), row),
     );

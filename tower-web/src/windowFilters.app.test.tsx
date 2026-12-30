@@ -1,5 +1,5 @@
 // The saved filters through the whole app: the address names one, and every page follows it.
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { SNAPSHOT_POLL_MS } from "./queries";
 import { TEXT_DEBOUNCE_MS } from "./routes/board/useBoardSearch";
@@ -163,7 +163,8 @@ test.each([
     await openApp(fake, `/?view=${ALPHA.id}&repos=alpha`);
     expect(screen.queryByText(GONE)).toBeNull();
     fireEvent.click(trigger());
-    expect(screen.getByText(text)).toBeInTheDocument();
+    const dialog = screen.getByRole("dialog", { name: "Quick filters" });
+    expect(within(dialog).getByText(text)).toBeInTheDocument();
     for (const name of ["Update Default", "Save as new filter"])
       expect(screen.getByRole("button", { name })).toBeDisabled();
   },

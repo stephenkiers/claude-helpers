@@ -225,7 +225,7 @@ def _alert_loop(app: Any, poll_secs: float) -> None:
 
     The snapshot carries every repo's entries; alerts follow the Default quick filter
     (``tower_view.repo_filter``), not any browser window's.
-    A failing pass is logged once per distinct message (so a repeating failure does not spam the log),
+    A failing pass, or a filters file that cannot be used, is logged once per distinct message (so a repeating failure does not spam the log),
     and once more when it has failed several passes in a row, so a dead alerter is visible.
     """
     from .stop_alert import StopAlerter
@@ -238,6 +238,11 @@ def _alert_loop(app: Any, poll_secs: float) -> None:
             unreadable = [(repo, row.get("name")) for repo, rows in (snap.get("flows") or {}).items()
                           for row in rows if row.get("status") == "unreadable"]
             hidden = tower_view.repo_filter(app.home)
+            if hidden.source == "unreadable":
+                message = "the saved filters can't be used (%s), so alerts cover every repo" % hidden.error
+                if message not in seen:
+                    seen.add(message)
+                    log.warning("tower: %s", message)
             entries = [e for e in (snap.get("needs") or {}).get("entries") or [] if e.get("repo") not in hidden]
             alerter.poll(entries, snap.get("repo_errors") or (), unreadable)
             failures = 0

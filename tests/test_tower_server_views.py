@@ -43,9 +43,22 @@ for method in ("GET", "POST"):
 s, o = call("POST", {"op": "delete", "id": "x"}, {**GOOD, "Origin": "http://example.com"})
 h.test_result("a post from another site is 403", s == 403, "%s %r" % (s, o))
 s, o = call("GET")
-h.test_result("GET with no file is missing, with Default", (s, o) == (200, {"state": "missing",
+h.test_result("GET with no file is missing, with Default", (s, o) == (200, {"state": "missing", "muted": [],
                                                                          "filters": [default_filter()]}), repr(o))
 h.test_result("GET writes nothing", not FILE.exists())
+VIEW = FILE.with_name("view.json")
+VIEW.write_text(json.dumps({"repos": {"beta": {"shown": False}, "alpha": {"shown": False}, "gamma": {"shown": True}}}))
+s, o = call("GET")
+h.test_result("with no file, GET names the repos view.json still hides", o.get("muted") == ["alpha", "beta"], repr(o))
+
+# ---- a disk that refuses the write ----
+LOCK = FILE.with_name("views.lock")
+LOCK.mkdir()
+s, o = call("POST", {"op": "create", "name": "Alpha", "repos": None, "board": BOARD, "needs": NEEDS})
+h.test_result("a write the disk refuses is 500, in words", (s, o) == (500, {
+    "error": "The saved filters could not be written (Is a directory), so nothing was saved."}), "%s %r" % (s, o))
+h.test_result("and makes no filters file", not FILE.exists())
+LOCK.rmdir()
 
 # ---- every body the page can post (the web test checks the page posts these key sets) ----
 posts = json.loads((ROOT / "tower-web" / "src" / "fixtures" / "views-posts.json").read_text())
@@ -88,6 +101,7 @@ for label, body, want in (
 s, o = call("POST", {"op": "create", "name": " alpha", "repos": None, "board": BOARD, "needs": NEEDS})
 h.test_result("a duplicate name is 409 and names it", (s, o) == (409, {"error": 'A filter named "Alpha" already exists.'}),
               "%s %r" % (s, o))
+h.test_result("once a file is there, GET names no hidden repos", "muted" not in call("GET")[1])
 h.test_result("no refusal changed the file", FILE.read_bytes() == before)
 
 again = tower_server.TowerApp(PORT, dist_dir=TMP / "no-dist")

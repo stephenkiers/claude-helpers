@@ -7,6 +7,8 @@ import {
   PLAIN_DEFAULT,
   parseReposParam,
   parseWindowAddress,
+  reposLeftOut,
+  reposToSave,
   resolveWindowView,
   withRepos,
 } from "./windowView";
@@ -147,4 +149,34 @@ test("a filter that is not there gives Default and says so", () => {
   const view = resolveWindowView([PLAIN_DEFAULT, alpha], { view: "f-gone" });
   expect(view.isUnknown).toBe(true);
   expect(view.filter).toBe(PLAIN_DEFAULT);
+});
+
+test.each<[string, string[], string[] | null, string[] | null]>([
+  ["every repo shown is no list at all", [], ["alpha"], null],
+  ["a hidden repo makes a list of the others", ["beta"], null, ["alpha"]],
+  [
+    "a repo of the filter that Tower does not know now stays in it",
+    ["beta"],
+    ["beta", "gone"],
+    ["alpha", "gone"],
+  ],
+  ["all hidden is an empty list, not every repo", ["alpha", "beta"], null, []],
+])("reposToSave: %s", (_, hidden, repos, expected) => {
+  const snapshot = snapshotOf({ repos: ["alpha", "beta"] });
+  const shown = ["alpha", "beta"].filter((r) => !hidden.includes(r));
+  const filter = savedFilter({ id: "f-1", name: "One", repos });
+  expect(
+    reposToSave(applyWindowView(snapshot, shown.join(",")), filter),
+  ).toEqual(expected);
+});
+
+test.each<[string[] | null, string[] | null, string[]]>([
+  [null, ["alpha"], ["beta"]],
+  [["alpha"], ["beta"], ["alpha"]],
+  [["alpha"], ["alpha", "beta"], []],
+  [["alpha"], null, []],
+  // Not known now, so there is nothing to silence.
+  [["alpha", "gone"], ["alpha"], []],
+])("reposLeftOut: from %j to %j leaves out %j", (before, after, out) => {
+  expect(reposLeftOut(["alpha", "beta"], before, after)).toEqual(out);
 });

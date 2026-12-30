@@ -99,3 +99,19 @@ test("a failed command stays dismissed after a remount, and a new failure shows"
   await userEvent.selectOptions(screen.getByRole("combobox"), "65");
   expect(await screen.findByRole("alert")).toHaveTextContent("refused");
 });
+
+test("a dismissed error leaves its fallback, which is not shown before", () => {
+  render(
+    <ErrorNotice
+      message="It broke"
+      doing="Loading"
+      place={PLACE}
+      dismiss={{ kind: "hide", id: "with fallback" }}
+      fallback={<p>Nothing here.</p>}
+    />,
+  );
+  expect(screen.queryByText("Nothing here.")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByText("Nothing here.")).toBeVisible();
+});
