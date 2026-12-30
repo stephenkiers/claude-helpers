@@ -496,6 +496,101 @@ test("a down orchestrator shows one folded notice with the start command", async
   expect(notice).not.toHaveAttribute("open");
 });
 
+const CONTROL_ERROR =
+  "Cannot start new tickets: Tower cannot tell whether this repo is paused. control.json cannot be read or is not valid.";
+
+test("a shown repo with a bad control.json shows its notice even with no Needs you entries", async () => {
+  await renderInRouter(
+    ui(
+      snap([], {
+        repos: ["alpha"],
+        orchestrators: {
+          alpha: { alive: true, last_tick: null, last_error: CONTROL_ERROR },
+        },
+      }),
+    ),
+  );
+  const notice = screen.getByTestId("orchestrator-notice-alpha");
+  expect(notice).toHaveAttribute("open");
+  expect(within(notice).getByRole("status")).toHaveTextContent(CONTROL_ERROR);
+});
+
+test("a stopped orchestrator with a bad control.json opens on the repair message and offers no start hints", async () => {
+  await renderInRouter(
+    ui(
+      snap([], {
+        repos: ["alpha"],
+        orchestrators: {
+          alpha: {
+            alive: false,
+            last_tick: null,
+            last_error: CONTROL_ERROR,
+            repo_root: "/r/alpha",
+            controllable: true,
+          },
+        },
+      }),
+    ),
+  );
+  const notice = screen.getByTestId("orchestrator-notice-alpha");
+  expect(notice).toHaveAttribute("open");
+  expect(within(notice).getByRole("status")).toHaveTextContent(CONTROL_ERROR);
+  expect(notice).toHaveTextContent(CONTROL_ERROR);
+  expect(notice).not.toHaveTextContent("python3 -m scripts.tower up --live");
+  expect(
+    within(notice).queryByRole("button", { name: /Start orchestrator/ }),
+  ).toBeNull();
+  expect(within(notice).queryByRole("link")).toBeNull();
+  expect(within(notice).queryByText(/Checkout path/)).toBeNull();
+});
+
+test("a bad control.json on a stopped repo with no checkout path shows the repair message, not the setup link", async () => {
+  await renderInRouter(
+    ui(
+      snap([], {
+        repos: ["alpha"],
+        orchestrators: {
+          alpha: { alive: false, last_tick: null, last_error: CONTROL_ERROR },
+        },
+      }),
+    ),
+  );
+  const notice = screen.getByTestId("orchestrator-notice-alpha");
+  expect(notice).toHaveAttribute("open");
+  expect(notice).toHaveTextContent(CONTROL_ERROR);
+  expect(within(notice).queryByRole("link")).toBeNull();
+  expect(notice).not.toHaveTextContent("python3 -m scripts.tower up --live");
+});
+
+test("a hidden repo with a bad control.json shows no notice", async () => {
+  await renderInRouter(
+    ui(
+      snap([], {
+        repos: ["alpha"],
+        view: { repos: { alpha: { shown: false } } },
+        orchestrators: {
+          alpha: { alive: true, last_tick: null, last_error: CONTROL_ERROR },
+        },
+      }),
+    ),
+  );
+  expect(screen.queryByTestId("orchestrator-notice-alpha")).toBeNull();
+});
+
+test("a shown repo with no entries, down and with no last_error shows no notice", async () => {
+  await renderInRouter(
+    ui(
+      snap([], {
+        repos: ["alpha"],
+        orchestrators: {
+          alpha: { alive: false, last_tick: null, last_error: null },
+        },
+      }),
+    ),
+  );
+  expect(screen.queryByTestId("orchestrator-notice-alpha")).toBeNull();
+});
+
 test("the notice links to the Orchestrators page when the path is unknown", async () => {
   await renderInRouter(
     ui(

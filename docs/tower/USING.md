@@ -462,8 +462,9 @@ and reused answers that you did not overrule.
 Which tickets need a human is decided by the ticket row's `needs_you` (see "Ticket row fields" above). The
 Board's markers and its "N need you" line, notifications, the tab count and the Needs you page all use it, so a
 launch-failed ticket, a ready-to-close epic and a held ticket that still waits on an answer count everywhere the
-same way, with one exception: the Board's line leaves out blocked tickets. A hidden repo never notifies, and its
-tickets are not counted in the tab count; only its chip in the repo picker shows how many need you.
+same way, with one exception: the Board's line leaves out blocked tickets. A split ticket that only waits for
+Start does not count as needing you anywhere and has no marker. A hidden repo never notifies, and its tickets
+are not counted in the tab count; only its chip in the repo picker shows how many need you.
 
 - **Panel consensus.** With `questions.consensus: apply` and `questions.panel_stances: true`, a question is
   answered by the panel when every live stance view favours one option, Contrarian Carl is included, the
@@ -784,8 +785,12 @@ Disk sizes are measured only when Disk is opened. Running and Timings use the sn
 
   Cards are in the order Tower would launch them: highest effective priority first (the number after
   inheritance), then oldest first. Click a card to open its ticket page, where you also change its priority.
-  The line **N need you** counts the tickets of all shown repos that need you, whatever the filters say. It leaves
-  out blocked tickets, because their blocker comes first.
+  The line **N need you** counts the tickets of all shown repos that need you, whatever the filters say. With no
+  other filter set, **Needs me only** shows the counted tickets that have a card. It leaves out blocked tickets,
+  because their blocker comes first. A ticket that needs you but has no card (an epic that was not made by a split
+  and is not ready to close, or a closed split ticket that Tower has marked done and whose proposed issues still
+  wait for your answer) is counted too, and the line names it beside the number, with a link. A split ticket that
+  only waits for Start is in neither, so look for its **Start** button in Not started.
 
   **Filters:** search, **Epic**, **Minimum priority** (a slider and a number box, compared with the effective
   priority), and the checkboxes **Needs me only**, **Blocking** and **Blocked**. A ticket must pass all of them.
@@ -1067,7 +1072,7 @@ recorded yet` instead of rows.
 | Path | What |
 |---|---|
 | `$TOWER_HOME/token` | the API token (mode 0600) |
-| `$TOWER_HOME/view.json` | which repos are shown |
+| `$TOWER_HOME/view.json` | which repos are shown, and their colours |
 | `$FLOW3_HOME/<repo>/tickets.json` | the shared ticket registry (Tower and flow3 rows, priorities); flow3 owns it |
 | `$TOWER_HOME/<repo>/tickets.json.migrated` | the pre-#675 Tower ticket file, renamed after import |
 | `$TOWER_HOME/<repo>/events.jsonl` | the timeline |
@@ -1079,6 +1084,18 @@ recorded yet` instead of rows.
 | `$TOWER_HOME/<repo>/orchestrator.json` | the orchestrator's pid, running flag, last tick and last error, plus `last_tick_ms`, `last_read_ms` and `poll_secs` |
 | `$TOWER_HOME/<repo>/timings.jsonl` | tick and snapshot durations (bounded: trimmed to the newest 2000 records once it passes 2500) |
 | `$TOWER_HOME/card-feedback.jsonl` | "This card isn't helping" notes, one JSON line each, with a card snapshot; local only (`tower feedback` lists them) |
+
+## When a settings file is bad
+
+A settings file that Tower cannot read, or that is not the right kind of JSON, is never overwritten. What you see depends on the file:
+
+- **`view.json`**: Tower shows default colours and every repo visible. Saves of the view are refused with `Not saved: view.json cannot be read or is not valid`.
+- **`<repo>/control.json`**: `Cannot start new tickets: Tower cannot tell whether this repo is paused` is shown for that repo. Tower holds that repo's new tickets and, as when it is paused, its own automatic resumes of stopped flows and its sending-on of answered flows and flows whose human steps are done. Those stopped flows show in Needs you until the file is repaired. Running flows, other commands and flows parked by a shutdown carry on. Pausing the repo or changing its checkout path is refused.
+- **`<repo>/precedents-retired.json`**: retiring or restoring a decision fails.
+
+A bad `control.json` also holds that repo's orchestrator at start. On a restart, `tower up` prints `not started: <repo>: ...` for each such repo, and the page shows the same error. After you repair the file, press Start, or restart Tower.
+
+To recover, repair the JSON or its permissions, or rename the file to keep a copy, then try again. A running orchestrator needs no restart. Renaming a `control.json` means defaults apply: the repo is no longer paused, and if no orchestrator is running you must give its checkout path again.
 
 ## Rollout: priority numbers (#1129)
 
