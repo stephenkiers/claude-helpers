@@ -15,6 +15,8 @@ import time
 from pathlib import Path
 from typing import IO, Any, Callable, Optional, Sequence
 
+from scripts.flow3 import tower_view
+
 from . import addplan, commands, feedback, tickets, timings
 from .flow3cli import Gateway
 from .orchestrator import Orchestrator, control_problem_line
@@ -221,7 +223,9 @@ _ALERT_SUSTAINED_FAILURES = 3
 def _alert_loop(app: Any, poll_secs: float) -> None:
     """Announce each new needs-you item through a macOS notification; never raises.
 
-    A failing pass is logged once per distinct message (so a repeating failure does not spam the log),
+    The snapshot carries every repo's entries; alerts follow the Default quick filter
+    (``tower_view.repo_filter``), not any browser window's.
+    A failing pass, or a filters file that cannot be used, is logged once per distinct message (so a repeating failure does not spam the log),
     and once more when it has failed several passes in a row, so a dead alerter is visible.
     """
     from .stop_alert import StopAlerter
@@ -233,8 +237,14 @@ def _alert_loop(app: Any, poll_secs: float) -> None:
             snap = app.snapshot()
             unreadable = [(repo, row.get("name")) for repo, rows in (snap.get("flows") or {}).items()
                           for row in rows if row.get("status") == "unreadable"]
-            alerter.poll((snap.get("needs") or {}).get("entries") or [],
-                         snap.get("repo_errors") or (), unreadable)
+            hidden = tower_view.repo_filter(app.home)
+            if hidden.source == "unreadable":
+                message = "the saved filters can't be used (%s), so alerts cover every repo" % hidden.error
+                if message not in seen:
+                    seen.add(message)
+                    log.warning("tower: %s", message)
+            entries = [e for e in (snap.get("needs") or {}).get("entries") or [] if e.get("repo") not in hidden]
+            alerter.poll(entries, snap.get("repo_errors") or (), unreadable)
             failures = 0
         except Exception as exc:  # noqa: BLE001 - the alert loop must outlive any one bad snapshot
             failures += 1

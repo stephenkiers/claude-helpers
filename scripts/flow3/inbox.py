@@ -20,7 +20,7 @@ read-only liveness probe and tolerant event reader.
 
 import re
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Container, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from scripts.flow3 import (agents, budget_raise, dead_driver, hold, human_steps, mainsweep, paths, put_away, questions,
                            recheck, record, reply_state, score, shutdown, signoff, state, stop_actions, stop_card,
@@ -483,7 +483,7 @@ def _waiting_secs(item: Mapping[str, Any], moment: datetime) -> float:
 
 
 def collect(repo: Optional[str], now: Optional[datetime] = None, *,
-            skip_repos: FrozenSet[str] = frozenset()) -> Dict[str, Any]:
+            skip_repos: Container[str] = frozenset()) -> Dict[str, Any]:
     """Everything the inbox shows, as plain data. `repo` None means every repo.
 
     A flow whose repo is in `skip_repos` is left out of the flows, the sections and the day's cost; the result's
@@ -662,8 +662,8 @@ def _card_lines(headline: Any, card: Mapping[str, Any], actions: Sequence[Mappin
     return out
 
 
-def render(data: Dict[str, Any]) -> str:
-    """The inbox as text."""
+def render(data: Dict[str, Any], *, by_default_filter: bool = False) -> str:
+    """The inbox as text. `by_default_filter`: the skipped repos were left out by Tower's Default filter."""
     banner = shutdown_banner()  # `status` prints its own line, so the banner is not part of `status_table`
     out: List[str] = (banner + [""] if banner else []) + [status_table(data), ""]
     red = data.get("main_red") or []
@@ -672,7 +672,8 @@ def render(data: Dict[str, Any]) -> str:
     qs, gates, stops = data["questions"], data["merge_gates"], data["stops"]
     steps_waiting = data.get("human_steps") or []
     hidden = data.get("hidden_repos") or []
-    hidden_line = ("Hidden in Tower, not listed: %s. Use --repo NAME to see one." % ", ".join(hidden)) if hidden else ""
+    why = "Not in Tower's Default filter, not listed" if by_default_filter else "Hidden in Tower, not listed"
+    hidden_line = ("%s: %s. Use --repo NAME to see one." % (why, ", ".join(hidden))) if hidden else ""
     if not (qs or gates or stops or steps_waiting):
         out.append("Nothing is waiting for you.")
         if hidden_line:

@@ -678,9 +678,11 @@ Comments are read when the plan is made, so a later comment does not reach a run
   (`headline`, `what_happened`, `recommended`, `choices`, from `scripts/flow3/stop_copy.py`, #1396); the text
   output prints the headline and recommendation above the class and raw reason. The inbox shows the same wording
   as Tower for a check stop, and a `failing tests:` line naming up to five failing test names with "and N more" (or
-  "and at least N more") for the rest. Repos hidden in Tower are left out and named at the end; `--repo` or `--repo-root` shows one
-  anyway. A flow whose files cannot be read (for example a torn last line in `events.jsonl`, or a
-  corrupt `state.json`) is still listed, marked `UNREADABLE` with the exception class and what failed to read
+  "and at least N more") for the rest. Repos that the saved Default filter in Tower leaves out are left out here too and
+  named at the end; `--repo` or `--repo-root` shows one anyway. Before any filter is saved, the `shown` flags in
+  `view.json` decide instead. Hiding a repo in a browser window does not change the inbox (see
+  [Window views](../tower/USING.md#window-views)). A flow whose files cannot be read (for example a torn last
+  line in `events.jsonl`, or a corrupt `state.json`) is still listed, marked `UNREADABLE` with the exception class and what failed to read
   (`"unreadable"` in `--json`); every other flow is reported normally.
 
 `python3 scripts/flow3-check-minutes.py [--repo R] [--since YYYY-MM-DD] [--json]` reports the time tickets spend in

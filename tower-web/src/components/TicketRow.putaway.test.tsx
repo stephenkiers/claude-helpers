@@ -10,7 +10,7 @@ import { TicketRow } from "./TicketRow";
 const TOKEN = "0a1b2c3d4e5f";
 
 /** What Tower's needs.put_away sends for a flow that may be put away. */
-const PUT_AWAY = {
+const PUT_AWAY: NonNullable<NeedsEntry["put_away"]> = {
   can: true,
   why: "",
   command: "flow3 abandon 12 --repo alpha",
@@ -21,7 +21,7 @@ const PUT_AWAY = {
     steps: [{ id: "aaaa1111", text: "Sign the form" }],
     panel_waiting: false,
     agents: [{ role: "reviewer", pid: 4242, verified: true }],
-    unknown: [] as string[],
+    unknown: [],
     merged_hint: false,
     token: TOKEN,
   },
@@ -78,7 +78,8 @@ function row(over: Partial<NeedsEntry>) {
   const entry: NeedsEntry = {
     repo: "alpha",
     issue: 12,
-    kind: "question",
+    kind: "decision",
+    status: "waiting_human",
     priority: 30,
     cards: [],
     waiting_secs: 60,
@@ -145,21 +146,37 @@ afterEach(() => {
 });
 
 test.each<{ name: string; over: Partial<NeedsEntry> }>([
-  { name: "question", over: { kind: "question", cards: [CARD] } },
-  { name: "human steps", over: { kind: "human_steps", steps: STEPS } },
+  {
+    name: "question",
+    over: { kind: "decision", status: "waiting_human", cards: [CARD] },
+  },
+  {
+    name: "human steps",
+    over: { kind: "your_steps", status: "human_steps", steps: STEPS },
+  },
   {
     name: "merge gate",
-    over: { kind: "merge_gate", stage: "ship", head: "abc1234def" },
+    over: {
+      kind: "merge",
+      status: "merge_gate",
+      stage: "ship",
+      head: "abc1234def",
+    },
   },
 ])("a $name card shows a Put away button", ({ over }) => {
   render(row(over));
-  expect(
-    screen.getByRole("button", { name: "Put away" }),
-  ).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Put away" })).toBeInTheDocument();
 });
 
 test("the typed-note confirm lists what is dropped and sends the token", async () => {
-  render(row({ kind: "stop", stage: "fix", reason: "check failed" }));
+  render(
+    row({
+      kind: "problem",
+      status: "stopped",
+      stage: "fix",
+      reason: "check failed",
+    }),
+  );
   await userEvent.type(screen.getByLabelText(/Or say what to do/), "drop it");
   await userEvent.click(
     screen.getByRole("button", { name: "Suggest an action" }),
@@ -173,9 +190,7 @@ test("the typed-note confirm lists what is dropped and sends the token", async (
   ])
     expect(proposal).toHaveTextContent(words);
 
-  await userEvent.click(
-    within(proposal).getByRole("button", { name: /^Yes/ }),
-  );
+  await userEvent.click(within(proposal).getByRole("button", { name: /^Yes/ }));
   const sent = () => posts.filter((p) => p.kind === "abandon");
   await waitFor(() => expect(sent()).toHaveLength(1));
   expect(sent()[0]?.payload).toMatchObject({

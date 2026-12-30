@@ -1,10 +1,10 @@
-// A hidden repo's chip is the only place that says its tickets need you.
+// Every chip says how many of its repo's tickets need you, shown or hidden.
 import { screen } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { renderInRouter } from "../test-router";
 import { RepoChips } from "./RepoChips";
 
-const show = (hiddenCounts?: Record<string, number>) =>
+const show = (needsCounts?: Record<string, number>) =>
   renderInRouter(
     <RepoChips
       repos={["alpha", "beta"]}
@@ -12,7 +12,7 @@ const show = (hiddenCounts?: Record<string, number>) =>
       paused={{}}
       onToggleShown={() => {}}
       onTogglePause={() => {}}
-      hiddenCounts={hiddenCounts}
+      needsCounts={needsCounts}
     />,
   );
 
@@ -26,16 +26,25 @@ test.each([
   expect(count).toHaveAttribute("title", text);
   // The count changes neither button's name.
   expect(
-    screen.getByRole("button", { name: "Show beta on all tabs" }),
+    screen.getByRole("button", { name: "Show beta in this window" }),
   ).toBeInTheDocument();
   expect(
-    screen.getByRole("button", { name: "Hide alpha on all tabs" }),
+    screen.getByRole("button", { name: "Hide alpha in this window" }),
   ).toBeInTheDocument();
 });
 
 test.each([
+  [1, "1 ticket needs you in this repo"],
+  [4, "4 tickets need you in this repo"],
+])("a shown repo with %i waiting says so on its chip", async (n, text) => {
+  await show({ alpha: n });
+  const count = screen.getByTestId("hidden-count-alpha");
+  expect(count).toHaveTextContent(String(n));
+  expect(count).toHaveAttribute("title", text);
+});
+
+test.each([
   ["a count of 0", { beta: 0 }],
-  ["a shown repo", { alpha: 4 }],
   ["no counts", undefined],
 ])("%s shows no number", async (_name, counts) => {
   await show(counts);

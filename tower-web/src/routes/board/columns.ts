@@ -195,8 +195,8 @@ const entryKey = (e: NeedsEntry) => ticketKey(e.repo, e.issue);
 /** The tickets whose stop needs nobody, by ticket key, with the flow that stopped. */
 function setAsideOf(
   snap: Snapshot,
-): Map<string, { flow: string; note: SetAside }> {
-  const out = new Map<string, { flow: string; note: SetAside }>();
+): Map<string, { flow: string | null; note: SetAside }> {
+  const out = new Map<string, { flow: string | null; note: SetAside }>();
   for (const e of snap.needs?.finished ?? []) {
     out.set(entryKey(e), { flow: e.flow, note: { kind: "finished" } });
   }

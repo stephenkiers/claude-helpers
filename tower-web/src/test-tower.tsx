@@ -14,9 +14,13 @@ import type {
   QuestionCard,
   ReadableFlowRow,
   Receipt,
+  SavedFilter,
   Snapshot,
   TicketRow,
+  ViewsRequest,
+  ViewsResponse,
 } from "./types";
+import { PLAIN_DEFAULT } from "./windowView";
 
 export function ticketRow(
   over: Partial<TicketRow> & { issue: number },
@@ -115,7 +119,8 @@ export function needsEntry(over: Partial<NeedsEntry> = {}): NeedsEntry {
   return {
     repo: "alpha",
     issue: 12,
-    kind: "question",
+    kind: "decision",
+    status: "waiting_human",
     priority: 30,
     cards: [questionCard("q1")],
     waiting_secs: 60,
@@ -148,6 +153,13 @@ export function asking(
   return snapshotOf({ needs: { top: entries, rest: {}, entries }, ...over });
 }
 
+/** A saved filter that shows everything, with `over` on top. */
+export function savedFilter(
+  over: Partial<SavedFilter> & { id: string; name: string },
+): SavedFilter {
+  return { ...PLAIN_DEFAULT, ...over };
+}
+
 export interface Post {
   path: string;
   body: { repo?: string; kind?: string; payload?: unknown; shown?: boolean };
@@ -160,6 +172,12 @@ export class FakeTower {
   /** By command id. A missing one answers 404, as before the orchestrator lists it. */
   commands: Record<string, CommandRecord> = {};
   receipts: Record<string, Receipt> = {};
+  /** The saved filters; a write changes them, as on the real server. */
+  views: ViewsResponse = { state: "missing", filters: [PLAIN_DEFAULT] };
+  /** Instead of `views`: no answer at all, or a 500 with this message. */
+  viewsDown: "silent" | { error: string } | null = null;
+  /** When set, a filter write is refused with this message. */
+  viewsRefusal: string | null = null;
   posts: Post[] = [];
   gets: string[] = [];
 
@@ -172,16 +190,57 @@ export class FakeTower {
       .map((p) => p.body);
   }
 
+  /** The filter writes, in order. */
+  get viewPosts() {
+    return this.posts
+      .filter((p) => p.path === "/api/views")
+      .map((p) => p.body as unknown as ViewsRequest);
+  }
+
+  /** Saves `filters` after Default. */
+  save(...filters: SavedFilter[]) {
+    this.views = {
+      state: "ok",
+      filters: [
+        ...(filters.some((f) => f.id === "default") ? [] : [PLAIN_DEFAULT]),
+        ...filters,
+      ],
+    };
+  }
+
+  private writeViews(body: ViewsRequest): ViewsResponse {
+    let { filters } = this.views;
+    let id: string | undefined;
+    if (body.op === "create") {
+      const { op: _, ...values } = body;
+      id = `f-0000000${filters.length}`;
+      filters = [...filters, { ...values, id }];
+    } else if (body.op === "delete") {
+      filters = filters.filter((f) => f.id !== body.id);
+    } else {
+      const { op: _, ...values } = body;
+      filters = filters.map((f) =>
+        f.id === body.id ? { ...f, ...values } : f,
+      );
+    }
+    this.views = { state: "ok", filters };
+    return { ...this.views, id };
+  }
+
   private answer(url: URL, init?: RequestInit): unknown {
     const { pathname: path, searchParams: q } = url;
     if (init?.method === "POST") {
-      this.posts.push({ path, body: JSON.parse(String(init.body)) });
+      const body = JSON.parse(String(init.body));
+      this.posts.push({ path, body });
+      if (path === "/api/views") return this.writeViews(body);
       return path === "/api/command" ? { id: `cmd${this.sent.length}` } : {};
     }
     this.gets.push(path + url.search);
     switch (path) {
       case "/api/snapshot":
         return this.snapshot;
+      case "/api/views":
+        return this.views;
       case "/api/flow":
         return this.flows[q.get("flow") ?? ""];
       case "/api/command":
@@ -202,10 +261,25 @@ export class FakeTower {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: unknown, init?: RequestInit) => {
-        const body = this.answer(
-          new URL(String(input), "http://tower.test"),
-          init,
-        );
+        const url = new URL(String(input), "http://tower.test");
+        if (url.pathname === "/api/views") {
+          const isWrite = init?.method === "POST";
+          if (!isWrite && this.viewsDown === "silent")
+            return new Promise<Response>(() => {});
+          const down = this.viewsDown === "silent" ? null : this.viewsDown;
+          const error = isWrite ? this.viewsRefusal : down?.error;
+          if (error) {
+            if (isWrite)
+              this.posts.push({
+                path: url.pathname,
+                body: JSON.parse(String(init.body)),
+              });
+            return new Response(JSON.stringify({ error }), {
+              status: isWrite ? 409 : 500,
+            });
+          }
+        }
+        const body = this.answer(url, init);
         return body === undefined
           ? new Response(JSON.stringify({ error: "not found" }), {
               status: 404,

@@ -1,10 +1,12 @@
+import { ErrorNotice } from "../../components/ErrorNotice";
 import {
   FlowOverviewSections,
   FlowSummary,
   LinkList,
 } from "../../components/FlowSections";
+import { queryErrorId } from "../../dismissStore";
 import { ticketUrl } from "../../links";
-import { useFlow } from "../../queries";
+import { qk, useFlow } from "../../queries";
 import type { FlowDetail, TicketRow } from "../../types";
 import type { TicketView } from "./ticketModel";
 
@@ -74,9 +76,12 @@ function RunOverview({
     return (
       <div className="space-y-3">
         {q.isError ? (
-          <p role="alert" className="text-red-700">
-            Flow detail unavailable: {q.error.message}
-          </p>
+          <ErrorNotice
+            message={`Flow detail unavailable: ${q.error.message}`}
+            doing="Loading the ticket's run"
+            place={{ kind: "ticket", repo, issue }}
+            dismiss={{ kind: "hide", id: queryErrorId(qk.flow(repo, flow)) }}
+          />
         ) : (
           <p className="text-slate-500">Loading flow...</p>
         )}

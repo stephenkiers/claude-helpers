@@ -67,20 +67,21 @@ test("updateTitle sets the count, clears it at zero, and raises no notification"
   const ctor = vi.fn();
   vi.stubGlobal(
     "Notification",
-    Object.assign(
-      function () {
+    class {
+      static permission = "granted";
+      static requestPermission = vi.fn();
+      constructor() {
         ctor();
-      },
-      { permission: "granted", requestPermission: vi.fn() },
-    ),
+      }
+    },
   );
   document.title = "Tower";
 
   updateTitle(snapshot(fourKinds.slice(0, 1)));
-  expect(document.title).toBe("(1) Tower");
+  expect(document.title).toBe("(1) alpha · Tower");
   updateTitle(snapshot(fourKinds));
-  expect(document.title).toBe("(4) Tower");
+  expect(document.title).toBe("(4) alpha · Tower");
   updateTitle(snapshot([]));
-  expect(document.title).toBe("Tower");
+  expect(document.title).toBe("alpha · Tower");
   expect(ctor).not.toHaveBeenCalled();
 });

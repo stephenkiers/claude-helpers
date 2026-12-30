@@ -2,24 +2,19 @@ import { useMemo } from "react";
 import { HoldControl } from "../components/HoldControl";
 import { QueueLink } from "../components/QueueLink";
 import type { BoardItem } from "../components/TicketCard";
+import { UnreadableFlow } from "../components/UnreadableFlow";
 import { keyOf } from "../focus";
 import { usePendingPriorities } from "../mutations";
 import { boardNeedsYou } from "../needsYouView";
-import { useLiveSnapshot } from "../queries";
 import { effectivePriority, toPriority } from "../priority";
+import { useLiveSnapshot } from "../queries";
 import { matchesQuery } from "../search";
 import { ticketIndex, ticketKey } from "../ticketRef";
 import type { Marker } from "../ticketStatus";
-import {
-  isNotFit,
-  isReadable,
-  needsEntries,
-  type Snapshot,
-} from "../types";
+import { isNotFit, isReadable, needsEntries, type Snapshot } from "../types";
 import { useAgeSecs } from "../useNow";
 import { BoardColumn } from "./board/BoardColumn";
 import { BoardFilters } from "./board/BoardFilters";
-import { NeedsYouLine } from "./board/NeedsYouLine";
 import {
   activeFilters,
   type BoardSearch,
@@ -34,6 +29,7 @@ import {
   sortItems,
   unreadableRows,
 } from "./board/columns";
+import { NeedsYouLine } from "./board/NeedsYouLine";
 import { useBoardSearch } from "./board/useBoardSearch";
 
 const DAY = 86400;
@@ -173,6 +169,8 @@ export function Board(props: {
   /** The filters from the URL. Without it the Board holds them itself. */
   search?: BoardSearch;
   onSearchChange?: (next: BoardSearch) => void;
+  /** A new value drops what was typed and not yet written to the URL. */
+  resetKey?: string;
 }) {
   const snapQ = useLiveSnapshot();
   const elapsed = useAgeSecs(snapQ.dataUpdatedAt);
@@ -180,6 +178,7 @@ export function Board(props: {
   const { search, setText, setMinPriority, change } = useBoardSearch(
     props.search,
     props.onSearchChange,
+    props.resetKey,
   );
   const pending = usePendingPriorities();
 
@@ -324,9 +323,7 @@ export function Board(props: {
           </h3>
           <ul>
             {unreadable.map((r) => (
-              <li key={`${r.repo}/${r.name}`} className="text-red-700">
-                {r.repo} {r.name}: {r.error}
-              </li>
+              <UnreadableFlow key={`${r.repo}/${r.name}`} row={r} />
             ))}
           </ul>
         </section>

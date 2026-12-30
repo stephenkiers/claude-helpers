@@ -20,6 +20,8 @@ import type {
   Receipt,
   Snapshot,
   TimelineRow,
+  ViewsRequest,
+  ViewsResponse,
 } from "./types";
 
 export const TOKEN_KEY = "tower-token";
@@ -42,6 +44,13 @@ function saveToken(token: string): void {
     localStorage.removeItem(TOKEN_KEY);
     sessionStorage.setItem(TOKEN_KEY, token);
   }
+}
+
+/** The token sent with every request, or "" when there is none. */
+export function currentToken(): string {
+  return (
+    localStorage.getItem(TOKEN_KEY) ?? sessionStorage.getItem(TOKEN_KEY) ?? ""
+  );
 }
 
 export function captureToken(): void {
@@ -67,10 +76,7 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   // The sessionStorage read serves tabs opened before the token moved, and the full-storage case.
   // The sessionStorage value is not copied into localStorage.
-  headers.set(
-    "X-Tower-Token",
-    localStorage.getItem(TOKEN_KEY) ?? sessionStorage.getItem(TOKEN_KEY) ?? "",
-  );
+  headers.set("X-Tower-Token", currentToken());
   if (init.method === "POST") headers.set("Content-Type", "application/json");
   const res = await fetch(url, { ...init, headers });
   if (!res.ok) {
@@ -173,24 +179,15 @@ export function getReceipt(repo: string, id: string): Promise<Receipt> {
   return request<Receipt>(`/api/receipt?${q.toString()}`);
 }
 
-export function setRepoShown(repo: string, shown: boolean): Promise<unknown> {
-  return post<unknown>("/api/view", { repo, shown });
-}
-
-/** A `POST /api/view` change: at least one of `shown` and `color`; `color: null` clears the colour. */
-export type ViewChange =
-  | { shown: boolean; color?: StoredColor | null }
-  | { shown?: boolean; color: StoredColor | null };
+/** A `POST /api/view` change; `color: null` clears the colour. */
+export type ViewChange = { color: StoredColor | null };
 
 /**
- * Post only the keys given. The `shown` branch is the plan's Step 3 contract; today's `shown` writer is
- * `setRepoShown`, and the only `setView` caller (the shared RepoColorPicker) sends `color`.
+ * Save a repo's colour. The page never sends the stored `shown`, which the macOS alert and `flow3 inbox` follow
+ * only while there is no `views.json`; what a window shows is in its address (windowView.ts).
  */
 export function setView(repo: string, change: ViewChange): Promise<unknown> {
-  const body: Record<string, unknown> = { repo };
-  if (change.shown !== undefined) body.shown = change.shown;
-  if (change.color !== undefined) body.color = change.color;
-  return post<unknown>("/api/view", body);
+  return post<unknown>("/api/view", { repo, ...change });
 }
 
 /** Start or stop one repo's orchestrator. The first start of a repo needs its checkout path. */
@@ -307,4 +304,21 @@ export function stepPrompt(
 export function getDisk(repo: string): Promise<DiskRow[]> {
   const q = new URLSearchParams({ repo });
   return request<DiskRow[]>(`/api/disk?${q.toString()}`);
+}
+
+/** A reply without filters is a failed load: the page then shows everything instead of guessing. */
+function checkViews(reply: ViewsResponse): ViewsResponse {
+  if (!Array.isArray(reply?.filters) || reply.filters.length === 0) {
+    throw new Error("the server sent no filters");
+  }
+  return reply;
+}
+
+export async function getViews(): Promise<ViewsResponse> {
+  return checkViews(await request<ViewsResponse>("/api/views"));
+}
+
+/** Save one change to the filters; the reply holds every filter as it now is. */
+export async function postViews(body: ViewsRequest): Promise<ViewsResponse> {
+  return checkViews(await post<ViewsResponse>("/api/views", body));
 }

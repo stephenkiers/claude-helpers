@@ -3,20 +3,21 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { PutAwayDrops } from "../types";
 import { PutAway } from "./PutAway";
 
 const TOKEN = "0a1b2c3d4e5f";
 
 /** A put-away summary as flow3 reports it (put_away.summary). */
-function drops(over: Record<string, unknown> = {}) {
+function drops(over: Partial<PutAwayDrops> = {}): PutAwayDrops {
   return {
     status: "waiting_human",
     questions: [{ id: "q1", text: "Which store should hold it?" }],
     pr: 4711,
-    steps: [] as { id: string; text: string }[],
+    steps: [],
     panel_waiting: false,
     agents: [{ role: "reviewer", pid: 4242, verified: true }],
-    unknown: [] as string[],
+    unknown: [],
     merged_hint: false,
     token: TOKEN,
     ...over,
@@ -96,7 +97,7 @@ test("the confirm view lists the questions, PR, steps and agents it drops", asyn
 
 test("the confirm view says which parts could not be read", async () => {
   const shown: string[] = [];
-  for (const unknown of [[], ["pr"], ["agents"]]) {
+  for (const unknown of [[], ["pr"], ["agents"]] as PutAwayDrops["unknown"][]) {
     const { unmount } = render(
       view(drops({ questions: [], pr: null, agents: [], unknown })),
     );
@@ -147,13 +148,16 @@ test.each([
     name: "an unverified agent",
     agent: { role: "reviewer", pid: 7, verified: false },
   },
-])("$name is listed as blocking and disables the confirm", async ({ agent }) => {
-  render(view(drops({ agents: [agent] })));
-  await open();
-  expect(pageText()).toContain("cannot be put away until they end");
-  expect(pageText()).not.toContain("Agents that will be stopped");
-  expect(confirmButton()).toBeDisabled();
-});
+])(
+  "$name is listed as blocking and disables the confirm",
+  async ({ agent }) => {
+    render(view(drops({ agents: [agent] })));
+    await open();
+    expect(pageText()).toContain("cannot be put away until they end");
+    expect(pageText()).not.toContain("Agents that will be stopped");
+    expect(confirmButton()).toBeDisabled();
+  },
+);
 
 test("the issue is closed only when the box is ticked, and it starts unticked", async () => {
   render(view(drops()));
@@ -196,7 +200,9 @@ test("a merged hint offers the command for a merged pull request", async () => {
   );
   await open();
   expect(
-    button("Copy the command to close this flow after its pull request was merged"),
+    button(
+      "Copy the command to close this flow after its pull request was merged",
+    ),
   ).toBeInTheDocument();
 });
 

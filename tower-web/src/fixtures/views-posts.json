@@ -1,0 +1,32 @@
+[
+  {
+    "op": "create",
+    "name": "Alpha work",
+    "repos": ["alpha"],
+    "board": {
+      "q": "walls",
+      "minPriority": 50,
+      "needsMe": true,
+      "blocked": false,
+      "blocking": false,
+      "epic": ""
+    },
+    "needs": { "q": "kind:merge", "byEpic": true }
+  },
+  {
+    "op": "update",
+    "id": "ID",
+    "repos": null,
+    "board": {
+      "q": "",
+      "minPriority": 0,
+      "needsMe": false,
+      "blocked": false,
+      "blocking": true,
+      "epic": "#7 Roof"
+    },
+    "needs": { "q": "", "byEpic": false }
+  },
+  { "op": "rename", "id": "ID", "name": "Beta work" },
+  { "op": "delete", "id": "ID" }
+]

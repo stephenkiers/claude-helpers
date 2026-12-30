@@ -1,9 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type {
-  Followup,
-  PutAway as PutAwayInfo,
-  PutAwayDrops,
-} from "../types";
+import type { Followup, PutAwayDrops, PutAway as PutAwayInfo } from "../types";
 import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
 import { CopyFlowCommand } from "./CopyFlowCommand";
@@ -35,10 +31,7 @@ export function hasBlockingAgents(
   return (drops?.agents ?? []).some(isBlocking);
 }
 
-function AgentList(props: {
-  title: string;
-  agents: PutAwayDrops["agents"];
-}) {
+function AgentList(props: { title: string; agents: PutAwayDrops["agents"] }) {
   if (props.agents.length === 0) return null;
   return (
     <div>
@@ -111,7 +104,10 @@ export function PutAwayDropsList(props: {
   )
     return null;
   return (
-    <div className="space-y-1 text-sm text-slate-700" data-testid="put-away-drops">
+    <div
+      className="space-y-1 text-sm text-slate-700"
+      data-testid="put-away-drops"
+    >
       {questions.length > 0 ? (
         <div>
           <p className="font-medium">Open questions</p>
@@ -282,9 +278,9 @@ export function PutAway(props: {
       </div>
     );
 
-  const changed =
-    (info.drops?.token ?? null) !== (stored?.token ?? null);
-  const showMerged = Boolean(info.merged_command) && stored?.merged_hint === true;
+  const changed = (info.drops?.token ?? null) !== (stored?.token ?? null);
+  const showMerged =
+    Boolean(info.merged_command) && stored?.merged_hint === true;
   const dropSteps = hasOpenSteps(stored);
   // The live summary too: an agent may have started or ended since the view opened.
   const blocked = hasBlockingAgents(stored) || hasBlockingAgents(info.drops);
@@ -327,6 +323,7 @@ export function PutAway(props: {
         </div>
       ) : null}
       {confirming ? (
+        // biome-ignore lint/a11y/noStaticElementInteractions: the keys only add Escape (cancel) to the view's own controls
         <div
           ref={confirmRef}
           tabIndex={-1}
@@ -418,7 +415,13 @@ export function PutAway(props: {
           Put away
         </button>
       )}
-      <CommandState phase={cmd.phase} error={cmd.error} />
+      <CommandState
+        phase={cmd.phase}
+        error={cmd.error}
+        doing="Putting a ticket away"
+        place={{ kind: "ticket", repo, issue }}
+        dismiss={{ kind: "reset", run: cmd.reset }}
+      />
     </div>
   );
 }

@@ -105,12 +105,7 @@ function ConfirmButton(props: {
             type="button"
             className={BUTTON}
             disabled={
-              disabled ||
-              unsigned ||
-              changed ||
-              blocked ||
-              cmd.busy ||
-              cmd.sent
+              disabled || unsigned || changed || blocked || cmd.busy || cmd.sent
             }
             onClick={() =>
               cmd.send({
@@ -125,7 +120,13 @@ function ConfirmButton(props: {
           </button>
         </>
       )}
-      <CommandState phase={cmd.phase} error={cmd.error} />
+      <CommandState
+        phase={cmd.phase}
+        error={cmd.error}
+        doing="Confirming a proposed change to a card"
+        place={{ kind: "ticket", repo: entry.repo, issue: entry.issue }}
+        dismiss={{ kind: "reset", run: cmd.reset }}
+      />
     </div>
   );
 }
@@ -235,7 +236,13 @@ function Proposal(props: {
       {save.phase === "ok" ? (
         <p role="status">{SAVED.stop}</p>
       ) : (
-        <CommandState phase={save.phase} error={save.error} />
+        <CommandState
+          phase={save.phase}
+          error={save.error}
+          doing="Saving a proposed answer"
+          place={{ kind: "ticket", repo: entry.repo, issue: entry.issue }}
+          dismiss={{ kind: "reset", run: save.reset }}
+        />
       )}
     </div>
   );
@@ -357,7 +364,13 @@ export function CardNote(props: { entry: NeedsEntry; disabled?: boolean }) {
           Loading what was understood...
         </p>
       ) : (
-        <CommandState phase={cmd.phase} error={cmd.error} />
+        <CommandState
+          phase={cmd.phase}
+          error={cmd.error}
+          doing="Sending a note about a card"
+          place={{ kind: "ticket", repo: entry.repo, issue: entry.issue }}
+          dismiss={{ kind: "reset", run: cmd.reset }}
+        />
       )}
     </div>
   );

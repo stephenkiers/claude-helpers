@@ -178,16 +178,18 @@ test("a ready epic is in merge gate and every other epic is left out", async () 
 });
 
 test("a hidden repo has no cards, whether from tickets or from flows", async () => {
-  await show(
-    snapshotOf({
-      repos: ["alpha", "beta"],
-      view: { repos: { beta: { shown: false } } },
-      tickets: {
-        alpha: [ticketRow({ issue: 1 })],
-        beta: [ticketRow({ issue: 2 })],
-      },
-      flows: { beta: [flowRow({ issue: 3, repo: "beta" })] },
-    }),
+  await openApp(
+    new FakeTower(
+      snapshotOf({
+        repos: ["alpha", "beta"],
+        tickets: {
+          alpha: [ticketRow({ issue: 1 })],
+          beta: [ticketRow({ issue: 2 })],
+        },
+        flows: { beta: [flowRow({ issue: 3, repo: "beta" })] },
+      }),
+    ),
+    "/board?repos=alpha",
   );
   expect(placed()).toEqual(["queued alpha-1"]);
 });
@@ -205,22 +207,32 @@ test("old done cards collapse to a count, except one that still needs you", asyn
   const done = (issue: number) =>
     flowRow({ issue, stage: "done", status: "done", in_state_secs: WEEK });
   await show(
-    asking([needsEntry({ issue: 1, kind: "stop", flow: "1-thing-aaaa" })], {
-      flows: { alpha: [done(1), done(2), done(3)] },
-      tickets: {
-        alpha: [
-          ticketRow({
-            issue: 1,
-            state: "launched",
-            ticket_state: "done",
-            needs_you: true,
-            needs_you_kind: "problem",
-          }),
-          ticketRow({ issue: 2, state: "launched", ticket_state: "done" }),
-          ticketRow({ issue: 3, state: "launched", ticket_state: "done" }),
-        ],
+    asking(
+      [
+        needsEntry({
+          issue: 1,
+          kind: "problem",
+          status: "stopped",
+          flow: "1-thing-aaaa",
+        }),
+      ],
+      {
+        flows: { alpha: [done(1), done(2), done(3)] },
+        tickets: {
+          alpha: [
+            ticketRow({
+              issue: 1,
+              state: "launched",
+              ticket_state: "done",
+              needs_you: true,
+              needs_you_kind: "problem",
+            }),
+            ticketRow({ issue: 2, state: "launched", ticket_state: "done" }),
+            ticketRow({ issue: 3, state: "launched", ticket_state: "done" }),
+          ],
+        },
       },
-    }),
+    ),
   );
   expect(placed()).toEqual(["done alpha-1"]);
   expect(screen.getByTestId("done-collapsed")).toHaveTextContent(

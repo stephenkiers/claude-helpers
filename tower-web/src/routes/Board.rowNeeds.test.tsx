@@ -172,9 +172,9 @@ test("a failed-launch ticket's page shows why it failed and that it will not rel
       />
     </QueryClientProvider>,
   );
-  expect(
-    await screen.findAllByText("git push was rejected"),
-  ).not.toHaveLength(0);
+  expect(await screen.findAllByText("git push was rejected")).not.toHaveLength(
+    0,
+  );
   expect(
     screen.getByText("Tower will not launch it again until it is requeued."),
   ).toBeInTheDocument();

@@ -1,8 +1,8 @@
 import { Fragment } from "react";
 import { AppLink } from "../../components/AppLink";
 import { ticketUrl } from "../../links";
-import { ticketKey } from "../../ticketRef";
 import type { TicketId } from "../../needsYouView";
+import { ticketKey } from "../../ticketRef";
 
 /**
  * The line above the Board's columns: how many tickets need you. A ticket can need you and have no card

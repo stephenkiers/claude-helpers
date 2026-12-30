@@ -101,13 +101,23 @@ test("the receipt shows once the reply is read", async () => {
 const inFlight: [string, NeedsEntry, string[], Partial<CommandRecord>][] = [
   [
     "Merge",
-    needsEntry({ kind: "merge_gate", cards: [], stage: "merge" }),
+    needsEntry({
+      kind: "merge",
+      status: "merge_gate",
+      cards: [],
+      stage: "merge",
+    }),
     ["Merge", "Confirm merge"],
     { kind: "merge", action: "merge" },
   ],
   [
     "Resume",
-    needsEntry({ kind: "stop", cards: [], reason: "check failed twice" }),
+    needsEntry({
+      kind: "problem",
+      status: "stopped",
+      cards: [],
+      reason: "check failed twice",
+    }),
     ["Resume"],
     { kind: "resume" },
   ],

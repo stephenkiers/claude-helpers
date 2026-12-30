@@ -1,4 +1,5 @@
 import type { StoredColor } from "./components/repoColors";
+import type { BoardSearch } from "./routes/board/boardSearch";
 
 export type CommandKind =
   | "reply"
@@ -486,7 +487,13 @@ export interface MergeRepairView {
   what_failed: string;
   /** The Comparison flow3 made of main and the branch (verdict, reason, ...), or null. */
   comparison: Record<string, unknown> | null;
-  rounds: { n: number; pre: string; post: string; judged: boolean; result: string }[];
+  rounds: {
+    n: number;
+    pre: string;
+    post: string;
+    judged: boolean;
+    result: string;
+  }[];
   /** The repair's diff as plain text; never render it as HTML. */
   diff: string;
   diff_truncated: boolean;
@@ -815,6 +822,29 @@ export interface Snapshot {
   >;
   /** Optional: how long the last snapshot took and each repo's latest tick and read timings. */
   timings?: Timings;
+  /** Optional: folders a copied command may `cd` to. */
+  paths?: KnownPaths;
+  /** Optional: repos whose flows or tickets could not be read, with why; their rows are missing or empty. */
+  repo_errors?: Record<string, string>;
+  /** Optional: Tower's own settings files that exist and cannot be read. */
+  file_errors?: FileError[];
+}
+
+/** Absolute paths of directories that exist on the server; one that does not exist is left out. */
+export interface KnownPaths {
+  tower_home?: string;
+  /** The claude-helpers checkout the server runs from. */
+  helpers?: string;
+  repos: Record<string, string>;
+  /** By repo, then issue number: the ticket's worktree. */
+  tickets: Record<string, Record<string, string>>;
+}
+
+export interface FileError {
+  name: "view.json" | "control.json";
+  path: string;
+  repo: string | null;
+  message: string;
 }
 
 /** A linked ticket as the server describes it (#785). */
@@ -1331,3 +1361,45 @@ export interface CheckLog {
   text: string;
   truncated: boolean;
 }
+
+/** The Needs you page's own filters. */
+export interface NeedsSearch {
+  q: string;
+  byEpic: boolean;
+}
+
+/** What a saved filter holds besides its id and name; the same keys as views.json. */
+export interface FilterValues {
+  /** null is every repo, later ones included; a list is exactly those. */
+  repos: string[] | null;
+  board: BoardSearch;
+  needs: NeedsSearch;
+}
+
+export interface SavedFilter extends FilterValues {
+  id: string;
+  name: string;
+}
+
+export type ViewsState = "ok" | "missing" | "unreadable" | "newer";
+
+export type ViewsResponse = {
+  /** Default first. Only Default when the file is missing, unreadable or newer. */
+  filters: SavedFilter[];
+  /** The new filter's id, in the reply to a create. */
+  id?: string;
+} & (
+  | { state: "ok" }
+  | {
+      state: "missing";
+      /** Repos the old view settings still hide from the alerts and the inbox, until a filter is saved. */
+      muted?: string[];
+    }
+  | { state: "unreadable" | "newer"; error: string }
+);
+
+export type ViewsRequest =
+  | ({ op: "create"; name: string } & FilterValues)
+  | ({ op: "update"; id: string } & FilterValues)
+  | { op: "rename"; id: string; name: string }
+  | { op: "delete"; id: string };

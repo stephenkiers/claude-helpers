@@ -1,7 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
+import { queryErrorId } from "../dismissStore";
 import { mergeRecapQuery } from "../queries";
 import { formatWhen } from "../time";
 import type { MergeRecap, MergeRepairView, NeedsEntry } from "../types";
+import { ErrorNotice } from "./ErrorNotice";
 import { UnfixedList } from "./UnfixedList";
 
 const TONES: Record<MergeRecap["level"], { box: string; title: string }> = {
@@ -96,7 +98,9 @@ function RepairBlock({ repair }: { repair: MergeRepairView }) {
       ) : null}
       {repair.outside_files.length > 0 ? (
         <div>
-          <p className="opacity-70">Files it touched outside the earlier diff:</p>
+          <p className="opacity-70">
+            Files it touched outside the earlier diff:
+          </p>
           <ul className="list-disc pl-5 break-all">
             {repair.outside_files.map((f) => (
               <li key={f}>{f}</li>
@@ -126,9 +130,17 @@ export function MergeRecapPanel({ entry }: { entry: NeedsEntry }) {
   const query = useMergeRecap(entry, true);
   if (query.isError) {
     return (
-      <p role="alert" className="text-sm text-red-600">
-        Could not load the merge recap. Nothing has been checked.
-      </p>
+      <ErrorNotice
+        message={`Could not load the merge recap. Nothing has been checked. ${query.error.message}`}
+        doing="Loading the merge recap"
+        place={{ kind: "ticket", repo: entry.repo, issue: entry.issue }}
+        dismiss={{
+          kind: "hide",
+          id: queryErrorId(
+            mergeRecapQuery(entry.repo, entry.flow ?? "").queryKey,
+          ),
+        }}
+      />
     );
   }
   const recap = query.data;

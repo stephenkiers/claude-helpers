@@ -183,6 +183,7 @@ function StopBox(props: {
         reason={entry.reason}
         evidence={entry.evidence}
         repo={entry.repo}
+        issue={entry.issue}
         flow={entry.flow}
         worktree={entry.worktree ?? null}
         blocked={entry.blocked ?? null}
@@ -306,6 +307,16 @@ export function NotFitBlock(props: {
       <CommandState
         phase={runCmd.phase !== "idle" ? runCmd.phase : removeCmd.phase}
         error={runCmd.error ?? removeCmd.error}
+        doing={
+          runCmd.error
+            ? "Running a ticket flow3 declined"
+            : "Removing a declined ticket from the queue"
+        }
+        place={{ kind: "ticket", repo, issue }}
+        dismiss={{
+          kind: "reset",
+          run: runCmd.error ? runCmd.reset : removeCmd.reset,
+        }}
       />
     </div>
   );
@@ -602,6 +613,9 @@ export function TicketRow(props: {
                   ? refusedText(reply.receipt)
                   : reply.error
               }
+              doing="Sending answers to a ticket"
+              place={{ kind: "ticket", repo: entry.repo, issue: entry.issue }}
+              dismiss={{ kind: "reset", run: reply.reset }}
             />
             {reply.stoppable && (
               <button
@@ -612,15 +626,17 @@ export function TicketRow(props: {
                 Stop waiting
               </button>
             )}
-            <PutAway
-              repo={entry.repo}
-              issue={entry.issue}
-              info={entry.put_away}
-              flow={entry.flow}
-              followups={entry.followups}
-              waitedOnBy={entry.waited_on_by}
-              disabled={readOnly}
-            />
+            {hasFlow(entry) && (
+              <PutAway
+                repo={entry.repo}
+                issue={entry.issue}
+                info={entry.put_away}
+                flow={entry.flow}
+                followups={entry.followups}
+                waitedOnBy={entry.waited_on_by}
+                disabled={readOnly}
+              />
+            )}
           </RefRepo.Provider>
         )}
         {entry.kind === "your_steps" &&
@@ -633,7 +649,7 @@ export function TicketRow(props: {
               view={entry.steps}
             />
           )}
-        {entry.kind === "your_steps" && (
+        {entry.kind === "your_steps" && hasFlow(entry) && (
           <PutAway
             repo={entry.repo}
             issue={entry.issue}

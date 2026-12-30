@@ -7,8 +7,11 @@ import {
   useInvalidateSnapshot,
   useLiveSnapshot,
   useReceipt,
+  useSaveViews,
   useSnapshot,
+  useViews,
 } from "./queries";
+import { PLAIN_DEFAULT } from "./windowView";
 
 const snapshot = {
   repos: ["alpha"],
@@ -159,4 +162,41 @@ test("useReceipt without pollUntilData requests once", async () => {
   );
   await flush(10_000);
   expect(calls("/api/receipt")).toBe(1);
+});
+
+test("filters asked for while a save was under way do not replace its reply", async () => {
+  const old = { state: "ok", filters: [PLAIN_DEFAULT] };
+  const added = { ...PLAIN_DEFAULT, id: "f-00000001", name: "New" };
+  let reply = (_: Response) => {};
+  let lateRead = (_: Response) => {};
+  let reads = 0;
+  fetchMock.mockImplementation((_url: string, init?: RequestInit) => {
+    if (init?.method === "POST")
+      return new Promise<Response>((resolve) => {
+        reply = resolve;
+      });
+    reads += 1;
+    if (reads === 1) return Promise.resolve(Response.json(old));
+    return new Promise<Response>((resolve) => {
+      lateRead = resolve;
+    });
+  });
+  const { result } = renderHook(
+    () => ({ views: useViews(), save: useSaveViews() }),
+    { wrapper },
+  );
+  await flush();
+  const names = () => result.current.views.data?.filters.map((f) => f.name);
+  expect(names()).toEqual(["Default"]);
+  act(() => result.current.save.mutate({ body: { op: "create", ...added } }));
+  await flush();
+  act(() => void client.refetchQueries({ queryKey: qk.views }));
+  await flush();
+  expect(reads).toBe(2);
+  reply(Response.json({ state: "ok", filters: [PLAIN_DEFAULT, added] }));
+  await flush();
+  expect(names()).toEqual(["Default", "New"]);
+  lateRead(Response.json(old));
+  await flush();
+  expect(names()).toEqual(["Default", "New"]);
 });

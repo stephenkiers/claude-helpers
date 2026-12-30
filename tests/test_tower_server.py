@@ -433,10 +433,10 @@ try:
     s, _, d = request(P, "GET", "/api/snapshot", token=TOKEN)
     snap2 = as_json(d) or {}
     h.test_result("snapshot view reflects view.json", snap2.get("view") == view_doc, repr(snap2.get("view")))
-    top2 = (snap2.get("needs") or {}).get("top") or []
-    h.test_result("a hidden repo's non-urgent tickets leave needs top",
-                  bool(top2) and all(e.get("repo") != "beta" for e in top2),
-                  repr([(e.get("repo"), e.get("issue")) for e in top2]))
+    entries2 = (snap2.get("needs") or {}).get("entries") or []
+    h.test_result("a repo hidden in view.json keeps its tickets in needs.entries, next to the shown one's",
+                  {"alpha", "beta"} <= {e.get("repo") for e in entries2},
+                  repr([(e.get("repo"), e.get("issue")) for e in entries2]))
 
     # ---- scope: commands -----------------------------------------------------------------------
     before = tree(TOWER)

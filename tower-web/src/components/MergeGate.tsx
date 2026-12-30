@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { embeddedSource, SNAP } from "../embeddedErrors";
 import { sanitizeId } from "../focus";
+import { qk } from "../queries";
 import type { FlowNeedsEntry, MergeAction } from "../types";
 import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
@@ -151,7 +153,19 @@ export function MergeGate(props: {
           {MOVED_TEXT}
         </p>
       )}
-      <FollowupChoices rows={followups} state={signoff} disabled={locked} />
+      <FollowupChoices
+        rows={followups}
+        of={{
+          repo: entry.repo,
+          issue: entry.issue,
+          flow: entry.flow ?? "",
+          source: entry.followups
+            ? SNAP
+            : embeddedSource(qk.mergeRecap(entry.repo, entry.flow ?? "")),
+        }}
+        state={signoff}
+        disabled={locked}
+      />
       {followups.length > 0 ? (
         <p className="text-xs text-slate-500">
           These choices are applied only when you merge.
@@ -267,7 +281,13 @@ export function MergeGate(props: {
           </div>
         </div>
       )}
-      <CommandState phase={cmd.phase} error={cmd.error} />
+      <CommandState
+        phase={cmd.phase}
+        error={cmd.error}
+        doing="Answering the merge question"
+        place={{ kind: "ticket", repo: entry.repo, issue: entry.issue }}
+        dismiss={{ kind: "reset", run: cmd.reset }}
+      />
       {cmd.phase === "failed" && repeatsMoved(cmd.error) && (
         <p className="text-sm text-amber-700">
           If this repeats, deciding again will not help: use Send back with
