@@ -90,10 +90,10 @@ def _earlier(kind: str, evs: Sequence[Mapping[str, Any]], shown: str) -> str:
 def _banner(full: Optional[Mapping[str, Any]], full_command: str) -> List[str]:
     if full is None:
         return ["  %s the full suite (`%s`) has no green result on this tree. It must pass right before merging; a "
-                "failure means no merge and leads to a repair and back to the gate." % (BANNER, full_command)]
+                "failure means no merge and goes back to the gate." % (BANNER, full_command)]
     if not full["ok"]:
         return ["  %s the full suite (`%s`) FAILED on this tree. It must pass right before merging; a failure "
-                "means no merge and leads to a repair and back to the gate." % (BANNER, full_command)]
+                "means no merge and goes back to the gate." % (BANNER, full_command)]
     return []
 
 
