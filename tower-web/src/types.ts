@@ -824,6 +824,8 @@ export interface Snapshot {
   timings?: Timings;
   /** Optional: folders a copied command may `cd` to. */
   paths?: KnownPaths;
+  /** Optional: repos whose flows or tickets could not be read, with why; their rows are missing or empty. */
+  repo_errors?: Record<string, string>;
   /** Optional: Tower's own settings files that exist and cannot be read. */
   file_errors?: FileError[];
 }
@@ -1370,14 +1372,20 @@ export interface SavedFilter extends FilterValues {
 
 export type ViewsState = "ok" | "missing" | "unreadable" | "newer";
 
-export interface ViewsResponse {
-  state: ViewsState;
+export type ViewsResponse = {
   /** Default first. Only Default when the file is missing, unreadable or newer. */
   filters: SavedFilter[];
-  error?: string;
   /** The new filter's id, in the reply to a create. */
   id?: string;
-}
+} & (
+  | { state: "ok" }
+  | {
+      state: "missing";
+      /** Repos the old view settings still hide from the alerts and the inbox, until a filter is saved. */
+      muted?: string[];
+    }
+  | { state: "unreadable" | "newer"; error: string }
+);
 
 export type ViewsRequest =
   | ({ op: "create"; name: string } & FilterValues)

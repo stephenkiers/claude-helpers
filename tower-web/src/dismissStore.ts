@@ -1,6 +1,10 @@
 import { hashKey, type QueryCache, type QueryKey } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
-import { embeddedErrors, embeddedSource } from "./embeddedErrors";
+import {
+  embeddedErrors,
+  embeddedSource,
+  unknownSources,
+} from "./embeddedErrors";
 
 /**
  * Errors the person has dismissed, as source id -> messages. In memory only: a reload shows them again.
@@ -52,7 +56,10 @@ export function queryErrorId(queryKey: QueryKey): string {
   return `query:${hashKey(queryKey)}`;
 }
 
-/** A query answered: its own error is over, and so is any error it used to carry and no longer does. */
+/**
+ * A query answered: its own error is over, and so is any error it used to carry and no longer does. Errors of a
+ * repo that the snapshot could not read are left alone.
+ */
 export function clearAfterSuccess(queryKey: QueryKey, data: unknown): void {
   if (dismissed.size === 0) return;
   const source = embeddedSource(queryKey);
@@ -61,6 +68,7 @@ export function clearAfterSuccess(queryKey: QueryKey, data: unknown): void {
       JSON.stringify([e.id, e.message]),
     ),
   );
+  const unknown = unknownSources(queryKey, data);
   const own = queryErrorId(queryKey);
   const next = new Map<string, ReadonlySet<string>>();
   let changed = false;
@@ -68,7 +76,9 @@ export function clearAfterSuccess(queryKey: QueryKey, data: unknown): void {
     const kept = [...messages].filter(
       (message) =>
         id !== own &&
-        (!id.startsWith(source) || live.has(JSON.stringify([id, message]))),
+        (!id.startsWith(source) ||
+          unknown.some((start) => id.startsWith(start)) ||
+          live.has(JSON.stringify([id, message]))),
     );
     if (kept.length !== messages.size) changed = true;
     if (kept.length > 0) next.set(id, new Set(kept));
