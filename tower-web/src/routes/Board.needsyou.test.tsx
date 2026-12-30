@@ -134,16 +134,14 @@ test("only the flow named by a needs entry is pinned and counted as needing me",
     ],
   );
 
-  // Each card stays in its own column and carries a marker.
+  expect(cardsIn("needs_action")).toEqual(["card-alpha-2", "card-alpha-3"]);
   expect(cardsIn("plan")).toEqual(["card-alpha-1"]);
-  expect(cardsIn("review")).toEqual(["card-alpha-2"]);
-  expect(cardsIn("spec_tests")).toEqual([]);
-  expect(cardsIn("fix")).toEqual(["card-alpha-3"]);
+  expect(cardsIn("spec_tests")).toEqual(["card-alpha-3"]);
+  expect(cardsIn("fix")).toEqual([]);
 
   fireEvent.click(screen.getByLabelText("Needs me only"));
-  expect(
-    screen.queryAllByTestId(/^card-/).map((e) => e.dataset.testid).sort(),
-  ).toEqual(["card-alpha-2", "card-alpha-3"]);
+  expect(cardsIn("needs_action")).toEqual(["card-alpha-2", "card-alpha-3"]);
+  expect(screen.queryAllByTestId(/^card-/)).toHaveLength(2);
 });
 
 test("failed launches, ready epics with an entry and held questions are pinned", async () => {
@@ -189,10 +187,13 @@ test("failed launches, ready epics with an entry and held questions are pinned",
     ],
   );
 
-  expect(cardsIn("error")).toEqual(["card-alpha-40"]);
-  expect(cardsIn("merge_gate")).toEqual(["card-alpha-41"]);
-  expect(cardsIn("plan")).toEqual(["card-alpha-42"]);
+  expect(cardsIn("needs_action")).toEqual([
+    "card-alpha-40",
+    "card-alpha-41",
+    "card-alpha-42",
+  ]);
   expect(screen.getByTestId("need-alpha-40")).toHaveTextContent(
     "launch failed",
   );
+  expect(cardsIn("plan")).toEqual([]);
 });

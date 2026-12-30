@@ -62,7 +62,6 @@ function parentRow(state: string, kind: "epic" | null = "epic"): TicketRow {
     kind,
     added: "2026-12-01T10:00:00+00:00",
     state,
-    waits_on_steps: [],
   };
 }
 
@@ -145,7 +144,7 @@ test.each([
   "a startable split parent that %s is one Needs action card with its parts and Start",
   async (_name, rows) => {
     await show(splitCard(), rows);
-    const card = onlyCardIn("queued");
+    const card = onlyCardIn("needs_action");
     const parts = within(card.getByTestId("split-parts"));
     expect(parts.getByTestId("split-part-31")).toHaveTextContent("First part");
     expect(parts.getByTestId("split-part-32")).toHaveTextContent("Second part");
@@ -162,7 +161,7 @@ test.each([
 
 test("depends_unknown adds the note that the order is read from GitHub", async () => {
   await show(splitCard({ depends_unknown: true }), []);
-  expect(onlyCardIn("queued").getByText(NOTE)).toBeInTheDocument();
+  expect(onlyCardIn("needs_action").getByText(NOTE)).toBeInTheDocument();
 });
 
 const started = (over: Partial<SplitCard> = {}) =>
@@ -187,7 +186,7 @@ test("a started split parent whose row is queued is one Queued card with its par
 
 test("a split parent ready to close is one Needs action card with the Close button", async () => {
   await show(started(), [parentRow("ready_to_close")]);
-  const card = onlyCardIn("merge_gate");
+  const card = onlyCardIn("needs_action");
   expect(
     card.getByRole("button", { name: "Close issue #30" }),
   ).toBeInTheDocument();
@@ -200,7 +199,7 @@ function hold(scope: "ticket" | "epic"): Hold {
 
 test("a ready split parent shows Close and Start when a part is still missing from its requires", async () => {
   await show(started({ can_start: true }), [parentRow("ready_to_close")]);
-  const card = onlyCardIn("merge_gate");
+  const card = onlyCardIn("needs_action");
   expect(card.getByRole("button", { name: "Close issue #30" })).toBeInTheDocument();
   expect(card.getByRole("button", { name: "Start" })).toBeInTheDocument();
 });
@@ -209,7 +208,7 @@ test("a placed hold on a startable split parent keeps its card out of Needs acti
   await show(splitCard(), [], { held_by: [hold("ticket")] });
   expect(screen.queryAllByTestId("card-alpha-30")).toHaveLength(1);
   expect(
-    within(screen.getByTestId("column-queued")).queryByTestId("card-alpha-30"),
+    within(screen.getByTestId("column-needs_action")).queryByTestId("card-alpha-30"),
   ).toBeNull();
 });
 
@@ -241,6 +240,6 @@ test.each([
   ["as an epic ready to close", [parentRow("ready_to_close")]],
 ])("a closed split parent has no card, %s", async (_name, rows) => {
   await show(started({ closed: true }), rows);
-  expect(screen.getByTestId("column-queued")).toBeInTheDocument();
+  expect(screen.getByTestId("column-needs_action")).toBeInTheDocument();
   expect(screen.queryAllByTestId("card-alpha-30")).toHaveLength(0);
 });
