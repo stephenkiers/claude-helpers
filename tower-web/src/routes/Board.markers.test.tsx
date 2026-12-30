@@ -125,7 +125,10 @@ test("a ticket that is not for flow3 asks for a decision and is not shown as a p
   // An ordinary stop is the problem one, with the border all round.
   expect(screen.getByTestId("need-alpha-2")).toHaveTextContent("Problem");
   expect(box(2)).toHaveAttribute("data-marker", "problem");
-  expect(box(2).getAttribute("style")).toContain("--st-problem-bar");
+  // The full border, not just the left bar.
+  expect(box(2).getAttribute("style")).toMatch(
+    /border-color:\s*var\(--st-problem-bar\)/,
+  );
 });
 
 test("the neutral tags render, and the epic tag links to the epic's page", async () => {
