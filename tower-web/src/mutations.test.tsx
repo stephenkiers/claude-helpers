@@ -99,13 +99,6 @@ const mutations: [
     { repo: "beta", kind: "pause", payload: { paused: true } },
   ],
   [
-    "shown",
-    "shown",
-    (c) => c.shown.mutate({ repo: "alpha", shown: false }),
-    "/api/view",
-    { repo: "alpha", shown: false },
-  ],
-  [
     "color",
     "color",
     (c) => c.color.mutate({ repo: "beta", color: "teal" }),

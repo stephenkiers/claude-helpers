@@ -8,6 +8,7 @@ import { stateLabel } from "../orchestratorState";
 import { useInvalidateSnapshot, useLiveSnapshot } from "../queries";
 import { formatAgoFrom } from "../time";
 import { type CommandRecord, isReadable, type Snapshot } from "../types";
+import { useWindowView } from "../windowView";
 
 /** Live flows: readable flows still in progress (running, waiting on a human, or at the merge gate). */
 const LIVE_STATUSES = new Set(["running", "waiting_human", "merge_gate"]);
@@ -40,7 +41,8 @@ function Card(props: {
   const [path, setPath] = useState(serverRoot);
   const current = snap.repo_meta?.[repo]?.color ?? null;
 
-  const { control, pause, shown: view, remove } = useRepoControls();
+  const { control, pause, remove } = useRepoControls();
+  const { setShown } = useWindowView(snap);
   const save = useMutation({
     mutationFn: () => registerRepo(repo, path.trim()),
     onSuccess: refresh,
@@ -57,15 +59,11 @@ function Card(props: {
   const queued = (snap.tickets?.[repo] ?? []).length;
 
   const othersBusy =
-    remove.isPending ||
-    control.isPending ||
-    save.isPending ||
-    pause.isPending ||
-    view.isPending;
+    remove.isPending || control.isPending || save.isPending || pause.isPending;
   // A colour save for this repo, from any picker, also holds the card's other actions.
   const colourPending = usePendingRepoColor(repo) !== undefined;
   const busy = othersBusy || colourPending;
-  const errors = [control, save, pause, view, remove]
+  const errors = [control, save, pause, remove]
     .filter((m) => m.isError)
     .map((m) => (m.error as Error).message);
   const btn = "rounded border border-slate-300 px-2 py-1 disabled:opacity-50";
@@ -148,8 +146,8 @@ function Card(props: {
         <button
           type="button"
           className={btn}
-          disabled={busy}
-          onClick={() => view.mutate({ repo, shown: !shown })}
+          title="In this window only"
+          onClick={() => setShown(repo, !shown)}
         >
           {shown ? "Hide" : "Show"} {repo}
         </button>

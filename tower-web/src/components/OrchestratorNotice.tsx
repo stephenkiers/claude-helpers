@@ -12,7 +12,9 @@ const CONTROL_PROBLEM_START =
   "Cannot start new tickets: Tower cannot tell whether this repo is paused.";
 
 /** True when the repo's control.json is bad: last_error then holds the repair message, not a run error. */
-export function hasControlProblem(state: OrchestratorState | undefined): boolean {
+export function hasControlProblem(
+  state: OrchestratorState | undefined,
+): boolean {
   return !!state?.last_error?.startsWith(CONTROL_PROBLEM_START);
 }
 

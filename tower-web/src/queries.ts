@@ -1,4 +1,5 @@
 import {
+  replaceEqualDeep,
   type UseQueryResult,
   useQuery,
   useQueryClient,
@@ -26,6 +27,11 @@ import type {
   Receipt,
   Snapshot,
 } from "./types";
+import {
+  applyWindowView,
+  isWindowed,
+  useWindowViewContext,
+} from "./windowView";
 
 /** The command query family's key prefix (see useCommand and inflight.ts). */
 export const COMMAND_KEY = "command";
@@ -79,16 +85,42 @@ export const qk = {
 /** How often the live snapshot is re-fetched, in ms. */
 export const SNAPSHOT_POLL_MS = 5000;
 
+/** The snapshot as this window shows it: `view.repos[r].shown` follows the address (see windowView.ts). */
+function useApplyWindowView(): (snapshot: Snapshot) => Snapshot {
+  const view = useWindowViewContext();
+  return useCallback(
+    (snapshot) => (view ? applyWindowView(snapshot, view.param) : snapshot),
+    [view],
+  );
+}
+
+/**
+ * Unchanged parts keep their identity between fetches, as by default. A windowed snapshot is already built from
+ * shared parts and passes through as it is, so every observer holds the same object.
+ */
+function shareSnapshot(prev: unknown, next: unknown): unknown {
+  return isWindowed(next) ? next : replaceEqualDeep(prev, next);
+}
+
+/** What every snapshot hook shares. The key and the request never name the repos, so a view change fetches nothing. */
+const snapshotQuery = {
+  queryKey: qk.snapshot,
+  queryFn: () => getSnapshot(),
+  structuralSharing: shareSnapshot,
+};
+
 /** The snapshot, fetched once and then kept until something invalidates it. */
 export function useSnapshot(): UseQueryResult<Snapshot> {
-  return useQuery({ queryKey: qk.snapshot, queryFn: getSnapshot });
+  const select = useApplyWindowView();
+  return useQuery({ ...snapshotQuery, select });
 }
 
 /** The snapshot, re-fetched every SNAPSHOT_POLL_MS. */
 export function useLiveSnapshot(): UseQueryResult<Snapshot> {
+  const select = useApplyWindowView();
   return useQuery({
-    queryKey: qk.snapshot,
-    queryFn: getSnapshot,
+    ...snapshotQuery,
+    select,
     refetchInterval: SNAPSHOT_POLL_MS,
   });
 }
@@ -97,11 +129,14 @@ export function useLiveSnapshot(): UseQueryResult<Snapshot> {
 export function useCachedSnapshot<T>(
   select: (snapshot: Snapshot) => T,
 ): T | undefined {
+  const apply = useApplyWindowView();
   return useQuery({
-    queryKey: qk.snapshot,
-    queryFn: getSnapshot,
+    ...snapshotQuery,
     enabled: false,
-    select,
+    select: useCallback(
+      (snapshot: Snapshot) => select(apply(snapshot)),
+      [select, apply],
+    ),
   }).data;
 }
 

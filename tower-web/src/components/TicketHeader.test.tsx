@@ -23,7 +23,9 @@ function readyToClose(overrides: Partial<NeedsEntry> = {}): NeedsEntry {
 }
 
 function renderHeader(entry: NeedsEntry, readOnly = false) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   return render(
     <QueryClientProvider client={client}>
       <TicketHeader
@@ -41,7 +43,7 @@ function renderHeader(entry: NeedsEntry, readOnly = false) {
 
 test("a ready_to_close entry with no tags reads 'ready to close' with no leading separator", () => {
   const { container } = renderHeader(readyToClose());
-  const line = container.querySelector("button span.block");
+  const line = container.querySelector("button > span.block");
   expect(line?.textContent?.trim()).toBe("ready to close");
   expect(line?.textContent?.startsWith("·")).toBe(false);
   expect(screen.getByText("ready to close")).toBeTruthy();

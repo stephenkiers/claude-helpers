@@ -135,25 +135,11 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   const jump = useJump();
   const { releaseGone } = aside;
   // A ready-to-close epic that leaves the list drops its set-aside mark, so it comes back open (see focus.ts).
-  // It is opened here as well: the row was collapsed by hand, and nothing else opens a row that is not active.
-  const lastEntries = useRef<readonly NeedsEntry[]>([]);
-  const { isAside } = aside;
+  // It is opened by hand, not selected: another ticket may hold the selection by then.
   useEffect(() => {
-    const now = needsEntries(snapshot);
-    const present = new Set(now.map(keyOf));
-    const reopen = lastEntries.current.filter(
-      (e) => e.kind === "information" && !present.has(keyOf(e)) && isAside(e),
-    );
-    if (reopen.length > 0) {
-      setOpenByHand((prev) => {
-        const next = new Set(prev);
-        for (const e of reopen) next.add(keyOf(e));
-        return next;
-      });
-    }
-    lastEntries.current = now;
-    releaseGone(now);
-  }, [snapshot, releaseGone, isAside]);
+    const gone = releaseGone(needsEntries(snapshot));
+    if (gone.length > 0) setOpenByHand((prev) => new Set([...prev, ...gone]));
+  }, [snapshot, releaseGone]);
 
   const selectedEntry = selected && lastSeen.get(selected.key);
   const held =
@@ -382,7 +368,11 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
         Group by epic
       </label>
       {waiting.length === 0 && others.length === 0 && !isSearching && (
-        <p className="text-slate-500">Nothing is waiting on you.</p>
+        <p className="text-slate-500">
+          {snapshot.repos.some((r) => snapshot.view.repos[r]?.shown === false)
+            ? "Nothing is waiting for you, based on current filters."
+            : "Nothing is waiting on you."}
+        </p>
       )}
       {byEpic
         ? groupByEpic(ranked, (d) => d.epic).flatMap((g, groupIdx) => [

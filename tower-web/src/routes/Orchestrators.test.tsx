@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -281,12 +282,16 @@ test("Pause is disabled when not alive and posts a pause command when alive", as
   );
 });
 
-test("Show posts /api/view", async () => {
+// What Show does to the address is tested with the whole app in windowView.app.test.tsx.
+test("Show sends nothing: it changes this window only", async () => {
   await show(snap());
   fireEvent.click(screen.getByRole("button", { name: "Show beta" }));
-  await waitFor(() =>
-    expect(posts("/api/view")).toEqual([{ repo: "beta", shown: true }]),
-  );
+  await act(async () => {});
+  expect(
+    fetchMock.mock.calls.filter(
+      (c) => (c[1] as RequestInit | undefined)?.method === "POST",
+    ),
+  ).toEqual([]);
 });
 
 test("banner with the restart command when not controllable", async () => {

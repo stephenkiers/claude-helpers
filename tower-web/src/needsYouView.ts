@@ -64,9 +64,8 @@ export function boardNeedsYou(snapshot: Snapshot): TicketId[] {
   );
 }
 
-/** How many unblocked tickets of a hidden repo need the human; 0 for a shown repo, which lists them. */
-export function hiddenNeedsCount(snapshot: Snapshot, repo: string): number {
-  if (snapshot.view.repos[repo]?.shown !== false) return 0;
+/** How many unblocked tickets of a repo need the human, whether this window shows the repo or not. */
+export function repoNeedsCount(snapshot: Snapshot, repo: string): number {
   return (snapshot.tickets?.[repo] ?? []).filter(
     (row) =>
       row.needs_you === true &&

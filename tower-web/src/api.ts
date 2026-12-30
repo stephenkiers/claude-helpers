@@ -173,18 +173,14 @@ export function getReceipt(repo: string, id: string): Promise<Receipt> {
   return request<Receipt>(`/api/receipt?${q.toString()}`);
 }
 
-export function setRepoShown(repo: string, shown: boolean): Promise<unknown> {
-  return post<unknown>("/api/view", { repo, shown });
-}
-
 /** A `POST /api/view` change: at least one of `shown` and `color`; `color: null` clears the colour. */
 export type ViewChange =
   | { shown: boolean; color?: StoredColor | null }
   | { shown?: boolean; color: StoredColor | null };
 
 /**
- * Post only the keys given. The `shown` branch is the plan's Step 3 contract; today's `shown` writer is
- * `setRepoShown`, and the only `setView` caller (the shared RepoColorPicker) sends `color`.
+ * Post only the keys given. The page only sends `color` (the shared RepoColorPicker). `shown` is the stored
+ * default that the macOS alert and `flow3 inbox` follow; what a window shows is in its address (windowView.ts).
  */
 export function setView(repo: string, change: ViewChange): Promise<unknown> {
   const body: Record<string, unknown> = { repo };

@@ -41,12 +41,7 @@ test("a ready-to-close epic row offers the epic hold, not a ticket hold", async 
   });
   render(
     <QueryClientProvider client={client}>
-      <TicketRow
-        entry={entry()}
-        worktree={null}
-        expanded
-        onToggle={() => {}}
-      />
+      <TicketRow entry={entry()} worktree={null} expanded onToggle={() => {}} />
     </QueryClientProvider>,
   );
   screen.getByRole("button", { name: "Hold" }).click();

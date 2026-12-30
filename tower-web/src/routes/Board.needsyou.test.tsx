@@ -1,4 +1,5 @@
-// The Board pins a flow or ticket card only when the server's needs.entries names it.
+// The Board marks a flow or ticket card as needing you only when the server's needs.entries names it. The card stays
+// in its own column (#1450).
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -112,7 +113,15 @@ afterEach(() => {
   sessionStorage.clear();
 });
 
-test("only the flow named by a needs entry is pinned and counted as needing me", async () => {
+/** The cards that carry a needs-you marker, by issue. */
+function needing(): string[] {
+  return screen
+    .queryAllByTestId(/^need-alpha-/)
+    .map((el) => el.dataset.testid?.replace("need-", "card-") ?? "")
+    .sort();
+}
+
+test("only the flow named by a needs entry is marked and counted as needing me", async () => {
   await show(
     [
       // Stopped, but no entry.
@@ -134,17 +143,18 @@ test("only the flow named by a needs entry is pinned and counted as needing me",
     ],
   );
 
-  expect(cardsIn("needs_action")).toEqual(["card-alpha-2", "card-alpha-3"]);
+  expect(needing()).toEqual(["card-alpha-2", "card-alpha-3"]);
   expect(cardsIn("plan")).toEqual(["card-alpha-1"]);
-  expect(cardsIn("spec_tests")).toEqual(["card-alpha-3"]);
-  expect(cardsIn("fix")).toEqual([]);
+  expect(cardsIn("review")).toEqual(["card-alpha-2"]);
+  expect(cardsIn("spec_tests")).toEqual([]);
+  expect(cardsIn("fix")).toEqual(["card-alpha-3"]);
 
   fireEvent.click(screen.getByLabelText("Needs me only"));
-  expect(cardsIn("needs_action")).toEqual(["card-alpha-2", "card-alpha-3"]);
+  expect(needing()).toEqual(["card-alpha-2", "card-alpha-3"]);
   expect(screen.queryAllByTestId(/^card-/)).toHaveLength(2);
 });
 
-test("failed launches, ready epics with an entry and held questions are pinned", async () => {
+test("failed launches, ready epics with an entry and held questions are marked", async () => {
   const noFlow = { flow: null, stage: null };
   await show(
     [
@@ -187,7 +197,7 @@ test("failed launches, ready epics with an entry and held questions are pinned",
     ],
   );
 
-  expect(cardsIn("needs_action")).toEqual([
+  expect(needing()).toEqual([
     "card-alpha-40",
     "card-alpha-41",
     "card-alpha-42",
@@ -195,5 +205,7 @@ test("failed launches, ready epics with an entry and held questions are pinned",
   expect(screen.getByTestId("need-alpha-40")).toHaveTextContent(
     "launch failed",
   );
-  expect(cardsIn("plan")).toEqual([]);
+  expect(cardsIn("error")).toEqual(["card-alpha-40"]);
+  expect(cardsIn("merge_gate")).toEqual(["card-alpha-41"]);
+  expect(cardsIn("plan")).toEqual(["card-alpha-42"]);
 });

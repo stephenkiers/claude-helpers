@@ -96,7 +96,9 @@ function RepairBlock({ repair }: { repair: MergeRepairView }) {
       ) : null}
       {repair.outside_files.length > 0 ? (
         <div>
-          <p className="opacity-70">Files it touched outside the earlier diff:</p>
+          <p className="opacity-70">
+            Files it touched outside the earlier diff:
+          </p>
           <ul className="list-disc pl-5 break-all">
             {repair.outside_files.map((f) => (
               <li key={f}>{f}</li>

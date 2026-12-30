@@ -2,7 +2,7 @@
 //
 //   isNotifiable(snapshot, item): repo shown. A hidden repo is never counted, priority 100 included (#1130).
 //   needsCount(snapshot): notifiable needs.top entries plus every needs.rest count.
-//   updateTitle(snapshot): sets document.title to "(N) Tower" or "Tower" at zero.
+//   updateTitle(snapshot): sets document.title to "(N) Tower" or "Tower" at zero; "alpha · Tower" when only alpha is shown.
 //
 // Production shape (scripts/tower/needs.py): a hidden repo's items are NOT in needs.top (nor counted in
 // needs.rest); they only show up as flow rows.
@@ -122,5 +122,5 @@ test("the tab title counts a single entry without a Notification API", () => {
 
 test("the tab title leaves hidden-repo entries out of the count", () => {
   updateTitle(snap([entry({ repo: "beta", issue: 3 })], ["beta"]));
-  expect(document.title).toBe("Tower");
+  expect(document.title).toBe("alpha · Tower");
 });

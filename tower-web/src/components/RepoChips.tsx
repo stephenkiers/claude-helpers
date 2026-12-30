@@ -17,7 +17,7 @@ function orchestratorNote(state: OrchestratorState | undefined): string | null {
   return state.last_error ? `orchestrator error: ${state.last_error}` : null;
 }
 
-/** An eye when the repo is shown on every tab, the same eye crossed out when it is hidden. */
+/** An eye when this window shows the repo, the same eye crossed out when it is hidden. */
 function Eye(props: { shown: boolean }) {
   return (
     <svg
@@ -39,7 +39,7 @@ function Eye(props: { shown: boolean }) {
 
 /**
  * One compact row of repo chips. Each chip opens a small menu holding everything per repo:
- * whether it shows on Needs you and the Board, whether new launches are paused, and the
+ * whether this window shows it, whether new launches are paused, and the
  * orchestrator's health, and the repo's colour. Many repos stay one wrapped line instead of one block of controls each.
  */
 export function RepoChips(props: {
@@ -48,6 +48,10 @@ export function RepoChips(props: {
   paused: Record<string, boolean>;
   orchestrators?: Record<string, OrchestratorState>;
   onToggleShown: (repo: string, shown: boolean) => void;
+  /** Show this repo and hide every other one; omitted leaves the menu item out. */
+  onOnlyShow?: (repo: string) => void;
+  /** Show every repo; its button appears only while some repo is hidden. */
+  onShowAll?: () => void;
   onTogglePause: (repo: string, paused: boolean) => void;
   /** Start or stop a repo's orchestrator; omitted when the page cannot. */
   onControl?: (repo: string, action: "start" | "stop") => void;
@@ -55,8 +59,8 @@ export function RepoChips(props: {
   holds?: Record<string, Hold[]>;
   /** Server-validated repo metadata; the chip reads each repo's colour from `color` here, never from the view. */
   repoMeta?: Snapshot["repo_meta"];
-  /** How many tickets of a hidden repo need the human, by repo. Shown only on a hidden repo's chip. */
-  hiddenCounts?: Record<string, number>;
+  /** How many tickets need the human, by repo. Nothing is drawn at zero. */
+  needsCounts?: Record<string, number>;
 }) {
   const {
     repos,
@@ -64,11 +68,13 @@ export function RepoChips(props: {
     paused,
     orchestrators,
     onToggleShown,
+    onOnlyShow,
+    onShowAll,
     onTogglePause,
     onControl,
     holds,
     repoMeta,
-    hiddenCounts,
+    needsCounts,
   } = props;
   const root = useRef<HTMLDivElement>(null);
   // Which repo menus are open, keyed by repo. Set only from each menu's onToggle.
@@ -113,8 +119,8 @@ export function RepoChips(props: {
         const note = orchestratorNote(orch);
         // A bad control.json means Tower cannot tell whether the repo is paused, so Pause/Resume is disabled.
         const brokenControl = hasControlProblem(orch);
-        const waiting = shown ? 0 : (hiddenCounts?.[repo] ?? 0);
-        const waitingText = `${waiting} ${waiting === 1 ? "ticket needs" : "tickets need"} you in this hidden repo`;
+        const waiting = needsCounts?.[repo] ?? 0;
+        const waitingText = `${waiting} ${waiting === 1 ? "ticket needs" : "tickets need"} you in this ${shown ? "" : "hidden "}repo`;
         const colour = repoMeta?.[repo]?.color ?? null;
         return (
           <div
@@ -126,7 +132,9 @@ export function RepoChips(props: {
               aria-label={shown ? `Hide ${repo}` : `Show ${repo}`}
               aria-pressed={shown}
               title={
-                shown ? `Hide ${repo} on all tabs` : `Show ${repo} on all tabs`
+                shown
+                  ? `Hide ${repo} in this window`
+                  : `Show ${repo} in this window`
               }
               className={`rounded-l-full py-1 pl-3 pr-1 ${shown ? "" : "text-slate-500"}`}
               onClick={() => onToggleShown(repo, !shown)}
@@ -184,19 +192,33 @@ export function RepoChips(props: {
                 <button
                   type="button"
                   className="block w-full rounded px-2 py-1 text-left hover:bg-slate-100"
-                  title="Hidden repos are left off every tab (Needs you, Board, Precedents, Monitor's Disk, Running and Lineup)"
+                  title="Hidden repos are left off every tab in this window (Needs you, Board, Precedents, Monitor's Disk, Running and Lineup)"
                   onClick={() => onToggleShown(repo, !shown)}
                 >
                   {shown
-                    ? `Hide ${repo} on all tabs`
-                    : `Show ${repo} on all tabs`}
+                    ? `Hide ${repo} in this window`
+                    : `Show ${repo} in this window`}
                 </button>
+                {onOnlyShow && (
+                  <button
+                    type="button"
+                    className="block w-full rounded px-2 py-1 text-left hover:bg-slate-100"
+                    onClick={(e) => {
+                      onOnlyShow(repo);
+                      const menu = e.currentTarget.closest("details");
+                      menu?.removeAttribute("open");
+                      menu?.querySelector("summary")?.focus();
+                    }}
+                  >
+                    Only show {repo}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="block w-full rounded px-2 py-1 text-left hover:bg-slate-100 disabled:opacity-50 disabled:hover:bg-transparent"
                   title={
                     brokenControl
-                      ? orch?.last_error ?? undefined
+                      ? (orch?.last_error ?? undefined)
                       : "Running flows continue; pausing only stops new launches"
                   }
                   disabled={brokenControl}
@@ -207,7 +229,9 @@ export function RepoChips(props: {
                     : `Pause new launches for ${repo}`}
                 </button>
                 {brokenControl && (
-                  <p className="px-2 text-xs text-red-700">{orch?.last_error}</p>
+                  <p className="px-2 text-xs text-red-700">
+                    {orch?.last_error}
+                  </p>
                 )}
                 <div className="flex flex-wrap items-center gap-2 px-2 py-1">
                   <span className="font-medium">Hold all flows</span>
@@ -256,6 +280,15 @@ export function RepoChips(props: {
           </div>
         );
       })}
+      {onShowAll && repos.some((r) => view.repos[r]?.shown === false) && (
+        <button
+          type="button"
+          className="rounded-full border border-slate-300 px-3 py-1 text-sm hover:bg-slate-100"
+          onClick={onShowAll}
+        >
+          Show all
+        </button>
+      )}
     </div>
   );
 }

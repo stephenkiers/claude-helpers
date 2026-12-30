@@ -90,11 +90,11 @@ test("T18: while another card action is held, the picker sends no colour POST", 
   await saveHex(alpha, "alpha", "#123456");
   await waitFor(() => expect(posts).toHaveLength(1));
   answer(200, {});
-  const hide = screen.getByRole("button", { name: "Hide alpha" });
-  await waitFor(() => expect(hide).toBeEnabled());
+  const save = screen.getByRole("button", { name: "Save path for alpha" });
+  await waitFor(() => expect(save).toBeEnabled());
 
-  // Hold a Hide POST in flight, then try every colour path.
-  await userEvent.click(hide);
+  // Hold a Save path POST in flight, then try every colour path.
+  await userEvent.click(save);
   await waitFor(() => expect(posts).toHaveLength(2));
   await waitFor(() =>
     expect(
@@ -113,7 +113,7 @@ test("T18: while another card action is held, the picker sends no colour POST", 
     within(alpha).getByRole("button", { name: "No colour" }),
   );
 
-  // Only the held Hide POST was sent; no colour POST went out.
+  // Only the held Save path POST was sent; no colour POST went out.
   expect(posts).toHaveLength(2);
   expect(posts.filter((p) => "color" in (p as object))).toHaveLength(1);
 
@@ -122,17 +122,17 @@ test("T18: while another card action is held, the picker sends no colour POST", 
 
 test("T18: a held colour save disables only that card, and its failure shows one alert there", async () => {
   const { alpha, posts, answer } = await show();
-  const hide = screen.getByRole("button", { name: "Hide alpha" });
-  const showBeta = screen.getByRole("button", { name: "Show beta" });
-  expect(hide).toBeEnabled();
+  const save = screen.getByRole("button", { name: "Save path for alpha" });
+  const saveBeta = screen.getByRole("button", { name: "Save path for beta" });
+  expect(save).toBeEnabled();
 
   await saveHex(alpha, "alpha", "#123456");
   await waitFor(() => expect(posts).toHaveLength(1));
-  await waitFor(() => expect(hide).toBeDisabled());
-  expect(showBeta).toBeEnabled();
+  await waitFor(() => expect(save).toBeDisabled());
+  expect(saveBeta).toBeEnabled();
 
   answer(400, { error: "bad colour" });
-  await waitFor(() => expect(hide).toBeEnabled());
+  await waitFor(() => expect(save).toBeEnabled());
   const alerts = await within(alpha).findAllByRole("alert");
   expect(alerts).toHaveLength(1);
   expect(alerts[0]).toHaveTextContent("bad colour");

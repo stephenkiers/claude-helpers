@@ -86,4 +86,23 @@ h.test_result("the loop keeps an unreadable flow's stop, so it is not announced 
               str(titles))
 titles = loop_titles([board(1, 2), board(2), board(1, 2)])
 h.test_result("the loop still forgets a stop that cleared on a good read", len(titles) == 2, str(titles))
+
+
+def with_view(snap, view):
+    return dict(snap, view=view)
+
+
+two = board(1)
+two["needs"]["entries"].append(dict(stop(2), repo="beta", flow="b2"))
+beta_hidden = {"repos": {"beta": {"shown": False}, "alpha": {"shown": True}}}
+titles = loop_titles([with_view(board(), beta_hidden), with_view(two, beta_hidden)])
+h.test_result("the loop alerts for a shown repo and not for one hidden in view.json",
+              len(titles) == 1 and "#1" in titles[0], str(titles))
+titles = loop_titles([with_view(board(1), {"repos": {"alpha": {"shown": False}}})])
+h.test_result("the loop sends nothing when the only waiting repo is hidden", titles == [], str(titles))
+for bad in (None, [], {}, {"repos": None}, {"repos": {"alpha": None}}, {"repos": {"alpha": {"shown": None}}}):
+    titles = loop_titles([with_view(board(1), bad)])
+    h.test_result("a view of %r hides nothing" % (bad,), len(titles) == 1, str(titles))
+titles = loop_titles([board(1)])
+h.test_result("a snapshot with no view key still alerts", len(titles) == 1, str(titles))
 h.summarize_and_exit()

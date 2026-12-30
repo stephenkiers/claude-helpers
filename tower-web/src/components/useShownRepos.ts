@@ -1,8 +1,8 @@
 import { useSnapshot } from "../queries";
 
 /**
- * The repos the top bar currently shows, in snapshot order. Every tab reads this instead of keeping
- * its own repo picker, so hiding a repo in the bar hides it everywhere.
+ * The repos this window currently shows, in snapshot order. Every tab reads this instead of keeping
+ * its own repo picker, so hiding a repo in the bar hides it on every tab of this window.
  */
 export function useShownRepos(): { repos: string[]; loaded: boolean } {
   const snap = useSnapshot();

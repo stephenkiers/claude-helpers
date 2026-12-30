@@ -612,15 +612,17 @@ export function TicketRow(props: {
                 Stop waiting
               </button>
             )}
-            <PutAway
-              repo={entry.repo}
-              issue={entry.issue}
-              info={entry.put_away}
-              flow={entry.flow}
-              followups={entry.followups}
-              waitedOnBy={entry.waited_on_by}
-              disabled={readOnly}
-            />
+            {hasFlow(entry) && (
+              <PutAway
+                repo={entry.repo}
+                issue={entry.issue}
+                info={entry.put_away}
+                flow={entry.flow}
+                followups={entry.followups}
+                waitedOnBy={entry.waited_on_by}
+                disabled={readOnly}
+              />
+            )}
           </RefRepo.Provider>
         )}
         {entry.kind === "your_steps" &&
@@ -633,7 +635,7 @@ export function TicketRow(props: {
               view={entry.steps}
             />
           )}
-        {entry.kind === "your_steps" && (
+        {entry.kind === "your_steps" && hasFlow(entry) && (
           <PutAway
             repo={entry.repo}
             issue={entry.issue}

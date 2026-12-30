@@ -5,21 +5,15 @@ import type { BoardItem } from "../components/TicketCard";
 import { keyOf } from "../focus";
 import { usePendingPriorities } from "../mutations";
 import { boardNeedsYou } from "../needsYouView";
-import { useLiveSnapshot } from "../queries";
 import { effectivePriority, toPriority } from "../priority";
+import { useLiveSnapshot } from "../queries";
 import { matchesQuery } from "../search";
 import { ticketIndex, ticketKey } from "../ticketRef";
 import type { Marker } from "../ticketStatus";
-import {
-  isNotFit,
-  isReadable,
-  needsEntries,
-  type Snapshot,
-} from "../types";
+import { isNotFit, isReadable, needsEntries, type Snapshot } from "../types";
 import { useAgeSecs } from "../useNow";
 import { BoardColumn } from "./board/BoardColumn";
 import { BoardFilters } from "./board/BoardFilters";
-import { NeedsYouLine } from "./board/NeedsYouLine";
 import {
   activeFilters,
   type BoardSearch,
@@ -34,6 +28,7 @@ import {
   sortItems,
   unreadableRows,
 } from "./board/columns";
+import { NeedsYouLine } from "./board/NeedsYouLine";
 import { useBoardSearch } from "./board/useBoardSearch";
 
 const DAY = 86400;

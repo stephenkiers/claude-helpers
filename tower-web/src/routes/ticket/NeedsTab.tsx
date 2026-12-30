@@ -5,34 +5,28 @@ import { SetAsideList } from "../../components/SetAsideList";
 import { TicketRow } from "../../components/TicketRow";
 import { keyOf } from "../../focus";
 import { ticketHref } from "../../links";
-import { useRepoControls } from "../../mutations";
 import { worktreeOf } from "../../needsYouView";
 import { isLaunchFailed, ticketStateOf } from "../../ticketStatus";
 import type { Snapshot } from "../../types";
 import { useEntryMemory } from "../../useEntryMemory";
+import { useWindowView } from "../../windowView";
 import type { TicketView } from "./ticketModel";
 
 const LINK = "text-blue-700 underline";
 
-/** Stands in for the cards of a hidden repo. */
-function HiddenRepo({ repo }: { repo: string }) {
-  const { shown } = useRepoControls();
+/** Stands in for the cards of a repo this window hides. */
+function HiddenRepo({ snapshot, repo }: { snapshot: Snapshot; repo: string }) {
+  const { setShown } = useWindowView(snapshot);
   return (
     <div className="space-y-2 text-sm">
       <p>This repo is hidden, so its cards are not shown.</p>
       <button
         type="button"
-        className="rounded border border-slate-400 px-2 py-1 disabled:opacity-50"
-        disabled={shown.isPending}
-        onClick={() => shown.mutate({ repo, shown: true })}
+        className="rounded border border-slate-400 px-2 py-1"
+        onClick={() => setShown(repo, true)}
       >
         Show this repo
       </button>
-      {shown.isError ? (
-        <p role="alert" className="text-red-700">
-          Could not show this repo: {shown.error.message}
-        </p>
-      ) : null}
     </div>
   );
 }
@@ -105,7 +99,7 @@ export function NeedsTab({
     snapshot,
     { selectedKey: key },
   );
-  if (view.hidden) return <HiddenRepo repo={repo} />;
+  if (view.hidden) return <HiddenRepo snapshot={snapshot} repo={repo} />;
 
   const meta = snapshot.repo_meta?.[repo];
   const base = meta?.issue_url_base ?? null;

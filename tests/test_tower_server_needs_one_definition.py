@@ -132,11 +132,8 @@ def test_only_flow_entries_take_the_enrichment_slots():
         launch_failed(repo, issue, priority=100)
     for issue in (6, 7):
         ready_epic(repo, issue, priority=100)
-    # The three slots are shared by every repo, so hide the ones the other tests made.
-    hidden = {other: {"shown": False} for other in reader.repos() if other != repo}
-    (TMP / "tower" / "view.json").write_text(json.dumps({"repos": hidden}))
 
-    entries = snapshot()["needs"]["entries"]
+    entries = [e for e in snapshot()["needs"]["entries"] if e["repo"] == repo]
 
     eq(sorted(e["issue"] for e in entries[:4]), [4, 5, 6, 7], "urgent tickets rank above the questions")
     eq({e["issue"]: e["enriched"] for e in entries},
