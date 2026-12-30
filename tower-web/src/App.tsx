@@ -24,13 +24,15 @@ import type { ErrorPlace } from "./claudePrompts";
 import { ErrorNotice } from "./components/ErrorNotice";
 import {
   FilterMenu,
+  NEWER_TEXT,
   type PickFilter,
   type SavedFilters,
+  ViewsFileNotice,
 } from "./components/FilterMenu";
 import { MonitorLink } from "./components/MonitorLink";
 import { RepoChips } from "./components/RepoChips";
 import { queryErrorId, watchQuerySuccess } from "./dismissStore";
-import { fileError } from "./embeddedErrors";
+import { fileError, viewsFileError } from "./embeddedErrors";
 import { KnownPathsContext } from "./knownPaths";
 import { useRepoControls } from "./mutations";
 import { repoNeedsCount } from "./needsYouView";
@@ -118,6 +120,7 @@ function Layout({
     context && context.filter.id !== DEFAULT_ID
       ? context.filter.name
       : undefined;
+  const unusable = saved && viewsFileError(saved);
   const slow = slowRepos(data?.timings).length > 0;
   const [permission, setPermission] = useState(notificationPermission);
   const navigate = useNavigate();
@@ -246,6 +249,13 @@ function Layout({
               doing="Loading Tower's data"
               place={{ kind: "tower" }}
               dismiss={{ kind: "hide", id: queryErrorId(qk.snapshot) }}
+              fallback={
+                snap.data ? null : (
+                  <p className="text-slate-500">
+                    Tower's data could not be loaded.
+                  </p>
+                )
+              }
             />
           )}
           {(snap.data?.file_errors ?? []).map((file) => {
@@ -267,7 +277,18 @@ function Layout({
               doing="Loading the saved filters"
               place={{ kind: "home", file: "views.json" }}
               dismiss={{ kind: "hide", id: queryErrorId(qk.views) }}
+              fallback={
+                <p className="text-sm text-slate-500">
+                  Saved filters could not be loaded.
+                </p>
+              }
             />
+          )}
+          {unusable && <ViewsFileNotice error={unusable} />}
+          {saved?.state === "newer" && (
+            <p role="status" className="text-sm text-slate-600">
+              {NEWER_TEXT}
+            </p>
           )}
           {context?.isUnknown &&
             (saved?.state === "ok" || saved?.state === "missing") && (

@@ -3,11 +3,13 @@ import {
   type FormEvent,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
   useEffect,
+  useId,
   useRef,
   useState,
 } from "react";
-import { viewsFileError } from "../embeddedErrors";
+import { type EmbeddedError, viewsFileError } from "../embeddedErrors";
 import { filterCount } from "../needsYouView";
 import { useSaveViews } from "../queries";
 import type {
@@ -15,7 +17,7 @@ import type {
   SavedFilter,
   Snapshot,
   ViewsRequest,
-  ViewsState,
+  ViewsResponse,
 } from "../types";
 import {
   covers,
@@ -27,11 +29,9 @@ import {
 import { ErrorNotice } from "./ErrorNotice";
 
 /** The loaded filters, or Default alone with `failed` when they could not be loaded. */
-export interface SavedFilters {
-  state: ViewsState | "failed";
-  filters: SavedFilter[];
-  error?: string;
-}
+export type SavedFilters =
+  | ViewsResponse
+  | { state: "failed"; filters: SavedFilter[]; error: string };
 
 /** Shows a filter with nothing changed on top; resolves once the address says so. */
 export type PickFilter = (
@@ -55,6 +55,12 @@ export function FilterMenu(props: Props) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  // Here and not in the panel, so a save that is refused after the panel closed is still shown.
+  const save = useSaveViews();
+  // For replies that arrive late: what is true then, not when the button was clicked.
+  const inUse = useRef<string | null>(null);
+  inUse.current = view?.filter.id ?? null;
+  const closings = useRef(0);
 
   // Cmd+K only: Ctrl+K deletes to the end of the line in a text field on macOS.
   useEffect(() => {
@@ -80,6 +86,7 @@ export function FilterMenu(props: Props) {
     // Before React's own handlers, which may take the clicked button off the page.
     document.addEventListener("click", onClick, true);
     return () => {
+      closings.current += 1;
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("click", onClick, true);
       // A click on another control keeps the focus it just got.
@@ -111,9 +118,29 @@ export function FilterMenu(props: Props) {
           {...props}
           view={view}
           differs={differs}
+          save={save}
+          inUse={inUse}
+          closings={closings}
           onClose={() => setOpen(false)}
         />
       )}
+      {!open && <SaveError save={save} className="mt-1 max-w-96" />}
+    </div>
+  );
+}
+
+type Save = ReturnType<typeof useSaveViews>;
+
+function SaveError({ save, className }: { save: Save; className?: string }) {
+  if (!save.isError) return null;
+  return (
+    <div className={className}>
+      <ErrorNotice
+        message={save.error.message}
+        doing="Saving a filter"
+        place={{ kind: "home", file: "views.json" }}
+        dismiss={{ kind: "reset", run: save.reset }}
+      />
     </div>
   );
 }
@@ -151,12 +178,21 @@ function reposToSave(
 }
 
 function FilterPanel(
-  props: Props & { view: WindowView; differs: boolean; onClose: () => void },
+  props: Props & {
+    view: WindowView;
+    differs: boolean;
+    save: Save;
+    /** The id of the filter this window shows now. */
+    inUse: RefObject<string | null>;
+    /** How often the panel was closed. */
+    closings: RefObject<number>;
+    onClose: () => void;
+  },
 ) {
-  const { snapshot, saved, view, onPick, onClose } = props;
+  const { snapshot, saved, view, save, inUse, closings, onPick, onClose } =
+    props;
   const current = view.filter;
   const { filters } = saved;
-  const save = useSaveViews();
   const [find, setFind] = useState("");
   const [at, setAt] = useState(() =>
     Math.max(
@@ -185,6 +221,16 @@ function FilterPanel(
   const highlighted = Math.min(at, rows.length - 1);
   const isOff = saved.state !== "ok" && saved.state !== "missing";
   const disabled = isOff || save.isPending;
+  const listId = useId();
+  const highlightedRow = rows[highlighted];
+  const highlightedId = highlightedRow && `${listId} ${highlightedRow.id}`;
+  useEffect(() => {
+    if (highlightedId === undefined) return;
+    // Optional: jsdom has no scrollIntoView.
+    document
+      .getElementById(highlightedId)
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, [highlightedId]);
 
   const ask = (next: Asking | null) => {
     save.reset();
@@ -214,25 +260,32 @@ function FilterPanel(
       ? current.repos
       : reposToSave(snapshot, current);
   // The alerts and the inbox follow Default, so taking a repo out of it silences that repo.
-  const isNarrowing =
-    current.id === DEFAULT_ID &&
-    snapshot.repos.some(
-      (r) => covers(current.repos, r) && !covers(updatedRepos, r),
-    );
+  const leftOut =
+    current.id === DEFAULT_ID
+      ? snapshot.repos.filter(
+          (r) => covers(current.repos, r) && !covers(updatedRepos, r),
+        )
+      : [];
 
+  /** Runs `move` and closes the panel, unless the person has since closed it or gone to another filter. */
+  const unlessMoved = (move: (id?: string) => void) => {
+    const wasClosed = closings.current;
+    return (id?: string) => {
+      if (closings.current !== wasClosed) return;
+      if (inUse.current === current.id) move(id);
+      onClose();
+    };
+  };
   const create = (name: string) =>
     send(
       { op: "create", name, ...values(reposToSave(snapshot, null)) },
-      { done: (id) => id !== undefined && pick(id) },
+      { done: unlessMoved((id) => id !== undefined && void onPick(id)) },
     );
   const update = () =>
     send(
       { op: "update", id: current.id, ...values(updatedRepos) },
       {
-        done: () => {
-          void onPick(current.id, { replace: true });
-          onClose();
-        },
+        done: unlessMoved(() => void onPick(current.id, { replace: true })),
       },
     );
   const rename = (id: string, name: string) =>
@@ -242,7 +295,9 @@ function FilterPanel(
       { op: "delete", id },
       {
         // Leave it before it goes, so the page never says the filter no longer exists.
-        beforeShown: id === current.id ? () => onPick(DEFAULT_ID) : undefined,
+        beforeShown: async () => {
+          if (inUse.current === id) await onPick(DEFAULT_ID);
+        },
         done: () => setAsking(null),
       },
     );
@@ -274,6 +329,8 @@ function FilterPanel(
         type="text"
         autoComplete="off"
         aria-label="Find a filter"
+        aria-controls={listId}
+        aria-activedescendant={highlightedId}
         placeholder="Find a filter"
         className="w-full rounded border border-slate-300 px-2 py-1 text-sm"
         value={find}
@@ -283,9 +340,9 @@ function FilterPanel(
         }}
         onKeyDown={onFindKey}
       />
-      <ul className="max-h-80 space-y-1 overflow-y-auto">
+      <ul id={listId} className="max-h-80 space-y-1 overflow-y-auto">
         {rows.map((f, i) => (
-          <li key={f.id}>
+          <li key={f.id} id={`${listId} ${f.id}`}>
             <FilterRow
               filter={f}
               count={filterCount(snapshot, f)}
@@ -314,7 +371,7 @@ function FilterPanel(
         {props.differs &&
           (asking?.what === "narrow" ? (
             <Confirm
-              text="Mac stop alerts and flow3 inbox will follow these repos."
+              text={`Mac stop alerts and flow3 inbox will follow these repos. Left out: ${leftOut.join(", ")}, and any repo added later.`}
               action="Update Default"
               disabled={disabled}
               onConfirm={update}
@@ -326,7 +383,9 @@ function FilterPanel(
               data-asks="narrow"
               className={BUTTON}
               disabled={disabled}
-              onClick={() => (isNarrowing ? ask({ what: "narrow" }) : update())}
+              onClick={() =>
+                leftOut.length > 0 ? ask({ what: "narrow" }) : update()
+              }
             >
               Update {current.name}
             </button>
@@ -352,37 +411,47 @@ function FilterPanel(
           </button>
         )}
       </div>
-      {save.isError && (
-        <ErrorNotice
-          message={save.error.message}
-          doing="Saving a filter"
-          place={{ kind: "home", file: "views.json" }}
-          dismiss={{ kind: "reset", run: save.reset }}
-        />
-      )}
+      <SaveError save={save} />
     </div>
   );
 }
 
+export const NEWER_TEXT =
+  "The saved filters file was written by a newer Tower. Saving is off.";
+
+/** The saved filters file cannot be read. On the page and in the dropdown; one dismissal hides both. */
+export function ViewsFileNotice(props: {
+  error: EmbeddedError;
+  fallback?: ReactNode;
+}) {
+  return (
+    <ErrorNotice
+      blocked="Saving filters is off until the file can be read."
+      message={props.error.message}
+      doing="Reading the saved filters"
+      place={{ kind: "home", file: "views.json" }}
+      dismiss={{ kind: "hide", id: props.error.id }}
+      fallback={props.fallback}
+    />
+  );
+}
+
 function StatusText({ saved }: { saved: SavedFilters }) {
-  const failed = viewsFileError(saved);
-  if (failed)
-    return (
-      <ErrorNotice
-        blocked="Saving filters is off until the file can be read."
-        message={failed.message}
-        doing="Reading the saved filters"
-        place={{ kind: "home", file: "views.json" }}
-        dismiss={{ kind: "hide", id: failed.id }}
-      />
-    );
-  let text: string;
-  if (saved.state === "missing") text = "No saved filters yet.";
-  else if (saved.state === "newer")
-    text =
-      "The saved filters file was written by a newer Tower. Saving is off.";
-  else return null;
-  return <p className="text-sm text-slate-600">{text}</p>;
+  const line = (text: string) => (
+    <p className="text-sm text-slate-600">{text}</p>
+  );
+  const off = line("Saving filters is off.");
+  const unusable = viewsFileError(saved);
+  if (unusable) return <ViewsFileNotice error={unusable} fallback={off} />;
+  if (saved.state === "failed") return off;
+  if (saved.state === "newer") return line(NEWER_TEXT);
+  if (saved.state !== "missing") return null;
+  const muted = saved.muted ?? [];
+  return line(
+    muted.length === 0
+      ? "No saved filters yet."
+      : `No saved filters yet. Saving a filter ends the old hiding of ${muted.join(", ")}: alerts and flow3 inbox will include them until you hide them and update Default.`,
+  );
 }
 
 function FilterRow(props: {

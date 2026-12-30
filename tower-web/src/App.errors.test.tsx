@@ -12,6 +12,7 @@ import {
   ticketRow,
 } from "./test-tower";
 import type { OrchestratorState, Snapshot } from "./types";
+import { PLAIN_DEFAULT } from "./windowView";
 
 const PATHS = {
   tower_home: "/tmp/x/tower",
@@ -195,5 +196,64 @@ test("dismissing a tick error leaves the not running notice in place", async () 
   expect(shown("disk full")).toBe(false);
   expect(screen.getByRole("status")).toHaveTextContent(
     "alpha: orchestrator not running",
+  );
+});
+
+test("an unreadable filters file is said on the page, and one dismissal hides it in the dropdown too", async () => {
+  const tower = await open({});
+  tower.views = {
+    state: "unreadable",
+    filters: [PLAIN_DEFAULT],
+    error: "bad JSON",
+  };
+  await flush(POLL);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(notice("bad JSON")).toHaveTextContent(
+    "Saving filters is off until the file can be read.",
+  );
+  await press("bad JSON", "Dismiss");
+  expect(shown("bad JSON")).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: /^Filter: / }));
+  expect(shown("bad JSON")).toBe(false);
+  expect(screen.getByRole("dialog")).toHaveTextContent(
+    "Saving filters is off.",
+  );
+});
+
+test("a filters file from a newer Tower is said on the page", async () => {
+  const tower = await open({});
+  tower.views = {
+    state: "newer",
+    filters: [PLAIN_DEFAULT],
+    error: "version 9",
+  };
+  await flush(POLL);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("status")).toHaveTextContent(
+    "The saved filters file was written by a newer Tower. Saving is off.",
+  );
+});
+
+test("a dismissed first load error leaves a plain line", async () => {
+  snapshotDown = "snapshot broke";
+  await open({});
+  await press("snapshot broke", "Dismiss");
+  expect(shown("snapshot broke")).toBe(false);
+  expect(
+    screen.getByText("Tower's data could not be loaded."),
+  ).toBeInTheDocument();
+});
+
+test("dismissed saved filters that did not load leave a plain line on the page and in the dropdown", async () => {
+  const tower = new FakeTower(snapshotOf({ paths: PATHS }));
+  tower.viewsDown = { error: "no answer" };
+  await openApp(tower, "/board");
+  await press("no answer", "Dismiss");
+  expect(
+    screen.getByText("Saved filters could not be loaded."),
+  ).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /^Filter: / }));
+  expect(screen.getByRole("dialog")).toHaveTextContent(
+    "Saving filters is off.",
   );
 });

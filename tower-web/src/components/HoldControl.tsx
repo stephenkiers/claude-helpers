@@ -239,6 +239,7 @@ export function HoldControl({ repo, scope, target, held }: Props) {
               kind: "hide",
               id: queryErrorId(holdPreviewQuery(repo, scope, target).queryKey),
             }}
+            fallback={<p>No preview.</p>}
           />
           {cancelButton}
         </div>

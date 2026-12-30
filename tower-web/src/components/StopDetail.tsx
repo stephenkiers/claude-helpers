@@ -568,6 +568,9 @@ function HeldActions(props: {
           kind: "hide",
           id: queryErrorId(heldStopQuery(repo, issue).queryKey),
         }}
+        fallback={
+          <p className="text-sm text-slate-500">Holds could not be loaded.</p>
+        }
       />
     ) : (
       <p className="text-sm text-slate-500">Checking holds...</p>
