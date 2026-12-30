@@ -842,7 +842,9 @@ b.flow.event("check", mode="fast", ok=True, tree=gitops.tree_id(b.wt))
 check_text = mergegate.screen(b.ctx).split("\nCheck\n", 1)[1].split("\n\n", 1)[0]
 check_rows = [ln.lower() for ln in check_text.splitlines() if not ln.strip().startswith("NOT TESTED")]
 h.test_result("#648: a gate whose only check was the fast check says the full check has not run on this tree",
-              any("fast" in ln and "passed" in ln for ln in check_rows)
+              "fast check passed on tree %s" % gitops.tree_id(b.wt)[:12] in check_text
+              and "the full suite (`python3 %s/check.py %s full`)" % (b.ctl, b.ctl) in mergegate.screen(b.ctx)
+              and "It must pass right before merging" in mergegate.screen(b.ctx)
               and any("full" in ln and "not run on this tree" in ln for ln in check_rows)
               and not any("full" in ln and "passed" in ln for ln in check_rows)
               and "This ticket has no spec tests of its own." in check_text, check_text)
@@ -852,7 +854,7 @@ b.flow.event("check", mode="full", ok=False, tree=gitops.tree_id(b.wt))
 b.flow.event("check_reused", mode="full", ok=False, tree=gitops.tree_id(b.wt))
 check_text = mergegate.screen(b.ctx).split("\nCheck\n", 1)[1].split("\n\n", 1)[0]
 h.test_result("#648: a reused failing full check reads FAILED on the gate, never passed",
-              any("full" in ln.lower() and "FAILED" in ln for ln in check_text.splitlines())
+              "full check FAILED (recorded result reused) on tree %s" % gitops.tree_id(b.wt)[:12] in check_text
               and "passed" not in check_text, check_text)
 
 # -- #1077: the inform-only test guard at the gate

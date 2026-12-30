@@ -1,16 +1,17 @@
 """
 Looks for the ticket's own test files in what a green full suite printed. The merge step calls it after the full check.
 
-Three outcomes:
+Four outcomes:
 - "seen": every ticket test file is named in the output.
 - "missing": the output names test files, but not all of the ticket's. The suite may not have run them. Warns, never stops.
+- "skipped": every test in some ticket test file was skipped. Warns, never stops.
 - "assumed": the suite passed but its output names no test files at all. The flow assumes they ran, and says so.
 """
 
 import re
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
-from typing import Any, Dict, List, Mapping, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set
 
 from scripts.flow3 import checks, testpaths
 
@@ -35,19 +36,35 @@ _UNREAD_HINT = ("The flow could not read the suite's output, so it could not con
                 "of this merge.")
 
 
+# A per-file progress line of pytest (`path ..s [ 50%]`), and a line it wraps onto.
+_PROGRESS = r" ([.sFExX]+)(?:\s+\[\s*\d+%\])?\s*$"
+_WRAPPED = re.compile(r"^([.sFExX]+)(?:\s+\[\s*\d+%\])?\s*$")
+_RESULT_WORD = re.compile(r"\b(PASSED|FAILED|ERROR|XPASS|XFAIL|SKIPPED)\b")
+_SKIP_SUMMARY = re.compile(r"^\s*SKIPPED \[\d+\] ")
+_COUNTS = re.compile(r"\((\d+) tests?(?: \| (\d+) skipped)?\)")
+_ONLY_SKIPS = re.compile(r"^[= ]*\d+ skipped(?:, \d+ (?:warnings?|deselected))* in [\d.]+s", re.MULTILINE)
+_SOME_RAN = re.compile(r"\b\d+ (?:passed|failed)\b")
+
+
 @dataclass
 class Scan:
-    state: str  # "seen" | "missing" | "assumed"
+    state: str  # "seen" | "missing" | "skipped" | "assumed"
     files: List[str] = field(default_factory=list)
     missing: List[str] = field(default_factory=list)
     why: str = ""
+    skipped: List[str] = field(default_factory=list)
+    ran: List[str] = field(default_factory=list)  # files the output shows a test result for; not saved
 
     def line(self) -> str:
         if self.state == "assumed":
             return "Ticket test files in the full suite: assumed passed"
+        if self.state == "skipped":
+            return ("Ticket test files in the full suite: skipped, so their tests did not run: %s."
+                    % ", ".join(self.skipped))
         if self.state == "missing":
-            return ("Ticket test files in the full suite: not named in its output, so the suite may not run them: %s."
-                    % ", ".join(self.missing))
+            also = " Skipped, so their tests did not run: %s." % ", ".join(self.skipped) if self.skipped else ""
+            return ("Ticket test files in the full suite: not named in its output, so the suite may not run them: %s.%s"
+                    % (", ".join(self.missing), also))
         if not self.files:
             return "The ticket has no test files to look for in the full suite's output."
         return "Ticket test files in the full suite: all %d named in its output." % len(self.files)
@@ -56,6 +73,9 @@ class Scan:
         if self.state == "assumed":
             return ("The full suite passed, but the names of this ticket's test files were not seen in its output. %s"
                     % self.why).strip()
+        if self.state == "skipped":
+            return ("Every test in these ticket test files was skipped, so a green run proves nothing about them: %s."
+                    % ", ".join(self.skipped))
         if self.state == "missing":
             return ("The full suite passed, but its output does not name these ticket test files: %s."
                     % ", ".join(self.missing))
@@ -68,7 +88,7 @@ class Scan:
 
     def data(self) -> Dict[str, Any]:
         return {"state": self.state, "files": list(self.files), "missing": list(self.missing), "why": self.why,
-                "line": self.line(), "tooltip": self.tooltip(), "hint": self.hint()}
+                "skipped": list(self.skipped), "line": self.line(), "tooltip": self.tooltip(), "hint": self.hint()}
 
 
 def _lists_files(lines: Sequence[str]) -> bool:
@@ -124,11 +144,48 @@ def _mentioned(path: str, text: str) -> bool:
     return False
 
 
-def scan(files: Sequence[str], text: str) -> Scan:
-    """Which of `files` the output of a green full suite names. Pure."""
-    wanted = sorted(set(files))
-    if not wanted:
-        return Scan("seen", [])
+def _outcomes(path: str, lines: Sequence[str]) -> Set[str]:
+    """
+    What the output says about one file: `ran` (a test of it has a result), `skip` (a skipped result), `summary`
+    (pytest's skip summary names it) and `named` (any other mention).
+    """
+    found: Set[str] = set()
+    name = PurePosixPath(path).name
+    for i, line in enumerate(lines):
+        if not _mentioned(path, line):
+            continue
+        counts, progress = _COUNTS.search(line), re.search(re.escape(name) + _PROGRESS, line)
+        words = _RESULT_WORD.findall(line) if "::" in line else []
+        mark = line.lstrip()[:1]
+        if _SKIP_SUMMARY.match(line):
+            found.add("summary")
+        elif counts:
+            found.add("skip" if counts.group(1) == counts.group(2) else "ran")
+        elif progress:
+            chars = progress.group(1)
+            for more in lines[i + 1:]:
+                wrapped = _WRAPPED.match(more)
+                if not wrapped:
+                    break
+                chars += wrapped.group(1)
+            found.add("skip" if set(chars) == {"s"} else "ran")
+        elif words:
+            found.add("skip" if set(words) == {"SKIPPED"} else "ran")
+        elif mark == "↓":
+            found.add("skip")
+        elif mark in ("✓", "✕", "×"):
+            found.add("ran")
+        else:
+            found.add("named")
+    return found
+
+
+def _all_skipped(outcomes: Set[str]) -> bool:
+    return bool(outcomes & {"skip", "summary"}) and not outcomes & {"ran", "named"}
+
+
+def _run_lines(text: str) -> List[str]:
+    """The output's lines that can say what ran: no echoed commands, no pytest warnings summary."""
     lines: List[str] = []
     in_summary = False
     for line in checks.strip_ansi(text).splitlines():
@@ -144,13 +201,56 @@ def scan(files: Sequence[str], text: str) -> Scan:
             continue
         if not _ECHO.match(line):
             lines.append(line)
+    return lines
+
+
+def scan(files: Sequence[str], text: str) -> Scan:
+    """Which of `files` the output of a green full suite names, and which it shows as wholly skipped. Pure."""
+    wanted = sorted(set(files))
+    if not wanted:
+        return Scan("seen", [])
+    lines = _run_lines(text)
     if not _lists_files(lines):
         return Scan("assumed", wanted, why=NO_NAMES_WHY)
     body = "\n".join(lines)
     gone = [f for f in wanted if not _mentioned(f, body)]
-    if gone:
-        return Scan("missing", wanted, missing=gone)
-    return Scan("seen", wanted)
+    outcomes = {f: _outcomes(f, lines) for f in wanted}
+    skipped = [f for f in wanted if _all_skipped(outcomes[f])]
+    ran = [f for f in wanted if "ran" in outcomes[f]]
+    state = "missing" if gone else "skipped" if skipped else "seen"
+    return Scan(state, wanted, missing=gone, skipped=skipped, ran=ran)
+
+
+def _read(path: str) -> Optional[str]:
+    """A recorded output's text, or None when it cannot be read whole."""
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read(READ_CAP + 1)
+    except OSError:
+        return None
+    return None if len(data) > READ_CAP else data.decode("utf-8", errors="replace")
+
+
+def ticket_skips(files: Sequence[str], tree: str, events: Sequence[Mapping[str, Any]]) -> List[str]:
+    """
+    The ticket's test files whose tests were all skipped, by the newest green ticket-test run of each command on
+    `tree`. A run that reports only skips counts for every file its command names. Never raises.
+    """
+    try:
+        outputs: Dict[str, str] = {}
+        for ev in events:
+            if ev.get("kind") == "check" and str(ev.get("mode") or "").startswith("tests") \
+                    and ev.get("ok") is True and ev.get("tree") == tree and ev.get("output"):
+                outputs[str(ev.get("command") or "")] = str(ev["output"])
+        found: Set[str] = set()
+        for command, path in outputs.items():
+            lines = _run_lines(_read(path) or "")
+            body = "\n".join(lines)
+            only = bool(_ONLY_SKIPS.search(body)) and not _SOME_RAN.search(body)
+            found.update(f for f in files if (only and f in command) or _all_skipped(_outcomes(f, lines)))
+        return sorted(found)
+    except Exception:
+        return []
 
 
 def output_of(run: Any, events: Sequence[Mapping[str, Any]]) -> str:
@@ -181,11 +281,12 @@ def output_of(run: Any, events: Sequence[Mapping[str, Any]]) -> str:
         return ""
 
 
-def scan_run(files: Sequence[str], run: Any, events: Sequence[Mapping[str, Any]], uncollected: Sequence[str] = ()) -> Scan:
+def scan_run(files: Sequence[str], run: Any, events: Sequence[Mapping[str, Any]], uncollected: Sequence[str] = (),
+             skipped: Sequence[str] = ()) -> Scan:
     """
     `scan` on the recorded output of a green full run. Missing, unreadable, over-long or empty output gives "assumed"
     with the reason. A ticket file the runner says it does not collect, and that was not seen, makes it "missing".
-    Never raises.
+    A file ship saw wholly skipped stays "skipped" unless this output shows a result for it. Never raises.
     """
     try:
         wanted = sorted(set(files))
@@ -195,9 +296,13 @@ def scan_run(files: Sequence[str], run: Any, events: Sequence[Mapping[str, Any]]
         # Files seen in the output: none when the output was not judged (assumed), else all but the missing ones.
         seen = set() if result.state == "assumed" else set(wanted) - set(result.missing)
         not_collected = sorted(f for f in wanted if f in set(uncollected) and f not in seen)
-        if not_collected:
-            gone = sorted(set(result.missing) | set(not_collected))
-            return Scan("missing", wanted, missing=gone, why=result.why)
+        gone = sorted(set(result.missing) | set(not_collected))
+        skips = set(result.skipped) | {f for f in wanted if f in set(skipped) and f not in result.ran}
+        skips -= set(gone)
+        if gone:
+            return Scan("missing", wanted, missing=gone, why=result.why, skipped=sorted(skips))
+        if skips:
+            return Scan("skipped", wanted, why=result.why, skipped=sorted(skips))
         return result
     except Exception as exc:  # never raise into the merge step
         return Scan("assumed", sorted(set(files)), why="Could not be checked: %s." % type(exc).__name__)

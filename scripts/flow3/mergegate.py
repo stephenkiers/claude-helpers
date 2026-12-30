@@ -732,7 +732,9 @@ def _scan_suite(ctx: Ctx, full: Any) -> Optional[suite_scan.Scan]:
         files = [f for f in work.collection_candidates(ctx) if _names_a_test(ctx, work, f)]
         if not files:
             return None
-        return suite_scan.scan_run(files, full, ctx.flow.events(), uncollected=_known_uncollected(ctx))
+        tests = _d(_d(_d(ctx.flow.data("gate_checks")).get("checks")).get("tests"))
+        return suite_scan.scan_run(files, full, ctx.flow.events(), uncollected=_known_uncollected(ctx),
+                                   skipped=[str(f) for f in _as_list(tests.get("skipped_files"))])
     except Exception as exc:  # noqa: BLE001 - the scan informs; it must never stop the merge
         record.journal(ctx.flow, "The full suite's output could not be checked for the ticket's test files: %s."
                        % type(exc).__name__)
@@ -745,10 +747,11 @@ def _saved_scan(flow: Any, head: str) -> Optional[suite_scan.Scan]:
     if not saved or not head or str(saved.get("head") or "") != head:
         return None
     state = str(saved.get("state") or "")
-    if state not in ("seen", "missing", "assumed"):
+    if state not in ("seen", "missing", "skipped", "assumed"):
         return None
     return suite_scan.Scan(state, [str(f) for f in saved.get("files") or []],
-                           [str(f) for f in saved.get("missing") or []], str(saved.get("why") or ""))
+                           [str(f) for f in saved.get("missing") or []], str(saved.get("why") or ""),
+                           skipped=[str(f) for f in saved.get("skipped") or []])
 
 
 def _merge_locked(ctx: Ctx) -> Optional[Dict[str, Any]]:
@@ -955,7 +958,7 @@ def _run_in_line(ctx: Ctx) -> StageResult:
         warnings = _post_merge(ctx, wt, branch, str(won["head"]))
         scan_did: List[str] = []
         if suite is not None:
-            if suite.state == "missing":  # a warning; the merge was not stopped by it
+            if suite.state in ("missing", "skipped"):  # a warning; the merge was not stopped by it
                 warnings.append(suite.line())
             elif suite.state == "assumed":  # said positively, with what it rests on and how to make it certain
                 scan_did = ["- " + suite.line(), "  " + suite.tooltip(), "  " + suite.hint()]

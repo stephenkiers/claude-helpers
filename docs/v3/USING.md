@@ -69,6 +69,10 @@ suite's output lets the flow confirm them. When other test files are named but t
 `missing` and the warning stays. A `missing` warning does not stop the merge; it tells you the output shows the suite
 ran something else.
 
+When every test in a ticket test file was skipped (seen in the output of pytest or Vitest, at ship or in the full
+suite), the result reads `skipped` and names the file. It is a warning only and does not stop the merge. The gate's
+ticket-tests row names such files too. Output that does not say which tests were skipped cannot show this.
+
 Two keys shape how the implement stage and the cards behave:
 
 ```yaml
@@ -965,9 +969,9 @@ shows the banner above the sections, under the pull request line, not inside the
 
 When the gate shows a send-back, the section lists what is still to fix, and the line to send it back is
 `Send back with: <driver> merge <issue> --repo <repo> --send-back "NOTES"`. The full check's output is scanned for the
-ticket's test files when the merge runs, not on the gate; the scan's three states are `seen` (named in the output),
-`assumed` (see `check.full` above, shown as `assumed passed`), and `missing` (other test files are named but not this
-ticket's). The result is shown in the merge step record and in Tower's flow detail.
+ticket's test files when the merge runs, not on the gate; the scan's four states are `seen` (named in the output),
+`assumed` (see `check.full` above, shown as `assumed passed`), `missing` (other test files are named but not this
+ticket's), and `skipped` (every test in the file was skipped). The result is shown in the merge step record and in Tower's flow detail.
 
 Under `Check`, the `Tests added (inform only)` section counts what the ticket adds to the tests against its
 base (`scripts/testctl`, also `just test-guard`): new test units split small and large, changed units, and nine

@@ -112,8 +112,11 @@ export function LinkList({
 }
 
 function SuiteScanLine({ scan }: { scan: SuiteScan }) {
-  // Seen and assumed both read as passed (green); missing is the one to look at (amber).
-  const tone = scan.state === "missing" ? "text-amber-800" : "text-green-700";
+  // Seen and assumed both read as passed (green); missing and skipped are the ones to look at (amber).
+  const tone =
+    scan.state === "missing" || scan.state === "skipped"
+      ? "text-amber-800"
+      : "text-green-700";
   const tipId = useId();
   return (
     <div className="group text-sm">

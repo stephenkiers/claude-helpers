@@ -157,7 +157,16 @@ def check_lines(events: Sequence[Mapping[str, Any]], *, shown_tree: str, evidenc
     own_tests = has_spec_files or bool(trees)
     if own_tests:
         if tests_ok is not None:
-            lines.append("  tests check %s on tree %s" % ("passed" if tests_ok else "FAILED", shown_tree[:12]))
+            # The verdict is the ticket-test record's; ship's evidence only says it was reused or skipped.
+            mine = _from_evidence(ev_record, "tests", shown_tree) if tests_ok else None
+            note = ""
+            if mine is not None:
+                skipped = ev_record["checks"]["tests"].get("skipped_files") or []
+                if skipped:
+                    note = "; skipped, so their tests did not run: %s" % ", ".join(str(f) for f in skipped)
+            lines.append("  tests check %s%s on tree %s%s" % (
+                "passed" if tests_ok else "FAILED",
+                " (recorded result reused)" if mine is not None and mine["reused"] else "", shown_tree[:12], note))
         else:
             lines.append("  tests check not run on this tree")
 

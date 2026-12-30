@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from _test_harness import Harness  # noqa: E402
 
+from scripts.flow3 import suite_scan  # noqa: E402
 from scripts.flow3.gate_checks import check_lines, test_guard_lines  # noqa: E402
 from scripts.testctl import guard  # noqa: E402
 
@@ -146,6 +147,59 @@ for name, evidence in (("collect ok True is not printed for another tree", dict(
                        ("base_synced False is not printed for another tree", dict(UNSYNCED, tree=B))):
     text = "\n".join(gate_run(evidence))
     h.test_result(name, not any(part in text for part in COLLECT_LINES), text)
+
+# The exact section: the tree id, the reused label, the earlier-tree wording, and no extra lines.
+NOT_TESTED = ("  NOT TESTED: the full suite (`just check`) %s. It must pass right before merging; a failure means no "
+              "merge and goes back to the gate.")
+NO_FULL = NOT_TESTED % "has no green result on this tree"
+RED_FULL = NOT_TESTED % "FAILED on this tree"
+NO_SPECS_LINE = "  This ticket has no spec tests of its own."
+FAST_A, NO_FAST = "  fast check passed on tree aaaaaaaaaaaa", "  fast check not run on this tree"
+FULL_A, NOT_FULL = "  full check passed on tree aaaaaaaaaaaa", "  full check not run on this tree"
+EARLIER_A = "; on an earlier tree, aaaaaaaaaaaa, it was green"
+EXACT: List[Tuple[str, str, List[Dict[str, Any]], Dict[str, Any], bool, bool, List[str]]] = [
+    ("exact: a reused red", A, [ev("check", "full", A, False), ev("check_reused", "full", A, False)], {}, False, False,
+     [RED_FULL, NO_FAST, "  full check FAILED (recorded result reused) on tree aaaaaaaaaaaa", NO_SPECS_LINE]),
+    ("exact: a reused pass says it was reused", A, [ev("check_reused", "full", A, True)], {}, False, False,
+     [NO_FAST, "  full check passed (recorded result reused) on tree aaaaaaaaaaaa", NO_SPECS_LINE]),
+    ("exact: a fast pass with no full result", A, [ev("check", "fast", A)], {}, False, False,
+     [NO_FULL, FAST_A, NOT_FULL, NO_SPECS_LINE]),
+    ("exact: a full pass", A, [ev("check", "fast", A), ev("check", "full", A)], {}, False, False,
+     [FAST_A, FULL_A, NO_SPECS_LINE]),
+    ("exact: a full pass on an earlier tree only", B, [ev("check", "full", A), ev("check", "fast", B)], {}, False, False,
+     [NO_FULL, "  fast check passed on tree bbbbbbbbbbbb", NOT_FULL + EARLIER_A, NO_SPECS_LINE]),
+    ("exact: ticket tests red", A, [ev("check", "full", A)], record(a=False), True, True,
+     ["  tests check FAILED on tree aaaaaaaaaaaa", NO_FAST, FULL_A]),
+    ("exact: tests on an earlier tree", B, [ev("check", "tests", A), ev("check", "fast", B)], record(a=True), True,
+     True, [NO_FULL, "  tests check not run on this tree", "  fast check passed on tree bbbbbbbbbbbb", NOT_FULL]),
+    ("exact: spec files without check.tests", A, [ev("check", "fast", A)], {}, True, False,
+     [NO_FULL, "  tests check not run on this tree", FAST_A, NOT_FULL,
+      "  The ticket's own tests were not run on their own, because check.tests is not set."]),
+]
+for name, shown, events, tickets, specs, tests_cmd, want in EXACT:
+    lines = check_lines(events, shown_tree=shown, evidence={}, ticket_tests=tickets, full_on_record=False,
+                        has_spec_files=specs, has_tests_command=tests_cmd, full_command=FULL)
+    h.test_result(name, lines == want, "\n got: %r\nwant: %r" % (lines, want))
+
+# A reused ticket-test result is marked, and a wholly skipped ticket file is named as skipped.
+for name, extra, want_line in (
+        ("a reused ticket-test result is marked", {"reused": True},
+         "  tests check passed (recorded result reused) on tree aaaaaaaaaaaa"),
+        ("a wholly skipped ticket file is named", {"reused": False, "skipped_files": ["tests/test_t.py"]},
+         "  tests check passed on tree aaaaaaaaaaaa; skipped, so their tests did not run: tests/test_t.py")):
+    lines = check_lines([], shown_tree=A, evidence={"tree": A, "checks": {"tests": dict({"ok": True}, **extra)}},
+                        ticket_tests=record(a=True), full_on_record=False, has_spec_files=True,
+                        has_tests_command=True, full_command=FULL)
+    h.test_result(name, want_line in lines, "\n".join(lines))
+
+T = "tests/test_t.py"
+for name, output, state in (
+        ("all skipped, progress line", "tests/test_t.py ss   [100%]\n", "skipped"),
+        ("all skipped, verbose", "tests/test_t.py::test_a SKIPPED (no db)  [100%]\n", "skipped"),
+        ("all skipped, vitest", " ↓ tests/test_t.py (2 tests | 2 skipped)\n", "skipped"),
+        ("some skipped", "tests/test_t.py s.   [100%]\n", "seen")):
+    got = suite_scan.scan([T], output)
+    h.test_result("suite scan: " + name, got.state == state, repr(got))
 
 # A green full event recorded with an older check command does not count as the full check.
 old_green = {"kind": "check", "mode": "full", "tree": A, "ok": True, "command": "old-command"}

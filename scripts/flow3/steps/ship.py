@@ -10,7 +10,7 @@ import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from scripts.flow3 import (checks, collection, finding_summary, gitops, heal, human_steps, main_red, prompts, questions,
-                           record, schemas, ticket_metrics)
+                           record, schemas, suite_scan, ticket_metrics)
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import PullRequest
 from scripts.flow3.steps import implement, review, work
@@ -593,6 +593,9 @@ def _gate_record(ctx: Ctx, *, tree: str, head: str, proof: Dict[str, Any], same:
         checks_rec["tests"] = {"ok": True, "command": str(tests.get("command") or ""),
                                "files": [str(f) for f in tests.get("files") or []],
                                "reused": bool(tests.get("reused"))}
+        skipped = suite_scan.ticket_skips(checks_rec["tests"]["files"], tree, ctx.flow.events())
+        if skipped:
+            checks_rec["tests"]["skipped_files"] = skipped
     if same:
         checks_rec["fast"] = {"ok": None, "command": ctx.cfg.check_fast, "skipped": _SAME_COMMAND_REASON}
     else:
@@ -663,6 +666,10 @@ def run(ctx: Ctx) -> StageResult:
                    % heal.files_summary(ship_fix["files"]))
     if collect_line:
         did.insert(4, collect_line)
+    if proof["tests"] is not None:
+        skipped = suite_scan.ticket_skips(proof["tests"].get("files") or [], str(proof["tree"]), ctx.flow.events())
+        if skipped:
+            did.insert(4, "- Ticket test files skipped, so their tests did not run: %s." % ", ".join(skipped))
     # Read from the stored data, not from this run's _merge_base_in: a ship that stopped after the questions were
     # set aside still names them on the run that finishes.
     set_aside = [str(i) for i in ctx.flow.data("base_set_aside").get("ids") or []]
