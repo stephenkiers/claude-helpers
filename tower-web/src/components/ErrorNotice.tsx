@@ -25,8 +25,6 @@ export function ErrorNotice(props: {
   dismiss: Dismiss;
   /** What the code disables because of this error, and why. */
   blocked?: string;
-  /** A fixed phrase that replaces the place's default; never data. */
-  lookFirst?: string;
   /** `inline` renders only elements that may sit inside a span or a list item. */
   variant?: "block" | "inline";
 }) {
@@ -42,7 +40,6 @@ export function ErrorNotice(props: {
     doing: props.doing,
     place: props.place,
     blocked: props.blocked,
-    lookFirst: props.lookFirst,
     paths,
     secrets: [currentToken()],
   });
