@@ -747,7 +747,7 @@ def _saved_scan(flow: Any, head: str) -> Optional[suite_scan.Scan]:
     if not saved or not head or str(saved.get("head") or "") != head:
         return None
     state = str(saved.get("state") or "")
-    if state not in ("seen", "missing", "skipped", "assumed"):
+    if state not in ("seen", "missing", "skipped", "assumed", "unchecked"):
         return None
     return suite_scan.Scan(state, [str(f) for f in saved.get("files") or []],
                            [str(f) for f in saved.get("missing") or []], str(saved.get("why") or ""),
@@ -960,7 +960,7 @@ def _run_in_line(ctx: Ctx) -> StageResult:
         if suite is not None:
             if suite.state in ("missing", "skipped"):  # a warning; the merge was not stopped by it
                 warnings.append(suite.line())
-            elif suite.state == "assumed":  # said positively, with what it rests on and how to make it certain
+            elif suite.state in ("assumed", "unchecked"):  # not a warning; with what it rests on and the hint
                 scan_did = ["- " + suite.line(), "  " + suite.tooltip(), "  " + suite.hint()]
             else:
                 scan_did = ["- " + suite.line()]

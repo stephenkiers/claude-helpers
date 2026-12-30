@@ -970,8 +970,9 @@ shows the banner above the sections, under the pull request line, not inside the
 
 When the gate shows a send-back, the section lists what is still to fix, and the line to send it back is
 `Send back with: <driver> merge <issue> --repo <repo> --send-back "NOTES"`. The full check's output is scanned for the
-ticket's test files when the merge runs, not on the gate; the scan's four states are `seen` (named in the output),
-`assumed` (see `check.full` above, shown as `assumed passed`, or as `could not be checked` when the output cannot be read), `missing` (other test files are named but not this
+ticket's test files when the merge runs, not on the gate; the scan's five states are `seen` (named in the output),
+`assumed` (see `check.full` above, shown as `assumed passed`), `unchecked` (shown as `could not be checked`: the output
+is empty, unreadable or too long to scan), `missing` (other test files are named but not this
 ticket's), and `skipped` (every test in the file was skipped). The result is shown in the merge step record and in Tower's flow detail.
 
 Under `Check`, the `Tests added (inform only)` section counts what the ticket adds to the tests against its

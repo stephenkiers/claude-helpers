@@ -84,20 +84,20 @@ def _assumed() -> None:
     unreadable = TMP / "a-directory"
     unreadable.mkdir()
     table = [
-        ("no names", log("no-names.log", "....\n5 passed in 0.10s\n"), "assumed passed"),
-        ("empty", log("empty.log", ""), "could not be checked"),
-        ("unreadable", str(unreadable), "could not be checked"),
-        ("missing", str(TMP / "never-written.log"), "could not be checked"),
-        ("no path", "", "could not be checked"),
+        ("no names", log("no-names.log", "....\n5 passed in 0.10s\n"), "assumed", "assumed passed"),
+        ("empty", log("empty.log", ""), "unchecked", "could not be checked"),
+        ("unreadable", str(unreadable), "unchecked", "could not be checked"),
+        ("missing", str(TMP / "never-written.log"), "unchecked", "could not be checked"),
+        ("no path", "", "unchecked", "could not be checked"),
     ]
     wrong = []
-    for label, path, words in table:
+    for label, path, state, words in table:
         got = suite_scan.scan_run([A], run(path), [])
         data = got.data()
-        if not (got.state == "assumed" and not got.missing
+        if not (got.state == state and not got.missing
                 and words in got.line() and got.tooltip() and got.hint()
                 and (data["state"], data["line"], data["tooltip"], data["hint"])
-                == ("assumed", got.line(), got.tooltip(), got.hint())):
+                == (state, got.line(), got.tooltip(), got.hint())):
             wrong.append((label, got))
     assert not wrong, wrong
 

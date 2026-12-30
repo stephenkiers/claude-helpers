@@ -466,7 +466,7 @@ def _suite_scan(fd: FlowDir) -> Optional[Dict[str, Any]]:
         return None
     state, missing = scan.get("state"), scan.get("missing")
     line, tooltip, hint = scan.get("line"), scan.get("tooltip"), scan.get("hint")
-    if state not in ("seen", "missing", "skipped", "assumed") or not isinstance(missing, list) or not all(isinstance(m, str) for m in missing):
+    if state not in ("seen", "missing", "skipped", "assumed", "unchecked") or not isinstance(missing, list) or not all(isinstance(m, str) for m in missing):
         return None
     if not all(isinstance(v, str) for v in (line, tooltip, hint)):
         return None

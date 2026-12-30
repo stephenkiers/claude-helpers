@@ -117,7 +117,7 @@ function SuiteScanLine({ scan }: { scan: SuiteScan }) {
   const tone =
     scan.state === "missing" || scan.state === "skipped"
       ? "text-amber-800"
-      : scan.line.includes("could not be checked")
+      : scan.state === "unchecked"
         ? "text-slate-700"
         : "text-green-700";
   const tipId = useId();

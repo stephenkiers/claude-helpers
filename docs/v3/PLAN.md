@@ -787,11 +787,11 @@ After approval, `mergegate.py`:
 2. Fetches. If base moved, merges base into the branch (conflicts: section 5, `base-stale`).
 3. Runs the repo's **full** check on that exact tree, plus any `pre_merge` commands the repo declares.
    A tree that already passed the full check is not checked twice (keyed by the git tree id).
-   The full check's output is scanned for the ticket's test files, in three states: `seen` (named in the output),
+   The full check's output is scanned for the ticket's test files. Its states include `seen` (named in the output),
    `assumed` (a green run whose output names no test files at all: the suite runs every test in it, so the ticket's
    tests are taken as passed; the tooltip says the name was not explicitly seen, and the hint says printing test file
-   names lets the flow confirm them), and `missing` (other test files are named but not this ticket's). The scan is
-   stored as `suite_scan` in the merge data.
+   names lets the flow confirm them), `unchecked` (the output is empty, unreadable or too long to scan: it could not be
+   checked), and `missing` (other test files are named but not this ticket's). The scan is stored as `suite_scan` in the merge data.
    After a merge repair, the ticket's tests are run again on the repaired tree before the gate goes on.
    If the full check fails, the stage hands off to the `merge_repair` step (#1509) and does not merge:
    - `merge` + `{'repair': True}` → `merge_repair`;

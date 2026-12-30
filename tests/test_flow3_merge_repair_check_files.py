@@ -220,7 +220,7 @@ def unit(name: str) -> "tuple[FlowDir, Path, Any]":
     flow = FlowDir.create(name, 9, "Unit", clone)
     cfg = SimpleNamespace(commit_hooks=False, check_fast="python3 " + CHECK_FILE,
                           check_full="python3 " + CHECK_FILE, check_base="", check_tests="",
-                          check_tests_by_pattern=())
+                          check_tests_by_pattern=(), base="main")
     return flow, clone, SimpleNamespace(flow=flow, worktree=clone, issue=9, cfg=cfg)
 
 

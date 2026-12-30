@@ -1,11 +1,12 @@
 """
 Looks for the ticket's own test files in what a green full suite printed. The merge step calls it after the full check.
 
-Four outcomes:
+Five outcomes:
 - "seen": every ticket test file is named in the output.
 - "missing": the output names test files, but not all of the ticket's. The suite may not have run them. Warns, never stops.
 - "skipped": every test in some ticket test file was skipped. Warns, never stops.
 - "assumed": the suite passed but its output names no test files at all. The flow assumes they ran, and says so.
+- "unchecked": the output is absent, empty, unreadable or too long to scan. Says it could not be checked, never stops.
 """
 
 import re
@@ -48,7 +49,7 @@ _SOME_RAN = re.compile(r"\b\d+ (?:passed|failed)\b")
 
 @dataclass
 class Scan:
-    state: str  # "seen" | "missing" | "skipped" | "assumed"
+    state: str  # "seen" | "missing" | "skipped" | "assumed" | "unchecked"
     files: List[str] = field(default_factory=list)
     missing: List[str] = field(default_factory=list)
     why: str = ""
@@ -56,9 +57,9 @@ class Scan:
     ran: List[str] = field(default_factory=list)  # files the output shows a test result for; not saved
 
     def line(self) -> str:
+        if self.state == "unchecked":
+            return "Ticket test files in the full suite: could not be checked"
         if self.state == "assumed":
-            if self.why != NO_NAMES_WHY:
-                return "Ticket test files in the full suite: could not be checked"
             return "Ticket test files in the full suite: assumed passed"
         if self.state == "skipped":
             return ("Ticket test files in the full suite: skipped, so their tests did not run: %s."
@@ -72,11 +73,11 @@ class Scan:
         return "Ticket test files in the full suite: all %d named in its output." % len(self.files)
 
     def tooltip(self) -> str:
+        if self.state == "unchecked":
+            return ("The full suite's output could not be checked for the names of this ticket's test files. %s"
+                    % self.why).strip()
         if self.state == "assumed":
-            if self.why != NO_NAMES_WHY:
-                return ("The full suite's output could not be checked for the names of this ticket's test files. %s"
-                        % self.why).strip()
-            return ("The full suite passed, but the names of this ticket's test files were not seen in its output. %s"
+            return("The full suite passed, but the names of this ticket's test files were not seen in its output. %s"
                     % self.why).strip()
         if self.state == "skipped":
             return ("Every test in these ticket test files was skipped, so a green run proves nothing about them: %s."
@@ -88,7 +89,9 @@ class Scan:
 
     def hint(self) -> str:
         if self.state == "assumed":
-            return _PRINT_HINT if self.why == NO_NAMES_WHY else _UNREAD_HINT
+            return _PRINT_HINT
+        if self.state == "unchecked":
+            return _UNREAD_HINT
         return ""
 
     def data(self) -> Dict[str, Any]:
@@ -289,8 +292,8 @@ def output_of(run: Any, events: Sequence[Mapping[str, Any]]) -> str:
 def scan_run(files: Sequence[str], run: Any, events: Sequence[Mapping[str, Any]], uncollected: Sequence[str] = (),
              skipped: Sequence[str] = ()) -> Scan:
     """
-    `scan` on the recorded output of a green full run. Missing, unreadable, over-long or empty output gives "assumed"
-    with the reason. A ticket file the runner says it does not collect, and that was not seen, makes it "missing".
+    `scan` on the recorded output of a green full run. Missing, unreadable, over-long or empty output gives
+    "unchecked" with the reason. A ticket file the runner says it does not collect, and that was not seen, makes it "missing".
     A file ship saw wholly skipped stays "skipped" unless this output shows a result for it. Never raises.
     """
     try:
@@ -298,8 +301,8 @@ def scan_run(files: Sequence[str], run: Any, events: Sequence[Mapping[str, Any]]
         if not wanted:
             return Scan("seen", [])
         result = _judge(wanted, run, events)
-        # Files seen in the output: none when the output was not judged (assumed), else all but the missing ones.
-        seen = set() if result.state == "assumed" else set(wanted) - set(result.missing)
+        # Files seen in the output: none when it named no files or was not judged, else all but the missing ones.
+        seen = set() if result.state in ("assumed", "unchecked") else set(wanted) - set(result.missing)
         not_collected = sorted(f for f in wanted if f in set(uncollected) and f not in seen)
         gone = sorted(set(result.missing) | set(not_collected))
         skips = set(result.skipped) | {f for f in wanted if f in set(skipped) and f not in result.ran}
@@ -310,20 +313,20 @@ def scan_run(files: Sequence[str], run: Any, events: Sequence[Mapping[str, Any]]
             return Scan("skipped", wanted, why=result.why, skipped=sorted(skips))
         return result
     except Exception as exc:  # never raise into the merge step
-        return Scan("assumed", sorted(set(files)), why="Could not be checked: %s." % type(exc).__name__)
+        return Scan("unchecked", sorted(set(files)), why="Could not be checked: %s." % type(exc).__name__)
 
 
 def _judge(wanted: List[str], run: Any, events: Sequence[Mapping[str, Any]]) -> Scan:
     path = output_of(run, events)
     if not path:
-        return Scan("assumed", wanted, why="No output is recorded for it.")
+        return Scan("unchecked", wanted, why="No output is recorded for it.")
     try:
         with open(path, "rb") as fh:
             data = fh.read(READ_CAP + 1)
     except OSError:
-        return Scan("assumed", wanted, why="Its output cannot be read.")
+        return Scan("unchecked", wanted, why="Its output cannot be read.")
     if len(data) > READ_CAP:
-        return Scan("assumed", wanted, why="Its output is too long to read whole.")
+        return Scan("unchecked", wanted, why="Its output is too long to read whole.")
     if not data.strip():
-        return Scan("assumed", wanted, why="Its output is empty.")
+        return Scan("unchecked", wanted, why="Its output is empty.")
     return scan(wanted, data.decode("utf-8", errors="replace"))
