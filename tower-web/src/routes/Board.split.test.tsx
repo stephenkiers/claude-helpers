@@ -68,6 +68,8 @@ function parentRow(state: string, kind: "epic" | null = "epic"): TicketRow {
     kind,
     added: "2026-12-01T10:00:00+00:00",
     state,
+    // The server lists a ready epic; a split parent that only waits for Start is not listed.
+    needs_you: state === "ready_to_close",
     waits_on_steps: [],
   };
 }
@@ -100,7 +102,7 @@ async function show(
     repos: ["alpha"],
     view: { repos: {} },
     flows: { alpha: [{ ...splitFlow(split), ...flowOver }] },
-    needs: { top: [], rest: {} },
+    needs: { top: [], entries: [], rest: {} },
     counts: {},
     tickets: { alpha: rows },
   };
@@ -156,11 +158,11 @@ test.each([
   ["has a plain ticket row", [parentRow("launched", null)]],
   ["is an epic with a part missing", [parentRow("queued")]],
 ])(
-  "a startable split parent that %s is one Not started card that needs you, with its parts and Start",
+  "a startable split parent that %s is one unmarked Not started card with its parts and Start",
   async (_name, rows) => {
     await show(splitCard(), rows);
     const card = onlyCardIn("queued");
-    expect(marker()).toBe("information");
+    expect(marker()).toBe("none");
     const parts = within(card.getByTestId("split-parts"));
     expect(parts.getByTestId("split-part-31")).toHaveTextContent("First part");
     expect(parts.getByTestId("split-part-32")).toHaveTextContent("Second part");
