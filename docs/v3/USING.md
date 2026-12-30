@@ -62,12 +62,13 @@ when the two are the same command it prints only the existing same-command note.
 `check.full` runs the whole suite once, and it runs when you choose merge, after the gate, not before it. So the gate
 screen does not show the suite-scan result. The result appears in the merge step record and in Tower's flow detail.
 The suite's output usually names the test files it ran. When the ticket's own test files are named there, the result
-reads `seen`. When a green full suite names no test files at all, the result reads `assumed passed`, not "could not
-tell": the suite is supposed to run every test in it, so a green run is taken to include the ticket's tests. Its
-tooltip says the test passed but its name was not explicitly seen. Its hint says that printing test file names in the
-suite's output lets the flow confirm them. When other test files are named but this ticket's are not, the result is
-`missing` and the warning stays. A `missing` warning does not stop the merge; it tells you the output shows the suite
-ran something else.
+reads `seen`. When a green full suite is readable and names no test files at all, the result reads `assumed passed`: the
+suite is supposed to run every test in it, so a green run is taken to include the ticket's tests. Its tooltip says the
+test passed but its name was not explicitly seen. Its hint says that printing test file names in the suite's output
+lets the flow confirm them. When the output is empty, unreadable or too long to scan, the result reads
+`could not be checked`, with the reason in its tooltip and a hint that the flow could not read the output. When other
+test files are named but this ticket's are not, the result is `missing` and the warning stays. A `missing` warning
+does not stop the merge; it tells you the output shows the suite ran something else.
 
 When every test in a ticket test file was skipped (seen in the output of pytest or Vitest, at ship or in the full
 suite), the result reads `skipped` and names the file. It is a warning only and does not stop the merge. The gate's
@@ -970,7 +971,7 @@ shows the banner above the sections, under the pull request line, not inside the
 When the gate shows a send-back, the section lists what is still to fix, and the line to send it back is
 `Send back with: <driver> merge <issue> --repo <repo> --send-back "NOTES"`. The full check's output is scanned for the
 ticket's test files when the merge runs, not on the gate; the scan's four states are `seen` (named in the output),
-`assumed` (see `check.full` above, shown as `assumed passed`), `missing` (other test files are named but not this
+`assumed` (see `check.full` above, shown as `assumed passed`, or as `could not be checked` when the output cannot be read), `missing` (other test files are named but not this
 ticket's), and `skipped` (every test in the file was skipped). The result is shown in the merge step record and in Tower's flow detail.
 
 Under `Check`, the `Tests added (inform only)` section counts what the ticket adds to the tests against its

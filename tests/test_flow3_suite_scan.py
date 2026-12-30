@@ -79,23 +79,23 @@ def _named_and_missing() -> None:
     assert not wrong, wrong
 
 
-@case("T10 output with no test names, or no output at all, is assumed passed with a tooltip and a hint")
+@case("T10 output with no test names is assumed passed; empty, unreadable or missing output could not be checked")
 def _assumed() -> None:
     unreadable = TMP / "a-directory"
     unreadable.mkdir()
     table = [
-        ("no names", log("no-names.log", "....\n5 passed in 0.10s\n")),
-        ("empty", log("empty.log", "")),
-        ("unreadable", str(unreadable)),
-        ("missing", str(TMP / "never-written.log")),
-        ("no path", ""),
+        ("no names", log("no-names.log", "....\n5 passed in 0.10s\n"), "assumed passed"),
+        ("empty", log("empty.log", ""), "could not be checked"),
+        ("unreadable", str(unreadable), "could not be checked"),
+        ("missing", str(TMP / "never-written.log"), "could not be checked"),
+        ("no path", "", "could not be checked"),
     ]
     wrong = []
-    for label, path in table:
+    for label, path, words in table:
         got = suite_scan.scan_run([A], run(path), [])
         data = got.data()
         if not (got.state == "assumed" and not got.missing
-                and "assumed passed" in got.line() and got.tooltip() and got.hint()
+                and words in got.line() and got.tooltip() and got.hint()
                 and (data["state"], data["line"], data["tooltip"], data["hint"])
                 == ("assumed", got.line(), got.tooltip(), got.hint())):
             wrong.append((label, got))

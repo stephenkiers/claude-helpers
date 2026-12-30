@@ -293,7 +293,8 @@ def _rename_unit() -> None:
 
 @case("the files that decide how checks run are told apart from ordinary source")
 def _which_files() -> None:
-    cfg = SimpleNamespace(check_fast="python3 ./scripts/check.py", check_full="", check_base="")
+    cfg = SimpleNamespace(check_fast="python3 ./scripts/check.py", check_full="", check_base="", check_tests="",
+                          check_tests_by_pattern=())
     checks_like = ["sub/conftest.py", "justfile", "pyproject.toml", ".github/workflows/x.yml", CHECK_FILE]
     assert check_files.changed(checks_like + ["src/app.py", "README.md"], cfg) == checks_like
 

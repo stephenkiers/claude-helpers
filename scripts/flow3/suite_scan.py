@@ -57,6 +57,8 @@ class Scan:
 
     def line(self) -> str:
         if self.state == "assumed":
+            if self.why != NO_NAMES_WHY:
+                return "Ticket test files in the full suite: could not be checked"
             return "Ticket test files in the full suite: assumed passed"
         if self.state == "skipped":
             return ("Ticket test files in the full suite: skipped, so their tests did not run: %s."
@@ -71,6 +73,9 @@ class Scan:
 
     def tooltip(self) -> str:
         if self.state == "assumed":
+            if self.why != NO_NAMES_WHY:
+                return ("The full suite's output could not be checked for the names of this ticket's test files. %s"
+                        % self.why).strip()
             return ("The full suite passed, but the names of this ticket's test files were not seen in its output. %s"
                     % self.why).strip()
         if self.state == "skipped":
