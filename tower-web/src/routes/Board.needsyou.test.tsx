@@ -175,6 +175,8 @@ test("failed launches, ready epics with an entry and held questions are marked i
           },
         ],
       }),
+      // Control: a running flow with no entry must not be counted as needing me.
+      flow({ issue: 43, stage: "implement" }),
     ],
     [
       entry(40, {
@@ -206,4 +208,33 @@ test("failed launches, ready epics with an entry and held questions are marked i
   );
   expect(screen.getByTestId("need-alpha-41")).toHaveTextContent("Close epic");
   expect(screen.getByTestId("need-alpha-42")).toHaveTextContent("Decide");
+
+  expect(screen.getByTestId("needs-you-count")).toHaveTextContent("3 need you");
+  fireEvent.click(screen.getByLabelText("Needs me only"));
+  expect(
+    screen
+      .queryAllByTestId(/^card-/)
+      .map((e) => e.getAttribute("data-testid") ?? "")
+      .sort(),
+  ).toEqual(["card-alpha-40", "card-alpha-41", "card-alpha-42"]);
+});
+
+test("an entry for an older run does not mark the newer run the card shows", async () => {
+  await show(
+    [
+      flow({ issue: 4, stage: "fix", status: "stopped" }),
+      flow({
+        issue: 4,
+        name: "4-thing-bbbb",
+        stage: "review",
+        status: "running",
+        created: "2026-12-02T10:00:00+00:00",
+      }),
+    ],
+    [entry(4, { flow: "4-thing-aaaa", stage: "fix" })],
+  );
+
+  expect(cardsIn("review")).toEqual(["card-alpha-4"]);
+  expect(cardsIn("fix")).toEqual([]);
+  expect(screen.queryByTestId("need-alpha-4")).toBeNull();
 });
