@@ -1,5 +1,5 @@
-// A card is marked as needing you only when the server's needs.entries names its flow.
-// The card stays in its own column.
+// The Board marks a flow or ticket card as needing you only when the server's needs.entries names it (a flow card
+// by its flow). The card stays in its own column (#1450).
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -113,6 +113,14 @@ afterEach(() => {
   sessionStorage.clear();
 });
 
+/** The cards that carry a needs-you marker, by issue. */
+function needing(): string[] {
+  return screen
+    .queryAllByTestId(/^need-alpha-/)
+    .map((el) => el.dataset.testid?.replace("need-", "card-") ?? "")
+    .sort();
+}
+
 test("only the flow named by a needs entry is marked and counted as needing me", async () => {
   await show(
     [
@@ -142,7 +150,7 @@ test("only the flow named by a needs entry is marked and counted as needing me",
   expect(cardsIn("spec_tests")).toEqual([]);
 
   // Only the entries' flows carry the marker.
-  expect(screen.queryByTestId("need-alpha-1")).toBeNull();
+  expect(needing()).toEqual(["card-alpha-2", "card-alpha-3"]);
   expect(screen.getByTestId("need-alpha-2")).toHaveTextContent("Problem");
   expect(screen.getByTestId("need-alpha-3")).toHaveTextContent("Problem");
 
@@ -150,9 +158,8 @@ test("only the flow named by a needs entry is marked and counted as needing me",
   expect(cardsIn("plan")).toEqual([]);
   expect(cardsIn("review")).toEqual(["card-alpha-2"]);
   expect(cardsIn("fix")).toEqual(["card-alpha-3"]);
-  expect(
-    screen.queryAllByTestId(/^card-/).map((e) => e.dataset.testid).sort(),
-  ).toEqual(["card-alpha-2", "card-alpha-3"]);
+  expect(needing()).toEqual(["card-alpha-2", "card-alpha-3"]);
+  expect(screen.queryAllByTestId(/^card-/)).toHaveLength(2);
 });
 
 test("failed launches, ready epics with an entry and held questions are marked in their own columns", async () => {
@@ -200,6 +207,11 @@ test("failed launches, ready epics with an entry and held questions are marked i
     ],
   );
 
+  expect(needing()).toEqual([
+    "card-alpha-40",
+    "card-alpha-41",
+    "card-alpha-42",
+  ]);
   expect(cardsIn("error")).toEqual(["card-alpha-40"]);
   expect(cardsIn("merge_gate")).toEqual(["card-alpha-41"]);
   expect(cardsIn("plan")).toEqual(["card-alpha-42"]);

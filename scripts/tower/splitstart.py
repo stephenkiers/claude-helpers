@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, Optional, TypedDict
+from typing import Any, Mapping, Optional, TypedDict
 
 from scripts.flow3 import split_record, split_status
 from scripts.flow3.state import FlowDir
@@ -230,7 +230,8 @@ def _newest_flow(fs: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _part_state(number: int, row: Optional[dict[str, Any]], rows_flows: list[dict[str, Any]],
-                flows: list[dict[str, Any]], states: dict[int, str]) -> tuple[str, list[int]]:
+                flows: list[dict[str, Any]], states: dict[int, str],
+                evidence: Optional[Mapping[str, Any]] = None) -> tuple[str, list[int]]:
     """A part's state and the parts it waits for (blocked_by is non-empty only for 'waiting')."""
     if any(f.get("status") == "done" for f in rows_flows) or (row is not None and row.get("state") == "done") \
             or states.get(number) == "closed":
@@ -253,7 +254,8 @@ def _part_state(number: int, row: Optional[dict[str, Any]], rows_flows: list[dic
     if st == "launched":
         return "running", []
     if st == "queued":
-        unmet = [int(e["issue"]) for e in tickets.requirement_status(_requires(row), flows, states) if not e["met"]]
+        unmet = [int(e["issue"]) for e in tickets.requirement_status(_requires(row), flows, states, **(evidence or {}))
+                 if not e["met"]]
         if unmet:
             return "waiting", unmet
         return "queued", []
@@ -276,11 +278,12 @@ def card(repo: str, parent: int, rows: list[dict], flows: list[dict], states: di
 
 
 def card_for_flow(repo: str, parent: int, fd: FlowDir, rows: list[dict], flows: list[dict],
-                  states: dict[int, str]) -> Optional[SplitCard]:
+                  states: dict[int, str], evidence: Optional[Mapping[str, Any]] = None) -> Optional[SplitCard]:
     """``card`` for a parent whose finished-split flow dir ``fd`` is already known (see ``split_flow_map``).
 
     The server finds every parent's flow dir in one pass and calls this for each, so a snapshot scans the flow
-    dirs once per repo rather than twice per parent.
+    dirs once per repo rather than twice per parent. ``evidence`` holds the ``rows``, ``merged``, ``unverified`` and
+    ``strict`` arguments of ``tickets.requirement_status``, so a part waits here exactly when it waits on the board.
     """
     if any(f.get("issue") == parent and not f.get("split_into") for f in flows):
         return None
@@ -300,7 +303,7 @@ def card_for_flow(repo: str, parent: int, fd: FlowDir, rows: list[dict], flows: 
         number = child["number"]
         row = by_issue.get(number)
         rows_flows = [f for f in flows if f.get("issue") == number]
-        state, blocked = _part_state(number, row, rows_flows, flows, states)
+        state, blocked = _part_state(number, row, rows_flows, flows, states, evidence)
         parts.append({"issue": number, "title": child["title"], "state": state, "blocked_by": blocked})
 
     missing = any(c["number"] not in parent_requires for c in children)

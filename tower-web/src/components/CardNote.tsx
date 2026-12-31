@@ -6,6 +6,13 @@ import { useCommand } from "../useCommand";
 import { CommandState } from "./CommandState";
 import { CopyFlowCommand } from "./CopyFlowCommand";
 import { dependentsText } from "./FollowupChoices";
+import {
+  CloseIssueChoice,
+  hasBlockingAgents,
+  hasOpenSteps,
+  PutAwayDropsList,
+  putAwayPayload,
+} from "./PutAway";
 import { RaiseLimit, ResumeWithNote } from "./StopActionForms";
 import { claudePrompt, resumeBlocker } from "./WaysForward";
 
@@ -40,25 +47,86 @@ function ConfirmButton(props: {
   const cmd = useCommand(entry.repo);
   // Putting a flow away here follows the Put away button's rules (#1290).
   const putAway = kind === "abandon";
+  const live = putAway ? entry.put_away?.drops : undefined;
+  // The summary the person reviewed: what is shown and sent, until they load a newer one.
+  const [drops, setDrops] = useState(live);
+  const [closeIssue, setCloseIssue] = useState(false);
+  const changed = (live?.token ?? null) !== (drops?.token ?? null);
+  const blocked = hasBlockingAgents(drops) || hasBlockingAgents(live);
   const warning = putAway
     ? dependentsText(entry.issue, entry.waited_on_by)
     : "";
   const unsigned = putAway && (entry.followups ?? []).length > 0;
+  // Open steps on a flow that is not stopped are dropped only by the Put away button on this card.
+  const stepsOpen = hasOpenSteps(drops);
+  if (putAway && entry.put_away && !entry.put_away.can)
+    return <p className="text-sm text-slate-600">{entry.put_away.why}</p>;
   return (
     <div className="space-y-1">
       {warning ? <p className="text-amber-800">{warning}</p> : null}
       {unsigned ? (
         <p>Save what happens to the issues on this card first.</p>
       ) : null}
-      <button
-        type="button"
-        className={BUTTON}
-        disabled={disabled || unsigned || cmd.busy || cmd.sent}
-        onClick={() => cmd.send({ kind, payload: { issue: entry.issue } })}
-      >
-        Yes: {label}
-      </button>
-      <CommandState phase={cmd.phase} error={cmd.error} />
+      {putAway ? <PutAwayDropsList drops={drops} /> : null}
+      {changed && !cmd.busy && !cmd.sent ? (
+        <div className="flex items-center gap-2">
+          <span className="text-sm text-amber-800">
+            This ticket changed since you looked. Review it again.
+          </span>
+          <button
+            type="button"
+            className={BUTTON}
+            onClick={() => setDrops(live)}
+          >
+            Load the new summary
+          </button>
+        </div>
+      ) : null}
+      {putAway && stepsOpen ? (
+        <p className="text-sm text-slate-700">
+          Use the Put away button on this card, which also drops its open steps.
+        </p>
+      ) : (
+        <>
+          {putAway ? (
+            <>
+              {closeIssue ? null : (
+                <p className="text-sm text-slate-700">The issue stays open.</p>
+              )}
+              <CloseIssueChoice
+                issue={entry.issue}
+                waitedOnBy={entry.waited_on_by}
+                checked={closeIssue}
+                onChange={setCloseIssue}
+              />
+            </>
+          ) : null}
+          <button
+            type="button"
+            className={BUTTON}
+            disabled={
+              disabled || unsigned || changed || blocked || cmd.busy || cmd.sent
+            }
+            onClick={() =>
+              cmd.send({
+                kind,
+                payload: putAway
+                  ? putAwayPayload(entry.issue, drops, false, closeIssue)
+                  : { issue: entry.issue },
+              })
+            }
+          >
+            Yes: {label}
+          </button>
+        </>
+      )}
+      <CommandState
+        phase={cmd.phase}
+        error={cmd.error}
+        doing="Confirming a proposed change to a card"
+        place={{ kind: "ticket", repo: entry.repo, issue: entry.issue }}
+        dismiss={{ kind: "reset", run: cmd.reset }}
+      />
     </div>
   );
 }
@@ -168,7 +236,13 @@ function Proposal(props: {
       {save.phase === "ok" ? (
         <p role="status">{SAVED.stop}</p>
       ) : (
-        <CommandState phase={save.phase} error={save.error} />
+        <CommandState
+          phase={save.phase}
+          error={save.error}
+          doing="Saving a proposed answer"
+          place={{ kind: "ticket", repo: entry.repo, issue: entry.issue }}
+          dismiss={{ kind: "reset", run: save.reset }}
+        />
       )}
     </div>
   );
@@ -290,7 +364,13 @@ export function CardNote(props: { entry: NeedsEntry; disabled?: boolean }) {
           Loading what was understood...
         </p>
       ) : (
-        <CommandState phase={cmd.phase} error={cmd.error} />
+        <CommandState
+          phase={cmd.phase}
+          error={cmd.error}
+          doing="Sending a note about a card"
+          place={{ kind: "ticket", repo: entry.repo, issue: entry.issue }}
+          dismiss={{ kind: "reset", run: cmd.reset }}
+        />
       )}
     </div>
   );

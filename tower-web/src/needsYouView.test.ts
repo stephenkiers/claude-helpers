@@ -1,10 +1,6 @@
-// needsYouTickets, boardNeedsYou and hiddenNeedsCount: which tickets count as needing the human.
+// needsYouTickets, boardNeedsYou and repoNeedsCount: which tickets count as needing the human.
 import { expect, test } from "vitest";
-import {
-  boardNeedsYou,
-  hiddenNeedsCount,
-  needsYouTickets,
-} from "./needsYouView";
+import { boardNeedsYou, needsYouTickets, repoNeedsCount } from "./needsYouView";
 import type { NeedsEntry, Snapshot, TicketRow } from "./types";
 
 function row(issue: number, over: Partial<TicketRow> = {}): TicketRow {
@@ -30,7 +26,8 @@ function entry(repo: string, issue: number): NeedsEntry {
   return {
     repo,
     issue,
-    kind: "stop",
+    kind: "problem",
+    status: "stopped",
     priority: 30,
     cards: [],
     waiting_secs: 0,
@@ -101,8 +98,9 @@ test("boardNeedsYou drops the blocked tickets", () => {
   expect(issues(boardNeedsYou(snapshot()))).toEqual(["alpha#1", "alpha#5"]);
 });
 
-test("hiddenNeedsCount counts a hidden repo's unblocked needs-you rows, and 0 for a shown repo", () => {
-  expect(hiddenNeedsCount(snapshot(), "beta")).toBe(2);
-  expect(hiddenNeedsCount(snapshot(), "alpha")).toBe(0);
-  expect(hiddenNeedsCount(snapshot(), "unknown")).toBe(0);
+test("repoNeedsCount counts a repo's unblocked needs-you rows, shown or hidden", () => {
+  expect(repoNeedsCount(snapshot(), "beta")).toBe(2);
+  // Every needs-you row counts (#1, #3, #4, #5), listed in entries or not.
+  expect(repoNeedsCount(snapshot(), "alpha")).toBe(4);
+  expect(repoNeedsCount(snapshot(), "unknown")).toBe(0);
 });

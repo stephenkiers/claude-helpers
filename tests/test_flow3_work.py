@@ -218,7 +218,7 @@ h.test_result("check_fixer: run_unit ends green and committed",
               b.read("src/a.py") == "A = 3\n" and b.runs() == 4 and any("fix the fast check (round 2)" in s for s in b.subjects()),
               str(b.subjects()))
 
-# -- check_spec_tests with check.tests as a mapping (no one command) --------------------------
+# -- check_ticket_tests with check.tests as a mapping (no one command) --------------------------
 def mapping_box(name: str) -> Any:
     bx = Box(name)
     cmd = "python3 %s/check.py %s {files}" % (bx.ctl, bx.ctl)
@@ -230,17 +230,17 @@ def mapping_box(name: str) -> Any:
 
 b = mapping_box("w-spec-map1")
 b.results("pass")
-got = work.check_spec_tests(b.ctx, ["src/a.py"])
-h.test_result("check_spec_tests runs the spec tests when check.tests is a mapping", got is not None and got.ok and b.runs() == 1,
+got = work.check_ticket_tests(b.ctx, ["src/a.py"])
+h.test_result("check_ticket_tests runs the ticket's own tests when check.tests is a mapping", got is not None and got.ok and b.runs() == 1,
               str(b.runs()))
 b = mapping_box("w-spec-map2")
 # run 1 red, its confirm re-run red, the fixer round, then the second run green: three runs in all
 b.results("fail", "fail", "pass")
 b.script([{"role": "fixer", "write_files": {"src/a.py": "A = 2\n"}, "output": DONE}])
-got = work.check_spec_tests(b.ctx, ["src/a.py"])
+got = work.check_ticket_tests(b.ctx, ["src/a.py"])
 fx2 = [x for x in b.launches() if x["role"] == "fixer"]
 fx2_labels = [x.get("label") for x in fx2]
-h.test_result("check_spec_tests (mapping): a red gets one fixer round and then a second run",
+h.test_result("check_ticket_tests (mapping): a red gets one fixer round and then a second run",
               got is not None and got.ok and b.runs() == 3 and len(fx2) == 1
               and "The tests check failed" in fx2[0]["prompt"],
               "runs=%d fixers=%d labels=%r" % (b.runs(), len(fx2), fx2_labels))
@@ -250,13 +250,13 @@ b.results("fail", "fail", "fail", "fail")
 b.script([{"role": "fixer", "write_files": {"src/a.py": "A = 2\n"}, "output": DONE}])
 stop3 = None
 try:
-    work.check_spec_tests(b.ctx, ["src/a.py"])
+    work.check_ticket_tests(b.ctx, ["src/a.py"])
 except FlowStop as exc:
     stop3 = exc
 fx3 = [x for x in b.launches() if x["role"] == "fixer"]
-h.test_result("check_spec_tests (mapping): a second red stops the flow as `check`",
+h.test_result("check_ticket_tests (mapping): a second red stops the flow as `check`",
               stop3 is not None and stop3.cls == "check"
-              and "spec tests fail after the review fixes" in stop3.reason
+              and "the ticket's own tests fail after the review fixes" in stop3.reason
               and b.runs() == 4 and len(fx3) == 1 and any("test_one" in n for n in stop3.failing_tests),
               "runs=%d fixers=%d stop=%s" % (b.runs(), len(fx3), stop3 and (stop3.cls, stop3.reason)))
 

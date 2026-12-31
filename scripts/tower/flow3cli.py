@@ -91,9 +91,23 @@ class Gateway:
         """`flow3 resume --check-only`: exit 0 when a resume would be accepted now. It starts nothing."""
         return self._go(["resume", repo, str(issue), "--check-only"])
 
-    def abandon(self, repo: str, issue: int) -> Dict[str, Any]:
-        """`flow3 abandon`: put a stopped flow away (Tower's confirmed Put away, #1394). flow3 refuses any other."""
-        return self._go(["abandon", str(issue), "--repo", repo])
+    def abandon(self, repo: str, issue: int, *, yes: bool = False, expect: str = "",
+                drop_steps: bool = False, close_issue: bool = False) -> Dict[str, Any]:
+        """`flow3 abandon`: put a flow away (Tower's confirmed Put away, #1394). flow3 refuses a live driver, a
+        changed flow and an unconfirmed one. ``yes`` confirms, ``expect`` is the token the person saw,
+        ``drop_steps`` drops open human steps (never starts a driver) and ``close_issue`` also closes the issue;
+        that calls GitHub, so it gets the long limit."""
+        args = ["abandon", str(issue), "--repo", repo]
+        if yes:
+            args.append("--yes")
+        if expect:
+            args += ["--expect", expect]
+        if drop_steps:
+            args.append("--drop-steps")
+        if close_issue:
+            args.append("--close-issue")
+        return self._go(args, timeout=self.answer_timeout if close_issue else None,
+                        unset_env=STEP_UNSET_ENV if drop_steps else ())
 
     @staticmethod
     def _followup_args(followups: Mapping[str, str]) -> List[str]:

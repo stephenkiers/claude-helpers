@@ -29,7 +29,7 @@ for _d in ("flow3", "tower", "userhome", "root"):
 
 from _test_harness import Harness  # noqa: E402
 
-from scripts.flow3.provider import LocalProvider  # noqa: E402
+from scripts.flow3.provider import LocalProvider, ProviderError  # noqa: E402
 from scripts.tower import addplan, cli, commands, tickets  # noqa: E402
 from scripts.tower import server as tower_server  # noqa: E402
 from scripts.tower.orchestrator import Orchestrator  # noqa: E402
@@ -134,17 +134,26 @@ def test_cycle_is_named_and_queues_nothing():
 
 
 @scenario
-def test_failed_lookup_keeps_given_requirement():
-    plan = addplan.build("r3.repo", 1, provider("p3", {1: ""}), requires=[99])
-    eq(plan["accept"][0]["requires"], [99])
-    eq(plan["links"][0]["state"], "unknown")
-    assert any("#99" in w for w in plan["warnings"]), plan
+def test_missing_requirement_is_refused_as_dangling():
+    """A requirement the provider cannot find (not in the registry) is refused, not only warned about."""
+    try:
+        addplan.build("r3.repo", 1, provider("p3", {1: ""}), requires=[99])
+    except ValueError as exc:
+        assert "99" in str(exc), str(exc)
+    else:
+        raise AssertionError("expected ValueError for a dangling requirement")
 
 
 @scenario
 def test_failed_lookup_marks_plan_incomplete():
     """F1: when add plan has a failed lookup, it marks the plan incomplete."""
-    plan = addplan.build("r_incomplete.repo", 1, provider("p_incomplete", {1: ""}), requires=[99])
+    p = provider("p_incomplete", {1: ""})
+
+    def unreadable(_numbers):
+        raise ProviderError("lookup failed")
+
+    p.issue_states = unreadable
+    plan = addplan.build("r_incomplete.repo", 1, p, requires=[99])
     eq(plan.get("incomplete"), True, "plan should have incomplete=True on failed lookup")
 
 

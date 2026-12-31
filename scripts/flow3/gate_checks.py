@@ -89,8 +89,7 @@ def check_lines(events: Sequence[Mapping[str, Any]], *, has_spec_files: bool, ha
         if not has_spec_files:
             lines.append("  This ticket has no spec tests of its own.")
         elif not has_tests_command:
-            lines.append("  The ticket's own tests were not run on their own (no check.tests is set); they ran "
-                         "only if the fast check runs them.")
+            lines.append("  The ticket's own tests were not run on their own, because check.tests is not set.")
     return lines
 
 

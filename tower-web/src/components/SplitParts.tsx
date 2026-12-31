@@ -40,7 +40,10 @@ export function SplitParts(props: { repo: string; card: SplitCard }) {
               className="rounded border border-slate-400 px-3 py-1 disabled:opacity-50"
               disabled={cmd.busy || cmd.sent}
               onClick={() =>
-                cmd.send({ kind: "start_split", payload: { issue: card.parent } })
+                cmd.send({
+                  kind: "start_split",
+                  payload: { issue: card.parent },
+                })
               }
             >
               Start
@@ -55,7 +58,13 @@ export function SplitParts(props: { repo: string; card: SplitCard }) {
               The order of these parts is read from GitHub when you press Start.
             </p>
           )}
-          <CommandState phase={cmd.phase} error={cmd.error} />
+          <CommandState
+            phase={cmd.phase}
+            error={cmd.error}
+            doing="Starting the parts of a split ticket"
+            place={{ kind: "ticket", repo, issue: card.parent }}
+            dismiss={{ kind: "reset", run: cmd.reset }}
+          />
         </div>
       )}
     </div>

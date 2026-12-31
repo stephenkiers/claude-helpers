@@ -20,11 +20,11 @@ read-only liveness probe and tolerant event reader.
 
 import re
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Container, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from scripts.flow3 import (agents, budget_raise, dead_driver, hold, human_steps, mainsweep, paths, questions, recheck,
-                           record, reply_state, score, shutdown, signoff, state, stop_actions, stop_card, stop_copy,
-                           tickets)
+from scripts.flow3 import (agents, budget_raise, dead_driver, hold, human_steps, mainsweep, paths, put_away, questions,
+                           recheck, record, reply_state, score, shutdown, signoff, state, stop_actions, stop_card,
+                           stop_copy, tickets)
 from scripts.flow3.split_status import finished_split
 from scripts.flow3.types import HUMAN_ANSWER
 from scripts.flow3.state import FlowDir
@@ -201,6 +201,8 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
     A merge gate carries the shipped head (None unless it looks like a commit sha) and its steps view, which is
     None when it has no steps. A stop carries
     its blocked record and the worktree's uncommitted files, read with git.
+    Every kind carries `put_away_info` (the dict from `put_away.summary`). Questions and human steps items also
+    carry `followups` and `waited_on_by`, as merge gates do.
     Read-only: never writes under the flow home.
     """
     base = {"flow": row["name"], "repo": row["repo"], "issue": row["issue"], "title": row["title"],
@@ -214,6 +216,8 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
             return ("human_steps", _steps_item(flow, row, events, base))
         batch = questions.open_batch(flow)
         item: Dict[str, Any] = dict(base)
+        item.update(put_away_info=put_away.summary(flow), followups=signoff.public_rows(flow),
+                    waited_on_by=waited_on_by(row))
         if batch is None:
             # No batch: the arrival is a guess, so no quick-return bonus (last_answer '').
             item.update(since=last_ts(events, "park") or row["last_activity"], cards=[], markdown="",
@@ -241,7 +245,8 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
                     created=row["created"],
                     see="%s gate %d" % (DRIVER, row["issue"]),
                     head=head if isinstance(head, str) and _HEAD_RE.fullmatch(head) else None,
-                    steps=steps_view(flow), followups=signoff.public_rows(flow), waited_on_by=waited_on_by(row))
+                    steps=steps_view(flow), followups=signoff.public_rows(flow), waited_on_by=waited_on_by(row),
+                    put_away_info=put_away.summary(flow))
         return ("merge_gates", item)
     if row["status"] == "stopped":
         stop = record.read_stop(flow) or {}
@@ -288,6 +293,7 @@ def item_for(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]],
         item["made_at"] = str(stop.get("head") or "")  # the commit the stop, and any action it proposes, was made at
         item["recheck"] = recheck_view(recheck.current(flow, stop_event_at))  # #1398
         item["flow_dir"] = str(flow.path)
+        item["put_away_info"] = put_away.summary(flow)
         item["steps"] = steps_view(flow)  # the steps panel shows on a stopped card too; None when it has no steps
         # The run lock is only probed when a recheck marked itself, so a plain read takes no lock.
         if recheck.running_marked(flow) and is_busy(flow, "stopped"):
@@ -337,7 +343,7 @@ def _steps_item(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]]
                 base: Dict[str, Any]) -> Dict[str, Any]:
     """The inbox item for a flow waiting on the human's steps: the steps view (steps, panel question and the open
     gate) and the time it was parked, and `ready`: nothing is left for the person, so the flow can be resumed.
-    The view never holds a pasted result."""
+    It also carries `put_away_info`, `followups` and `waited_on_by`. The view never holds a pasted result."""
     item: Dict[str, Any] = dict(base)
     try:
         book = human_steps.load(flow)
@@ -345,7 +351,9 @@ def _steps_item(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str, Any]]
     except human_steps.StepError:
         gate, ready = "", False  # a corrupt record blocks every gate, so the flow is never ready
     item.update(since=last_ts(events, "park") or row["last_activity"], steps=steps_view(flow) or {},
-                gate=gate, cards=[], markdown="", note="", last_answer="", answered_at="", ready=ready)
+                gate=gate, cards=[], markdown="", note="", last_answer="", answered_at="", ready=ready,
+                put_away_info=put_away.summary(flow), followups=signoff.public_rows(flow),
+                waited_on_by=waited_on_by(row))
     return item
 
 
@@ -377,6 +385,7 @@ def _dead_driver_item(flow: FlowDir, row: Dict[str, Any], events: List[Dict[str,
     item["recheck"] = None
     item["followups"], item["waited_on_by"] = signoff.public_rows(flow), waited_on_by(row)
     item["flow_dir"] = str(flow.path)
+    item["put_away_info"] = put_away.summary(flow)
     return ("stops", item)
 
 
@@ -474,7 +483,7 @@ def _waiting_secs(item: Mapping[str, Any], moment: datetime) -> float:
 
 
 def collect(repo: Optional[str], now: Optional[datetime] = None, *,
-            skip_repos: FrozenSet[str] = frozenset()) -> Dict[str, Any]:
+            skip_repos: Container[str] = frozenset()) -> Dict[str, Any]:
     """Everything the inbox shows, as plain data. `repo` None means every repo.
 
     A flow whose repo is in `skip_repos` is left out of the flows, the sections and the day's cost; the result's
@@ -653,8 +662,8 @@ def _card_lines(headline: Any, card: Mapping[str, Any], actions: Sequence[Mappin
     return out
 
 
-def render(data: Dict[str, Any]) -> str:
-    """The inbox as text."""
+def render(data: Dict[str, Any], *, by_default_filter: bool = False) -> str:
+    """The inbox as text. `by_default_filter`: the skipped repos were left out by Tower's Default filter."""
     banner = shutdown_banner()  # `status` prints its own line, so the banner is not part of `status_table`
     out: List[str] = (banner + [""] if banner else []) + [status_table(data), ""]
     red = data.get("main_red") or []
@@ -663,7 +672,8 @@ def render(data: Dict[str, Any]) -> str:
     qs, gates, stops = data["questions"], data["merge_gates"], data["stops"]
     steps_waiting = data.get("human_steps") or []
     hidden = data.get("hidden_repos") or []
-    hidden_line = ("Hidden in Tower, not listed: %s. Use --repo NAME to see one." % ", ".join(hidden)) if hidden else ""
+    why = "Not in Tower's Default filter, not listed" if by_default_filter else "Hidden in Tower, not listed"
+    hidden_line = ("%s: %s. Use --repo NAME to see one." % (why, ", ".join(hidden))) if hidden else ""
     if not (qs or gates or stops or steps_waiting):
         out.append("Nothing is waiting for you.")
         if hidden_line:

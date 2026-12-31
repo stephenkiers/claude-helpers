@@ -162,11 +162,10 @@ test("a hidden repo's cards stay off the page until Show this repo is used", asy
   const entries = [needsEntry()];
   const tower = new FakeTower(
     asking(entries, {
-      view: { repos: { alpha: { shown: false } } },
       tickets: one({ ticket_state: "running", needs_you: true }),
     }),
   );
-  await openApp(tower, "/ticket/alpha/12?tab=needs");
+  const app = await openApp(tower, "/ticket/alpha/12?tab=needs&repos=");
   expect(tab(/Needs you/)).toHaveTextContent(/^Needs you$/);
   expect(
     screen.getByText("This repo is hidden, so its cards are not shown."),
@@ -174,11 +173,9 @@ test("a hidden repo's cards stay off the page until Show this repo is used", asy
   expect(screen.queryByText("Question q1?")).toBeNull();
 
   fireEvent.click(screen.getByRole("button", { name: "Show this repo" }));
-  tower.snapshot = { ...tower.snapshot, view: { repos: {} } };
-  await flush(5001);
-  expect(tower.posts).toEqual([
-    { path: "/api/view", body: { repo: "alpha", shown: true } },
-  ]);
+  await flush();
+  expect(tower.posts).toEqual([]);
+  expect(app.at()).toBe("/ticket/alpha/12?tab=needs");
   expect(screen.getByText("Question q1?")).toBeInTheDocument();
 });
 

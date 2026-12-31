@@ -13,6 +13,7 @@ rest: it asks the plan synthesis for the split, shows the card, files the ticket
 import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
+from scripts.flow3.deps import DEPENDENCY_LINE  # the one dependency-line pattern (#1197)
 from scripts.flow3.split_record import InheritedRuling
 
 __all__ = ["SPLIT_ID", "MAX_BODY", "DECIDED_HEADING", "oversize", "validate_split", "split_question", "defuse",
@@ -21,9 +22,7 @@ __all__ = ["SPLIT_ID", "MAX_BODY", "DECIDED_HEADING", "oversize", "validate_spli
 
 # What counts as a dependency line in a ticket body: one of the phrases Requires, Blocked by, Depends on or Needs
 # at line start (after an optional bullet, checkbox or emphasis), with #N directly after the phrase. So prose such
-# as 'Needs a decision on #5' is not a dependency. tower/addplan reads bodies with these; defuse quotes by them.
-DEPENDENCY_LINE = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:\[[ xX]\]\s+)?[*_]*(?:requires|blocked\s+by|depends\s+on|needs)\b"
-                             r"[*_]*\s*:?[*_]*\s*(#\d{1,10}.*)$", re.IGNORECASE)
+# as 'Needs a decision on #5' is not a dependency. deps.DEPENDENCY_LINE is the one pattern; defuse quotes by it.
 TASK_LINE = re.compile(r"^\s*[-*+]\s+\[[ xX]\]\s+#(\d{1,10})\b")
 
 SPLIT_ID = "plan-split"
@@ -219,10 +218,10 @@ def split_question(plan: Mapping[str, Any], split: Mapping[str, Any], limit: int
 
 def defuse(text: str) -> str:
     """Prefix '> ' to every line that a dependency reader would match, so model- or human-written text in a child
-    body cannot declare a dependency. Matched lines are: DEPENDENCY_LINE (read by tower's
-    addplan.body_requirements), TASK_LINE (read by addplan.task_list_refs), and provider.DEPENDS (read by
-    provider.dependency_numbers). DEPENDS is a subset of DEPENDENCY_LINE; it is named so the guarantee holds if
-    either changes. Other lines are returned unchanged. Idempotent: a prefixed line starts with '>' and matches
+    body cannot declare a dependency. Matched lines are: DEPENDENCY_LINE (read by
+    deps.body_requirements, the reader that gates), TASK_LINE (read by deps.task_list_refs), and provider.DEPENDS
+    (the whole-line check in provider.dependency_numbers). DEPENDS is a subset of DEPENDENCY_LINE; it is named so
+    the guarantee holds if either changes. Other lines are returned unchanged. Idempotent: a prefixed line starts with '>' and matches
     none of them."""
     from scripts.flow3 import provider  # lazy: keeps this module's import graph small
 

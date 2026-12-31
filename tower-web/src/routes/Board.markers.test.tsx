@@ -185,12 +185,18 @@ test("a stop that needs nobody says so in a neutral tag and has no marker", asyn
         rest: {},
         entries: [],
         finished: [
-          needsEntry({ issue: 1, kind: "stop", flow: "1-thing-aaaa" }),
+          needsEntry({
+            issue: 1,
+            kind: "problem",
+            status: "stopped",
+            flow: "1-thing-aaaa",
+          }),
         ],
         waiting: [
           needsEntry({
             issue: 2,
-            kind: "stop",
+            kind: "problem",
+            status: "stopped",
             flow: "2-thing-aaaa",
             waiting_on: 44,
           }),

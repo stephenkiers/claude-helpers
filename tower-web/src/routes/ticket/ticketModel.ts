@@ -94,7 +94,7 @@ export function ticketView(
   let openCount = 0;
   if (hidden) openCount = 0;
   else if (entry) {
-    openCount = entry.kind === "question" ? entry.cards.length : 1;
+    openCount = entry.kind === "decision" ? entry.cards.length : 1;
   } else if (
     row?.needs_you === true &&
     finished.length === 0 &&

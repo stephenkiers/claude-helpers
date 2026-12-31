@@ -5,6 +5,7 @@ returns ``(status, headers, body)`` and needs no socket. ``_Handler`` is a thin 
 over it and ``make_server`` binds 127.0.0.1 and wires the two together.
 
 Writes: the API writes only ``<repo>/commands/*.json`` (through ``commands.submit``), ``view.json``,
+the saved quick filters (``views.json``, its copies in ``views-history/`` and ``views.v<N>.bak.json``),
 the ``token`` file, and whatever ``disk.report`` caches. It never writes under FLOW3_HOME.
 
 Commands are accepted only while a live orchestrator holds the repo (409 otherwise), and
@@ -33,16 +34,16 @@ from urllib.parse import parse_qs, urlsplit
 
 from scripts.flow3 import hold as flow_hold
 from scripts.flow3 import human_steps
-from scripts.flow3 import inbox
+from scripts.flow3 import inbox, tower_view
 from scripts.flow3.paths import flow_home
 from scripts.flow3.state import FlowDir
 from scripts.workflow import check_queue
 
 from . import (addplan, colors, commands, disk, feedback, heals, issue_links, lineup, needs, orchestrator, precedents,
-               readmodel, reader, refs, splitstart, tickets, timeline, timings)
+               readmodel, reader, refs, splitstart, tickets, timeline, timings, views)
 from . import flow3cli
 from .paths import repo_dir, tower_home
-from .store import LockBusy, atomic_write_json, locked, read_json
+from .store import LockBusy, UnreadableJson, atomic_write_json, locked, read_json, read_json_strict
 from .supervisor import SupervisorError
 from .util import exc_line, one_line
 from scripts.workflow.repo_identity import config_home
@@ -70,10 +71,72 @@ MISSING_DIST_PAGE = b"Tower web app is not built: run `npm run build` in tower-w
 # A repo with any of these cannot be removed (an unreadable flow might be a live one).
 LIVE_STATUSES = frozenset({"running", "waiting_human", "merge_gate", "unreadable"})
 OPEN_STATUSES = frozenset({"pending", "running"})
-ENRICH_LIMIT = 3  # Enrichment (similar decisions) is capped at the first 3 entries; also needs.queue's top.
+ENRICH_LIMIT = 3  # Enrichment (similar decisions) is capped at each repo's first 3 entries; also needs.queue's top.
 # Card.tsx's muted line repeats this number; tests/test_tower_server_extra.py checks they agree.
 # Entries with these statuses have no cards to enrich, so they do not use an enrichment slot.
 _NO_ENRICH_STATUSES = frozenset({"launch_failed", "ready_to_close"})
+
+
+def _is_damaged(path: Path, *dict_keys: str) -> bool:
+    """True when ``path`` exists but is not a readable UTF-8 JSON object, or one of ``dict_keys`` is in it and is
+    not an object. A missing file is not damaged. Reads only, never raises."""
+    try:
+        doc = json.loads(path.read_bytes().decode("utf-8"))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, RecursionError):  # UnicodeDecodeError and JSONDecodeError are ValueErrors
+        return True
+    return not isinstance(doc, dict) or any(k in doc and not isinstance(doc[k], dict) for k in dict_keys)
+
+
+def _file_errors(home: Path, repos: List[str]) -> List[Dict[str, Any]]:
+    """Tower's own settings files that exist and cannot be read, each with the sentence the page shows."""
+    out: List[Dict[str, Any]] = []
+    path = home / "view.json"
+    if _is_damaged(path, "repos"):
+        out.append({"name": "view.json", "path": str(path), "repo": None,
+                    "message": "Tower can't read its view settings (view.json), so they are shown with defaults."})
+    for repo in repos:
+        path = home / repo / "control.json"
+        if _is_damaged(path):
+            out.append({"name": "control.json", "path": str(path), "repo": repo,
+                        "message": "The pause setting for %s can't be read (control.json). "
+                                   "Tower starts no new tickets for it until the file is fixed." % repo})
+    return out
+
+
+def _real_dir(value: Any) -> Optional[str]:
+    """``value`` when it is the absolute path of a directory that exists, else None."""
+    if isinstance(value, (str, Path)) and os.path.isabs(value) and os.path.isdir(value):
+        return str(value)
+    return None
+
+
+def _known_paths(home: Path, roots: Mapping[str, Any], flows: Mapping[str, List[Dict[str, Any]]]) -> Dict[str, Any]:
+    """The folders a copied command may ``cd`` to; a folder that is not there is left out.
+
+    A ticket's folder is the worktree of its newest readable flow whose worktree still exists.
+    """
+    out: Dict[str, Any] = {"repos": {}, "tickets": {}}
+    for key, value in (("tower_home", home), ("helpers", REPO_ROOT)):
+        folder = _real_dir(value)
+        if folder is not None:
+            out[key] = folder
+    for repo, root in roots.items():
+        folder = _real_dir(root)
+        if folder is not None:
+            out["repos"][repo] = folder
+    for repo, rows in flows.items():
+        found: Dict[str, str] = {}
+        readable = [r for r in rows if r.get("status") != "unreadable" and isinstance(r.get("issue"), int)]
+        # Oldest first, so the newest one is written last: the same (created, name) order as elsewhere in Tower.
+        for row in sorted(readable, key=lambda r: (str(r.get("created") or ""), str(r.get("name") or ""))):
+            folder = _real_dir(row.get("worktree"))
+            if folder is not None:
+                found[str(row["issue"])] = folder
+        if found:
+            out["tickets"][repo] = found
+    return out
 
 
 def _link_infos(rows: List[Dict[str, Any]], flows: List[Dict[str, Any]]) -> Callable[[int], Dict[str, Any]]:
@@ -107,6 +170,7 @@ def _with_links(repo: str, rows: List[Dict[str, Any]], flows: List[Dict[str, Any
     Issue states come from the orchestrator's saved lookup; the server never asks GitHub (#783).
     """
     states = orchestrator.saved_issue_states(repo)
+    merged, unverified, strict = orchestrator.saved_merge_evidence(repo)
     reverse = tickets.required_by(rows)
     epics = tickets.epic_labels(rows)
     queued = {t.get("issue") for t in rows if t.get("state") != "removed"}
@@ -115,14 +179,16 @@ def _with_links(repo: str, rows: List[Dict[str, Any]], flows: List[Dict[str, Any
     for t in rows:
         row = dict(t)
         reqs = [n for n in (t.get("requires") or []) if isinstance(n, int)]
-        row["requires"] = tickets.requirement_status(reqs, flows, states)
+        row["requires"] = tickets.requirement_status(reqs, flows, states, rows=rows, merged=merged,
+                                                    unverified=unverified, strict=strict)
         origins = t.get("requires_source")
         for link in row["requires"]:
             n = link["issue"]
             link.update(info(n))
             link["queued"] = n in queued
             link["source"] = origins.get(str(n)) if isinstance(origins, dict) else None
-            link["label"] = None if link["met"] or n in queued else "requires #%d, not queued" % n
+            unqueued_open = link["why"] in ("open", "unknown") and n not in queued
+            link["label"] = "requires #%d, not queued" % n if unqueued_open else None
         issue = t.get("issue")
         row["required_by"] = reverse.get(issue, []) if isinstance(issue, int) else []
         row["related"] = [n for n in (t.get("related") or []) if isinstance(n, int)]
@@ -163,6 +229,7 @@ def _attach_split_cards(repo: str, raw_rows: List[Dict[str, Any]], flows: List[D
     A failure on one row logs one warning and leaves that row's card None.
     """
     states: Optional[Dict[int, str]] = None
+    evidence: Dict[str, Any] = {}
     flow_map: Optional[Dict[int, FlowDir]] = None
     for row in out_rows:
         if not row.get("split_into"):
@@ -173,11 +240,14 @@ def _attach_split_cards(repo: str, raw_rows: List[Dict[str, Any]], flows: List[D
             continue
         try:
             if states is None:
+                merged, unverified, strict = orchestrator.saved_merge_evidence(repo)
+                evidence = {"rows": raw_rows, "merged": merged, "unverified": unverified, "strict": strict}
                 states = orchestrator.saved_issue_states(repo)
             if flow_map is None:
                 flow_map = splitstart.split_flow_map(repo)
             fd = flow_map.get(issue)
-            card = None if fd is None else splitstart.card_for_flow(repo, issue, fd, raw_rows, flows, states)
+            card = None if fd is None else splitstart.card_for_flow(repo, issue, fd, raw_rows, flows,
+                                                                       states, evidence)
             row["split"] = card if card is not None and card.get("flow") == row.get("name") else None
         except Exception as exc:
             log.warning("tower: split card for #%s in %s failed: %s", issue, repo, exc_line(exc))
@@ -212,7 +282,8 @@ def _json_response(status: int, data: Any) -> Response:
 
 
 def _error(status: int, message: str) -> Response:
-    return _json_response(status, {"error": _one_line(message)})
+    # 1000, not the default 300: the control.json message names a path and ends with its consequence.
+    return _json_response(status, {"error": one_line(message, 1000)})
 
 
 def _not_found_page() -> Response:
@@ -307,6 +378,8 @@ class TowerApp:
         self._keys: Dict[str, str] = {}
         self._keys_at = -1e9
         self._keys_lock = threading.Lock()
+        # The last bad view.json message logged, so a file that stays bad is logged once, not on every poll.
+        self._logged_view_problem: Optional[str] = None
 
     # ---- checks -------------------------------------------------------------------------------
     def _allowed_hosts(self) -> Tuple[str, str]:
@@ -412,12 +485,12 @@ class TowerApp:
             "/api/check-queue": self._check_queue, "/api/check-queue/limits": self._check_limits,
             "/api/command": self._command_status, "/api/merge-gate": self._merge_gate,
             "/api/ref": self._ref, "/api/hold-preview": self._hold_preview,
-            "/api/step-prompt": self._step_prompt}
+            "/api/step-prompt": self._step_prompt, "/api/views": self._views}
         posts: Dict[str, Callable[[Dict[str, Any]], Any]] = {
             "/api/command": self._command, "/api/view": self._view, "/api/orchestrator": self._orchestrator,
             "/api/repo": self._register_repo, "/api/repo/remove": self._remove_repo, "/api/add-plan": self._add_plan,
             "/api/check-queue/move": self._check_move, "/api/check-queue/limit": self._check_limit,
-            "/api/card-feedback": self._card_feedback}
+            "/api/card-feedback": self._card_feedback, "/api/views": self._change_views}
         if method == "GET" and path in gets:
             return _json_response(200, gets[path](query))
         if method == "POST" and path in posts:
@@ -447,14 +520,29 @@ class TowerApp:
             raise ApiError(400, "missing parameter: %s" % name)
         return values[0]
 
-    def _view_doc(self) -> Dict[str, Any]:
-        try:
-            doc = read_json(self.home / "view.json", None)
-        except OSError:
-            doc = None
-        if not isinstance(doc, dict) or not isinstance(doc.get("repos"), dict):
-            return {"repos": {}}
+    def _load_view(self) -> Dict[str, Any]:
+        """view.json, read strictly, for a read-change-write. A missing file is empty; a bad one raises
+        UnreadableJson so it is never overwritten. An object without `repos` gets an empty one."""
+        path = self.home / "view.json"
+        doc = read_json_strict(path, {"repos": {}}, dict)
+        if "repos" not in doc:
+            doc["repos"] = {}
+        if not isinstance(doc["repos"], dict):
+            raise UnreadableJson(path)
         return doc
+
+    def _view_doc(self) -> Dict[str, Any]:
+        """view.json for display only (lenient). Never use this before a write: use _load_view()."""
+        try:
+            view = self._load_view()
+        except UnreadableJson as exc:
+            text = str(exc)
+            if text != self._logged_view_problem:  # once per distinct problem, not on every poll
+                self._logged_view_problem = text
+                log.warning("tower: %s", text)
+            return {"repos": {}}
+        self._logged_view_problem = None
+        return view
 
     def snapshot(self, _query: Optional[Dict[str, List[str]]] = None) -> Dict[str, Any]:
         start = timings.clock()
@@ -524,13 +612,15 @@ class TowerApp:
                 entry = model.get(issue) if isinstance(issue, int) else None
                 if entry is not None:
                     row.update(entry)
-        queue = needs.queue(healed, ticket_rows, view, now, top=ENRICH_LIMIT, with_entries=True)
-        enriched_slots = 0  # counts only entries that take an enrichment slot (not failed launches or ready epics)
+        # An empty view: every repo's entries are sent, and each browser window filters them (tower-web windowView.ts).
+        queue = needs.queue(healed, ticket_rows, {"repos": {}}, now, top=ENRICH_LIMIT, with_entries=True)
+        # Per repo, only entries that take an enrichment slot (not failed launches or ready epics) are counted.
+        enriched_slots: Dict[Any, int] = {}
         for entry in queue.get("entries") or []:
             repo = entry.get("repo")
             takes_slot = entry.get("status") not in _NO_ENRICH_STATUSES
-            if takes_slot and enriched_slots < ENRICH_LIMIT:
-                enriched_slots += 1
+            if takes_slot and enriched_slots.get(repo, 0) < ENRICH_LIMIT:
+                enriched_slots[repo] = enriched_slots.get(repo, 0) + 1
                 entry["cards"] = [dict(card, similar=precedents.similar(repo, card, now=now))
                                   for card in entry.get("cards") or [] if isinstance(card, dict)]
                 entry["enriched"] = True
@@ -551,9 +641,9 @@ class TowerApp:
         orchestrators: Dict[str, Dict[str, Any]] = {}
         recent: Dict[str, List[Dict[str, Any]]] = {}
         for repo in repos:
-            try:
-                control = read_json(self.home / repo / "control.json", default={})
-            except OSError:
+            try:  # strict, so a bad file is not warned on every poll; control_problem() below shows it
+                control = read_json_strict(self.home / repo / "control.json", {}, dict)
+            except (OSError, UnreadableJson):
                 control = {}
             paused[repo] = bool(control.get("paused")) if isinstance(control, dict) else False
             root = control.get("repo_root") if isinstance(control, dict) else None
@@ -562,6 +652,9 @@ class TowerApp:
                                        root_exists=Path(root).is_dir() if isinstance(root, str) and root else None,
                                        suggested_root=self._suggest_root(repo),
                                        controllable=self.supervisor is not None)
+            problem = orchestrator.control_problem(repo)  # shown whether or not the orchestrator runs; nothing written
+            if problem is not None:
+                orchestrators[repo]["last_error"] = problem
             try:
                 recent[repo] = commands.recent(repo, 20)
             except Exception as exc:
@@ -615,7 +708,9 @@ class TowerApp:
                   "tickets": ticket_rows, "paused": paused, "dry_run": bool(self.dry_run),
                   "orchestrators": orchestrators, "commands": recent, "repo_errors": repo_errors,
                   "repo_meta": repo_meta, "timings": timing_doc,
-                  "holds": {repo: snaps[repo].get("holds", []) for repo in repos}}
+                  "holds": {repo: snaps[repo].get("holds", []) for repo in repos},
+                  "paths": _known_paths(self.home, {r: orchestrators[r]["repo_root"] for r in repos}, flows),
+                  "file_errors": _file_errors(self.home, repos)}
         finished = timings.clock()
         with self._timing_lock:
             if self._last_snapshot is None or finished > self._last_snapshot[0]:
@@ -672,7 +767,10 @@ class TowerApp:
         """Tower repo name -> the checkout its orchestrator was started on (from control.json)."""
         out: Dict[str, str] = {}
         for repo in self.known_repos():
-            control = read_json(self.home / repo / "control.json", default={})
+            try:  # strict: a bad file is warned about once per distinct problem, not on every call
+                control = read_json_strict(self.home / repo / "control.json", {}, dict)
+            except UnreadableJson:
+                continue
             root = control.get("repo_root") if isinstance(control, dict) else None
             if isinstance(root, str) and root:
                 out[repo] = root
@@ -980,10 +1078,10 @@ class TowerApp:
                 raise ApiError(409, "stop the orchestrator before changing its path")
             path = self.home / repo / "control.json"
             try:
-                current = read_json(path, default={})
-            except OSError:
-                current = {}
-            doc = dict(current) if isinstance(current, dict) else {}
+                current = read_json_strict(path, {}, dict)
+            except UnreadableJson as exc:
+                raise ApiError(409, "Not saved: %s" % exc) from None
+            doc = dict(current)
             doc["repo_root"] = root
             path.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_json(path, doc)
@@ -1045,8 +1143,11 @@ class TowerApp:
                 if root is not None and not isinstance(root, str):
                     raise ApiError(400, "repo_root must be a string")
                 if not root:
-                    control = read_json(self.home / repo / "control.json", default={})
-                    root = control.get("repo_root") if isinstance(control, dict) else None
+                    try:
+                        control = read_json_strict(self.home / repo / "control.json", {}, dict)
+                    except UnreadableJson as exc:
+                        raise ApiError(409, orchestrator.control_problem_line(exc)) from None
+                    root = control.get("repo_root")
                 if not root:
                     raise ApiError(400, "repo_root is needed the first time a repo is started")
                 self.supervisor.start(repo, root)
@@ -1068,7 +1169,10 @@ class TowerApp:
             if data["color"] is not None and color_value is None:
                 raise ApiError(400, "color must be a palette name, #rrggbb or null")
         with self._view_lock:
-            doc = self._view_doc()
+            try:
+                doc = self._load_view()
+            except UnreadableJson as exc:
+                raise ApiError(409, "Not saved: %s" % exc) from None
             entry = dict(doc["repos"].get(repo)) if isinstance(doc["repos"].get(repo), dict) else {}
             if has_shown:
                 entry["shown"] = data["shown"]
@@ -1080,6 +1184,48 @@ class TowerApp:
             doc["repos"][repo] = entry
             atomic_write_json(self.home / "view.json", doc)
         return {"ok": True, "view": doc}
+
+    def _views(self, _query: Optional[Dict[str, List[str]]] = None) -> Dict[str, Any]:
+        """The saved quick filters. ``error`` says why the file could not be used. ``muted``, only while there is
+        no file, is the repos ``view.json`` still hides from alerts and the inbox; the first save ends that."""
+        saved = tower_view.read_views(self.home)
+        out: Dict[str, Any] = {"state": saved.state, "filters": saved.filters}
+        if saved.error is not None:
+            out["error"] = saved.error
+        if saved.state == "missing":
+            out["muted"] = sorted(tower_view.hidden_repos(self.home))
+        return out
+
+    def _change_views(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Create, update, rename or delete one saved filter; the reply is every filter as it is now."""
+        op = data.get("op")
+        keys = {"create": {"name", "repos", "board", "needs"}, "update": {"id", "repos", "board", "needs"},
+                "rename": {"id", "name"}, "delete": {"id"}}.get(op if isinstance(op, str) else "")
+        if keys is None:
+            raise ApiError(400, "op must be create, update, rename or delete")
+        if set(data) != keys | {"op"}:
+            raise ApiError(400, "%s takes exactly: %s" % (op, ", ".join(sorted(keys))))
+        if "id" in keys and not isinstance(data["id"], str):
+            raise ApiError(400, "id must be text")
+        extra: Dict[str, Any] = {}
+        try:
+            if op == "create":
+                extra["id"] = views.create(self.home, data["name"], data["repos"], data["board"], data["needs"])
+            elif op == "update":
+                views.update(self.home, data["id"], data["repos"], data["board"], data["needs"])
+            elif op == "rename":
+                views.rename(self.home, data["id"], data["name"])
+            else:
+                views.delete(self.home, data["id"])
+        except views.InvalidFilter as exc:
+            raise ApiError(400, str(exc)) from None
+        except views.UnknownFilter as exc:
+            raise ApiError(404, str(exc)) from None
+        except views.ViewsConflict as exc:
+            raise ApiError(409, str(exc)) from None
+        except views.ViewsWriteFailed as exc:
+            raise ApiError(500, str(exc)) from None
+        return {**self._views(), **extra}
 
 
 class _Handler(BaseHTTPRequestHandler):

@@ -1,8 +1,10 @@
 import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { AppLink } from "../../components/AppLink";
+import { ErrorNotice } from "../../components/ErrorNotice";
+import { queryErrorId } from "../../dismissStore";
 import { keyOf } from "../../focus";
 import { issueUrl } from "../../links";
-import { useSnapshot } from "../../queries";
+import { qk, useSnapshot } from "../../queries";
 import type { Snapshot } from "../../types";
 import { boardHref } from "../board/boardReturn";
 import { JournalTab } from "./JournalTab";
@@ -166,7 +168,7 @@ function Body({
       ) : null}
       {active === "journal" ? (
         <div {...panel("journal")}>
-          <JournalTab repo={repo} flow={view.flow?.name} />
+          <JournalTab repo={repo} issue={issue} flow={view.flow?.name} />
         </div>
       ) : null}
     </div>
@@ -180,9 +182,12 @@ export function TicketPage(props: Props) {
   const snapshot = snap.data;
   if (!snapshot)
     return snap.isError ? (
-      <p role="alert" className="text-red-700">
-        Tower's data is unavailable: {snap.error.message}
-      </p>
+      <ErrorNotice
+        message={`Tower's data is unavailable: ${snap.error.message}`}
+        doing="Loading a ticket"
+        place={{ kind: "ticket", repo, issue }}
+        dismiss={{ kind: "hide", id: queryErrorId(qk.snapshot) }}
+      />
     ) : (
       <p className="text-slate-500">Loading ticket...</p>
     );

@@ -121,7 +121,7 @@ function entryOf(link: HTMLElement): HTMLElement {
   return el;
 }
 
-test("lists the orchestrators of shown repos, each with a link and no button", async () => {
+test("lists the orchestrators of shown repos, each with a link and no control button", async () => {
   const tick = new Date(Date.now() - 3 * 86_400_000).toISOString();
   const orch = (over: Partial<OrchestratorState>): OrchestratorState => ({
     alive: false,
@@ -165,7 +165,13 @@ test("lists the orchestrators of shown repos, each with a link and no button", a
     expect(entry).toHaveTextContent(/3 ?d( 0h)? ago/);
   }
   expect(container).not.toHaveTextContent(/delta|hidden failure/);
-  expect(screen.queryByRole("button")).toBeNull();
+  // The only buttons are those of beta's error notice.
+  const buttons = within(beta as HTMLElement).getAllByRole("button");
+  expect(buttons.map((b) => b.textContent)).toEqual([
+    "Copy Claude prompt",
+    "Dismiss",
+  ]);
+  expect(screen.getAllByRole("button")).toEqual(buttons);
 });
 
 test("says when no repo is shown", async () => {

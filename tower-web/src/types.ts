@@ -1,4 +1,5 @@
 import type { StoredColor } from "./components/repoColors";
+import type { BoardSearch } from "./routes/board/boardSearch";
 
 export type CommandKind =
   | "reply"
@@ -433,10 +434,27 @@ export interface NoteProposal {
 
 export type NeedsGroup = "needs" | "finished" | "waiting";
 
+/** What Put away would drop or stop, from flow3 put_away.summary (#1513). */
+export interface PutAwayDrops {
+  status: string;
+  questions: { id: string; text: string }[];
+  pr: number | null;
+  steps: { id: string; text: string }[];
+  panel_waiting: boolean;
+  agents: { role: string; pid: number; verified: boolean }[];
+  unknown: ("questions" | "pr" | "steps" | "agents")[];
+  merged_hint: boolean;
+  /** 12 lowercase hex characters; the confirmation must send it back as `expect`. */
+  token: string;
+}
+
+/** Put away (`flow3 abandon`) for any flow; `drops` is set when a confirmation is needed (#1513). */
 export interface PutAway {
   can: boolean;
   why: string;
   command: string;
+  drops?: PutAwayDrops | null;
+  merged_command?: string;
 }
 
 /** GET /api/merge-gate, from scripts/tower/mergecard.py `build`. */
@@ -469,7 +487,13 @@ export interface MergeRepairView {
   what_failed: string;
   /** The Comparison flow3 made of main and the branch (verdict, reason, ...), or null. */
   comparison: Record<string, unknown> | null;
-  rounds: { n: number; pre: string; post: string; judged: boolean; result: string }[];
+  rounds: {
+    n: number;
+    pre: string;
+    post: string;
+    judged: boolean;
+    result: string;
+  }[];
   /** The repair's diff as plain text; never render it as HTML. */
   diff: string;
   diff_truncated: boolean;
@@ -654,7 +678,15 @@ export interface CommandPayloads {
   release_resume: { issue: number };
   commit_resume: { issue: number };
   commit_release_resume: { issue: number };
-  abandon: { issue: number };
+  abandon: {
+    issue: number;
+    yes?: boolean;
+    /** 12 lowercase hex characters from the summary the person reviewed. */
+    expect?: string;
+    drop_steps?: boolean;
+    /** Also close the issue; a person ticked the box. */
+    close_issue?: boolean;
+  };
   /** Run a stopped flow's fast check again; no model call, never resumes (#1398). */
   recheck: { issue: number };
   /** Save a direction (`flow3 say`), then resume (#1398). */
@@ -669,7 +701,7 @@ export interface CommandPayloads {
     issue: number;
     title: string;
     priority?: Priority;
-    /** Issues that must be merged or closed before this one launches. */
+    /** Issues whose work must be merged before this one launches. */
     requires?: number[];
     /** Related issues: a hint only, never affects launch order. */
     related?: number[];
@@ -790,6 +822,29 @@ export interface Snapshot {
   >;
   /** Optional: how long the last snapshot took and each repo's latest tick and read timings. */
   timings?: Timings;
+  /** Optional: folders a copied command may `cd` to. */
+  paths?: KnownPaths;
+  /** Optional: repos whose flows or tickets could not be read, with why; their rows are missing or empty. */
+  repo_errors?: Record<string, string>;
+  /** Optional: Tower's own settings files that exist and cannot be read. */
+  file_errors?: FileError[];
+}
+
+/** Absolute paths of directories that exist on the server; one that does not exist is left out. */
+export interface KnownPaths {
+  tower_home?: string;
+  /** The claude-helpers checkout the server runs from. */
+  helpers?: string;
+  repos: Record<string, string>;
+  /** By repo, then issue number: the ticket's worktree. */
+  tickets: Record<string, Record<string, string>>;
+}
+
+export interface FileError {
+  name: "view.json" | "control.json";
+  path: string;
+  repo: string | null;
+  message: string;
 }
 
 /** A linked ticket as the server describes it (#785). */
@@ -803,10 +858,22 @@ export interface TicketLink {
   flow?: string | null;
 }
 
-/** One requirement of a ticket row. `why`: merged, closed, stopped, open or unknown. */
+/** One requirement of a ticket row. `why`: merged, override, closed, closed-unmerged, unverified, stopped, split, open or
+ * unknown. */
 export interface RequirementLink extends TicketLink {
   met: boolean;
-  why: "merged" | "closed" | "stopped" | "open" | "unknown" | "split";
+  why:
+    | "merged"
+    | "override"
+    | "closed"
+    | "closed-unmerged"
+    | "unverified"
+    | "stopped"
+    | "split"
+    | "open"
+    | "unknown";
+  /** The next step for this verdict, as the server words it. */
+  message?: string;
   /** Whether Tower holds a ticket for it. */
   queued?: boolean;
   /** Where an imported link came from; null when it was typed. */
@@ -891,7 +958,7 @@ export interface TicketRow {
   issue: number;
   title: string;
   priority: Priority;
-  /** Each requirement and whether it is met (its flow is done or its issue is closed). */
+  /** Each requirement and whether it is met (its work is merged; see `why`). */
   requires: RequirementLink[];
   /** Issues whose rows require this one; computed on read, never stored. */
   required_by: number[];
@@ -1283,3 +1350,45 @@ export interface CheckLog {
   text: string;
   truncated: boolean;
 }
+
+/** The Needs you page's own filters. */
+export interface NeedsSearch {
+  q: string;
+  byEpic: boolean;
+}
+
+/** What a saved filter holds besides its id and name; the same keys as views.json. */
+export interface FilterValues {
+  /** null is every repo, later ones included; a list is exactly those. */
+  repos: string[] | null;
+  board: BoardSearch;
+  needs: NeedsSearch;
+}
+
+export interface SavedFilter extends FilterValues {
+  id: string;
+  name: string;
+}
+
+export type ViewsState = "ok" | "missing" | "unreadable" | "newer";
+
+export type ViewsResponse = {
+  /** Default first. Only Default when the file is missing, unreadable or newer. */
+  filters: SavedFilter[];
+  /** The new filter's id, in the reply to a create. */
+  id?: string;
+} & (
+  | { state: "ok" }
+  | {
+      state: "missing";
+      /** Repos the old view settings still hide from the alerts and the inbox, until a filter is saved. */
+      muted?: string[];
+    }
+  | { state: "unreadable" | "newer"; error: string }
+);
+
+export type ViewsRequest =
+  | ({ op: "create"; name: string } & FilterValues)
+  | ({ op: "update"; id: string } & FilterValues)
+  | { op: "rename"; id: string; name: string }
+  | { op: "delete"; id: string };

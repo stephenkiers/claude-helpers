@@ -137,7 +137,9 @@ input) declines, and `--yes` accepts without asking. Nothing is imported without
   so it waits for them and shows `requires #N, not queued`; imported links are not applied.
 
 A dependency cycle is refused, naming it (`dependency cycle: #1 -> #2 -> #1`), and nothing is queued. A
-lookup that fails is printed as a warning and drops no requirement you typed. Without a usable checkout,
+lookup that fails is printed as a warning and drops no requirement you typed. A requirement you typed
+that does not exist is refused. An imported one (a body line or link) that does not exist is kept, with a
+warning naming the number, the ticket and the source, so **Decline** stays available. Without a usable checkout,
 `tower add` queues the ticket as typed, and the web form reports that it has no issue provider. A
 ticket Tower already holds is not searched again. `--title` defaults to the issue's title.
 
@@ -162,7 +164,8 @@ task-list lines in its body, any `--requires`, and what an ordinary add would im
 sub-issues are imported as for any ticket.
 
 The whole plan is printed once (the epic, each sub-issue with its title, the links between them with
-their source, closed ones marked as met, running flows with their stage) and asked about once. `y`,
+their source, running flows with their stage) and asked about once. A closed one is marked
+`closed (met only if its work is merged)`; see Requires and related. `y`,
 `yes` or `--yes` queues everything; anything else queues nothing. A sub-issue with a running flow is
 adopted and the flow is left alone. An epic whose own issue has a running flow is refused. Without an
 issue provider, `--epic` needs `--requires`.
@@ -177,8 +180,9 @@ it does not stop `--yes`. For each listed sub-issue, the plan prints one
 `tower requires` command that keeps its current requirements and adds every listed number. A sub-issue that
 has already launched is pointed to `tower hold` instead, because its requirements can no longer change.
 
-When every requirement is met the epic becomes `ready_to_close` (and goes back to `queued` if one
-stops being met). Its Board card, in the merge gate column, shows **Close epic** and a close button, which sends the
+When every requirement is met or its issue is closed, the epic becomes `ready_to_close` (and goes back to
+`queued` if one is reopened). A sub-issue closed without a merge, such as a won't-do, counts as finished for the
+epic, while a ticket that requires it still waits (see [Requires and related](#requires-and-related)). Its Board card, in the merge gate column, shows **Close epic** and a close button, which sends the
 `close_epic` command: the orchestrator runs `gh issue close` and marks the epic done. Tower never
 closes an issue on its own; an epic whose issue is closed elsewhere is marked done. In a dry run,
 Close closes nothing, and a failed close leaves the epic ready.
@@ -213,17 +217,71 @@ above: it waits for its parts and shows **Close** when they are all met. Close t
 
 ### Requires and related
 
-`--requires` lists the issues that must be finished before this one launches. A requirement is met
-when its flow is `done` or its GitHub issue is closed (a closed or merged pull request counts too), so
-work merged outside Tower, or an issue closed as not planned, does not hold the ticket back. The
-orchestrator looks up the open requirements' issue states in one batched call per tick, only when some
+`--requires` lists the issues that must be finished before this one launches. A requirement is met only
+when its work is merged, not merely when its issue is closed. The rule, in order:
+
+- its flow is `done`, or its registry row is `done` (including a `backfill` row, which has no PR
+  evidence), or it is a finished epic: met (`merged`);
+- its GitHub issue is closed and a merged pull request that closes it has a merge commit that is an
+  ancestor of `origin/<base>`: met (`merged`);
+- its GitHub issue is closed with no such merged pull request: **not met** (`closed-unmerged`).
+
+A requirement may name a pull request number: it is met once that pull request is merged into
+`origin/<base>`.
+
+A closed issue counts as met (`closed`) only when `deps.strict_closed` is `false` in `flow.yaml`. The
+default is `true`. Anything other than a true or false value there is a config error.
+
+The Board, the launch decision, the epic readiness check and the flow3 worktree step all call one
+function, so they give the same verdict for a given requirement. Epic readiness adds one thing: a closed
+requirement counts for the epic whatever its verdict. They do not all look at the same list:
+Tower's launch, the Board and epic readiness use the stored requirements only, while the flow3 worktree
+step also gates on body lines and blocked-by links. A requirement found only in a body line or link
+therefore stops the flow at the worktree step, not at launch.
+
+| `why` | Meaning | Next step |
+|---|---|---|
+| `merged` | Its flow or registry row is done, or a merged pull request reached `origin/<base>`. Met. | None. |
+| `override` | Reserved; there is no way to set it yet. | None. |
+| `closed` | Its issue is closed and `deps.strict_closed` is `false`, or (on the Board) its flow finished with steps only and has no pull request. Met. | Set `deps.strict_closed` back to `true` to require merged work. A finished steps-only flow needs nothing. |
+| `closed-unmerged` | Its issue is closed with no merged pull request that reached `origin/<base>`, including one merged into another branch. Not met. | Reopen the issue, link the merged PR, or set `deps.strict_closed: false`. |
+| `unverified` | The merge or state lookup failed, or the merge commit is not in the local clone. Not met. | Fetch origin and retry; Tower checks again every few minutes. Or set `deps.strict_closed: false`. |
+| `stopped` | Its flow stopped. Not met. | Resume the requirement's flow or fix what stopped it. |
+| `open` | Its issue is open. Not met. | Nothing; this ticket starts once the requirement's work is merged. |
+| `unknown` | Its state is not known yet. Not met. | Nothing; it is checked again on the next pass. |
+
+A limit of the merge check: GitHub ignores closing keywords on a pull request that does not target the
+repository's default branch. In a repo whose base is another branch, work merged outside flow3 can
+therefore read as `closed-unmerged`. A `done` flow or registry row, or `deps.strict_closed: false`,
+releases it.
+
+Provenance: each requirement records where it came from: `github-link` (a native blocked-by link),
+`body` (a `Requires:`, `Blocked by`, `Depends on` or `Needs` line in the issue body), `tower` (stored in
+the registry), `split` (made by a plan split), `sub-issue` or `task-list` (an epic's sub-issues or task
+list). The flow3 worktree step gates on the union of the stored requirements, body lines and blocked-by
+links. A requirement that one source has and the stored list lacks is a conflict: doctor reports it as
+`source-only`, and the worktree stop says it is in that source but not in the stored requirements. A
+stored requirement that its own source no longer has is `stored-only`.
+
+`flow3 doctor` reports dangling requirements (no live ticket and not readable on the remote), cycles,
+closed-unmerged or unverified requirements, and conflicts as `WARN deps:` lines, and backfilled `done`
+requirements as `note deps:` lines. These lines never change doctor's ok.
+
+The orchestrator looks up the open requirements' issue states in one batched call per tick, only when some
 queued ticket has a requirement no done flow meets, and saves the result to
 `$TOWER_HOME/<repo>/issue_states.json`; the server reads that file and never calls GitHub. If the lookup
 fails, the orchestrator logs a warning and treats every requirement it could not check as unmet, so a
 ticket never launches early. The launcher never launches a ticket while a requirement is unmet, including when that requirement's flow has stopped.
 A met requirement stays on the row; the board strikes it through.
+Merge checks for closed requirements are not repeated on every tick: a requirement already proven merged
+is not checked again unless it is reopened, and a `closed-unmerged` or `unverified` one is checked again
+only every few minutes.
 The same lookup also covers the issue of every flow that is waiting on you (stopped, waiting for an answer or
 at the merge gate), so Needs you can tell finished work apart from work that still needs you (#1394).
+
+Rollback: in `flow.yaml`, `deps: { strict_closed: false }` turns the strict rule off. A closed issue is
+then met (`closed`) on every path, including the worktree step, which is the behaviour before the strict
+rule. Remove the key, or set it to `true`, to restore the strict rule. The default is `true`.
 
 `--related` lists issues that are related but impose no order. It never affects launching and is not
 part of the cycle check; adding a ticket whose requirements would form a cycle is refused.
@@ -269,8 +327,7 @@ re-running `tower add --epic` can add links back to the epic row itself, because
 Check the epic's requirements after running it.
 
 The snapshot API returns, for each ticket row, `requires` as
-`[{issue, met, why, queued, source, label}]` (`why` is `merged`, `closed`, `stopped`, `open` or
-`unknown`; `label` is `requires #N, not queued` for an unmet requirement Tower does not hold), `required_by` (the issues whose rows require this one,
+`[{issue, met, why, queued, source, label}]` (`why` is one of the values in the table above; `label` is `requires #N, not queued` for an unmet requirement Tower does not hold), `required_by` (the issues whose rows require this one,
 computed on read and never stored) and `related`; `/api/flow` carries the same three fields. Each
 `requires` entry also has `title`, `stage` (the flow's stage, else the ticket's state, else null),
 `has_flow` and `flow` (the flow name or null), and `required_by_links` and `related_links` list the same
@@ -398,15 +455,92 @@ and reused answers that you did not overrule.
   **Close** button. It is placed by its effective priority alone: it gets no age points, and a row with an
   equal score stays above it.
 - **Also needs you.** Needs you ends with a plain list of tickets that need a human but have no row above:
-  a ticket with `needs_you` true and no entry in `needs.entries`, in a shown repo. Each line gives the repo,
+  a ticket with `needs_you` true and no entry in `needs.entries`, in a repo this window shows. Each line gives the repo,
   the issue link, the title and the reason. It has no buttons. The search filters it, but its words are not
-  counted in the search totals. The page says *Nothing is waiting on you.* only when this list is empty too.
+  counted in the search totals. The page says *Nothing is waiting on you.* only when this list is empty too, or *Nothing is waiting for you,
+  based on current filters.* when this window hides a repo.
 
 Which tickets need a human is decided by the ticket row's `needs_you` (see "Ticket row fields" above). The
 Board's markers and its "N need you" line, notifications, the tab count and the Needs you page all use it, so a
 launch-failed ticket, a ready-to-close epic and a held ticket that still waits on an answer count everywhere the
-same way, with one exception: the Board's line leaves out blocked tickets. A hidden repo never notifies, and its
-tickets are not counted in the tab count; only its chip in the repo picker shows how many need you.
+same way, with one exception: the Board's line leaves out blocked tickets. A split ticket that only waits for
+Start does not count as needing you anywhere and has no marker. A repo this window hides raises no browser
+notification from it and is not in its tab count, but every repo's chip shows how many of its unblocked tickets
+need you. See [Window views](#window-views).
+
+### Window views
+
+Each browser window (or tab) has its own view: a saved filter ([Quick filters](#quick-filters)) and the changes you
+made on top of it. Both are in the page address, so they survive a refresh, a bookmark and a link opened in a new
+tab, and changing them in one window changes no other. The repos part of a view is the `repos` parameter:
+
+- No `repos`: the repos of the window's filter. With **Default** as it is before you save anything, that is every
+  repo Tower knows, including repos with `shown: false` in `view.json`.
+- `?repos=*`: every repo, when the filter lists fewer.
+- `?repos=alpha,beta`: exactly those repos. Unknown names are ignored, and dropped the next time you change the
+  view. A comma inside a repo name is written `%2C`, a percent sign `%25` and a star `%2A`, before the usual address
+  encoding.
+- `?repos=`: no repo.
+
+You change it with the eye on a repo's chip (hide or show), **Only show** in the chip's menu, and **Show all**,
+which sits after the chips while some repo is hidden. The Orchestrators card's Hide/Show button and the ticket
+page's **Show this repo** change the same thing. A change applies at once with no new request, since the page
+always loads every repo, and Back undoes it. Ending on the filter's own repos removes `repos`, so the window
+follows the filter again.
+
+Which alerts follow which view:
+
+| Follows this window | Follows the saved **Default** filter |
+|---|---|
+| browser notifications, the tab title and its count | the macOS alert, `flow3 inbox` |
+
+Until you save a filter for the first time there is no `views.json`, and the macOS alert and `flow3 inbox` follow
+`shown` in `view.json` instead. The page does not change that flag; `POST /api/view` still sets it
+(`{"repo": "alpha", "shown": false}`). **The first save of any filter ends that**: from then on the `shown` flags in
+`view.json` are ignored, and Default covers every repo until you update it. To keep a repo quiet, hide it and
+**Update Default**. Default then lists the repos it covers, so a repo Tower learns about later also sends no
+alerts and is left out of `flow3 inbox` until you show it and update Default again.
+
+### Quick filters
+
+A quick filter is a named view: which repos are shown, the Board's filters, and the Needs you page's search and
+"Group by epic". The dropdown at the right of the repo chips names the filter this window uses, with `· changed`
+when the window shows something else than the filter does.
+
+- **Open it** with a click or Cmd+K (not Ctrl+K). Type part of a filter's name, or of a repo in its list, move with
+  the up and down arrows, and press Enter to switch. Escape or a click elsewhere closes it.
+- **Switching** drops every change on top, and Back brings them back. Choosing the filter you are already on clears
+  your changes.
+- **Save as new filter** saves what the window shows now, under a name of up to 60 characters. Two names may not
+  differ only in case.
+- **Update** (only offered when something changed) saves the window's changes into the filter it uses. A repo in the
+  filter that Tower does not know at the moment stays in it.
+- **Rename** and **Delete** are on each row; Delete asks first. Default has neither.
+- **Updating Default** so that it loses a repo asks first, because the macOS alert and `flow3 inbox` follow Default.
+- A filter saved while every repo is shown covers every repo, later ones included. Otherwise it is a fixed list, and
+  a repo Tower learns about later is not in it.
+
+The number beside a filter is how many unblocked tickets need you in its repos and match its Needs you search. Its
+Board filters and your unsaved changes do not count, and zero shows no number. Useful searches: `kind:merge` lists
+the tickets waiting for your merge decision, and `stage:merge` every ticket in the merge stage.
+
+**In the address.** `view=<id>` names the filter, and no `view` is Default. Only what differs from the filter is
+written after it: `repos` (above); `q`, `minPriority`, `needsMe`, `blocked`, `blocking` and `epic` for the Board; `nq`
+and `byEpic` for Needs you. All of them stay in the address on every page.
+
+**Filters are live.** Every window using a filter follows it, so an update, a rename or a delete made in one window
+reaches the others with their next poll (5 s). A window whose filter was deleted shows Default and says
+`That filter no longer exists. Showing Default.`
+
+**Where they are kept.** Filters are in `$TOWER_HOME/views.json`, one indented file you can keep under version control
+(a symlink stays a symlink). It holds the names of your repos, so do not commit it to a public repo. Before each save
+the old file is copied to `$TOWER_HOME/views-history/`, which keeps the newest 20 copies. Before the first save of a
+file from an older version, it is also copied to `views.v<N>.bak.json`, which Tower never overwrites. To go back,
+replace `views.json` with one of the copies.
+
+If the file cannot be read, or a newer Tower wrote it, Tower shows Default with every repo, the dropdown says why, and
+saving is off so that nothing is overwritten. The macOS alert and `flow3 inbox` then hide nothing. If the page cannot
+load the filters at all, it shows every repo under the line `Saved filters could not be loaded:` and keeps trying.
 
 - **Panel consensus.** With `questions.consensus: apply` and `questions.panel_stances: true`, a question is
   answered by the panel when every live stance view favours one option, Contrarian Carl is included, the
@@ -498,14 +632,14 @@ sandbox, and do not read its deny list as a guarantee.
 The gear at the start of the top bar opens `/orchestrators`, one card per repo side by side (the row
 scrolls sideways). Each card shows whether the orchestrator is running, stopped or errored, its last
 tick and last error, whether launches are paused, and how many live flows and open commands it has.
-From the card you start and stop it, pause and resume launches, show or hide the repo, edit its
+From the card you start and stop it, pause and resume launches, show or hide the repo in this window, edit its
 checkout path (`POST /api/repo`, which writes `repo_root` into `control.json` and starts nothing),
 and set its colour: pick one of eight colours, enter a custom hex under **Custom…**, or clear it (writes through `POST /api/view`, not `POST /api/repo`).
 A path that no longer exists is flagged. The path can't be edited while the orchestrator runs, because
 the running orchestrator keeps the old path in memory: stop it first. **Add repo** registers a repo by
 name and path, even one flow3 has never run. When this Tower was started without start/stop support,
 the page shows the exact `up --live` command to restart it with. A repo chip's menu keeps only the fast
-actions (hide/show, pause/resume, start/stop once the path is known), the colour picker, and an **Open orchestrator** link
+actions (hide/show and **Only show** for this window, pause/resume, start/stop once the path is known), the colour picker, and an **Open orchestrator** link
 to that repo's card. The chip shows the repo's colour behind its name; a custom colour looks the same in light and dark mode, and its text is black or white, whichever reads better.
 
 **Remove** takes a repo off the board (`POST /api/repo/remove`). It needs a stopped orchestrator, no live
@@ -522,7 +656,7 @@ Disk sizes are measured only when Disk is opened. Running and Timings use the sn
 - **Disk.** The size of each flow's worktree and state, so you can see what to clean up. Sizes are
   measured with du and kept for ten minutes in disk-cache.json. Gone rows are collapsed behind a count,
   which also says how many are not finished.
-- **Running.** Flows with status running in the shown repos, not those waiting on you or at the merge
+- **Running.** Flows with status running in the repos this window shows, not those waiting on you or at the merge
   gate, so its number can differ from the live flows count on an orchestrator card. A running flow with
   no live process is marked "no live process". Flows that could not be read are listed separately. The
   orchestrator list shows each repo's orchestrator as running, running (with an error), errored or
@@ -540,7 +674,7 @@ Disk sizes are measured only when Disk is opened. Running and Timings use the sn
   when the ticket's worktree and the flow's recorded worktree are the same path after `realpath`.
   The answer is cached for about 2 seconds, is separate from `/api/snapshot`, and never includes a
   pid. The server never writes ticket files itself; `status` removes tickets of dead processes, which is
-  the queue's own housekeeping. Hiding a repo chip hides its checks too; a check with no matching
+  the queue's own housekeeping. Hiding a repo hides its checks too, in this window; a check with no matching
   flow is hidden when its `<owner>.<name>` key ends in a hidden repo's name.
   **Moving a waiting check.** A waiting row from a repo Tower has a checkout for shows Move to front, Up
   and Down. A move is a `check_move` command in Tower's command log (`POST /api/check-queue/move`); the
@@ -616,18 +750,27 @@ Disk sizes are measured only when Disk is opened. Running and Timings use the sn
   answered; words on cards still open are kept, and the card says it was sent but left open. A check card says what was
   heard instead ("This is what I heard: ..."). Merge gates offer
   merge, send back and stop; a conflicting one offers update from main instead of merge. The repo chips at
-  the top hide a repo's items: a hidden repo is never shown, counted or notified, whatever its priority, stops
-  and orchestrator notice included. Only its own chip in the repo picker shows a count: how many of its tickets
-  need you. Monitor's Timings and its slow-read badge are the exception: they cover every repo, hidden ones included, because they describe the machine. Each tab has a search box to find a ticket by number, text or state.
+  the top choose which repos this window shows ([Window views](#window-views)): a repo it hides is not listed,
+  counted in the title or notified by it, whatever its priority, stops and orchestrator notice included. Every
+  chip, shown or hidden, shows how many of its unblocked tickets need you, and nothing at zero. Similar past
+  decisions load for the first 3 tickets of each repo. Monitor's Timings and its slow-read badge are the exception: they cover every repo, hidden ones included, because they describe the machine. Each tab has a search box to find a ticket by number, text or state.
 - **Finished.** An entry whose issue is closed (from the saved issue states above), or a stop of class
   `merge` whose reason says the pull request is already merged, is finished work: it is not a row in Needs
   you and is not counted, but is listed in a collapsed **Finished** group under the list with the reason. An
-  issue whose state is unknown stays in the list. A finished stop has a **Put away** button that asks for
-  confirmation and then runs `flow3 abandon` through the orchestrator. Nothing is put away by itself. It asks first what
-  happens to any issue waiting for your yes, and says which queued tickets wait on this one. A
-  finished question, merge gate or dead driver cannot be abandoned; the group says why and shows a
-  `merged-elsewhere` command to copy. `GET /api/snapshot` carries these entries in `needs.finished` and their
-  count in `counts.needs_finished`.
+  issue whose state is unknown stays in the list. **Put away** is on every card, not only finished ones. It runs
+  `flow3 abandon` through the orchestrator, and nothing is put away by itself. It opens a confirmation first: the
+  confirmation lists what is dropped (open questions, open steps, agents that will be stopped), and it asks first what
+  happens to any issue waiting for your yes. It says which queued tickets wait on this one. The confirmation has a
+  button that also drops steps, for when the open steps are no longer needed. After a put away, the ticket leaves the
+  queue and is not relaunched; its pull request, worktree and branch stay. The issue stays open unless you tick **Also
+  close issue**, which is unticked each time and names the queued tickets that closing would let start; if the close
+  fails, the flow is still put away and the card shows the error. The button is off while a merge command or an
+  unverified agent is still running. A new run for the issue reuses that
+  worktree and branch, so it starts on the abandoned work; for a fresh start, remove them first with the
+  `git worktree remove` and `git branch -D` commands that `abandon` prints.
+  A flow with a live driver is refused and nothing is moved. The group still shows a `merged-elsewhere` command to copy
+  where it applies. `GET /api/snapshot` carries these entries in `needs.finished` and their count in
+  `counts.needs_finished`.
 - **Waiting on another ticket.** A stop of class `dependency` waits on another ticket, not on you (#1397): it
   is not a row in Needs you and is not counted, but is listed in a collapsed **Waiting on another ticket** group
   under the list, naming the ticket that would unblock it ("Waits on #N, which is not merged yet"). It has the
@@ -719,8 +862,12 @@ Disk sizes are measured only when Disk is opened. Running and Timings use the sn
 
   Cards are in the order Tower would launch them: highest effective priority first (the number after
   inheritance), then oldest first. Click a card to open its ticket page, where you also change its priority.
-  The line **N need you** counts the tickets of all shown repos that need you, whatever the filters say. It leaves
-  out blocked tickets, because their blocker comes first.
+  The line **N need you** counts the tickets of all repos this window shows that need you, whatever the filters say. With no
+  other filter set, **Needs me only** shows the counted tickets that have a card. It leaves out blocked tickets,
+  because their blocker comes first. A ticket that needs you but has no card (an epic that was not made by a split
+  and is not ready to close, or a closed split ticket that Tower has marked done and whose proposed issues still
+  wait for your answer) is counted too, and the line names it beside the number, with a link. A split ticket that
+  only waits for Start is in neither, so look for its **Start** button in Not started.
 
   **Filters:** search, **Epic**, **Minimum priority** (a slider and a number box, compared with the effective
   priority), and the checkboxes **Needs me only**, **Blocking** and **Blocked**. A ticket must pass all of them.
@@ -773,8 +920,8 @@ Disk sizes are measured only when Disk is opened. Running and Timings use the sn
 - Other words match title, stage, repo and epic; Needs you also searches kind, status, and reason.
   Matching is case-insensitive and treats `_` as a space (`merge gate` matches `merge_gate`).
 - Every word must match (AND). A space works for `_`.
-- Search never shows a hidden repo. The status line shows how many items match, and on Needs you how many urgent items are hidden.
-- The Board keeps its search and filters in the page's address. The Needs you search does not persist.
+- Search never shows a repo this window hides. The status line shows how many items match, and on Needs you how many urgent items are hidden.
+- Both pages keep their search and filters in the page's address, and a [quick filter](#quick-filters) can save them.
 
 **Words Tower uses:**
 - **Ticket**: one GitHub issue Tower holds. It has one Board card and one page.
@@ -793,8 +940,8 @@ Disk sizes are measured only when Disk is opened. Running and Timings use the sn
   priority and its control, the state and stage, the cost over all runs, what it requires, what it is blocking,
   its epics, and the hold control. Links to other tickets open their pages, or GitHub when Tower does not hold them.
   - **Needs you** has the same cards and buttons as the Needs you page, and the number of open ones in its
-    label. When the ticket's repo is hidden, the tab says so instead of showing cards, and offers
-    **Show this repo**.
+    label. When this window hides the ticket's repo, the tab says so instead of showing cards, and offers
+    **Show this repo**, which shows it in this window only.
   - **Overview** starts with **This run**: stage and status, time in state, total time, cost, and the queued-check
     line. Below it are the **Requires** (**Members** for an epic), **Required by** and **Related** lists (met
     requirements are struck through; an empty list is not shown), then a strip of the stages with duration,
@@ -816,13 +963,40 @@ Disk sizes are measured only when Disk is opened. Running and Timings use the sn
 - **Precedents.** Your past answers per repo, with whether you took the recommendation, and a hit
   rate per kind of question.
 
-**macOS alert.** The only notifier is a macOS alert, and it is sent only by a Tower started with the `up`
+**macOS alert.** This alert is sent only by a Tower started with the `up`
 command, on the Mac that runs it. It covers all five kinds of needs-you item (decision, merge, problem, information and your steps, which
 say "has steps for you"), and the first poll sends one summary of what already needs you. After that, each new item is
-announced once, up to one poll late. When more than 3 new items arrive in one poll, one summary with the count is sent instead. Items in a hidden repo never alert. A "not for flow3" stop is listed in Needs you
-and counted in the tab title, but it never alerts. The browser shows only the count in the
-tab title (`(N) Tower`); browser notifications are gone. The browser polls `/api/snapshot` every 5 s, with no
+announced once, up to one poll late. When more than 3 new items arrive in one poll, one summary with the count is sent instead. Items in a repo that the saved Default filter leaves out never alert, whatever any browser window shows; before any filter was saved, a repo with `shown: false` in `view.json` never alerts ([Window views](#window-views)). A "not for flow3" stop is listed in Needs you
+and counted in the tab title, but it never alerts.
+
+**In the browser.** After you click **Enable notifications**, each open window also raises a browser notification
+when a repo it shows gains an item. The tab title counts what needs you in the repos the window shows:
+`(N) <filter> · Tower` under a saved filter; on Default `(N) Tower`, or `(N) alpha · Tower` when it shows exactly one
+repo; at zero the `(N)` is left out. The browser polls `/api/snapshot` every 5 s, with no
 WebSocket or SSE.
+
+### Error messages
+
+Every error Tower shows has the same two buttons (#1564). Validation hints, warnings and stop cards are not
+errors and keep their own controls.
+
+- **Copy Claude prompt** copies a shell command: `cd '<folder>' && claude '<prompt>'`. The folder is the ticket's
+  worktree, else the repo checkout, else `$TOWER_HOME`; an error in Tower itself uses the claude-helpers checkout.
+  The prompt says what Tower was doing, the error, the ticket or file involved and what to look at first, and
+  tells Claude to explain before it changes anything. Tower runs nothing itself. When Tower knows no folder, the
+  command has no `cd` and the page says so: run it from the right folder. When the browser refuses the clipboard,
+  the command is shown so you can copy it by hand.
+- **Dismiss** only hides the message in this page. It comes back when the error clears and happens again, when its
+  text changes, or when the page reloads. It never unblocks anything: a control the error disables stays disabled,
+  and "orchestrator not running" stays in place.
+
+**Look at the command before you paste it.** The error text goes into your shell history and the Claude session.
+Tower replaces its own token, a user name or password in a URL, `Bearer` values, and keys that look like GitHub's
+or start with `sk-` with `[redacted]`. A secret of any other shape is copied as it is.
+
+**Damaged settings files.** When `view.json` or `control.json` under `$TOWER_HOME` can't be read, each page shows an
+error that names the file. Tower only reports it and does not repair or change the file. What Tower holds back until
+you repair it, and how to recover, is in [When a settings file is bad](#when-a-settings-file-is-bad).
 
 ## Suitability check rows
 
@@ -907,11 +1081,12 @@ not go ahead, and the item shows the error so you can retry or leave it. A flow 
 on its stop card with **Save these choices**, and **Put away** stays off until they are saved.
 
 "Start now" puts the issue in this queue and Tower starts it when a slot is free. "Blocked by this ticket" queues it with
-this ticket in its `requires`, so it waits until this ticket is done or closed. An issue that is already queued keeps
+this ticket in its `requires`, so it waits until this ticket's work is merged. An issue that is already queued keeps
 what it waits for and gains this ticket.
 
-**Stopping a ticket others wait on.** A ticket is released only when what it requires is done or closed on GitHub, so
-stopping or putting away a ticket leaves the ones that require it waiting. **Stop** and **Put away** name them before
+**Stopping a ticket others wait on.** A ticket is released only when the work of what it requires is merged (closing
+it unmerged does not release it unless `deps.strict_closed: false`), so stopping or putting away a ticket leaves the
+ones that require it waiting. **Stop** and **Put away** name them before
 the confirming click.
 
 **Conflicts.** A card whose branch conflicts with its base has no Merge button; Send back and Stop stay, and
@@ -1001,7 +1176,10 @@ recorded yet` instead of rows.
 | Path | What |
 |---|---|
 | `$TOWER_HOME/token` | the API token (mode 0600) |
-| `$TOWER_HOME/view.json` | which repos are shown |
+| `$TOWER_HOME/view.json` | each repo's colour, and the `shown` flag that the macOS alert and `flow3 inbox` follow only while there is no `views.json` (see [Window views](#window-views)) |
+| `$TOWER_HOME/views.json` | the saved quick filters; the macOS alert and `flow3 inbox` follow its Default. Holds repo names: do not commit it to a public repo |
+| `$TOWER_HOME/views-history/` | the newest 20 earlier versions of `views.json`; other files there are left alone |
+| `$TOWER_HOME/views.v<N>.bak.json` | `views.json` as it was before Tower moved it on from version N; never overwritten |
 | `$FLOW3_HOME/<repo>/tickets.json` | the shared ticket registry (Tower and flow3 rows, priorities); flow3 owns it |
 | `$TOWER_HOME/<repo>/tickets.json.migrated` | the pre-#675 Tower ticket file, renamed after import |
 | `$TOWER_HOME/<repo>/events.jsonl` | the timeline |
@@ -1013,6 +1191,18 @@ recorded yet` instead of rows.
 | `$TOWER_HOME/<repo>/orchestrator.json` | the orchestrator's pid, running flag, last tick and last error, plus `last_tick_ms`, `last_read_ms` and `poll_secs` |
 | `$TOWER_HOME/<repo>/timings.jsonl` | tick and snapshot durations (bounded: trimmed to the newest 2000 records once it passes 2500) |
 | `$TOWER_HOME/card-feedback.jsonl` | "This card isn't helping" notes, one JSON line each, with a card snapshot; local only (`tower feedback` lists them) |
+
+## When a settings file is bad
+
+A settings file that Tower cannot read, or that is not the right kind of JSON, is never overwritten. What you see depends on the file:
+
+- **`view.json`**: Tower shows default colours and every repo visible. Saves of the view are refused with `Not saved: view.json cannot be read or is not valid`.
+- **`<repo>/control.json`**: `Cannot start new tickets: Tower cannot tell whether this repo is paused` is shown for that repo. Tower holds that repo's new tickets and, as when it is paused, its own automatic resumes of stopped flows and its sending-on of answered flows and flows whose human steps are done. Those stopped flows show in Needs you until the file is repaired. Running flows, other commands and flows parked by a shutdown carry on. Pausing the repo or changing its checkout path is refused.
+- **`<repo>/precedents-retired.json`**: retiring or restoring a decision fails.
+
+A bad `control.json` also holds that repo's orchestrator at start. On a restart, `tower up` prints `not started: <repo>: ...` for each such repo, and the page shows the same error. After you repair the file, press Start, or restart Tower.
+
+To recover, repair the JSON or its permissions, or rename the file to keep a copy, then try again. A running orchestrator needs no restart. Renaming a `control.json` means defaults apply: the repo is no longer paused, and if no orchestrator is running you must give its checkout path again.
 
 ## Rollout: priority numbers (#1129)
 

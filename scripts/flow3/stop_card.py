@@ -456,12 +456,12 @@ def draft(flow: FlowDir, stop: StopInfo, build_ctx: Callable[[FlowDir], Any],
     spent its limit. There is no retry."""
     if os.environ.get(SWITCH_ENV, "").strip() == "0":
         return None, "skipped", "%s is 0" % SWITCH_ENV
-    if runner.limit_wait_remaining() > 0:
-        return None, "skipped", "a usage limit is in force"
     try:
         ctx = build_ctx(flow)
     except Exception as exc:
         return None, "skipped", "the context could not be built (%s)" % type(exc).__name__
+    if runner.limit_wait_remaining(ctx.repo_root) > 0:
+        return None, "skipped", "a usage limit is in force"
     hard, _ = budget_raise.effective(flow, ctx.cfg.hard_usd, heal.budget_source(ctx.cfg))
     if flow.total_cost() >= hard:
         return None, "skipped", "the ticket has spent its limit"

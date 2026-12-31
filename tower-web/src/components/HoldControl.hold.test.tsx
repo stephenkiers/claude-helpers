@@ -101,3 +101,25 @@ test("a held control shows the badge with reason and Release posts release", asy
   expect(posts[0]?.kind).toBe("release");
   expect(posts[0]?.payload).toMatchObject({ scope: "epic", target: 10 });
 });
+
+test("a dismissed preview error leaves the dialog with a plain line and Cancel", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response('{"error":"no preview"}', { status: 500 })),
+  );
+  render(
+    <QueryClientProvider
+      client={
+        new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      }
+    >
+      <HoldControl repo="alpha" scope="epic" target={10} />
+    </QueryClientProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: /^Hold/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
+  const dialog = screen.getByRole("dialog");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(dialog).toHaveTextContent("No preview.");
+  expect(screen.getByRole("button", { name: "Cancel" })).toBeVisible();
+});

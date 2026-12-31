@@ -7,7 +7,7 @@ import type { NeedsEntry, QuestionCard, Similar } from "../types";
 import { TicketRow } from "./TicketRow";
 
 const MUTED =
-  /Similar past decisions load for the first 3 tickets in Needs you order/;
+  /Similar past decisions load for the first 3 tickets of each repo in Needs you order/;
 
 const precedent: Similar = {
   key: "9:q0:2026-11-02T10:00:00+00:00",

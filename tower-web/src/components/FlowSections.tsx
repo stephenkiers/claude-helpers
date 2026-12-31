@@ -1,6 +1,7 @@
 import { type ReactNode, useState } from "react";
+import { embeddedSource } from "../embeddedErrors";
 import { prUrl, ticketHref } from "../links";
-import { useCheckQueue } from "../queries";
+import { qk, useCheckQueue } from "../queries";
 import { formatAgo, formatExact, formatOptionalDuration } from "../time";
 import type {
   FlowDetail as Detail,
@@ -112,11 +113,13 @@ export function LinkList({
 
 function Checks({
   repo,
+  issue,
   flow,
   checks,
   waits,
 }: {
   repo: string;
+  issue: number;
   flow: string;
   checks: FlowCheck[];
   waits: Detail["waits"];
@@ -169,7 +172,12 @@ function Checks({
                 ) : null}
               </div>
               {c.log && shown === c.log ? (
-                <CheckLogView repo={repo} flow={flow} name={c.log} />
+                <CheckLogView
+                  repo={repo}
+                  issue={issue}
+                  flow={flow}
+                  name={c.log}
+                />
               ) : null}
             </li>
           );
@@ -314,6 +322,7 @@ export function FlowOverviewSections({
               reason={stop.reason}
               evidence={stop.evidence}
               repo={d.repo || repo}
+              issue={d.issue}
               flow={flow}
               worktree={stop.worktree ?? d.worktree}
               blocked={stop.blocked}
@@ -347,6 +356,7 @@ export function FlowOverviewSections({
             issue={d.issue}
             flow={flow}
             rows={stop?.followups}
+            source={embeddedSource(qk.flow(repo, flow))}
           />
           {stopActions && stop && stop.cls !== "split" && !stop.suitability ? (
             <StopActions
@@ -451,6 +461,7 @@ export function FlowOverviewSections({
       <Section title="Checks" testid="section-checks">
         <Checks
           repo={d.repo || repo}
+          issue={d.issue}
           flow={flow}
           checks={checks}
           waits={waits}

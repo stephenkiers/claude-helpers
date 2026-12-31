@@ -1,8 +1,14 @@
 """Atomic JSON files, flock-guarded JSON lines and a small file-lock helper.
 
 Public API:
-  atomic_write_json(path, data)   temp file in the same directory + os.replace
+  atomic_write_json(path, data, indent=None)
+                                  temp file in the same directory + os.replace
+  atomic_write_bytes(path, data)  the same, for bytes as they are
   read_json(path, default=None)   parsed JSON, or default when the file is missing or corrupt
+  read_json_strict(path, default, kind)
+                                  parsed JSON, default when missing; raises UnreadableJson when
+                                  unreadable, invalid or not an instance of ``kind``
+  UnreadableJson                  raised by read_json_strict; names the file, never its content
   append_jsonl(path, row)         one line appended under an flock
   append_jsonl_bounded(path, row, keep, high_water)
                                   append under the same flock, then trim in place to the newest
@@ -20,7 +26,7 @@ import logging
 import os
 import tempfile
 from pathlib import Path
-from typing import Any, Iterator, Union
+from typing import Any, Iterator, Optional, Union
 
 log = logging.getLogger("tower")
 
@@ -29,6 +35,21 @@ PathLike = Union[str, "os.PathLike[str]"]
 
 class LockBusy(Exception):
     """The lock is held by someone else (non-blocking acquire only)."""
+
+
+class UnreadableJson(Exception):
+    """A JSON file exists but cannot be read, is not valid JSON, or has the wrong shape.
+
+    The message names the file and its path (the path last, so server errors cut at 300 characters
+    keep the useful part). It never includes file content or the raw cause.
+    """
+
+    def __init__(self, path: PathLike):
+        self.path = Path(path)
+        super().__init__(
+            "%s cannot be read or is not valid. Repair it or move it aside, then try again: %s"
+            % (Path(path).name, path)
+        )
 
 
 @contextlib.contextmanager
@@ -54,19 +75,23 @@ def locked(path: PathLike, blocking: bool = True) -> Iterator[None]:
         os.close(fd)  # closing releases the flock
 
 
-def atomic_write_json(path: PathLike, data: Any) -> None:
-    """Write ``data`` as JSON to ``path`` atomically (temp file, then ``os.replace``).
+def atomic_write_json(path: PathLike, data: Any, *, indent: Optional[int] = None) -> None:
+    """Write ``data`` as JSON to ``path`` with ``atomic_write_bytes``. One line, unless ``indent`` is given."""
+    atomic_write_bytes(path, json.dumps(data, indent=indent).encode("utf-8"))  # bad data fails before any file is made
 
-    Creates parent directories. On any failure the exception propagates, the old file is
-    untouched and no temp file is left behind.
+
+def atomic_write_bytes(path: PathLike, data: bytes) -> None:
+    """Write ``data`` to ``path`` atomically (temp file, then ``os.replace``).
+
+    Creates parent directories. On any failure the exception propagates, the old file is untouched and no
+    temp file is left behind.
     """
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(data)  # serialise first so bad data never creates a temp file
     fd, tmp = tempfile.mkstemp(dir=str(p.parent), prefix=".%s." % p.name, suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, str(p))
@@ -91,6 +116,26 @@ def read_json(path: PathLike, default: Any = None) -> Any:
     except ValueError as exc:  # JSONDecodeError and UnicodeDecodeError are both ValueErrors
         log.warning("tower: unreadable JSON in %s: %s", path, " ".join(str(exc).split())[:200])
         return default
+
+
+def read_json_strict(path: PathLike, default: Any, kind: type) -> Any:
+    """Return the parsed JSON in ``path`` if it is an instance of ``kind``.
+
+    Returns ``default`` only when the file does not exist. Any other OS error, bad JSON, bad UTF-8,
+    or a value that is not an instance of ``kind`` (so ``null`` too) raises ``UnreadableJson``.
+    Use this before any read-change-write, so a broken file is never overwritten. ``read_json`` is
+    for display only.
+    """
+    try:
+        with open(path, encoding="utf-8") as fh:
+            value = json.load(fh)
+    except FileNotFoundError:
+        return default
+    except (OSError, ValueError) as exc:  # ValueError covers bad JSON and bad UTF-8
+        raise UnreadableJson(path) from exc
+    if not isinstance(value, kind):
+        raise UnreadableJson(path)
+    return value
 
 
 def append_jsonl(path: PathLike, row: Any) -> None:

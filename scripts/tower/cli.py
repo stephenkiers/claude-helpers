@@ -15,13 +15,15 @@ import time
 from pathlib import Path
 from typing import IO, Any, Callable, Optional, Sequence
 
+from scripts.flow3 import tower_view
+
 from . import addplan, commands, feedback, tickets, timings
 from .flow3cli import Gateway
-from .orchestrator import Orchestrator
+from .orchestrator import Orchestrator, control_problem_line
 from .paths import repo_dir, tower_home
 from .supervisor import Supervisor
 from .server import ensure_token, make_server as _default_make_server
-from .store import LockBusy, read_json
+from .store import LockBusy, UnreadableJson, read_json_strict
 from .util import exc_line, one_line
 
 log = logging.getLogger("tower")
@@ -62,7 +64,7 @@ def _build_parser() -> argparse.ArgumentParser:
     add.add_argument("--priority", default=None,
                      help="a whole number 0-100 (or urgent/high/normal/low); default 30 for a new ticket")
     add.add_argument("--requires", default=None,
-                     help="comma-separated issue numbers this one waits for (each merged or closed)")
+                     help="comma-separated issue numbers this one waits for (each one's work must be merged)")
     add.add_argument("--related", default=None,
                      help="comma-separated related issue numbers (a hint only; never affects order)")
     add.add_argument("--epic", action="store_true",
@@ -92,30 +94,43 @@ def _build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def _remembered_repos() -> list[tuple[str, str]]:
+def _remembered_repos() -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """Return ``(pairs, skipped)``: the (name, root) pairs remembered in each repo's control.json, and
+    (name, message) for each validly named repo whose control.json is bad. A missing control.json, or a
+    valid one without a repo_root, is skipped silently. A skipped repo is not started, and nothing is
+    written to its control.json; the other repos start as usual."""
     home = tower_home()
     out: list[tuple[str, str]] = []
+    skipped: list[tuple[str, str]] = []
     try:
         names = sorted(p.name for p in home.iterdir() if p.is_dir() and not p.name.startswith("."))
     except OSError:
-        return out
+        return out, skipped
     for name in names:
         try:
             repo_dir(name)
-            ctl = read_json(home / name / "control.json", {})
         except (OSError, ValueError):
             continue
-        root = ctl.get("repo_root") if isinstance(ctl, dict) else None
+        try:
+            ctl = read_json_strict(home / name / "control.json", {}, dict)
+        except UnreadableJson as exc:
+            skipped.append((name, control_problem_line(exc)))
+            continue
+        root = ctl.get("repo_root")
         if isinstance(root, str) and root:
             out.append((name, root))
-    return out
+    return out, skipped
 
 
 def _cmd_up(args: argparse.Namespace, out: IO[str], make_server: Optional[Callable[..., Any]],
             gateway_factory: Optional[Callable[[bool], Any]]) -> int:
     if len(args.repo) != len(args.repo_root):
         raise _UsageError("each --repo needs a matching --repo-root (%d vs %d)" % (len(args.repo), len(args.repo_root)))
-    pairs = list(zip(args.repo, args.repo_root)) if args.repo else _remembered_repos()
+    skipped: list[tuple[str, str]]
+    if args.repo:
+        pairs, skipped = list(zip(args.repo, args.repo_root)), []
+    else:
+        pairs, skipped = _remembered_repos()
     for name, _root in pairs:
         repo_dir(name)  # ValueError on a bad name
     dry_run = not args.live
@@ -174,6 +189,9 @@ def _cmd_up(args: argparse.Namespace, out: IO[str], make_server: Optional[Callab
         out.write("Tower: http://127.0.0.1:%d/#%s\n" % (port, server.app.token))
         if dry_run:
             out.write("DRY RUN: no flow3 command will be run (pass --live to launch flows)\n")
+        for name, message in skipped:
+            out.write("not started: %s: %s\n" % (name, message))
+            log.warning("tower: not started: %s: %s", name, message)
         out.flush()
         try:
             if args.max_ticks is not None:
@@ -205,7 +223,9 @@ _ALERT_SUSTAINED_FAILURES = 3
 def _alert_loop(app: Any, poll_secs: float) -> None:
     """Announce each new needs-you item through a macOS notification; never raises.
 
-    A failing pass is logged once per distinct message (so a repeating failure does not spam the log),
+    The snapshot carries every repo's entries; alerts follow the Default quick filter
+    (``tower_view.repo_filter``), not any browser window's.
+    A failing pass, or a filters file that cannot be used, is logged once per distinct message (so a repeating failure does not spam the log),
     and once more when it has failed several passes in a row, so a dead alerter is visible.
     """
     from .stop_alert import StopAlerter
@@ -217,8 +237,14 @@ def _alert_loop(app: Any, poll_secs: float) -> None:
             snap = app.snapshot()
             unreadable = [(repo, row.get("name")) for repo, rows in (snap.get("flows") or {}).items()
                           for row in rows if row.get("status") == "unreadable"]
-            alerter.poll((snap.get("needs") or {}).get("entries") or [],
-                         snap.get("repo_errors") or (), unreadable)
+            hidden = tower_view.repo_filter(app.home)
+            if hidden.source == "unreadable":
+                message = "the saved filters can't be used (%s), so alerts cover every repo" % hidden.error
+                if message not in seen:
+                    seen.add(message)
+                    log.warning("tower: %s", message)
+            entries = [e for e in (snap.get("needs") or {}).get("entries") or [] if e.get("repo") not in hidden]
+            alerter.poll(entries, snap.get("repo_errors") or (), unreadable)
             failures = 0
         except Exception as exc:  # noqa: BLE001 - the alert loop must outlive any one bad snapshot
             failures += 1
@@ -405,7 +431,7 @@ def _show_epic(plan: dict[str, Any], repo: str, out: IO[str]) -> None:
     def describe(link: dict[str, Any]) -> str:
         text = "#%d %s (%s)" % (link["issue"], _strip_control_chars(one_line(link["title"])), link["source"])
         if link["state"] == "closed":
-            return text + " - closed, met"
+            return text + " - closed (met only if its work is merged)"
         if link.get("flow"):
             return text + " - flow running at %s, adopted" % link["flow"]
         return text + (" - already queued" if link["queued"] else "")

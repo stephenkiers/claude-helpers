@@ -62,15 +62,18 @@ every file under `scripts/` into `~/.claude`.
 `$TOWER_HOME` (default `~/.claude/tower`):
 
 ```
-view.json                       which repos are shown and their colour; repos[repo] has shown (bool) and color (palette name, #rrggbb or null; hex is stored in lowercase); written only by the API's view command handler; POST /api/view body: shown? (boolean) and/or color? (palette name, #rrggbb or null), at least one required, anything else is 400; invalid stored colours are dropped from the snapshot
+view.json                       each repo's colour, and, only while there is no views.json, which repos the macOS alert and flow3 inbox cover (a browser window's view is in its address, not here); repos[repo] has shown (bool) and color (palette name, #rrggbb or null; hex is stored in lowercase); written only by the API's view command handler; POST /api/view body: shown? (boolean) and/or color? (palette name, #rrggbb or null), at least one required, anything else is 400; invalid stored colours are dropped from the snapshot; a missing file starts empty; a file that cannot be read or is not valid makes a save answer 409 (`Not saved: view.json cannot be read or is not valid. ...`), is never overwritten, and the snapshot shows it as an empty view
+views.json                      the saved quick filters: version, and per filter id, name, repos (null is every repo), board and needs; Default always exists, and the macOS alert and flow3 inbox cover its repos; written only by POST /api/views (create, update, rename, delete); an unreadable or newer file is never written; holds repo names, so not for a public repo
+views-history/                  the newest 20 earlier versions of views.json, one per save
+views.v<N>.bak.json             views.json before its first save by a Tower with a later version; never overwritten
 token                           the API token, mode 0600
 <repo>/tickets.json.migrated    the pre-#675 registry, renamed after its one-time import
 <repo>/events.jsonl             append-only timeline
 <repo>/commands/<ts>-<id>.json  written by the API (temp file, then rename); consumed by the orchestrator
 <repo>/commands-done/           consumed commands with their result
 <repo>/receipts/<id>.json       what a reply did, card by card
-<repo>/precedents-retired.json  ids of decisions the human retired from suggestion
-<repo>/control.json             paused or not; orchestrator is the only writer
+<repo>/precedents-retired.json  ids of decisions the human retired from suggestion; a file that cannot be read or is not valid is never overwritten, and retiring or restoring a decision fails until it is repaired
+<repo>/control.json             paused or not; the orchestrator writes it, and so does POST /api/repo, which writes repo_root while the orchestrator is stopped; a file that cannot be read or is not valid is never overwritten, and it holds launches and the repo's automatic resumes and sends-on of answered or steps-completed flows until it is repaired (running flows carry on; the snapshot shows the reason as that orchestrator's last_error, and `tower up` prints `not started: <repo>: ...` for it)
 card-feedback.jsonl             "This card isn't helping" notes (#1395); appended by the API, under a flock
 ```
 
@@ -120,8 +123,10 @@ runs next. `needs.entries` and `flow3 inbox` order by score, not priority alone 
 quick return, kind and broken-merge bonuses, defined in `scripts/flow3/score.py`. Both queues order by the same score
 (#1131): the ticket's effective priority, re-read every 5 s while it waits, plus the boosts its last answered card
 carried, plus 35 points for every 120 s waited. The check queue keeps its classes (merge-gate checks first, low
-background checks last) and manual moves above the score. A hidden repo is never shown, counted or notified; only its
-chip in the repo picker shows how many of its tickets need you.
+background checks last) and manual moves above the score. `needs.entries` carries every repo; each
+browser window shows, counts and notifies only the repos in its view (the saved filter in `?view=`, Default when
+absent, changed by `?repos=`), and every
+repo's chip shows how many of its unblocked tickets need you.
 
 ## Timers
 
@@ -152,8 +157,8 @@ the opposers of an option) and `Expert.stance`, from lane A's `questions.py`; ca
 ## The app
 
 - **Needs you** (default). Every waiting ticket is one collapsible row; the top row starts expanded. Enrichment
-  (similar decisions) is capped at the first 3 entries; later entries carry `enriched: false` and
-  the UI says "Similar past decisions load for the 3 highest-priority tickets." The list order is sticky with a
+  (similar decisions) is capped at the first 3 entries of each repo; later entries carry `enriched: false` and
+  the UI says "Similar past decisions load for the first 3 tickets of each repo in Needs you order." The list order is sticky with a
   "Re-sort (N changed)" button.
 
   **Merge-gate head.** Every merge-gate entry has a `head` key: flow3's `ship.head`, or null when none is recorded. When set, the row shows its short sha. Merge sends it with the flow name,
@@ -180,23 +185,25 @@ the opposers of an option) and `Expert.stance`, from lane A's `questions.py`; ca
   An old `/flow/<repo>/<flow>` address leads here.
 - **Precedents.** One repo at a time: every decision with its question, answer, kind, themes and date. A
   decision can be retired from suggestion.
-- **Repos.** A chip per repo: show or hide (view only) and pause (the orchestrator starts nothing new).
+- **Repos.** A chip per repo: show or hide it in this window, show only it, and pause (the orchestrator starts
+  nothing new). **Show all** follows the chips when some repo is hidden.
 - **Disk.** Worktree sizes beside ticket state, with a suggested action. Nothing is deleted.
 - **Copy command.** Each ticket has the shell line that opens Claude in its worktree.
+  Every error has one too, which opens Claude in the folder for that error (#1564).
 - **Notifications.** Two notifiers; routing between them is a follow-up, so one new item can raise both.
-  - A macOS alert, sent by a Tower started with `up` on the Mac that runs it. It reads `needs.entries` for shown
-    repos (every needs-you kind, human steps included; one summary at start, each new item once, or one summary
+  - A macOS alert, sent by a Tower started with `up` on the Mac that runs it. It reads `needs.entries` for repos
+    in the saved Default filter, or before any filter was saved not hidden in `view.json` (every needs-you kind, human steps included; one summary at start, each new item once, or one summary
     when more than 3 arrive in one poll; a `not_fit` stop never alerts).
-  - A browser notification, once you allow it with "Enable notifications", when a shown repo gains an item. Items
+  - A browser notification, once you allow it with "Enable notifications", when a repo that window shows gains an item. Items
     come from the ticket row's `needs_you`, else its needs entry. Clicking it opens the ticket page.
 
-  Hidden repos never notify, whatever the priority; only their chip in the repo picker shows a count. The tab title
-  counts the `needs.entries` of shown repos. The browser keeps polling every 5 s; no WebSocket or SSE.
+  A repo a window hides never notifies there, whatever the priority. The tab title counts what needs you in the
+  repos the window shows, and names the repo when it shows exactly one. The browser keeps polling every 5 s; no WebSocket or SSE.
 
-  Exception: a finished split parent waiting for Start is marked as needing you by the Board itself, from
-  `split.can_start` (its card sits in Not started and passes "Needs me only"); it is not yet in Needs you, the
-  Board's "need you" count, the tab count or notifications. This is a temporary gap, to be closed by moving the
-  rule to the server.
+  Exception: a finished split parent that only waits for Start has a **Start** button on its card in Not started,
+  from `split.can_start`. It is not in the server's needs list, so it has no marker and is not in Needs you,
+  "Needs me only", the Board's "need you" count, the tab count or notifications. This is a temporary gap, to be
+  closed by moving the rule to the server.
 
 ## Building it safely
 

@@ -21,7 +21,7 @@ export function isNotifiable(
 
 /**
  * The number shown in the tab title: notifiable entries (hidden repos are never counted). When the server
- * sends the full entries list, that is the count; otherwise the notifiable top plus every rest count.
+ * sends the full entries list, that is the count; otherwise the notifiable top plus the rest counts of shown repos.
  */
 export function needsCount(snapshot: Snapshot): number {
   if (snapshot.needs.entries !== undefined) {
@@ -32,16 +32,25 @@ export function needsCount(snapshot: Snapshot): number {
     isNotifiable(snapshot, e),
   ).length;
   let rest = 0;
-  for (const kinds of Object.values(snapshot.needs.rest)) {
+  for (const [repo, kinds] of Object.entries(snapshot.needs.rest)) {
+    if (snapshot.view.repos[repo]?.shown === false) continue;
     for (const n of Object.values(kinds)) rest += n;
   }
   return top + rest;
 }
 
-/** Sets the tab title: "Tower" when nothing needs you, else "(N) Tower". */
-export function updateTitle(snapshot: Snapshot): void {
+/**
+ * Sets the tab title: "Tower", with "(N)" before it when something needs you. Before "Tower" stands the saved
+ * filter's name when one is given, else the repo when only one is shown.
+ */
+export function updateTitle(snapshot: Snapshot, filterName?: string): void {
   const count = needsCount(snapshot);
-  document.title = count === 0 ? "Tower" : `(${count}) Tower`;
+  const shown = snapshot.repos.filter(
+    (repo) => snapshot.view.repos[repo]?.shown !== false,
+  );
+  const what = filterName ?? (shown.length === 1 ? shown[0] : undefined);
+  const name = what === undefined ? "Tower" : `${what} · Tower`;
+  document.title = count === 0 ? name : `(${count}) ${name}`;
 }
 
 /** One thing a browser notification is about, from a ticket row's needs_you, a needs entry, or a flow row. */

@@ -1,5 +1,7 @@
 import {
+  replaceEqualDeep,
   type UseQueryResult,
+  useMutation,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -17,7 +19,9 @@ import {
   getRef,
   getSnapshot,
   getTimeline,
+  getViews,
   holdPreview,
+  postViews,
 } from "./api";
 import type {
   CheckLimit,
@@ -25,7 +29,14 @@ import type {
   LineupTicket,
   Receipt,
   Snapshot,
+  ViewsRequest,
+  ViewsResponse,
 } from "./types";
+import {
+  applyWindowView,
+  isWindowed,
+  useWindowViewContext,
+} from "./windowView";
 
 /** The command query family's key prefix (see useCommand and inflight.ts). */
 export const COMMAND_KEY = "command";
@@ -36,6 +47,7 @@ export const COMMAND_POLL_MS = 1000;
 /** Every query key the UI uses, built in one place so the tuples stay identical everywhere. */
 export const qk = {
   snapshot: ["snapshot"],
+  views: ["views"],
   flow: (repo: string, flow: string) => ["flow", repo, flow],
   flowPrefix: (repo: string) => ["flow", repo],
   receipt: (repo: string, id: string | null) => ["receipt", repo, id],
@@ -79,16 +91,42 @@ export const qk = {
 /** How often the live snapshot is re-fetched, in ms. */
 export const SNAPSHOT_POLL_MS = 5000;
 
+/** The snapshot as this window shows it: `view.repos[r].shown` follows the address (see windowView.ts). */
+function useApplyWindowView(): (snapshot: Snapshot) => Snapshot {
+  const view = useWindowViewContext();
+  return useCallback(
+    (snapshot) => (view ? applyWindowView(snapshot, view.param) : snapshot),
+    [view],
+  );
+}
+
+/**
+ * Unchanged parts keep their identity between fetches, as by default. A windowed snapshot is already built from
+ * shared parts and passes through as it is, so every observer holds the same object.
+ */
+function shareSnapshot(prev: unknown, next: unknown): unknown {
+  return isWindowed(next) ? next : replaceEqualDeep(prev, next);
+}
+
+/** What every snapshot hook shares. The key and the request never name the repos, so a view change fetches nothing. */
+const snapshotQuery = {
+  queryKey: qk.snapshot,
+  queryFn: () => getSnapshot(),
+  structuralSharing: shareSnapshot,
+};
+
 /** The snapshot, fetched once and then kept until something invalidates it. */
 export function useSnapshot(): UseQueryResult<Snapshot> {
-  return useQuery({ queryKey: qk.snapshot, queryFn: getSnapshot });
+  const select = useApplyWindowView();
+  return useQuery({ ...snapshotQuery, select });
 }
 
 /** The snapshot, re-fetched every SNAPSHOT_POLL_MS. */
 export function useLiveSnapshot(): UseQueryResult<Snapshot> {
+  const select = useApplyWindowView();
   return useQuery({
-    queryKey: qk.snapshot,
-    queryFn: getSnapshot,
+    ...snapshotQuery,
+    select,
     refetchInterval: SNAPSHOT_POLL_MS,
   });
 }
@@ -97,11 +135,14 @@ export function useLiveSnapshot(): UseQueryResult<Snapshot> {
 export function useCachedSnapshot<T>(
   select: (snapshot: Snapshot) => T,
 ): T | undefined {
+  const apply = useApplyWindowView();
   return useQuery({
-    queryKey: qk.snapshot,
-    queryFn: getSnapshot,
+    ...snapshotQuery,
     enabled: false,
-    select,
+    select: useCallback(
+      (snapshot: Snapshot) => select(apply(snapshot)),
+      [select, apply],
+    ),
   }).data;
 }
 
@@ -249,4 +290,38 @@ export function precedentsQuery(repo: string) {
     queryKey: qk.precedents(repo),
     queryFn: () => getPrecedents(repo),
   };
+}
+
+/** The saved filters, re-fetched as often as the snapshot so every window follows a change. Use it once. */
+export function useViews(): UseQueryResult<ViewsResponse> {
+  return useQuery({
+    queryKey: qk.views,
+    queryFn: () => getViews(),
+    refetchInterval: SNAPSHOT_POLL_MS,
+    retry: false,
+  });
+}
+
+/**
+ * Posts one filter change. `beforeShown` runs between the server's reply and the reply reaching the page.
+ * A fetch that was already under way is dropped, so an older answer cannot replace the reply.
+ */
+export function useSaveViews() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      body,
+      beforeShown,
+    }: {
+      body: ViewsRequest;
+      beforeShown?: () => Promise<void>;
+    }) => {
+      await qc.cancelQueries({ queryKey: qk.views });
+      const { id, ...reply } = await postViews(body);
+      await beforeShown?.();
+      await qc.cancelQueries({ queryKey: qk.views });
+      qc.setQueryData<ViewsResponse>(qk.views, reply);
+      return id;
+    },
+  });
 }

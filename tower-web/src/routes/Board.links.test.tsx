@@ -46,7 +46,7 @@ test("a card opens its ticket's page, and ‹ Board comes back to the same filte
   const app = await openApp(new FakeTower(board()), "/board?q=wall");
   const before = app.at();
   const link = card(12).getByRole("link", { name: "#12 Walls" });
-  expect(link).toHaveAttribute("href", "/ticket/alpha/12");
+  expect(link).toHaveAttribute("href", "/ticket/alpha/12?q=wall");
   await click(link);
   expect(app.history.location.pathname).toBe("/ticket/alpha/12");
   expect(screen.queryByTestId("ticket-detail")).toBeNull();

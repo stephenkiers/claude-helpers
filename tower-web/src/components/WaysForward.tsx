@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { asData, PROMPT_FIELD_MAX } from "../claudePrompts";
 import type { NeedsEntry, RecheckResult, StopAction } from "../types";
 import { CopyFlowCommand } from "./CopyFlowCommand";
 import { PutAway } from "./PutAway";
@@ -17,18 +18,12 @@ function evidenceText(evidence: unknown): string {
   }
 }
 
-/** The longest reason or evidence a copied prompt carries; the flow folder has the rest. */
-export const PROMPT_FIELD_MAX = 4000;
 const DATA_OPEN = "<stop-data>";
 const DATA_CLOSE = "</stop-data>";
 
-/** A value from the ticket or its logs, with the closing marker taken out so it cannot end the data block. */
-function asData(value: string, max?: number): string {
-  const clean = value.replace(/<\s*\/\s*stop-data\s*>/gi, "[removed]");
-  return max !== undefined && clean.length > max
-    ? `${clean.slice(0, max)} [truncated]`
-    : clean;
-}
+/** A value from the ticket or its logs, unable to end the stop prompt's data block. */
+const stopData = (value: string, max?: number) =>
+  asData("stop-data", value, max);
 
 /**
  * A prompt for a Claude session that fixes the stop by hand (#1398): the stop's facts, the worktree, and where
@@ -37,49 +32,49 @@ function asData(value: string, max?: number): string {
  */
 export function claudePrompt(entry: NeedsEntry): string {
   const facts: string[] = [];
-  if (entry.title) facts.push(`Title: ${asData(entry.title)}`);
+  if (entry.title) facts.push(`Title: ${stopData(entry.title)}`);
   facts.push(
-    `Stage: ${asData(entry.stage ?? "unknown")}. Stop class: ${asData(entry.cls ?? "unknown")}.`,
+    `Stage: ${stopData(entry.stage ?? "unknown")}. Stop class: ${stopData(entry.cls ?? "unknown")}.`,
   );
   if (entry.copy?.headline)
-    facts.push(`In short: ${asData(entry.copy.headline)}`);
+    facts.push(`In short: ${stopData(entry.copy.headline)}`);
   if (entry.copy?.what_happened)
-    facts.push(`What happened: ${asData(entry.copy.what_happened)}`);
+    facts.push(`What happened: ${stopData(entry.copy.what_happened)}`);
   const failing = entry.copy?.failing;
   if (failing && failing.names.length > 0) {
     const count =
       failing.more > 0
         ? ` and ${failing.at_least ? "at least " : ""}${failing.more} more`
         : "";
-    facts.push(`Failing tests: ${asData(failing.names.join("; "))}${count}`);
+    facts.push(`Failing tests: ${stopData(failing.names.join("; "))}${count}`);
   }
   if (entry.card) {
     facts.push(
-      `Why it stopped: ${asData(entry.card.why_blocked)} ${asData(entry.card.why_matters)}`,
+      `Why it stopped: ${stopData(entry.card.why_blocked)} ${stopData(entry.card.why_matters)}`,
     );
-    facts.push(`Decision needed: ${asData(entry.card.decision)}`);
+    facts.push(`Decision needed: ${stopData(entry.card.decision)}`);
   }
   if (entry.reason)
-    facts.push(`flow3's reason: ${asData(entry.reason, PROMPT_FIELD_MAX)}`);
+    facts.push(`flow3's reason: ${stopData(entry.reason, PROMPT_FIELD_MAX)}`);
   const evidence = evidenceText(entry.evidence);
-  if (evidence) facts.push(`Evidence: ${asData(evidence, PROMPT_FIELD_MAX)}`);
+  if (evidence) facts.push(`Evidence: ${stopData(evidence, PROMPT_FIELD_MAX)}`);
   if (entry.last_refusal)
-    facts.push(`Last refusal: ${asData(entry.last_refusal)}`);
-  if (entry.worktree) facts.push(`Worktree: ${asData(entry.worktree)}`);
+    facts.push(`Last refusal: ${stopData(entry.last_refusal)}`);
+  if (entry.worktree) facts.push(`Worktree: ${stopData(entry.worktree)}`);
   if (entry.dirty?.length)
-    facts.push(`Uncommitted files there: ${asData(entry.dirty.join(", "))}`);
+    facts.push(`Uncommitted files there: ${stopData(entry.dirty.join(", "))}`);
   if (entry.flow_dir)
     facts.push(
-      `Flow folder (events.jsonl, checks/, driver.log): ${asData(entry.flow_dir)}`,
+      `Flow folder (events.jsonl, checks/, driver.log): ${stopData(entry.flow_dir)}`,
     );
   const r = entry.recheck;
   if (r) {
     facts.push(
-      `A recheck at ${r.at} ran \`${asData(r.command)}\`: ${asData(r.summary)}.`,
+      `A recheck at ${r.at} ran \`${stopData(r.command)}\`: ${stopData(r.summary)}.`,
     );
     if (r.first_errors.length)
-      facts.push(`First errors:\n${asData(r.first_errors.join("\n"))}`);
-    if (r.output) facts.push(`Recheck output: ${asData(r.output)}`);
+      facts.push(`First errors:\n${stopData(r.first_errors.join("\n"))}`);
+    if (r.output) facts.push(`Recheck output: ${stopData(r.output)}`);
   }
   return [
     `A flow3 ticket stopped and needs a fix by hand: ${entry.repo} #${entry.issue}.`,

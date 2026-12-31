@@ -93,7 +93,14 @@ export function PrioritySelect(props: {
       </label>
       {/* Another ticket's command state is not shown under this one. */}
       {(sentTo === null || sentTo.key === ticketKey) && (
-        <CommandState phase={cmd.phase} error={cmd.error} />
+        <CommandState
+          phase={cmd.phase}
+          error={cmd.error}
+          doing="Changing a ticket's priority"
+          place={{ kind: "ticket", repo: props.repo, issue: props.issue }}
+          dismiss={{ kind: "reset", run: cmd.reset }}
+          variant="inline"
+        />
       )}
     </span>
   );

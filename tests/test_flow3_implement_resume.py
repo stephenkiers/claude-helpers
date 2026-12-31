@@ -109,13 +109,18 @@ b.script([w("fix-judged-u1-r2", "src/a.py", "x = 9\n", role="fixer")])
 h.test_result("and a resume after that stop does not replay the answered card", outcome(b) in ("done", "stop:check")
               and "judge-u1" not in labels(b), str(labels(b)))
 
-# F19: with no check.tests, a red that names no spec test file goes to the code fixer, not the judge
+# F19: with no check.tests the fast check never stands in for the ticket's tests, so a lint red is not judged
 b = mkbox("fu-lint-route", mkplan(two=False), spec_cmd=False)
 b.results("lint", "lint", "pass", "pass", "pass")
 b.script([w("unit-u1", "src/a.py"), w("fix-judged-u1-r1", "src/a.py", "x = 2\n", role="fixer")])
 kl = outcome(b)
-h.test_result("F19: a lint-only red without check.tests routes to the code fixer with no judge call",
-              kl == "done" and labels(b) == ["unit-u1", "fix-judged-u1-r1"] and b.flow.data("implement")["judgements"] == [],
+h.test_result("F19: without check.tests the stage stops as config before a unit or a check",
+              kl == "stop:config" and labels(b) == [] and b.runs() == 0, "%s %s" % (kl, labels(b)))
+b.ctx.cfg = dataclasses.replace(b.ctx.cfg, check_tests="true {files}")
+b.script([w("unit-u1", "src/a.py"), w("fix-r1", "src/a.py", "x = 2\n", role="fixer")])
+kl = outcome(b)
+h.test_result("F19: after check.tests is set, a lint-only red goes to a check fixer with no judge call",
+              kl == "done" and labels(b) == ["unit-u1", "fix-r1"] and b.flow.data("implement")["judgements"] == [],
               "%s %s" % (kl, labels(b)))
 
 

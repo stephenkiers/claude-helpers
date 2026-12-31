@@ -5,6 +5,7 @@ import {
   useRepoColorFailure,
   useRepoControls,
 } from "../mutations";
+import { ErrorNotice } from "./ErrorNotice";
 import { RepoPill } from "./RepoPill";
 import {
   colorStyle,
@@ -58,7 +59,6 @@ export function RepoColorPicker(props: {
   const parsed = parseHexInput(draft);
   const saving = pending !== undefined;
   const serverError = failure?.message ?? null;
-  const alertText = invalid ?? serverError;
 
   function dismissFailure() {
     if (failure !== undefined) dismissRepoFailure();
@@ -195,11 +195,18 @@ export function RepoColorPicker(props: {
           </button>
         </form>
       )}
-      {alertText !== null && (
+      {invalid !== null ? (
         <p role="alert" className="text-sm text-red-700">
-          {alertText}
+          {invalid}
         </p>
-      )}
+      ) : serverError !== null ? (
+        <ErrorNotice
+          message={serverError}
+          doing="Saving a repo's colour"
+          place={{ kind: "home", file: "view.json" }}
+          dismiss={{ kind: "reset", run: dismissFailure }}
+        />
+      ) : null}
     </div>
   );
 }

@@ -9,7 +9,8 @@ function row(issue = 12) {
   const entry: NeedsEntry = {
     repo: "alpha",
     issue,
-    kind: "question",
+    kind: "decision",
+    status: "waiting_human",
     priority: 30,
     cards: [
       {

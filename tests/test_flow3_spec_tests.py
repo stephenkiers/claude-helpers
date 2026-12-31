@@ -72,7 +72,7 @@ class Box:
         (self.ctl / "check.py").write_text(CHECK_PY)
         check = "python3 %s/check.py %s" % (self.ctl, self.ctl)
         yml = ["provider: local", "check:", "  fast: '%s'" % check, "  full: '%s'" % check,
-               "  timeout_secs: 60", "budget:", "  soft_usd: 15.0", "  hard_usd: 40.0"]
+               "  tests: 'true {files}'", "  timeout_secs: 60", "budget:", "  soft_usd: 15.0", "  hard_usd: 40.0"]
         if protected:
             yml.append("protected_paths: [%s]" % ", ".join(protected))
         base = {".claude/flow.yaml": "\n".join(yml) + "\n", "README.md": "hi\n"}
@@ -162,9 +162,9 @@ res = spec_tests.run(b.ctx)
 prompt = b.launches()[0]["prompt"]
 h.test_result("the stage is done", res.kind == "done", str(res))
 h.test_result("exactly one author call", len(b.launches()) == 1 and b.launches()[0]["role"] == "test_author")
-h.test_result("the prompt carries the behaviour, the signature, the check command and the test file",
+h.test_result("the prompt carries the behaviour, the signature, the check.tests command and the test file, not the fast check",
               "f doubles its input" in prompt and "def f(x: int) -> int" in prompt
-              and "check.py" in prompt and "tests/test_a.py" in prompt)
+              and "true {files}" in prompt and "check.py" not in prompt and "tests/test_a.py" in prompt)
 h.test_result("the prompt is spec-blind: no unit, step, goal, criterion or non-goal text",
               all(m not in prompt for m in ("STEPMARK", "UNITTITLE", "GOALPROSE", "ACMARK", "NONGOAL")), prompt[:300])
 h.test_result("the human's directions reach the author", "DIRMARK" in prompt)

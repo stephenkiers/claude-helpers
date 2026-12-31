@@ -1,8 +1,10 @@
 import type { ReactNode } from "react";
+import { queryErrorId } from "../dismissStore";
 import { issueUrlFromPr, prUrl } from "../links";
-import { useFlow } from "../queries";
+import { qk, useFlow } from "../queries";
 import { useTicketRef } from "../ticketRef";
 import type { FlowDetail as Detail } from "../types";
+import { ErrorNotice } from "./ErrorNotice";
 import {
   FlowJournalSection,
   FlowOverviewSections,
@@ -77,9 +79,12 @@ export function FlowDetail({
   const q = useFlow(repo, flow);
   if (q.isError)
     return (
-      <p role="alert" className="text-red-700">
-        Flow detail unavailable: {q.error.message}
-      </p>
+      <ErrorNotice
+        message={`Flow detail unavailable: ${q.error.message}`}
+        doing="Loading a flow"
+        place={{ kind: "repo", repo }}
+        dismiss={{ kind: "hide", id: queryErrorId(qk.flow(repo, flow)) }}
+      />
     );
   const d = q.data;
   if (!d) return <p className="text-slate-500">Loading flow...</p>;

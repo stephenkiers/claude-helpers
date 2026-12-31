@@ -15,43 +15,26 @@ import {
   useJumpOnActiveChange,
   useSetAside,
 } from "../focus";
-import { otherTickets, visible, worktreeOf } from "../needsYouView";
+import {
+  needsFields,
+  otherFields,
+  otherTickets,
+  visible,
+  worktreeOf,
+} from "../needsYouView";
 import { PRIORITY_URGENT } from "../priority";
-import { matchesQuery, type SearchFields } from "../search";
+import { matchesQuery } from "../search";
 import { ticketIndex, ticketKey } from "../ticketRef";
-import { needsYouKind, searchKind } from "../ticketStatus";
+import { needsYouKind } from "../ticketStatus";
 import {
   type NeedsEntry,
-  type NeedsYouKind,
+  type NeedsSearch,
   needsEntries,
   type Snapshot,
   type TicketRow as TicketRowData,
 } from "../types";
 import { useEntryMemory } from "../useEntryMemory";
-
-/** The `status:` word a ticket row with no entry gets from its kind. */
-const ROW_STATUS: Record<NeedsYouKind, string | null> = {
-  decision: "waiting_human",
-  merge: "merge_gate",
-  problem: "stopped",
-  your_steps: "waiting_human",
-  information: null,
-};
-
-function otherFields(repo: string, row: TicketRowData): SearchFields {
-  // The same words the entry rows use (kind:decision, status:stopped ...), so the search means one thing.
-  const kind = needsYouKind(row);
-  return {
-    issue: row.issue,
-    title: row.title,
-    stage: row.stage ?? "",
-    repo,
-    epic: row.epic ?? null,
-    kind: kind ? searchKind(kind) : null,
-    status: kind ? ROW_STATUS[kind] : null,
-    reason: null,
-  };
-}
+import { useNeedsSearch } from "./useNeedsSearch";
 
 /** The one ticket the reader is on: it keeps its place in the list while everything else re-sorts. */
 interface Selected {
@@ -65,20 +48,6 @@ const remembered = new WeakMap<
   object,
   { selected: Selected; entry: NeedsEntry }
 >();
-
-function needsFields(e: NeedsEntry): SearchFields {
-  return {
-    issue: e.issue,
-    title: e.title,
-    stage: e.stage ?? "",
-    repo: e.repo,
-    epic: e.epic ?? null,
-    kind: searchKind(e.kind),
-    // A ticket on its human steps is a waiting_human flow.
-    status: e.status === "human_steps" ? "waiting_human" : e.status,
-    reason: e.reason,
-  };
-}
 
 /**
  * Puts each epic card before the first entry that scores below it. An epic has no flow, so its score is its
@@ -101,11 +70,21 @@ function priorityOf(row: TicketRowData): number {
   return row.priority_reason?.effective ?? row.priority;
 }
 
-export function NeedsYou(props: { snapshot: Snapshot }) {
+export function NeedsYou(props: {
+  snapshot: Snapshot;
+  /** The filters from the URL. Without it the page holds them itself. */
+  search?: NeedsSearch;
+  onSearchChange?: (next: NeedsSearch) => void;
+  /** A new value drops what was typed and not yet written to the URL. */
+  resetKey?: string;
+}) {
   const { snapshot } = props;
 
-  const [query, setQuery] = useState("");
-  const [byEpic, setByEpic] = useState(false);
+  const { query, setQuery, byEpic, setByEpic } = useNeedsSearch(
+    props.search,
+    props.onSearchChange,
+    props.resetKey,
+  );
 
   // Every waiting ticket is a row: the full list when the server sends it, else the top tickets.
   // "Left the snapshot" (read-only) is judged against this unfiltered list; the repo filter
@@ -135,8 +114,10 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
   const jump = useJump();
   const { releaseGone } = aside;
   // A ready-to-close epic that leaves the list drops its set-aside mark, so it comes back open (see focus.ts).
+  // It is opened by hand, not selected: another ticket may hold the selection by then.
   useEffect(() => {
-    releaseGone(needsEntries(snapshot));
+    const gone = releaseGone(needsEntries(snapshot));
+    if (gone.length > 0) setOpenByHand((prev) => new Set([...prev, ...gone]));
   }, [snapshot, releaseGone]);
 
   const selectedEntry = selected && lastSeen.get(selected.key);
@@ -232,8 +213,18 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
       !matchesQuery(needsFields(entry), query),
   ).length;
 
-  // Render OrchestratorNotice for each repo in serverShown
-  const repoNotices = [...new Set(serverShown.map((e) => e.repo))];
+  // One OrchestratorNotice per repo: the repos with a shown entry first, then any shown repo whose orchestrator
+  // has a last_error (a bad control.json, say), so a held repo with no entries still says why. Hidden repos get none.
+  const repoNotices = [
+    ...new Set([
+      ...serverShown.map((e) => e.repo),
+      ...snapshot.repos.filter(
+        (repo) =>
+          snapshot.view.repos[repo]?.shown !== false &&
+          !!snapshot.orchestrators?.[repo]?.last_error,
+      ),
+    ]),
+  ];
 
   const isSearching = query.trim() !== "";
   const matchingOrSent = listed.filter(
@@ -356,7 +347,11 @@ export function NeedsYou(props: { snapshot: Snapshot }) {
         Group by epic
       </label>
       {waiting.length === 0 && others.length === 0 && !isSearching && (
-        <p className="text-slate-500">Nothing is waiting on you.</p>
+        <p className="text-slate-500">
+          {snapshot.repos.some((r) => snapshot.view.repos[r]?.shown === false)
+            ? "Nothing is waiting for you, based on current filters."
+            : "Nothing is waiting on you."}
+        </p>
       )}
       {byEpic
         ? groupByEpic(ranked, (d) => d.epic).flatMap((g, groupIdx) => [

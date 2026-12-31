@@ -2,15 +2,16 @@ import { useMemo } from "react";
 import { HoldControl } from "../components/HoldControl";
 import { QueueLink } from "../components/QueueLink";
 import type { BoardItem } from "../components/TicketCard";
+import { UnreadableFlow } from "../components/UnreadableFlow";
 import { keyOf } from "../focus";
 import { usePendingPriorities } from "../mutations";
 import { boardNeedsYou } from "../needsYouView";
-import { useLiveSnapshot } from "../queries";
 import { effectivePriority, toPriority } from "../priority";
+import { useLiveSnapshot } from "../queries";
 import { matchesQuery } from "../search";
 import { ticketIndex, ticketKey } from "../ticketRef";
 import type { Marker } from "../ticketStatus";
-import { isNotFit, isPlacedHold, isReadable, type Snapshot } from "../types";
+import { isNotFit, isReadable, needsEntries, type Snapshot } from "../types";
 import { useAgeSecs } from "../useNow";
 import { BoardColumn } from "./board/BoardColumn";
 import { BoardFilters } from "./board/BoardFilters";
@@ -28,6 +29,7 @@ import {
   sortItems,
   unreadableRows,
 } from "./board/columns";
+import { NeedsYouLine } from "./board/NeedsYouLine";
 import { useBoardSearch } from "./board/useBoardSearch";
 
 const DAY = 86400;
@@ -63,6 +65,9 @@ function withEntryMarkers(cards: BoardItem[], snap: Snapshot): BoardItem[] {
  */
 function splitCards(snap: Snapshot): Map<string, BoardItem | null> {
   const index = ticketIndex(snap);
+  const listed = new Set(
+    boardNeedsYou(snap).map((t) => ticketKey(t.repo, t.issue)),
+  );
   const out = new Map<string, BoardItem | null>();
   for (const [repo, rows] of Object.entries(snap.flows)) {
     for (const r of rows) {
@@ -87,19 +92,27 @@ function splitCards(snap: Snapshot): Map<string, BoardItem | null> {
             !flowHeld.some((x) => x.scope === h.scope && x.target === h.target),
         ),
       ];
-      // Start and Close are the human's move, unless a placed hold covers the parent.
-      const yourMove =
-        (split.can_start || ready) && !held.some(isPlacedHold);
+      // The server's list decides which split cards need you. One that only waits for Start has its button
+      // but no marker.
+      const needsYou = listed.has(key);
       let marker: Marker = { tag: "none" };
       if (row?.blocked === true) {
         marker = {
           tag: "blocked",
           blockers: row.requires.filter((q) => !q.met),
         };
-      } else if (yourMove) {
-        marker = ready
-          ? { tag: "needs", kind: "merge", closeEpic: true }
-          : { tag: "needs", kind: "information" };
+      } else if (ready && needsYou) {
+        marker = { tag: "needs", kind: "merge", closeEpic: true };
+      } else if (needsYou) {
+        marker = {
+          tag: "needs",
+          kind:
+            row?.needs_you_kind ??
+            needsEntries(snap).find(
+              (e) => e.repo === rrepo && e.issue === r.issue,
+            )?.kind ??
+            "information",
+        };
       }
       const own = toPriority(r.priority ?? row?.priority);
       out.set(key, {
@@ -127,7 +140,7 @@ function splitCards(snap: Snapshot): Map<string, BoardItem | null> {
         steps: null,
         marker,
         launchFailed: false,
-        needsYou: yourMove,
+        needsYou,
         blocked: row?.blocked === true,
         blocking: row?.blocking === true,
         blocks: row?.blocks ?? [],
@@ -139,8 +152,8 @@ function splitCards(snap: Snapshot): Map<string, BoardItem | null> {
 }
 
 /**
- * The Board's cards, with each split parent's card standing for its ticket's usual one. A split card keeps
- * its own marker: the needs entries do not yet know a split parent waiting for Start.
+ * The Board's cards, with each split parent's card standing for its ticket's usual one. A split card builds
+ * its own marker, so `withEntryMarkers` does not run on it.
  */
 function allCards(snap: Snapshot): BoardItem[] {
   const splits = splitCards(snap);
@@ -156,6 +169,8 @@ export function Board(props: {
   /** The filters from the URL. Without it the Board holds them itself. */
   search?: BoardSearch;
   onSearchChange?: (next: BoardSearch) => void;
+  /** A new value drops what was typed and not yet written to the URL. */
+  resetKey?: string;
 }) {
   const snapQ = useLiveSnapshot();
   const elapsed = useAgeSecs(snapQ.dataUpdatedAt);
@@ -163,6 +178,7 @@ export function Board(props: {
   const { search, setText, setMinPriority, change } = useBoardSearch(
     props.search,
     props.onSearchChange,
+    props.resetKey,
   );
   const pending = usePendingPriorities();
 
@@ -170,6 +186,13 @@ export function Board(props: {
   const all = useMemo(() => (snap ? allCards(snap) : []), [snap]);
 
   if (!snap) return <p className="text-slate-500">Loading board...</p>;
+
+  // The count: the cards "Needs me only" shows with no other filter, plus the listed tickets with no card.
+  const carded = new Set(all.map((i) => i.key));
+  const cardless = boardNeedsYou(snap).filter(
+    (t) => !carded.has(ticketKey(t.repo, t.issue)),
+  );
+  const needsCount = all.filter((i) => i.needsYou).length + cardless.length;
 
   const hiddenRepo = (r: string) => snap.view?.repos?.[r]?.shown === false;
   const epics = [...new Set(all.map((i) => i.epic).filter((e) => e !== null))];
@@ -259,9 +282,7 @@ export function Board(props: {
           ))}
         </section>
       ) : null}
-      <p data-testid="needs-you-count" className="text-sm font-medium">
-        {boardNeedsYou(snap).length} need you
-      </p>
+      <NeedsYouLine count={needsCount} cardless={cardless} />
       {noReadModel.map((repo) => (
         <p
           key={repo}
@@ -302,9 +323,7 @@ export function Board(props: {
           </h3>
           <ul>
             {unreadable.map((r) => (
-              <li key={`${r.repo}/${r.name}`} className="text-red-700">
-                {r.repo} {r.name}: {r.error}
-              </li>
+              <UnreadableFlow key={`${r.repo}/${r.name}`} row={r} />
             ))}
           </ul>
         </section>

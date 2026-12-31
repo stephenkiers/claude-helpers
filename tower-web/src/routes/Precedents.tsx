@@ -1,6 +1,8 @@
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
+import { ErrorNotice } from "../components/ErrorNotice";
 import { useShownRepos } from "../components/useShownRepos";
+import { queryErrorId } from "../dismissStore";
 import { precedentsQuery, qk } from "../queries";
 import { formatDay } from "../time";
 import type { Decision } from "../types";
@@ -52,9 +54,13 @@ function RetireCell(props: {
         </span>
       )}
       {failed && cmd.error && (
-        <span role="alert" className="ml-1 text-xs text-red-700">
-          {cmd.error}
-        </span>
+        <ErrorNotice
+          variant="inline"
+          message={cmd.error}
+          doing="Retiring or restoring a precedent"
+          place={{ kind: "repo", repo }}
+          dismiss={{ kind: "reset", run: cmd.reset }}
+        />
       )}
     </>
   );
@@ -119,7 +125,6 @@ export function Precedents() {
     }));
   });
   const pendingLoad = qs.some((q) => q.isPending);
-  const error = qs.find((q) => q.isError)?.error;
   // A row that now shows its target value is no longer pending.
   const data = all;
   useEffect(() => {
@@ -171,7 +176,18 @@ export function Precedents() {
           />
         </label>
       </div>
-      {error && <p className="text-red-700">{error.message}</p>}
+      {repos.map((repo, i) => {
+        const failed = qs[i]?.error;
+        return failed ? (
+          <ErrorNotice
+            key={repo}
+            message={failed.message}
+            doing="Loading this repo's precedents"
+            place={{ kind: "repo", repo }}
+            dismiss={{ kind: "hide", id: queryErrorId(qk.precedents(repo)) }}
+          />
+        ) : null;
+      })}
       {rates.length > 0 && (
         <ul aria-label="Recommendation hit rate by kind" className="text-sm">
           {rates.map((r) => (

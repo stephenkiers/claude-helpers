@@ -344,7 +344,9 @@ for view_body in bad_views:
                   and (TOWER / "view.json").read_text() == view_before, str(s))
 snap2 = js(call("GET", "/api/snapshot")[2]) or {}
 h.test_result("snapshot view reflects view.json", snap2.get("view") == json.loads(view_before))
-h.test_result("hidden beta leaves needs top", all(e["repo"] != "beta" for e in snap2["needs"]["top"]))
+h.test_result("beta is hidden in view.json and its entries are still sent",
+              snap2["view"]["repos"]["beta"]["shown"] is False
+              and any(e["repo"] == "beta" for e in snap2["needs"]["entries"]), repr(snap2["needs"]["entries"]))
 
 # ---- precedents, timeline, receipt, disk -------------------------------------------------------
 s, _, d = call("GET", "/api/precedents?repo=alpha")
@@ -661,22 +663,48 @@ top = (snap_data.get("needs") or {}).get("top") or []
 h.test_result("needs.entries carries every waiting ticket, top keeps 3",
               sum(1 for e in entries if e.get("repo") == "delta") == 5 and len(entries) > 5 and len(top) == 3,
               "entries=%d top=%d" % (len(entries), len(top)))
-h.test_result("the first 3 entries are enriched and the rest are not",
-              [e.get("enriched") for e in entries] == [True] * 3 + [False] * (len(entries) - 3),
-              str([e.get("enriched") for e in entries]))
+
+
+def enriched_by_repo(rows: List[Dict[str, Any]]) -> Dict[str, List[Any]]:
+    """Each repo's ``enriched`` flags, in the order of the list."""
+    out: Dict[str, List[Any]] = {}
+    for row in rows:
+        out.setdefault(str(row.get("repo")), []).append(row.get("enriched"))
+    return out
+
+
+h.test_result("each repo's first 3 entries are enriched and the rest are not",
+              all(flags == [True] * min(3, len(flags)) + [False] * (len(flags) - 3)
+                  for flags in enriched_by_repo(entries).values())
+              and enriched_by_repo(entries).get("delta") == [True] * 3 + [False] * 2,
+              str(enriched_by_repo(entries)))
 h.test_result("unenriched entries' cards carry similar == []",
-              all(c.get("similar") == [] for e in entries[3:] for c in e.get("cards") or []))
+              all(c.get("similar") == [] for e in entries if not e.get("enriched") for c in e.get("cards") or [])
+              and any(e.get("cards") for e in entries if not e.get("enriched")))
 h.test_result("top and the first 3 entries agree", top == entries[:3])
 h.test_result("needs.top is capped at ENRICH_LIMIT", len(top) == tower_server.ENRICH_LIMIT, str(len(top)))
 card_tsx = (ROOT / "tower-web" / "src" / "components" / "Card.tsx").read_text()
 h.test_result("Card.tsx's muted line names the same cap as ENRICH_LIMIT",
-              "Similar past decisions load for the first %d tickets in Needs you order." % tower_server.ENRICH_LIMIT
+              "Similar past decisions load for the first %d tickets of each repo in Needs you order." % tower_server.ENRICH_LIMIT
               in card_tsx)
-h.test_result("precedents.similar runs only for cards of the first 3 entries",
-              sorted(similar_calls) == ["d1", "d2", "d3"], str(similar_calls))
+h.test_result("precedents.similar runs only for cards of each repo's first 3 entries",
+              sorted(similar_calls) == sorted(str(c.get("id")) for e in entries if e.get("enriched")
+                                              for c in e.get("cards") or [])
+              and [c for c in sorted(similar_calls) if c.startswith("d")] == ["d1", "d2", "d3"], str(similar_calls))
 gate_positions = [i for i, e in enumerate(entries) if e.get("kind") == "merge"]
 h.test_result("merge gates sit at position 4 or later in this fixture",
               bool(gate_positions) and min(gate_positions) >= 3, str(gate_positions))
 h.test_result("_head_of is never called while building the snapshot, for any entry", head_calls == [], str(head_calls))
+
+# ---- a busy repo does not use another repo's enrichment slots ----------------------------------
+for busy in ("alpha", "beta"):
+    for n in range(101, 106):
+        f = make_flow(busy, n, "Busy %d" % n, "plan", "waiting_human")
+        add_open_batch(f, ["%s-%d" % (busy, n)])
+snap_data = js(call("GET", "/api/snapshot")[2]) or {}
+by_repo = enriched_by_repo((snap_data.get("needs") or {}).get("entries") or [])
+h.test_result("with 5 or more waiting in two repos, each repo gets its own 3 enriched entries",
+              all(len(by_repo.get(r, [])) >= 5 and by_repo[r] == [True] * 3 + [False] * (len(by_repo[r]) - 3)
+                  for r in ("alpha", "beta")), str(by_repo))
 
 h.summarize_and_exit()
