@@ -26,8 +26,10 @@ test("a hidden repo's chip counts its tickets that need you", async () => {
   await openApp(
     new FakeTower(
       snapshotOf({
-        repos: ["alpha", "beta"],
-        view: { repos: { beta: { shown: false } } },
+        repos: ["alpha", "beta", "gamma"],
+        view: {
+          repos: { beta: { shown: false }, gamma: { shown: false } },
+        },
         tickets: {
           beta: [
             ticketRow({ issue: 1, ...asks }),
@@ -36,6 +38,7 @@ test("a hidden repo's chip counts its tickets that need you", async () => {
             ticketRow({ issue: 4, ...asks, state: "removed" }),
             ticketRow({ issue: 5, state: "launched", needs_you: false }),
           ],
+          gamma: [ticketRow({ issue: 6, ...asks })],
         },
       }),
     ),
@@ -45,6 +48,10 @@ test("a hidden repo's chip counts its tickets that need you", async () => {
   expect(screen.getByTestId("hidden-count-beta")).toHaveAttribute(
     "title",
     "2 tickets need you in this hidden repo",
+  );
+  expect(screen.getByTestId("hidden-count-gamma")).toHaveAttribute(
+    "title",
+    "1 ticket needs you in this hidden repo",
   );
   expect(screen.queryByTestId("hidden-count-alpha")).toBeNull();
 });
