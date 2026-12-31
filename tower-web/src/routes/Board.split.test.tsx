@@ -12,7 +12,8 @@ import type {
 } from "../types";
 import { Board } from "./Board";
 
-const NOTE = "The order of these parts is read from GitHub when you press Start.";
+const NOTE =
+  "The order of these parts is read from GitHub when you press Start.";
 
 function splitCard(over: Partial<SplitCard> = {}): SplitCard {
   return {
@@ -23,7 +24,12 @@ function splitCard(over: Partial<SplitCard> = {}): SplitCard {
     closed: false,
     parts: [
       { issue: 31, title: "First part", state: "not_queued", blocked_by: [] },
-      { issue: 32, title: "Second part", state: "not_queued", blocked_by: [31] },
+      {
+        issue: 32,
+        title: "Second part",
+        state: "not_queued",
+        blocked_by: [31],
+      },
     ],
     depends_unknown: false,
     ...over,
@@ -142,10 +148,11 @@ test.each([
   ["has a plain ticket row", [parentRow("launched", null)]],
   ["is an epic with a part missing", [parentRow("queued")]],
 ])(
-  "a startable split parent that %s is one Needs action card with its parts and Start",
+  "a startable split parent that %s is one Not started card marked Review, with its parts and Start",
   async (_name, rows) => {
     await show(splitCard(), rows);
     const card = onlyCardIn("queued");
+    expect(card.getByTestId("need-alpha-30")).toHaveTextContent("Review");
     const parts = within(card.getByTestId("split-parts"));
     expect(parts.getByTestId("split-part-31")).toHaveTextContent("First part");
     expect(parts.getByTestId("split-part-32")).toHaveTextContent("Second part");
@@ -185,9 +192,10 @@ test("a started split parent whose row is queued is one Queued card with its par
   expect(card.queryByRole("button", { name: /resume/i })).toBeNull();
 });
 
-test("a split parent ready to close is one Needs action card with the Close button", async () => {
+test("a split parent ready to close is one merge gate card with the Close button", async () => {
   await show(started(), [parentRow("ready_to_close")]);
   const card = onlyCardIn("merge_gate");
+  expect(card.getByTestId("need-alpha-30")).toHaveTextContent("Close epic");
   expect(
     card.getByRole("button", { name: "Close issue #30" }),
   ).toBeInTheDocument();
@@ -195,22 +203,31 @@ test("a split parent ready to close is one Needs action card with the Close butt
 });
 
 function hold(scope: "ticket" | "epic"): Hold {
-  return { id: `h-${scope}`, repo: "alpha", scope, target: 30, reason: "", placed_at: "", placed_by: "" };
+  return {
+    id: `h-${scope}`,
+    repo: "alpha",
+    scope,
+    target: 30,
+    reason: "",
+    placed_at: "",
+    placed_by: "",
+  };
 }
 
 test("a ready split parent shows Close and Start when a part is still missing from its requires", async () => {
   await show(started({ can_start: true }), [parentRow("ready_to_close")]);
   const card = onlyCardIn("merge_gate");
-  expect(card.getByRole("button", { name: "Close issue #30" })).toBeInTheDocument();
+  expect(
+    card.getByRole("button", { name: "Close issue #30" }),
+  ).toBeInTheDocument();
   expect(card.getByRole("button", { name: "Start" })).toBeInTheDocument();
 });
 
-test("a placed hold on a startable split parent keeps its card out of Needs action", async () => {
+test("a placed hold on a startable split parent leaves it in Not started with no marker", async () => {
   await show(splitCard(), [], { held_by: [hold("ticket")] });
-  expect(screen.queryAllByTestId("card-alpha-30")).toHaveLength(1);
-  expect(
-    within(screen.getByTestId("column-queued")).queryByTestId("card-alpha-30"),
-  ).toBeNull();
+  const card = onlyCardIn("queued");
+  expect(card.queryByTestId("need-alpha-30")).toBeNull();
+  expect(card.getByTestId("held-alpha-30")).toHaveTextContent("Held · ticket");
 });
 
 test("an epic hold placed after Start shows Held on the split card and can be released", async () => {
@@ -220,7 +237,10 @@ test("an epic hold placed after Start shows Held on the split card and can be re
   fireEvent.click(card.getByRole("button", { name: "Release" }));
   await flush(10);
   expect(postedCommands()).toContainEqual(
-    expect.objectContaining({ kind: "release", payload: expect.objectContaining({ scope: "epic" }) }),
+    expect.objectContaining({
+      kind: "release",
+      payload: expect.objectContaining({ scope: "epic" }),
+    }),
   );
 });
 
@@ -231,7 +251,10 @@ test("a ticket hold placed before Start can be released on the split card with s
   fireEvent.click(card.getByRole("button", { name: "Release" }));
   await flush(10);
   expect(postedCommands()).toContainEqual(
-    expect.objectContaining({ kind: "release", payload: expect.objectContaining({ scope: "ticket" }) }),
+    expect.objectContaining({
+      kind: "release",
+      payload: expect.objectContaining({ scope: "ticket" }),
+    }),
   );
 });
 
