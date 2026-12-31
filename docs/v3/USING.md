@@ -59,6 +59,21 @@ like it runs a test suite` when `check.fast` differs from `check.full` but names
 conventionally runs tests (`pytest`, `npm test`, `go test`, `make test`, `just check`, `tests/run_all.py`, ...);
 when the two are the same command it prints only the existing same-command note.
 
+`check.full` runs the whole suite once, and it runs when you choose merge, after the gate, not before it. So the gate
+screen does not show the suite-scan result. The result appears in the merge step record and in Tower's flow detail.
+The suite's output usually names the test files it ran. When the ticket's own test files are named there, the result
+reads `seen`. When a green full suite is readable and names no test files at all, the result reads `assumed passed`: the
+suite is supposed to run every test in it, so a green run is taken to include the ticket's tests. Its tooltip says the
+test passed but its name was not explicitly seen. Its hint says that printing test file names in the suite's output
+lets the flow confirm them. When the output is empty, unreadable or too long to scan, the result reads
+`could not be checked`, with the reason in its tooltip and a hint that the flow could not read the output. When other
+test files are named but this ticket's are not, the result is `missing` and the warning stays. A `missing` warning
+does not stop the merge; it tells you the output shows the suite ran something else.
+
+When every test in a ticket test file was skipped (seen in the output of pytest or Vitest, at ship or in the full
+suite), the result reads `skipped` and names the file. It is a warning only and does not stop the merge. The gate's
+ticket-tests row names such files too. Output that does not say which tests were skipped cannot show this.
+
 Two keys shape how the implement stage and the cards behave:
 
 ```yaml
@@ -149,8 +164,8 @@ check:
 ```
 
 Do not use `pytest --collect-only {files}` as the check: a runner given a path explicitly usually collects it anyway,
-so the check would pass for files the suite never runs. Nothing calls `check.collect` yet; the driver does not run it
-until #648.
+so the check would pass for files the suite never runs. Ship runs `check.collect` on the ticket's test files and it
+only informs: the result is shown, and it never blocks a merge.
 
 The judge may name which spec test files its verdict is about; only files that are spec test files count, and a
 verdict naming none of them is about all of them. A judge round is spent once its action has committed, and at
@@ -938,11 +953,29 @@ over by hand (the flow stops and prints the worktree and `resume <issue> --commi
 section, and Tower's merge card, show one line per item: `OPEN`, `FIXED`, or what you decided with your reason. Tower
 warns while one is open.
 
-The screen's `Check` section lists, for the ticket's own spec tests, the fast check and the full check, the
-newest recorded result (`passed` or `FAILED`, marked when a recorded result was reused) and its tree. A result
-for an earlier tree than the one shown is marked as such. When the full check has no result for the shown tree,
-the section says so: it runs when you choose merge, and a red stops the merge. It also says when the ticket has
-no spec tests, or when they were not run on their own because `check.tests` is not set.
+The screen's `Check` section has one row each for the ticket's own tests, the fast check, and the full check. Each of
+these rows reads `passed`, `FAILED`, or `not run on this tree`, marked when a recorded result was reused, with its
+tree. A result for an earlier tree than the one shown is marked as such. The collection check (`check.collect`,
+informational) has no such row. It has its own line, which reads `collection: all of the ticket's test files were
+collected`, `collection: files not collected: ...`, or `collection: could not be checked`. That line is left out when
+`check.collect` is not set or when the record is for another tree. After a merge repair it says the collection was not
+checked again. When the full check has no result for the shown tree, the section says so: it runs when you choose
+merge, and a red stops the merge. Ship skips the fast check when it is the same command as the full check, and the row
+says why; the full check at the merge covers it. The section also says when the ticket has no spec tests, or when they
+were not run on their own because `check.tests` is not set.
+
+The `NOT TESTED` banner is about the full suite (`check.full`), not about the ticket's own tests. It starts with
+`NOT TESTED` and means the full suite has no green result on the shown tree. Either it has not run yet, which is
+normal because it runs when you choose merge, or it ran and failed there. A banner is not a sign that the ticket's
+tests failed, and no banner does not prove the ticket's tests ran: read the ticket-tests row for that. The gate screen
+shows the banner above the sections, under the pull request line, not inside the `Check` section.
+
+When the gate shows a send-back, the section lists what is still to fix, and the line to send it back is
+`Send back with: <driver> merge <issue> --repo <repo> --send-back "NOTES"`. The full check's output is scanned for the
+ticket's test files when the merge runs, not on the gate; the scan's five states are `seen` (named in the output),
+`assumed` (see `check.full` above, shown as `assumed passed`), `unchecked` (shown as `could not be checked`: the output
+is empty, unreadable or too long to scan), `missing` (other test files are named but not this
+ticket's), and `skipped` (every test in the file was skipped). The result is shown in the merge step record and in Tower's flow detail.
 
 Under `Check`, the `Tests added (inform only)` section counts what the ticket adds to the tests against its
 base (`scripts/testctl`, also `just test-guard`): new test units split small and large, changed units, and nine

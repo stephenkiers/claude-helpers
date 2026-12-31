@@ -11,10 +11,10 @@ The order on every entry: the PR state, a waiting check-file question, any round
 """
 
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from scripts.flow3 import (check_files, failing_files, gitops, heal, main_red, mainsweep, questions, record,
-                           repair_record)
+                           repair_record, repoconfig, suite_scan)
 from scripts.flow3.context import Ctx
 from scripts.flow3.steps import work
 from scripts.flow3.types import CheckRun, FlowStop, StageResult
@@ -83,10 +83,50 @@ def _fresh(ctx: Ctx) -> CheckRun:
     return run
 
 
+def _base_synced(ctx: Ctx) -> bool:
+    """False when the branch is still behind base (as ship._base_synced); read for the repaired head."""
+    try:
+        return not gitops.is_behind(ctx.worktree, "origin/" + ctx.cfg.base)
+    except gitops.GitError:
+        return False
+
+
+def _record_tests(ctx: Ctx, proof: Optional[Dict[str, Any]]) -> None:
+    """
+    Refresh `gate_checks` for the repaired tree: the new tree and head, base_synced recomputed for that head, and the
+    ticket's tests entry when they ran. The old tree's tests and fast entries are dropped. The uncollected list is
+    carried forward (only files that still exist), so the merge scan gives the same answer before and after a repair;
+    a collect entry is kept as "not checked again after the merge repair", with no pass claimed for the new tree.
+    ship_fix is kept.
+    """
+    old = dict(ctx.flow.data("gate_checks") or {})
+    wt = ctx.worktree
+    checks: Dict[str, Any] = {}
+    if proof is not None:
+        files = [str(f) for f in proof.get("files") or []]
+        tests: Dict[str, Any] = {"ok": True, "command": str(proof.get("command") or ""), "files": files,
+                                 "reused": bool(proof.get("reused"))}
+        # Ticket files wholly skipped on the repaired tree stay reported as skipped (ship does the same).
+        skipped = suite_scan.ticket_skips(files, str(gitops.tree_id(wt)), ctx.flow.events())
+        if skipped:
+            tests["skipped_files"] = skipped
+        checks["tests"] = tests
+    kept = [str(f) for f in old.get("uncollected") or [] if (Path(wt) / str(f)).exists()]
+    old_collect = (old.get("checks") or {}).get("collect")
+    if isinstance(old_collect, dict):
+        checks["collect"] = {"ok": None, "summary": "not checked again after the merge repair",
+                             "unknown": [str(f) for f in old_collect.get("unknown") or []
+                                         if (Path(wt) / str(f)).exists()]}
+    record_out = {**old, "tree": str(gitops.tree_id(wt)), "head": gitops.head_sha(wt),
+                  "base_synced": _base_synced(ctx), "checks": checks, "uncollected": kept}
+    ctx.flow.set_data("gate_checks", record_out)
+
+
 def _green_end(ctx: Ctx) -> StageResult:
     """
-    The check is green. A change to a check file needs a person's approval for this head; then back to the merge
-    gate. A file that only the merged-in main changed is not the repair's, so it is not asked about.
+    The check is green. A change to a check file needs a person's approval for this head; then the ticket's own
+    tests are proven on the repaired tree; then back to the merge gate. A file that only the merged-in main changed
+    is not the repair's, so it is not asked about.
     """
     rec = repair_record.load(ctx.flow)
     wt = ctx.worktree
@@ -105,7 +145,16 @@ def _green_end(ctx: Ctx) -> StageResult:
         return check_files.ask(ctx, touched)
     if _pr_merged(ctx):
         return _merged(ctx)
-    repair_record.save(ctx.flow, phase="repaired", repaired_head=head)
+    before = gitops.head_sha(wt)
+    proof: Any = None
+    if repoconfig.has_tests(ctx.cfg):
+        proof = work.prove_ticket_tests(ctx)  # a red stops as `check`; a resume reaches here again safely
+    else:
+        record.journal(ctx.flow, "The ticket's own tests were not run: check.tests is not set in flow.yaml.")
+    if gitops.head_sha(wt) != before:
+        return StageResult("done", {"again": True})  # the next pass checks the new head
+    _record_tests(ctx, proof)
+    repair_record.save(ctx.flow, phase="repaired", repaired_head=gitops.head_sha(wt))
     return StageResult("done", {})
 
 

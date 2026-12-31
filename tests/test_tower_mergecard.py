@@ -59,6 +59,9 @@ def make_flow(issue: int, base_file: str, base_message: str) -> str:
     flow.set("worktree", str(work))
     flow.set("base", "main")
     flow.set_data("ship", {"head": head})
+    # Both checks are green on the shipped tree, so the gate's rows add no warning of their own.
+    for mode in ("fast", "full"):
+        flow.event("check", mode=mode, ok=True, tree=git(work, "rev-parse", head + "^{tree}"), command="true")
     return flow.path.name
 
 

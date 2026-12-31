@@ -16,8 +16,9 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from scripts.flow3 import (
     check_attempts, checks, config, finding_dedupe, finding_summary, gate_checks, gitops, heal, human_steps, main_red,
-    mainsweep, mustdo, north_star, panel_decided, record, repair_record, repoconfig, signoff, ticket_metrics,
+    mainsweep, mustdo, north_star, panel_decided, record, repair_record, repoconfig, signoff, suite_scan, ticket_metrics,
 )
+from scripts.flow3 import testpaths
 from scripts.flow3.context import Ctx
 from scripts.flow3.provider import BaseMoved, ProviderError
 from scripts.flow3.steps import common
@@ -60,11 +61,47 @@ def _diff_stat(ctx: Ctx) -> List[str]:
     return ["  " + ln for ln in text.splitlines()] or ["  (no changes against %s)" % ctx.cfg.base]
 
 
-def _last_check(ctx: Ctx) -> List[str]:
-    """The `Check` section: per kind, the newest recorded result and whether it is for the shown tree."""
-    return gate_checks.check_lines(ctx.flow.events(),
-                                   has_spec_files=bool(ctx.flow.data("spec_tests").get("files")),
-                                   has_tests_command=repoconfig.has_tests(ctx.cfg), full_command=ctx.cfg.check_full)
+def shown_tree(flow: Any) -> str:
+    """
+    The tree of the pull request's head as the gate shows it: the commit a merge would approve (a finished
+    repair's head, else the commit last judged). "" when it cannot be read. Never raises.
+    """
+    try:
+        head = repair_record.repaired_head(flow) or record.merge_reference(flow)
+        evidence = _d(flow.data("gate_checks"))
+        if head and evidence.get("tree") and evidence.get("head") == head:
+            return str(evidence["tree"])
+        for where in (flow.get("worktree"), flow.get("repo_root") if head else None):
+            if where and Path(str(where)).is_dir():
+                return gitops.tree_id(Path(str(where)), head or "HEAD")
+    except Exception:  # noqa: BLE001 - an unreadable tree is said on the screen, it never hides the screen
+        pass
+    return ""
+
+
+CHECK_UNREADABLE = "the record could not be read"
+
+
+def check_section(flow: Any, *, repo: str, has_tests_command: bool, full_command: str) -> List[str]:
+    """
+    The `Check` section: what ran on the shown tree, and what did not. A read error shows `not run on this tree`
+    for the checks, never an exception.
+    """
+    try:
+        tree = shown_tree(flow)
+        try:
+            full_on_record = bool(checks.pass_on_record(repo, tree, [full_command])) if tree else False
+        except Exception:  # noqa: BLE001 - an unreadable record is no pass
+            full_on_record = False
+        return gate_checks.check_lines(flow.events(), shown_tree=tree,
+                                       evidence=_d(flow.data("gate_checks")),
+                                       ticket_tests=_d(flow.data("ticket_tests")),
+                                       full_on_record=full_on_record,
+                                       has_spec_files=bool(_d(flow.data("spec_tests")).get("files")),
+                                       has_tests_command=has_tests_command, full_command=full_command)
+    except Exception as exc:  # noqa: BLE001 - the screen still shows, with the checks marked as not run
+        return ["  %s the full suite (`%s`) has no green result on this tree." % (gate_checks.BANNER, full_command),
+                "  check not run on this tree (%s: %s)" % (CHECK_UNREADABLE, type(exc).__name__)]
 
 
 TEST_BUDGET_FILE = "test_budget.json"
@@ -125,6 +162,29 @@ def approved_spec_edits(rounds: List[Any]) -> List[str]:
     return list(dict.fromkeys(lines))
 
 
+def _send_back_lines(ctx: Ctx, open_ids: List[str], titles: Dict[str, str]) -> List[str]:
+    """
+    Which open findings a send-back would take without the notes naming them (fix.sendback_candidates, the fix
+    step's own selection), which it would not, and the command. Read-only.
+    """
+    from scripts.flow3.steps import fix  # lazy: the fix step is not needed to merge
+    command = "  Send back with: %s merge %s --repo %s --send-back \"NOTES\"" % (
+        repoconfig.DRIVER, ctx.flow.get("issue"), ctx.repo)
+    try:
+        taken = fix.sendback_candidates(ctx)
+    except Exception as exc:  # noqa: BLE001 - said on the screen; it must not hide the findings
+        return ["  Which findings a send-back takes could not be worked out (%s), so name each one in your notes."
+                % type(exc).__name__, command]
+    if not taken:
+        lines = ["  A send-back takes no finding by itself: it needs notes that say what to change."]
+    else:
+        lines = ["  A send-back takes, besides what your notes say: " + _named(list(taken), titles)]
+    left = [i for i in open_ids if i not in taken]
+    if left:
+        lines.append("  A send-back does not take, unless your notes ask for it: " + _named(left, titles))
+    return lines + [command]
+
+
 def _findings(ctx: Ctx) -> List[str]:
     """
     Fixed and open findings. Open is every *doing it* finding no fix round fixed, from every review round, plus
@@ -150,7 +210,7 @@ def _findings(ctx: Ctx) -> List[str]:
     items = finding_summary.still_open(ctx.flow)
     if not items:
         lines.append("  Open: none")
-        return lines
+        return lines + _send_back_lines(ctx, [], titles)
     lines.append("  Open (%d), not fixed:" % len(items))
     grouped = finding_summary.problems(ctx.flow, items)
     for n, p in enumerate(grouped, 1):
@@ -162,7 +222,9 @@ def _findings(ctx: Ctx) -> List[str]:
         why = i["why"]
         lines.append("  - %s (%s)%s%s%s" % (i["id"], i["title"], also.get(i["id"], ""), (": " + why) if why else "",
                                           ": YOU ANSWERED `fix`, and it was not done" if i["asked"] else ""))
-    return lines
+    # A regression has no review title, so the open list's own title is used too.
+    return lines + _send_back_lines(ctx, [i["id"] for i in items],
+                                    {**titles, **{i["id"]: i["title"] for i in items}})
 
 
 def _deferred(ctx: Ctx) -> List[str]:
@@ -369,7 +431,12 @@ def screen(ctx: Ctx) -> str:
                 ctx.flow, "merge %s --merge" % ctx.flow.get("issue")))
         out += _section("Issues waiting for your yes (%d)" % len(waiting), lines)
     out += _section("What changed", _plan_units(ctx) + _diff_stat(ctx))
-    out += _section("Check", _last_check(ctx))
+    check = check_section(ctx.flow, repo=ctx.repo, has_tests_command=repoconfig.has_tests(ctx.cfg),
+                          full_command=ctx.cfg.check_full)
+    if check and check[0].strip().startswith(gate_checks.BANNER):  # the banner sits under the Pull request line
+        out.append(check[0].strip())
+        check = check[1:]
+    out += _section("Check", check)
     conflicts = _base_conflicts(ctx)
     if conflicts:
         out += _section("Conflicts settled when the base branch was merged in", conflicts)
@@ -634,6 +701,59 @@ def _clear_merge_passed(ctx: Ctx) -> None:
     human_steps.leave_gate(ctx.flow, "before_merge")
 
 
+def _as_list(value: Any) -> List[Any]:
+    return value if isinstance(value, list) else []
+
+
+def _known_uncollected(ctx: Ctx) -> List[str]:
+    """Test files the flow knows the runner does not collect: the ship's list, and the ticket tests' collection record."""
+    names = [str(f) for f in _as_list(_d(ctx.flow.data("gate_checks")).get("uncollected"))]
+    collection = _d(_d(ctx.flow.data("ticket_tests")).get("collection"))
+    for row in _as_list(collection.get("uncollected")):
+        path = row.get("path") if isinstance(row, dict) else row
+        if path:
+            names.append(str(path))
+    return sorted(set(names))
+
+
+def _names_a_test(ctx: Ctx, work: Any, path: str) -> bool:
+    """A candidate the suite's output should name: it still exists, it is not a helper, and it holds tests."""
+    return ((ctx.worktree / path).is_file() and not testpaths.is_support_path(path)
+            and not work._holds_no_tests(ctx, path))
+
+
+def _scan_suite(ctx: Ctx, full: Any) -> Optional[suite_scan.Scan]:
+    """
+    Whether the green full run's output names the ticket's test files (suite_scan). None when there are no candidates
+    or the scan itself fails (journaled). It never stops the merge.
+    """
+    try:
+        from scripts.flow3.steps import work  # lazy: the work step is not needed to merge
+        files = [f for f in work.collection_candidates(ctx) if _names_a_test(ctx, work, f)]
+        if not files:
+            return None
+        tests = _d(_d(_d(ctx.flow.data("gate_checks")).get("checks")).get("tests"))
+        return suite_scan.scan_run(files, full, ctx.flow.events(), uncollected=_known_uncollected(ctx),
+                                   skipped=[str(f) for f in _as_list(tests.get("skipped_files"))])
+    except Exception as exc:  # noqa: BLE001 - the scan informs; it must never stop the merge
+        record.journal(ctx.flow, "The full suite's output could not be checked for the ticket's test files: %s."
+                       % type(exc).__name__)
+        return None
+
+
+def _saved_scan(flow: Any, head: str) -> Optional[suite_scan.Scan]:
+    """The scan saved by the merge step, only when it was taken on the head that merged (else None)."""
+    saved = _d(flow.data("suite_scan"))
+    if not saved or not head or str(saved.get("head") or "") != head:
+        return None
+    state = str(saved.get("state") or "")
+    if state not in ("seen", "missing", "skipped", "assumed", "unchecked"):
+        return None
+    return suite_scan.Scan(state, [str(f) for f in saved.get("files") or []],
+                           [str(f) for f in saved.get("missing") or []], str(saved.get("why") or ""),
+                           skipped=[str(f) for f in saved.get("skipped") or []])
+
+
 def _merge_locked(ctx: Ctx) -> Optional[Dict[str, Any]]:
     """Merge the PR. None means nothing was merged because the branch left the approved head."""
     _clear_merge_passed(ctx)  # a merge run that was killed may have left the gate marked passed
@@ -659,6 +779,7 @@ def _merge_locked(ctx: Ctx) -> Optional[Dict[str, Any]]:
         full = heal.check(ctx, "full", raise_on_fail=False, priority=check_queue.PRIORITY_GATE, tried=tried)
         if not full.ok:
             raise _RepairNeeded(full, tried)
+        suite = _scan_suite(ctx, full)  # the green run's output, for the ticket's test files; never stops the merge
         for command in ctx.cfg.pre_merge:
             clean = heal._was_clean(wt)
             run = _run_command(ctx, command, wt, "pre_merge")
@@ -673,6 +794,7 @@ def _merge_locked(ctx: Ctx) -> Optional[Dict[str, Any]]:
         # The commit the full check and the pre-merge commands judged is the one pushed and merged. Recorded in the
         # merge run, so the engine records it as the merge head only if the branch still sits on it at the end.
         head = gitops.head_sha(wt)
+        ctx.flow.set_data("suite_scan", {**suite.data(), "head": head} if suite is not None else {})
         ctx.flow.set_data("merge_run", {**(ctx.flow.data("merge_run") or {}), "judged": head})
         ticket_metrics.record_changed_lines(ctx.flow, wt, 'origin/%s' % ctx.cfg.base, head, 'merge')
         gitops.push(wt, branch)
@@ -683,7 +805,7 @@ def _merge_locked(ctx: Ctx) -> Optional[Dict[str, Any]]:
         _steps_gate(ctx)  # a step added or ticked since the start of this attempt still holds the merge
         _frozen_stop(ctx)
         if _merge_once(ctx, pr, branch, head, title):
-            return {"attempts": attempts, "head": head}
+            return {"attempts": attempts, "head": head, "suite_scan": suite}
         record.journal(ctx.flow, "Merge attempt %d: the provider reported base moved; going round again." % attempts)
     raise FlowStop("merge-contended", "base moved during the check %d times" % config.MAX_MERGE_ATTEMPTS,
                    evidence=str(ctx.flow.path / "events.jsonl"),
@@ -790,6 +912,7 @@ def _run_in_line(ctx: Ctx) -> StageResult:
             record.journal(ctx.flow, "PR #%d was already merged; the merge was not run again." % pr)
             # The head the gate last judged, not the head now: a hand commit since then must not pass as judged.
             won: Dict[str, Any] = {"attempts": 0, "head": _judged_head(ctx.flow) or gitops.head_sha(wt)}
+            suite = _saved_scan(ctx.flow, str(won["head"]))  # only when it was taken on the head that merged
         else:
             try:
                 result = _merge_locked(ctx)
@@ -805,6 +928,7 @@ def _run_in_line(ctx: Ctx) -> StageResult:
                                          "again, then asking again." % gitops.head_sha(wt)[:12])
                 return StageResult("done", {"reship": True})
             won = result
+            suite = won.get("suite_scan")
             _confirm_merged(ctx, pr)
         merged_sha = ""
         try:
@@ -832,8 +956,16 @@ def _run_in_line(ctx: Ctx) -> StageResult:
             pass
         mainsweep.start_if_due(ctx)  # the regression sweep every check.sweep_every merges; never raises (#792)
         warnings = _post_merge(ctx, wt, branch, str(won["head"]))
+        scan_did: List[str] = []
+        if suite is not None:
+            if suite.state in ("missing", "skipped"):  # a warning; the merge was not stopped by it
+                warnings.append(suite.line())
+            elif suite.state in ("assumed", "unchecked"):  # not a warning; with what it rests on and the hint
+                scan_did = ["- " + suite.line(), "  " + suite.tooltip(), "  " + suite.hint()]
+            else:
+                scan_did = ["- " + suite.line()]
         ctx.flow.set_data("merge", {"attempts": won["attempts"], "merged": True, "merged_sha": merged_sha,
-                                    "warnings": warnings})
+                                    "warnings": warnings, "suite_scan": suite.data() if suite is not None else None})
         record.write_step_record(ctx.flow, "merge", [
             ("Given", "PR #%d from `%s` into `%s`, merge method `%s`." % (
                 pr, branch, ctx.cfg.base, ctx.cfg.merge_method)),
@@ -842,7 +974,7 @@ def _run_in_line(ctx: Ctx) -> StageResult:
                 "- Full check on the exact tree, pre-merge commands: %d." % len(ctx.cfg.pre_merge),
                 "- Merged head `%s`; the provider reports the PR merged." % won["head"][:12],
                 "- Base is now at `%s`." % (merged_sha[:12] or "unknown"),
-            ] + ["- Warning: " + w for w in warnings])),
+            ] + scan_did + ["- Warning: " + w for w in warnings])),
         ] + record.human_steps_sections(ctx.flow))
         record.journal(ctx.flow, "Merged PR #%d after %d attempt(s)%s." % (
             pr, won["attempts"], " with %d warning(s)" % len(warnings) if warnings else ""))

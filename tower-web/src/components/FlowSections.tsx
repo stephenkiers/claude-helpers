@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 import { embeddedSource } from "../embeddedErrors";
 import { prUrl, ticketHref } from "../links";
 import { qk, useCheckQueue } from "../queries";
@@ -7,6 +7,7 @@ import type {
   FlowDetail as Detail,
   FlowCall,
   FlowCheck,
+  SuiteScan,
   TicketLink,
 } from "../types";
 import { AppLink } from "./AppLink";
@@ -111,24 +112,71 @@ export function LinkList({
   );
 }
 
+function SuiteScanLine({ scan }: { scan: SuiteScan }) {
+  // Seen and assumed passed are green; missing and skipped are the ones to look at (amber). Output that could not
+  // be checked is neither, so it is not shown as a pass.
+  const tone =
+    scan.state === "missing" || scan.state === "skipped"
+      ? "text-amber-800"
+      : scan.state === "unchecked"
+        ? "text-slate-700"
+        : "text-green-700";
+  const tipId = useId();
+  return (
+    <div className="group text-sm">
+      <p
+        data-testid="suite-scan"
+        title={scan.tooltip || undefined}
+        tabIndex={0}
+        className={tone}
+        aria-describedby={scan.tooltip ? tipId : undefined}
+      >
+        {scan.line}
+      </p>
+      {scan.tooltip ? (
+        // Hidden until the line has focus; a tap on the line focuses it too.
+        <span
+          id={tipId}
+          role="tooltip"
+          data-testid="suite-scan-tooltip"
+          className="hidden text-xs text-slate-700 group-focus-within:block"
+        >
+          {scan.tooltip}
+        </span>
+      ) : null}
+      {scan.hint ? (
+        <p className="text-xs text-slate-500">{scan.hint}</p>
+      ) : null}
+    </div>
+  );
+}
+
 function Checks({
   repo,
   issue,
   flow,
   checks,
   waits,
+  scan,
 }: {
   repo: string;
   issue: number;
   flow: string;
   checks: FlowCheck[];
   waits: Detail["waits"];
+  scan?: SuiteScan;
 }) {
   const [shown, setShown] = useState<string | null>(null);
   if (checks.length === 0 && waits.length === 0)
-    return <p className="text-slate-500">No checks yet.</p>;
+    return (
+      <>
+        {scan ? <SuiteScanLine scan={scan} /> : null}
+        <p className="text-slate-500">No checks yet.</p>
+      </>
+    );
   return (
     <>
+      {scan ? <SuiteScanLine scan={scan} /> : null}
       {waits.length > 0 ? (
         <p data-testid="check-waits" className="text-xs text-slate-500">
           Waited in the check queue {waits.length} time
@@ -465,6 +513,7 @@ export function FlowOverviewSections({
           flow={flow}
           checks={checks}
           waits={waits}
+          scan={d.suite_scan}
         />
       </Section>
 

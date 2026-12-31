@@ -298,7 +298,7 @@ def render(flow: FlowDir, what: str) -> str:
         return "%s\nAnswer with: %s answer %s --repo %s   (your words on stdin)\n" % (
             body, inbox.DRIVER, issue, repo)
     if what == "merge-gate":
-        return ("%s: ready to merge. Run `%s gate %s --repo %s`, then `%s merge %s --repo %s --merge|--send-back NOTES|--stop`.\n"
+        return ("%s: ready to merge. The gate shows which checks passed on this code. Run `%s gate %s --repo %s`, then `%s merge %s --repo %s --merge|--send-back NOTES|--stop`.\n"
                 % (flow.name, inbox.DRIVER, issue, repo, inbox.DRIVER, issue, repo))
     if what == "done":
         return "%s: merged and done.\n" % flow.name
