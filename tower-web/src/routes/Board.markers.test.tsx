@@ -125,10 +125,12 @@ test("a ticket that is not for flow3 asks for a decision and is not shown as a p
   // An ordinary stop is the problem one, with the border all round.
   expect(screen.getByTestId("need-alpha-2")).toHaveTextContent("Problem");
   expect(box(2)).toHaveAttribute("data-marker", "problem");
-  // The full border, not just the left bar.
-  expect(box(2).getAttribute("style")).toMatch(
-    /border-color:\s*var\(--st-problem-bar\)/,
-  );
+  // The full border, not just the left bar. jsdom keeps a var() colour only on
+  // the border-color shorthand, so do not check borderTopColor.
+  expect(box(2).style.borderColor).toBe("var(--st-problem-bar)");
+  expect(box(2)).toHaveClass("border");
+  // A decision card has only its left bar, so it has no border colour at all.
+  expect(box(1).style.borderColor).toBe("");
 });
 
 test("the neutral tags render, and the epic tag links to the epic's page", async () => {
