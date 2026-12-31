@@ -1,4 +1,5 @@
-// The Board pins a flow or ticket card only when the server's needs.entries names it.
+// A card is marked as needing you only when the server's needs.entries names its flow.
+// The card stays in its own column.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -112,7 +113,7 @@ afterEach(() => {
   sessionStorage.clear();
 });
 
-test("only the flow named by a needs entry is pinned and counted as needing me", async () => {
+test("only the flow named by a needs entry is marked and counted as needing me", async () => {
   await show(
     [
       // Stopped, but no entry.
@@ -134,19 +135,27 @@ test("only the flow named by a needs entry is pinned and counted as needing me",
     ],
   );
 
-  // Each card stays in its own column and carries a marker.
+  // Each card stays in its own column.
   expect(cardsIn("plan")).toEqual(["card-alpha-1"]);
   expect(cardsIn("review")).toEqual(["card-alpha-2"]);
-  expect(cardsIn("spec_tests")).toEqual([]);
   expect(cardsIn("fix")).toEqual(["card-alpha-3"]);
+  expect(cardsIn("spec_tests")).toEqual([]);
+
+  // Only the entries' flows carry the marker.
+  expect(screen.queryByTestId("need-alpha-1")).toBeNull();
+  expect(screen.getByTestId("need-alpha-2")).toHaveTextContent("Problem");
+  expect(screen.getByTestId("need-alpha-3")).toHaveTextContent("Problem");
 
   fireEvent.click(screen.getByLabelText("Needs me only"));
+  expect(cardsIn("plan")).toEqual([]);
+  expect(cardsIn("review")).toEqual(["card-alpha-2"]);
+  expect(cardsIn("fix")).toEqual(["card-alpha-3"]);
   expect(
     screen.queryAllByTestId(/^card-/).map((e) => e.dataset.testid).sort(),
   ).toEqual(["card-alpha-2", "card-alpha-3"]);
 });
 
-test("failed launches, ready epics with an entry and held questions are pinned", async () => {
+test("failed launches, ready epics with an entry and held questions are marked in their own columns", async () => {
   const noFlow = { flow: null, stage: null };
   await show(
     [
@@ -195,4 +204,6 @@ test("failed launches, ready epics with an entry and held questions are pinned",
   expect(screen.getByTestId("need-alpha-40")).toHaveTextContent(
     "launch failed",
   );
+  expect(screen.getByTestId("need-alpha-41")).toHaveTextContent("Close epic");
+  expect(screen.getByTestId("need-alpha-42")).toHaveTextContent("Decide");
 });
