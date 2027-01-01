@@ -127,6 +127,7 @@ function SuiteScanLine({ scan }: { scan: SuiteScan }) {
       <p
         data-testid="suite-scan"
         title={scan.tooltip || undefined}
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: focus (keyboard or tap) is what shows the tooltip below.
         tabIndex={0}
         className={tone}
         aria-describedby={scan.tooltip ? tipId : undefined}
@@ -144,9 +145,7 @@ function SuiteScanLine({ scan }: { scan: SuiteScan }) {
           {scan.tooltip}
         </span>
       ) : null}
-      {scan.hint ? (
-        <p className="text-xs text-slate-500">{scan.hint}</p>
-      ) : null}
+      {scan.hint ? <p className="text-xs text-slate-500">{scan.hint}</p> : null}
     </div>
   );
 }

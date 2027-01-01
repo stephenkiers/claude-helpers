@@ -66,9 +66,7 @@ test("a missing file is amber and has no hint", () => {
   const scan = checks.getByTestId("suite-scan");
   expect(scan).toHaveAttribute("title", missing.tooltip);
   expect(
-    checks
-      .getByText(/not in the output/)
-      .closest('[class*="text-amber-"]'),
+    checks.getByText(/not in the output/).closest('[class*="text-amber-"]'),
   ).not.toBeNull();
   expect(checks.queryByText(/print test file names/i)).toBeNull();
 });
