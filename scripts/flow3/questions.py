@@ -3116,6 +3116,15 @@ def _apply_reply(ctx: Ctx, text: str) -> Dict[str, Any]:
     _note_typed_answers(flow, stage, batch_id, rel, addressed.answers, cards, placed)
     checks = _read_fact_words(ctx, stage, cards, placed, rel)
     _settle_fact_choices(cards, placed, unplaced)
+    # A comment on a pick keeps the option's name in front, so a summary that shows only the words still says
+    # which was picked. A needs_text option's words are the value itself.
+    for cid in addressed.answers:
+        p = placed.get(cid)
+        if p is None or not p["option_id"] or cards[cid].get("from_fact"):
+            continue
+        option = _option(cards[cid], p["option_id"])
+        if option is not None and not option.get("needs_text"):
+            p["text"] = '%s\nYour comment: "%s"' % (_pick_label(cards[cid], p["option_id"]), p["text"])
     for p in placed.values():
         if p.get("typed") and p["option_id"] not in _FACT_WORDS:
             p["text"] = '%s\nYou answered: "%s"' % (p["text"], p["typed"])

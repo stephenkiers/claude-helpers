@@ -223,7 +223,7 @@ test("the header chevron turns when the row is expanded", () => {
   expect(screen.getByTestId("ticket-chevron")).not.toHaveClass("rotate-90");
 });
 
-test("picking brings the next open question to the top, then the reply box", () => {
+test("picking keeps the picked card, with its comment box, at the top", () => {
   const seen: string[] = [];
   Element.prototype.scrollIntoView = function (this: Element) {
     seen.push(this.id);
@@ -243,7 +243,7 @@ test("picking brings the next open question to the top, then the reply box", () 
     );
   pick();
   pick();
-  expect(seen).toEqual(["card-alpha-12-q2", "replybox-alpha-12"]);
+  expect(seen).toEqual(["card-alpha-12-q1", "card-alpha-12-q2"]);
 });
 
 // Reply to q1 in words, then wait for the receipt that says they were passed on.

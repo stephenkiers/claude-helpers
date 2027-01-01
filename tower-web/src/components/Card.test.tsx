@@ -422,7 +422,7 @@ test("an earlier answer in the epic is shown as context, own words named as such
   ).toBeInTheDocument();
   expect(
     screen.getAllByRole("button", { name: /^Select this option/ }),
-  ).toHaveLength(2);
+  ).toHaveLength(3); // two options and the own answer
   rerender(<Card card={{ ...base, earlier: note }} onDraft={() => {}} />);
   expect(screen.getByText("Your answer on #9")).toBeInTheDocument();
 });
