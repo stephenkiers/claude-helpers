@@ -16,7 +16,8 @@ beforeEach(() => {
 
 afterEach(resetTower);
 
-// Must fail if App stops passing hiddenCounts to RepoChips.
+// Must fail if App stops passing the needs-you counts to RepoChips. A window shows the repos its address names, so
+// beta and gamma are hidden by the address, not by what the server has stored.
 test("a hidden repo's chip counts its tickets that need you", async () => {
   const asks = {
     state: "launched",
@@ -27,9 +28,6 @@ test("a hidden repo's chip counts its tickets that need you", async () => {
     new FakeTower(
       snapshotOf({
         repos: ["alpha", "beta", "gamma"],
-        view: {
-          repos: { beta: { shown: false }, gamma: { shown: false } },
-        },
         tickets: {
           beta: [
             ticketRow({ issue: 1, ...asks }),
@@ -42,7 +40,7 @@ test("a hidden repo's chip counts its tickets that need you", async () => {
         },
       }),
     ),
-    "/board",
+    "/board?repos=alpha",
   );
 
   expect(screen.getByTestId("hidden-count-beta")).toHaveAttribute(

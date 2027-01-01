@@ -54,7 +54,28 @@ test("a blocked card dims its title and time but not its chip, and has no bar", 
   expect(card(2).querySelector(".opacity-60")).toBeNull();
 });
 
-test("a startable split parent's card has a dashed information bar", async () => {
+test("an information card has a dashed left bar in the information colour", async () => {
+  await show(
+    snapshotOf({
+      tickets: {
+        alpha: [
+          ticketRow({
+            issue: 30,
+            state: "launched",
+            needs_you: true,
+            needs_you_kind: "information",
+          }),
+        ],
+      },
+    }),
+  );
+  expect(box(30)).toHaveAttribute("data-marker", "information");
+  expect(box(30).style.borderLeftStyle).toBe("dashed");
+  expect(box(30).style.borderLeftColor).toBe("var(--st-information-bar)");
+});
+
+// The decision in #1541: a split that only waits for Start is not something that needs you, so its card has no bar.
+test("a startable split parent's card has no bar", async () => {
   await show(
     snapshotOf({
       flows: {
@@ -85,9 +106,8 @@ test("a startable split parent's card has a dashed information bar", async () =>
       },
     }),
   );
-  expect(box(30)).toHaveAttribute("data-marker", "information");
-  expect(box(30).style.borderLeftStyle).toBe("dashed");
-  expect(box(30).style.borderLeftColor).toBe("var(--st-information-bar)");
+  expect(box(30)).toHaveAttribute("data-marker", "none");
+  expect(box(30).style.borderLeftColor).toBe("transparent");
 });
 
 test("decision, merge and your-steps cards have a solid left bar in their colour", async () => {
