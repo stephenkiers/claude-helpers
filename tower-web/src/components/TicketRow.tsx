@@ -581,7 +581,10 @@ export function TicketRow(props: {
                     draft={sentWords ? undefined : stored}
                     sentOpen={sentWords ? { text: sentWords.text } : undefined}
                     onDraft={(draft) => setDraft(c, draft)}
-                    onDone={() => jump(nextAfter(c.id))}
+                    // With a comment box to fill, stay on this card: folded, it leaves the next one below.
+                    onDone={(canComment) =>
+                      jump(canComment ? cardDomId(c.id) : nextAfter(c.id))
+                    }
                     rejected={rejected[draftKey(c)]}
                     onRejected={(ids) => setRejected(c, ids)}
                     enriched={entry.enriched}

@@ -65,16 +65,51 @@ function Earlier({ note }: { note: EarlierAnswer }) {
   );
 }
 
-/** The folded view of a picked card: the question, the pick under it, and "Hard to undo". */
+/** Optional words that go with a picked option, sent in the same reply. */
+function Comment(props: {
+  id: string;
+  label: string;
+  value: string;
+  disabled?: boolean;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div className="space-y-1">
+      <label htmlFor={props.id} className="block text-xs font-medium">
+        {props.label}: comment (optional)
+      </label>
+      <textarea
+        id={props.id}
+        className="w-full rounded border border-slate-300 p-2"
+        rows={2}
+        placeholder="Add anything that clarifies your pick"
+        value={props.value}
+        disabled={props.disabled}
+        onChange={(ev) => props.onChange(ev.target.value)}
+      />
+    </div>
+  );
+}
+
+/** A pick, with its words when there are any. Blank words are dropped; typed spaces are kept. */
+function withComment(option: string, words: string | undefined): Draft {
+  return words?.trim() ? { option, text: words } : { option };
+}
+
+/** The folded view of a picked card: the question, the pick, a comment box and "Hard to undo". */
 function PickedSummary(props: {
   card: QuestionCard;
   draft: Draft;
+  disabled?: boolean;
+  onDraft: (draft: Draft) => void;
   onOpen: () => void;
 }) {
   const { card, draft } = props;
   const chosen = card.options.find((o) => o.id === draft.option);
+  // A needs_text option's words are its answer, so they change only through its own box.
+  const commentOn = chosen && !chosen.needs_text ? chosen : null;
   return (
-    <section>
+    <section className="space-y-2">
       <button
         type="button"
         aria-expanded={false}
@@ -93,7 +128,7 @@ function PickedSummary(props: {
             <span className="font-semibold">
               {chosen ? chosen.label : "Your answer"}
             </span>
-            {draft.text && <span>: {draft.text}</span>}
+            {draft.text && !commentOn && <span>: {draft.text}</span>}
           </span>
           {card.reversible === false && (
             <span className="block font-medium text-amber-800">
@@ -103,6 +138,15 @@ function PickedSummary(props: {
         </span>
         <span className="text-sm underline">Change</span>
       </button>
+      {commentOn && (
+        <Comment
+          id={`comment-${card.id}`}
+          label={commentOn.label}
+          value={draft.text ?? ""}
+          disabled={props.disabled}
+          onChange={(value) => props.onDraft(withComment(commentOn.id, value))}
+        />
+      )}
     </section>
   );
 }
@@ -152,16 +196,20 @@ function TextAnswer(props: {
  * Picking records a draft; the row sends every draft in one reply. Typing in an own-answer or
  * needs_text box counts as the card's answer as you type. A picked card folds to one green summary
  * that opens again to change it. "Use ..." commits an option's text and calls `onDone`.
- * The last box is always the reader's own words, which have no button: flow3 decides on Send reply
- * whether they are an answer. A rejected option moves to a list at the end.
+ * A picked option takes an optional comment, and words already in the own-answer box become it.
+ * The last box is always the reader's own words; its "Select this option" only folds the card, and
+ * flow3 decides on Send reply whether they are an answer. A rejected option moves to a list at the end.
  */
 export function Card(props: {
   card: QuestionCard;
   disabled?: boolean;
   draft?: Draft;
   onDraft: (draft: Draft | null) => void;
-  /** Called after the reader explicitly commits an answer. Not called while typing, on clear or on reject. */
-  onDone?: () => void;
+  /**
+   * Called after the reader explicitly commits an answer. Not called while typing, on clear or on reject.
+   * `canComment` is true when the folded card now shows a comment box.
+   */
+  onDone?: (canComment: boolean) => void;
   /** A reply for this card was sent but the question is still open. The row passes no draft then. */
   sentOpen?: { text?: string };
   rejected?: string[];
@@ -189,13 +237,13 @@ export function Card(props: {
   }, [editing]);
 
   /** Closes the text boxes. `done` marks an explicit commit (not a clear), which calls onDone. */
-  function settle(next: Draft | null, done: boolean) {
+  function settle(next: Draft | null, done: boolean, canComment = false) {
     onDraft(next);
     setEditing(false);
     setTextFor(null);
     setText("");
     setOwn(null);
-    if (done) props.onDone?.();
+    if (done) props.onDone?.(canComment);
   }
 
   function reopen() {
@@ -215,7 +263,10 @@ export function Card(props: {
       setText(draft?.option === o.id ? (draft.text ?? "") : "");
       return;
     }
-    settle({ option: o.id }, true);
+    // Words already on this pick, or typed as an own answer, stay as its comment.
+    const words =
+      !draft?.option || draft.option === o.id ? draft?.text : undefined;
+    settle(withComment(o.id, words), true, true);
   }
 
   /** Typing in a needs_text box counts as that option's answer while it has words. */
@@ -237,7 +288,15 @@ export function Card(props: {
   }
 
   if (draft && !editing) {
-    return <PickedSummary card={card} draft={draft} onOpen={reopen} />;
+    return (
+      <PickedSummary
+        card={card}
+        draft={draft}
+        disabled={disabled}
+        onDraft={onDraft}
+        onOpen={reopen}
+      />
+    );
   }
 
   const impact = pickImpact(card);
@@ -320,6 +379,20 @@ export function Card(props: {
                 onReject={props.onRejected ? () => reject(o) : undefined}
                 textOpen={o.needs_text ? textFor === o.id : undefined}
               />
+              {draft?.option === o.id && !o.needs_text && (
+                <div className="p-2">
+                  <Comment
+                    id={`comment-${card.id}`}
+                    label={o.label}
+                    value={draft.text ?? ""}
+                    disabled={disabled}
+                    onChange={(value) => {
+                      setEditing(true);
+                      onDraft(withComment(o.id, value));
+                    }}
+                  />
+                </div>
+              )}
               {textFor === o.id && (
                 <div className="space-y-1 p-2">
                   <TextAnswer
@@ -363,6 +436,15 @@ export function Card(props: {
             disabled={disabled}
             onChange={(ev) => typeOwn(ev.target.value)}
           />
+          <button
+            type="button"
+            aria-label="Select this option: my own answer"
+            disabled={disabled || ownText.trim() === ""}
+            onClick={() => settle({ text: ownText.trim() }, true)}
+            className="cursor-pointer rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-50"
+          >
+            Select this option
+          </button>
           <p className="text-sm text-slate-500">
             Goes with Send reply. A clear answer goes ahead; a question or a
             doubt comes back to you.
