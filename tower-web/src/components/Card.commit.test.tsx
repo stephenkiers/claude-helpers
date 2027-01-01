@@ -3,7 +3,9 @@
 // card still shows its question and the Hard to undo marker.
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { expect, test, vi } from "vitest";
+import type { Draft } from "../drafts";
 import type { QuestionCard } from "../types";
 import { Card } from "./Card";
 
@@ -52,11 +54,46 @@ test("typing an own answer drafts the words as you type and does not commit", as
   expect(onDone).not.toHaveBeenCalled();
 });
 
-test("the own answer box has no button of its own", () => {
-  render(<Card card={card} onDraft={() => {}} />);
-  expect(
-    screen.queryByRole("button", { name: /Use my answer|Ask again/ }),
-  ).not.toBeInTheDocument();
+test("an own answer can be selected, which folds the card", async () => {
+  const onDraft = vi.fn();
+  const onDone = vi.fn();
+  render(<Card card={card} onDraft={onDraft} onDone={onDone} />);
+  const select = screen.getByRole("button", {
+    name: "Select this option: my own answer",
+  });
+  expect(select).toBeDisabled();
+  await userEvent.type(
+    screen.getByRole("textbox", { name: "Write my own answer" }),
+    "abc",
+  );
+  await userEvent.click(select);
+  expect(onDraft).toHaveBeenLastCalledWith({ text: "abc" });
+  expect(onDone).toHaveBeenCalledWith(false);
+});
+
+test("a picked card takes a comment, and stays folded while it is typed", async () => {
+  function Held() {
+    const [draft, setDraft] = useState<Draft | null>({ option: "b" });
+    return <Card card={card} draft={draft ?? undefined} onDraft={setDraft} />;
+  }
+  render(<Held />);
+  const box = screen.getByRole("textbox", { name: "Beta: comment (optional)" });
+  await userEvent.type(box, "only on main");
+  expect(box).toHaveValue("only on main");
+  expect(screen.getByRole("button", { name: /Change/ })).toBeInTheDocument();
+});
+
+test("words in the own answer box become the comment of the option picked next", async () => {
+  const onDraft = vi.fn();
+  render(<Card card={card} draft={{ text: "and log it" }} onDraft={onDraft} />);
+  await userEvent.click(screen.getByRole("button", { name: /Change/ }));
+  await userEvent.click(
+    screen.getByRole("button", { name: "Select this option: Beta" }),
+  );
+  expect(onDraft).toHaveBeenLastCalledWith({
+    option: "b",
+    text: "and log it",
+  });
 });
 
 test("a sent card left open shows that it was sent and keeps its words in the own answer box", () => {
