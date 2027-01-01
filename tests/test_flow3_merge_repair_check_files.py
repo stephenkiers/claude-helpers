@@ -219,7 +219,8 @@ def unit(name: str) -> "tuple[FlowDir, Path, Any]":
     fresh_repo(TMP, origin, clone, {CHECK_FILE: CHECK_PY, "x.txt": "base\n", "conftest.py": "# conf\n"}, set_head=True)
     flow = FlowDir.create(name, 9, "Unit", clone)
     cfg = SimpleNamespace(commit_hooks=False, check_fast="python3 " + CHECK_FILE,
-                          check_full="python3 " + CHECK_FILE, check_base="")
+                          check_full="python3 " + CHECK_FILE, check_base="", check_tests="",
+                          check_tests_by_pattern=(), base="main")
     return flow, clone, SimpleNamespace(flow=flow, worktree=clone, issue=9, cfg=cfg)
 
 
@@ -292,7 +293,8 @@ def _rename_unit() -> None:
 
 @case("the files that decide how checks run are told apart from ordinary source")
 def _which_files() -> None:
-    cfg = SimpleNamespace(check_fast="python3 ./scripts/check.py", check_full="", check_base="")
+    cfg = SimpleNamespace(check_fast="python3 ./scripts/check.py", check_full="", check_base="", check_tests="",
+                          check_tests_by_pattern=())
     checks_like = ["sub/conftest.py", "justfile", "pyproject.toml", ".github/workflows/x.yml", CHECK_FILE]
     assert check_files.changed(checks_like + ["src/app.py", "README.md"], cfg) == checks_like
 
@@ -320,7 +322,8 @@ def _rename_both_check_files() -> None:
     body = "name: a\non: push\n"
     fresh_repo(TMP, origin, clone, {wf + "a.yml": body, "x.txt": "base\n"}, set_head=True)
     flow = FlowDir.create("renameboth", 9, "Unit", clone)
-    cfg = SimpleNamespace(commit_hooks=False, check_fast="", check_full="", check_base="")
+    cfg = SimpleNamespace(commit_hooks=False, check_fast="", check_full="", check_base="", check_tests="",
+                          check_tests_by_pattern=())
     ctx = SimpleNamespace(flow=flow, worktree=clone, issue=9, cfg=cfg)
     pre = gitops.head_sha(clone)
     gitops.git(["mv", wf + "a.yml", wf + "b.yml"], clone)

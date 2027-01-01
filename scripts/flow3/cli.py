@@ -511,7 +511,7 @@ def _run(flow: FlowDir, event: Event, stages: Mapping[str, engine.StageFn], buil
     if action.kind == "park":
         print("%s: waiting for you. Run `%s inbox` to see the questions." % (flow.name, DRIVER))
     elif action.kind == "merge_gate":
-        print("%s: ready to merge. Run `%s gate %s`, then `%s merge %s --merge|--send-back NOTES|--finish sonnet|hand|--update|--stop`."
+        print("%s: ready to merge. The gate shows which checks passed on this code. Run `%s gate %s`, then `%s merge %s --merge|--send-back NOTES|--finish sonnet|hand|--update|--stop`."
               % (flow.name, DRIVER, flow.get("issue"), DRIVER, flow.get("issue")))
     elif action.kind == "finish":
         print("%s: merged and done." % flow.name)

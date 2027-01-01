@@ -1180,7 +1180,7 @@ def _check_event(ctx: Ctx, mode: str, run: CheckRun, rejected: str = "") -> None
     """The `check` event, written from the run's final verdict (after any driver-change settlement)."""
     extra: Dict[str, Any] = {"rejected": rejected} if rejected else {}
     ctx.flow.event("check", mode=mode, ok=run.ok, exit_code=run.exit_code, timed_out=run.timed_out,
-                   tree=run.tree, output=run.output_path, **checks.timing_fields(run), **extra)
+                   tree=run.tree, output=run.output_path, command=run.command, **checks.timing_fields(run), **extra)
 
 
 def _changed_note(settled: Settled) -> str:
@@ -1626,7 +1626,7 @@ _ASK_TEXT = (
     "that quotes their words and says what you would do instead.")
 
 
-def sync_base(ctx: Ctx, red_before: bool = False, decisions: Optional[str] = None) -> bool:
+def sync_base(ctx: Ctx, red_before: bool = False, decisions: Optional[str] = None, check_after: bool = True) -> bool:
     """
     Merge base into the branch when it is behind. True when something was merged in, False when not
     behind. Conflicts get one resolver call and a check; otherwise the merge is undone and the flow
@@ -1636,6 +1636,9 @@ def sync_base(ctx: Ctx, red_before: bool = False, decisions: Optional[str] = Non
 
     A caller that can park passes `decisions` (the human's answers so far, "" at first). The resolver may then
     ask instead of guessing: the merge is undone and Undecided carries its questions.
+
+    With `check_after=False` no check runs after resolved conflicts: the merge is kept and True is returned.
+    The caller must then prove the merged code itself before it pushes, and a red there keeps the merge.
     """
     wt = ctx.worktree
     gitops.fetch(wt)
@@ -1687,6 +1690,11 @@ def sync_base(ctx: Ctx, red_before: bool = False, decisions: Optional[str] = Non
         raise _stop(ctx, "base-stale", "could not resolve the conflicts in %s" % names, evidence, tried)
 
     commit(ctx, "Merge %s into the branch (conflicts resolved)" % base_ref)
+    if not check_after:
+        _record_resolved(ctx, conflicted, str(out.get("summary") or ""))
+        _heal(ctx, "base-stale", "conflicts resolved; no check ran here because the caller checks the merged code "
+                                 "next", files=conflicted)
+        return True
     run = check(ctx, "fast", raise_on_fail=False)
     if run.ok or red_before:
         _record_resolved(ctx, conflicted, str(out.get("summary") or ""))

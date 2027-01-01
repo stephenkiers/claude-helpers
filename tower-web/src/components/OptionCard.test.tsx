@@ -132,6 +132,19 @@ test("the closed tally counts both sides and recaps the first reason and concern
   expect(within(group).queryByRole("listitem")).toBeNull();
 });
 
+test.each([
+  ["the preview text", () => screen.getByText("keeps scope")],
+  [
+    "the Read why button",
+    () => screen.getByRole("button", { name: "Read why: Alpha" }),
+  ],
+])("clicking %s opens the reasons", async (_name, target) => {
+  show(baseCard, ALPHA);
+  await userEvent.click(target());
+  expect(toggle()).toHaveAttribute("aria-expanded", "true");
+  expect(toggle()).toHaveFocus();
+});
+
 test("opening the tally shows each person with a bold verdict", async () => {
   show(baseCard, ALPHA);
   await userEvent.click(toggle());

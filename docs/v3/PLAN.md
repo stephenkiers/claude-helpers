@@ -164,7 +164,7 @@ Every failure is classified by `heal.py` before anything else happens:
 | `transient` | call timed out, CLI crashed, empty or unparseable result | retry once in a fresh session | stop `runner` |
 | `schema` | output did not match the schema | resume the same session once with the validation error | stop `runner` |
 | `environment` | missing dependency, stale install, missing tool | the repo's install command once, re-run; its tracked, non-protected changes (for example a rewritten lockfile) are committed by the driver and recorded | stop `environment` |
-| `base-stale` | branch behind base, conflicts | merge base into branch; on conflict one resolver call, then check | stop `conflict` |
+| `base-stale` | branch behind base, conflicts | merge base into branch; on conflict one resolver call. Ship runs no check inside a conflicted merge; it proves the ticket's tests and then the fast check right after it | stop `conflict` |
 | `check-flaky` | a test fails then passes on immediate re-run | re-run once (with the default `check.confirm_red: auto`, only when the output names no failed test, lint or type error; never when `false`); record the flaky test name | continue |
 | `check-known` | the tree already has a result for this command, green or red | reuse it and journal the tree; no run | as the recorded result |
 | `check-work` | lint, type, or test failure caused by the change | the flow's own spec tests are settled first, by the judge (section 7.4); a lint, type, or other test failure then goes to a fixer call with the trimmed failure (cheap model), re-check; second round on the stronger model | stop `check` |
@@ -767,6 +767,13 @@ The driver commits, pushes, and opens the PR through the provider, following the
 and body from the plan and the diff. If the branch is behind base, base is merged in and the check
 re-run first.
 
+Ship proves the ticket's own tests before the fast check. If they are red, a fixer gets one try, and only for fixes
+that agree with the spirit of the change and its recorded architectural decisions. If the tests then go green within
+those limits, ship goes on. If they stay red, or a fix would break those limits, ship stops `check` (resumable) and
+does not fix again. Each proof writes an evidence record (tree, command, files, reused or not, and whether the
+fixer changed the code). The fast check runs after the ticket tests are green. Ship does not run the full check;
+that is the single full check at merge.
+
 ### 7.8 Merge
 
 The merge gate is one screen for the human: what changed, check result, findings fixed and open,
@@ -780,6 +787,12 @@ After approval, `mergegate.py`:
 2. Fetches. If base moved, merges base into the branch (conflicts: section 5, `base-stale`).
 3. Runs the repo's **full** check on that exact tree, plus any `pre_merge` commands the repo declares.
    A tree that already passed the full check is not checked twice (keyed by the git tree id).
+   The full check's output is scanned for the ticket's test files. Its states include `seen` (named in the output),
+   `assumed` (a green run whose output names no test files at all: the suite runs every test in it, so the ticket's
+   tests are taken as passed; the tooltip says the name was not explicitly seen, and the hint says printing test file
+   names lets the flow confirm them), `unchecked` (the output is empty, unreadable or too long to scan: it could not be
+   checked), and `missing` (other test files are named but not this ticket's). The scan is stored as `suite_scan` in the merge data.
+   After a merge repair, the ticket's tests are run again on the repaired tree before the gate goes on.
    If the full check fails, the stage hands off to the `merge_repair` step (#1509) and does not merge:
    - `merge` + `{'repair': True}` → `merge_repair`;
    - `merge_repair` + `{'again': True}` → `merge_repair` (another round or pass);
@@ -871,8 +884,8 @@ models: {}                   # overrides for the table in section 7
   Under `doctor --checks`, it runs the command once with `{files}`
   blank (a missing program shows as exit 127); without `--checks` it prints a skip note, not a warning.
 - `check.collect` is optional and takes `{files}`, which is filled with one absolute, shell-quoted path per
-  run (one run per file). Exit 0 means the file is collected; the driver does not call it until the
-  follow-up slice of #648.
+  run (one run per file). Exit 0 means the file is collected. Ship runs it and it only informs: the result is
+  shown, and it never blocks a merge.
 - `check.tests` is one command, or a mapping from a file pattern to a command for a repo with tests
   in more than one language. The first pattern that matches a spec test file gives its command.
   `{files}` becomes the file paths and `{names}` the files' names without the extension, for a

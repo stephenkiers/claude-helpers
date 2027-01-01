@@ -122,8 +122,12 @@ def pause_if_affected(ctx: Any, run: CheckRun, tried: List[str]) -> None:
     on_main, other = _sort(named, red)
     if not on_main:
         return
-    parts = ["the %s check fails on main's own failure%s: %s" % (
-        "full" if run.mode == "full" else "fast", "s" if len(on_main) > 1 else "", ", ".join(on_main))]
+    plural = "s" if len(on_main) > 1 else ""
+    if run.mode == "tests":
+        subject = "the ticket's tests fail on main's own failure%s" % plural
+    else:
+        subject = "the %s check fails on main's own failure%s" % ("full" if run.mode == "full" else "fast", plural)
+    parts = ["%s: %s" % (subject, ", ".join(on_main))]
     if other:
         parts.append("other failures, not on main: %s" % ", ".join(other))
     reason = "%s. %s A resume after main is green merges main in and goes on." % (
