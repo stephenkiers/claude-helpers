@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { CardOption, Expert, QuestionCard } from "../types";
 import { Avatar } from "./Avatar";
 import { partition, stanceLabel } from "./cardView";
@@ -49,6 +49,7 @@ function voices(card: QuestionCard, option: CardOption): Voice[] {
 /** The tally for one option: who is for and against, opening to what each person said. */
 function Votes(props: { card: QuestionCard; option: CardOption }) {
   const [open, setOpen] = useState(false);
+  const tallyRef = useRef<HTMLButtonElement>(null);
   const all = voices(props.card, props.option);
   if (all.length === 0) return null;
   const by = (side: Voice["side"]) => all.filter((v) => v.side === side);
@@ -94,9 +95,18 @@ function Votes(props: { card: QuestionCard; option: CardOption }) {
     );
   };
 
+  const why = recap("Why", pro[0]);
+  const concern = recap("Concern", con[0]);
+  // Focus moves to the tally, which closes the list again; the "Read why" button is gone.
+  const expand = () => {
+    setOpen(true);
+    tallyRef.current?.focus();
+  };
+
   return (
     <div className="space-y-2 text-sm">
       <button
+        ref={tallyRef}
         type="button"
         aria-expanded={open}
         aria-label={`${tally}. ${open ? "Hide" : "Show"} reasons: ${props.option.label}`}
@@ -110,10 +120,28 @@ function Votes(props: { card: QuestionCard; option: CardOption }) {
         {faces("✓", pro, "text-green-600")}
         {faces("✗", con, "text-red-600")}
       </button>
-      {!open && (
-        <div className="space-y-1">
-          {recap("Why", pro[0])}
-          {recap("Concern", con[0])}
+      {!open && (why || concern) && (
+        // biome-ignore lint/a11y/useKeyWithClickEvents: the "Read why" button inside is the keyboard control.
+        // biome-ignore lint/a11y/noStaticElementInteractions: a larger mouse target for that button.
+        <div
+          className="cursor-pointer space-y-1"
+          onClick={(e) => {
+            // A link in the text goes where it points; selecting text is not a click.
+            if ((e.target as HTMLElement).closest("a, button")) return;
+            if (window.getSelection()?.toString()) return;
+            expand();
+          }}
+        >
+          {why}
+          {concern}
+          <button
+            type="button"
+            aria-label={`Read why: ${props.option.label}`}
+            onClick={expand}
+            className="cursor-pointer font-medium text-blue-600 underline"
+          >
+            Read why
+          </button>
         </div>
       )}
       {open && (
