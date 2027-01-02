@@ -426,3 +426,20 @@ test("an earlier answer in the epic is shown as context, own words named as such
   rerender(<Card card={{ ...base, earlier: note }} onDraft={() => {}} />);
   expect(screen.getByText("Your answer on #9")).toBeInTheDocument();
 });
+
+test("collapsing a question hides its body and keeps what was typed", async () => {
+  const user = userEvent.setup();
+  render(<Card card={base} onDraft={vi.fn()} />);
+  const box = screen.getByRole("textbox", { name: "Write my own answer" });
+  await user.type(box, "half a thought");
+
+  await user.click(screen.getByRole("button", { name: "Collapse question" }));
+  expect(
+    screen.getByRole("heading", { name: "Question text Zed?" }),
+  ).toBeVisible();
+  expect(box).not.toBeVisible();
+
+  await user.click(screen.getByRole("button", { name: "Expand question" }));
+  expect(box).toBeVisible();
+  expect(box).toHaveValue("half a thought");
+});
