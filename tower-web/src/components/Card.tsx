@@ -226,6 +226,7 @@ export function Card(props: {
   const [own, setOwn] = useState<string | null>(null);
   const [textFor, setTextFor] = useState<string | null>(null);
   const [text, setText] = useState("");
+  const [collapsed, setCollapsed] = useState(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const focusOnOpen = useRef(false);
 
@@ -307,203 +308,216 @@ export function Card(props: {
 
   return (
     <section className="space-y-4 rounded-xl border border-slate-300 p-4">
-      <h4
-        ref={headingRef}
-        tabIndex={-1}
-        className="call-out text-2xl font-semibold leading-snug"
-      >
-        {sentences(card.decision).map((q, i) => (
-          <span key={i} className="block">
-            <RichText text={q} />
-          </span>
-        ))}
-      </h4>
-
-      {card.what_changed && (
-        <p className="text-sm font-medium text-blue-800">
-          Asked again with your feedback. What changed: {card.what_changed}
-        </p>
-      )}
-
-      {(card.open_reason || sentOpen) && (
-        <p className="whitespace-pre-line text-sm font-medium text-blue-800">
-          {card.open_reason || "Sent, but this question is still open."}
-        </p>
-      )}
-
-      {card.earlier && <Earlier note={card.earlier} />}
-
-      <div className="grid gap-3 md:grid-cols-2">
-        {card.why && (
-          <Panel title="Context" color="blue">
-            <div className="call-out whitespace-pre-line">
-              <RichText text={card.why} />
-            </div>
-          </Panel>
-        )}
-        {(impact || card.reversible === false) && (
-          <Panel title="Impact" color="yellow">
-            {impact && (
-              <>
-                {impact.label && (
-                  <span className="text-slate-500">({impact.label}) </span>
-                )}
-                <span className="whitespace-pre-line">
-                  <ImpactText text={impact.text} />
-                </span>
-              </>
-            )}
-            {card.reversible === false && (
-              <p className="font-medium text-amber-800">Hard to undo</p>
-            )}
-          </Panel>
-        )}
-      </div>
-
-      {/* Options grid */}
-      <div className="grid items-start gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,19rem),1fr))]">
-        {shown.map((o) => {
-          const recommended =
-            Boolean(card.recommended) && o.id === card.recommended;
-          const fieldId = `answer-text-${card.id}-${o.id}`;
-          return (
-            <div key={o.id}>
-              <OptionCard
-                card={card}
-                option={o}
-                recommended={recommended}
-                disabled={disabled}
-                issueUrlBase={issueUrlBase}
-                selected={draft?.option === o.id}
-                onSelect={() => pick(o)}
-                onReject={props.onRejected ? () => reject(o) : undefined}
-                textOpen={o.needs_text ? textFor === o.id : undefined}
-              />
-              {draft?.option === o.id && !o.needs_text && (
-                <div className="p-2">
-                  <Comment
-                    id={`comment-${card.id}`}
-                    label={o.label}
-                    value={draft.text ?? ""}
-                    disabled={disabled}
-                    onChange={(value) => {
-                      setEditing(true);
-                      onDraft(withComment(o.id, value));
-                    }}
-                  />
-                </div>
-              )}
-              {textFor === o.id && (
-                <div className="space-y-1 p-2">
-                  <TextAnswer
-                    textId={fieldId}
-                    label={`${o.label}: details`}
-                    labelClassName="block text-xs font-medium"
-                    value={text}
-                    rows={2}
-                    textClassName="w-full rounded border border-slate-300 p-2"
-                    disabled={disabled}
-                    onChange={(value) => typeNeeds(o, value)}
-                    useLabel={`Use ${o.label}`}
-                    useEmpty={text.trim() === ""}
-                    buttonClassName="rounded bg-blue-600 px-3 py-1 text-white disabled:opacity-50"
-                    onUse={() =>
-                      settle({ option: o.id, text: text.trim() }, true)
-                    }
-                  />
-                </div>
-              )}
-            </div>
-          );
-        })}
-        <fieldset
-          aria-labelledby={ownId}
-          className={`flex min-w-0 flex-col gap-3 rounded-xl border border-t-4 p-4 ${ownPicked ? "border-green-600" : "border-slate-300"}`}
-        >
-          <label
-            htmlFor={`${ownId}-text`}
-            id={ownId}
-            className="text-lg font-semibold"
-          >
-            Write my own answer
-          </label>
-          <textarea
-            id={`${ownId}-text`}
-            className="w-full rounded-lg border border-slate-300 p-2"
-            rows={3}
-            placeholder="Answer, or tell me what to reconsider"
-            value={ownText}
-            disabled={disabled}
-            onChange={(ev) => typeOwn(ev.target.value)}
-          />
-          <button
-            type="button"
-            aria-label="Select this option: my own answer"
-            disabled={disabled || ownText.trim() === ""}
-            onClick={() => settle({ text: ownText.trim() }, true)}
-            className="cursor-pointer rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-50"
-          >
-            Select this option
-          </button>
-          <p className="text-sm text-slate-500">
-            Goes with Send reply. A clear answer goes ahead; a question or a
-            doubt comes back to you.
-          </p>
-        </fieldset>
-      </div>
-
-      {draft && (
+      <div className="flex items-start gap-2">
         <button
           type="button"
-          className="cursor-pointer text-sm underline disabled:opacity-50"
-          disabled={disabled}
-          onClick={() => settle(null, false)}
+          aria-label={collapsed ? "Expand question" : "Collapse question"}
+          onClick={() => setCollapsed(!collapsed)}
+          className="w-6 shrink-0 cursor-pointer text-2xl leading-snug text-slate-500"
         >
-          Clear my pick
+          <span aria-hidden="true">{collapsed ? "▸" : "▾"}</span>
         </button>
-      )}
+        <h4
+          ref={headingRef}
+          tabIndex={-1}
+          className="call-out text-2xl font-semibold leading-snug"
+        >
+          {sentences(card.decision).map((q, i) => (
+            <span key={i} className="block">
+              <RichText text={q} />
+            </span>
+          ))}
+        </h4>
+      </div>
 
-      {hidden.length > 0 && (
-        <div className="space-y-1 text-sm text-slate-500">
-          <h5 className="font-semibold">Rejected ({hidden.length})</h5>
-          <ul className="space-y-1">
-            {hidden.map((o) => (
-              <li key={o.id} className="flex items-center gap-3">
-                <span className="line-through">{o.label}</span>
-                <button
-                  type="button"
-                  aria-label={`Restore: ${o.label}`}
-                  className="cursor-pointer underline"
-                  onClick={() =>
-                    props.onRejected?.(rejected.filter((id) => id !== o.id))
-                  }
-                >
-                  Restore
-                </button>
+      {/* Hidden, not unmounted, so typed text and picks survive a collapse. */}
+      <div className="space-y-4" hidden={collapsed}>
+        {card.what_changed && (
+          <p className="text-sm font-medium text-blue-800">
+            Asked again with your feedback. What changed: {card.what_changed}
+          </p>
+        )}
+
+        {(card.open_reason || sentOpen) && (
+          <p className="whitespace-pre-line text-sm font-medium text-blue-800">
+            {card.open_reason || "Sent, but this question is still open."}
+          </p>
+        )}
+
+        {card.earlier && <Earlier note={card.earlier} />}
+
+        <div className="grid gap-3 md:grid-cols-2">
+          {card.why && (
+            <Panel title="Context" color="blue">
+              <div className="call-out whitespace-pre-line">
+                <RichText text={card.why} />
+              </div>
+            </Panel>
+          )}
+          {(impact || card.reversible === false) && (
+            <Panel title="Impact" color="yellow">
+              {impact && (
+                <>
+                  {impact.label && (
+                    <span className="text-slate-500">({impact.label}) </span>
+                  )}
+                  <span className="whitespace-pre-line">
+                    <ImpactText text={impact.text} />
+                  </span>
+                </>
+              )}
+              {card.reversible === false && (
+                <p className="font-medium text-amber-800">Hard to undo</p>
+              )}
+            </Panel>
+          )}
+        </div>
+
+        {/* Options grid */}
+        <div className="grid items-start gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,19rem),1fr))]">
+          {shown.map((o) => {
+            const recommended =
+              Boolean(card.recommended) && o.id === card.recommended;
+            const fieldId = `answer-text-${card.id}-${o.id}`;
+            return (
+              <div key={o.id}>
+                <OptionCard
+                  card={card}
+                  option={o}
+                  recommended={recommended}
+                  disabled={disabled}
+                  issueUrlBase={issueUrlBase}
+                  selected={draft?.option === o.id}
+                  onSelect={() => pick(o)}
+                  onReject={props.onRejected ? () => reject(o) : undefined}
+                  textOpen={o.needs_text ? textFor === o.id : undefined}
+                />
+                {draft?.option === o.id && !o.needs_text && (
+                  <div className="p-2">
+                    <Comment
+                      id={`comment-${card.id}`}
+                      label={o.label}
+                      value={draft.text ?? ""}
+                      disabled={disabled}
+                      onChange={(value) => {
+                        setEditing(true);
+                        onDraft(withComment(o.id, value));
+                      }}
+                    />
+                  </div>
+                )}
+                {textFor === o.id && (
+                  <div className="space-y-1 p-2">
+                    <TextAnswer
+                      textId={fieldId}
+                      label={`${o.label}: details`}
+                      labelClassName="block text-xs font-medium"
+                      value={text}
+                      rows={2}
+                      textClassName="w-full rounded border border-slate-300 p-2"
+                      disabled={disabled}
+                      onChange={(value) => typeNeeds(o, value)}
+                      useLabel={`Use ${o.label}`}
+                      useEmpty={text.trim() === ""}
+                      buttonClassName="rounded bg-blue-600 px-3 py-1 text-white disabled:opacity-50"
+                      onUse={() =>
+                        settle({ option: o.id, text: text.trim() }, true)
+                      }
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          <fieldset
+            aria-labelledby={ownId}
+            className={`flex min-w-0 flex-col gap-3 rounded-xl border border-t-4 p-4 ${ownPicked ? "border-green-600" : "border-slate-300"}`}
+          >
+            <label
+              htmlFor={`${ownId}-text`}
+              id={ownId}
+              className="text-lg font-semibold"
+            >
+              Write my own answer
+            </label>
+            <textarea
+              id={`${ownId}-text`}
+              className="w-full rounded-lg border border-slate-300 p-2"
+              rows={3}
+              placeholder="Answer, or tell me what to reconsider"
+              value={ownText}
+              disabled={disabled}
+              onChange={(ev) => typeOwn(ev.target.value)}
+            />
+            <button
+              type="button"
+              aria-label="Select this option: my own answer"
+              disabled={disabled || ownText.trim() === ""}
+              onClick={() => settle({ text: ownText.trim() }, true)}
+              className="cursor-pointer rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-50"
+            >
+              Select this option
+            </button>
+            <p className="text-sm text-slate-500">
+              Goes with Send reply. A clear answer goes ahead; a question or a
+              doubt comes back to you.
+            </p>
+          </fieldset>
+        </div>
+
+        {draft && (
+          <button
+            type="button"
+            className="cursor-pointer text-sm underline disabled:opacity-50"
+            disabled={disabled}
+            onClick={() => settle(null, false)}
+          >
+            Clear my pick
+          </button>
+        )}
+
+        {hidden.length > 0 && (
+          <div className="space-y-1 text-sm text-slate-500">
+            <h5 className="font-semibold">Rejected ({hidden.length})</h5>
+            <ul className="space-y-1">
+              {hidden.map((o) => (
+                <li key={o.id} className="flex items-center gap-3">
+                  <span className="line-through">{o.label}</span>
+                  <button
+                    type="button"
+                    aria-label={`Restore: ${o.label}`}
+                    className="cursor-pointer underline"
+                    onClick={() =>
+                      props.onRejected?.(rejected.filter((id) => id !== o.id))
+                    }
+                  >
+                    Restore
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {/* Similar decisions */}
+        {card.similar.length > 0 && (
+          <ul className="text-sm italic text-slate-600">
+            {card.similar.map((s) => (
+              <li key={s.key}>
+                {formatDay(s.ts)}: {s.question ?? ""}{" "}
+                {s.answer_text ?? s.reason ?? ""}
               </li>
             ))}
           </ul>
-        </div>
-      )}
-
-      {/* Similar decisions */}
-      {card.similar.length > 0 && (
-        <ul className="text-sm italic text-slate-600">
-          {card.similar.map((s) => (
-            <li key={s.key}>
-              {formatDay(s.ts)}: {s.question ?? ""}{" "}
-              {s.answer_text ?? s.reason ?? ""}
-            </li>
-          ))}
-        </ul>
-      )}
-      {enriched === false && card.similar.length === 0 && (
-        <p className="text-sm text-slate-500">
-          {
-            "Similar past decisions load for the first 3 tickets of each repo in Needs you order."
-          }
-        </p>
-      )}
+        )}
+        {enriched === false && card.similar.length === 0 && (
+          <p className="text-sm text-slate-500">
+            {
+              "Similar past decisions load for the first 3 tickets of each repo in Needs you order."
+            }
+          </p>
+        )}
+      </div>
     </section>
   );
 }
