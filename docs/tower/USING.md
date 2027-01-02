@@ -841,7 +841,7 @@ Disk sizes are measured only when Disk is opened. Running and Timings use the sn
     it. Any other stopped run stays in the column of the stage where it stopped, with the Problem marker, so
     you can see how far it got.
   - **Epics** are not shown while their tickets are being worked on. An epic that is ready to close sits in
-    merge gate with a **Close epic** marker and its close button.
+    merge gate with a **Close epic** marker and its close button. A closed epic has no card, not even in done.
   - **done** holds finished tickets, including those finished without ever having a run. Those over a day old are left
     out and counted ("N older done"); they appear while searching.
 

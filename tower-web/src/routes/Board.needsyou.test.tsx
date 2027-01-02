@@ -1,5 +1,5 @@
-// The Board marks a flow or ticket card as needing you only when the server's needs.entries names it. The card stays
-// in its own column (#1450).
+// The Board marks a flow or ticket card as needing you only when the server's needs.entries names it (a flow card
+// by its flow). The card stays in its own column (#1450).
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -143,18 +143,26 @@ test("only the flow named by a needs entry is marked and counted as needing me",
     ],
   );
 
-  expect(needing()).toEqual(["card-alpha-2", "card-alpha-3"]);
+  // Each card stays in its own column.
   expect(cardsIn("plan")).toEqual(["card-alpha-1"]);
   expect(cardsIn("review")).toEqual(["card-alpha-2"]);
-  expect(cardsIn("spec_tests")).toEqual([]);
   expect(cardsIn("fix")).toEqual(["card-alpha-3"]);
+  expect(cardsIn("spec_tests")).toEqual([]);
+
+  // Only the entries' flows carry the marker.
+  expect(needing()).toEqual(["card-alpha-2", "card-alpha-3"]);
+  expect(screen.getByTestId("need-alpha-2")).toHaveTextContent("Problem");
+  expect(screen.getByTestId("need-alpha-3")).toHaveTextContent("Problem");
 
   fireEvent.click(screen.getByLabelText("Needs me only"));
+  expect(cardsIn("plan")).toEqual([]);
+  expect(cardsIn("review")).toEqual(["card-alpha-2"]);
+  expect(cardsIn("fix")).toEqual(["card-alpha-3"]);
   expect(needing()).toEqual(["card-alpha-2", "card-alpha-3"]);
   expect(screen.queryAllByTestId(/^card-/)).toHaveLength(2);
 });
 
-test("failed launches, ready epics with an entry and held questions are marked", async () => {
+test("failed launches, ready epics with an entry and held questions are marked in their own columns", async () => {
   const noFlow = { flow: null, stage: null };
   await show(
     [
@@ -174,6 +182,8 @@ test("failed launches, ready epics with an entry and held questions are marked",
           },
         ],
       }),
+      // Control: a running flow with no entry must not be counted as needing me.
+      flow({ issue: 43, stage: "implement" }),
     ],
     [
       entry(40, {
@@ -202,10 +212,41 @@ test("failed launches, ready epics with an entry and held questions are marked",
     "card-alpha-41",
     "card-alpha-42",
   ]);
-  expect(screen.getByTestId("need-alpha-40")).toHaveTextContent(
-    "launch failed",
-  );
   expect(cardsIn("error")).toEqual(["card-alpha-40"]);
   expect(cardsIn("merge_gate")).toEqual(["card-alpha-41"]);
   expect(cardsIn("plan")).toEqual(["card-alpha-42"]);
+  expect(screen.getByTestId("need-alpha-40")).toHaveTextContent(
+    "launch failed",
+  );
+  expect(screen.getByTestId("need-alpha-41")).toHaveTextContent("Close epic");
+  expect(screen.getByTestId("need-alpha-42")).toHaveTextContent("Decide");
+
+  expect(screen.getByTestId("needs-you-count")).toHaveTextContent("3 need you");
+  fireEvent.click(screen.getByLabelText("Needs me only"));
+  expect(
+    screen
+      .queryAllByTestId(/^card-/)
+      .map((e) => e.getAttribute("data-testid") ?? "")
+      .sort(),
+  ).toEqual(["card-alpha-40", "card-alpha-41", "card-alpha-42"]);
+});
+
+test("an entry for an older run does not mark the newer run the card shows", async () => {
+  await show(
+    [
+      flow({ issue: 4, stage: "fix", status: "stopped" }),
+      flow({
+        issue: 4,
+        name: "4-thing-bbbb",
+        stage: "review",
+        status: "running",
+        created: "2026-12-02T10:00:00+00:00",
+      }),
+    ],
+    [entry(4, { flow: "4-thing-aaaa", stage: "fix" })],
+  );
+
+  expect(cardsIn("review")).toEqual(["card-alpha-4"]);
+  expect(cardsIn("fix")).toEqual([]);
+  expect(screen.queryByTestId("need-alpha-4")).toBeNull();
 });

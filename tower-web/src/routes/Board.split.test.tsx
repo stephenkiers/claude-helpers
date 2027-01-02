@@ -163,6 +163,7 @@ test.each([
     await show(splitCard(), rows);
     const card = onlyCardIn("queued");
     expect(marker()).toBe("none");
+    expect(card.queryByTestId("need-alpha-30")).toBeNull();
     const parts = within(card.getByTestId("split-parts"));
     expect(parts.getByTestId("split-part-31")).toHaveTextContent("First part");
     expect(parts.getByTestId("split-part-32")).toHaveTextContent("Second part");
@@ -174,6 +175,9 @@ test.each([
     expect(postedCommands()).toEqual([
       { repo: "alpha", kind: "start_split", payload: { issue: 30 } },
     ]);
+
+    fireEvent.click(screen.getByLabelText("Needs me only"));
+    expect(screen.queryByTestId("card-alpha-30")).toBeNull();
   },
 );
 
@@ -206,10 +210,14 @@ test("a split parent ready to close is one merge gate card that needs you, with 
   await show(started(), [parentRow("ready_to_close")]);
   const card = onlyCardIn("merge_gate");
   expect(marker()).toBe("merge");
+  expect(card.getByTestId("need-alpha-30")).toHaveTextContent("Close epic");
   expect(
     card.getByRole("button", { name: "Close issue #30" }),
   ).toBeInTheDocument();
   expect(card.queryByRole("button", { name: "Start" })).toBeNull();
+
+  fireEvent.click(screen.getByLabelText("Needs me only"));
+  onlyCardIn("merge_gate");
 });
 
 function hold(scope: "ticket" | "epic"): Hold {
@@ -228,16 +236,21 @@ test("a ready split parent shows Close and Start when a part is still missing fr
   await show(started({ can_start: true }), [parentRow("ready_to_close")]);
   const card = onlyCardIn("merge_gate");
   expect(marker()).toBe("merge");
+  expect(card.getByTestId("need-alpha-30")).toHaveTextContent("Close epic");
   expect(
     card.getByRole("button", { name: "Close issue #30" }),
   ).toBeInTheDocument();
   expect(card.getByRole("button", { name: "Start" })).toBeInTheDocument();
 });
 
-test("a placed hold on a startable split parent keeps its card from needing you", async () => {
+test("a placed hold on a startable split parent leaves it in Not started, unmarked and not needing you", async () => {
   await show(splitCard(), [], { held_by: [hold("ticket")] });
-  onlyCardIn("queued");
+  const card = onlyCardIn("queued");
   expect(marker()).toBe("none");
+  expect(card.queryByTestId("need-alpha-30")).toBeNull();
+  expect(card.getByTestId("held-alpha-30")).toHaveTextContent("Held · ticket");
+  fireEvent.click(screen.getByLabelText("Needs me only"));
+  expect(screen.queryByTestId("card-alpha-30")).toBeNull();
 });
 
 test("an epic hold placed after Start shows Held on the split card and can be released", async () => {
